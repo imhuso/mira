@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createKernel } from "@mira/kernel";
 import type { UpdateStatus } from "@mira/ui-api";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LayeredConfigService } from "../src/config/layered-config-service.ts";
 import type { DaemonService } from "../src/daemon/daemon-service.ts";
 import { appBackupPath, DESKTOP_BUNDLE_ID, replaceAppBundle } from "../src/update/app-bundle.ts";
@@ -54,6 +54,10 @@ function harness(options: HarnessOptions = {}) {
   const kernel = createKernel();
   const config = new LayeredConfigService({ globalConfigPath: path.join(miraHome, "config.yml"), homeDir });
   kernel.services.register("config.layered", config, "core");
+  const notices: string[] = [];
+  const notifications = { notify: async (n: { params: { version: string } }) => void notices.push(n.params.version) };
+  kernel.services.register("notifications", notifications, "core");
+  const requests: string[] = [];
   const events: UpdateStatus[] = [];
   kernel.events.on<UpdateStatus>("update.changed", (s) => void events.push(s));
 
@@ -78,6 +82,7 @@ function harness(options: HarnessOptions = {}) {
       platform: "darwin-arm64",
       settleDelayMs: 0,
       fetch: async (url) => {
+        requests.push(url);
         if (options.status) return new Response("", { status: options.status });
         const published = options.published ?? [latest];
         if (url === `${RELEASES_URL}/latest`) {
@@ -123,6 +128,8 @@ function harness(options: HarnessOptions = {}) {
     service: create(current),
     create,
     events,
+    notices,
+    requests,
     upgrades,
     appPath,
     config,
@@ -220,6 +227,42 @@ describe("UpdateService", () => {
     const h = harness({ published: [] });
     h.service.setChannel(channel);
     await expect(h.service.check()).rejects.toMatchObject({ code: "no-release" });
+  });
+
+  it("checks by itself only when asked to, and announces a version once", async () => {
+    const h = harness();
+    h.service.start();
+    expect(h.requests).toEqual([]);
+
+    h.service.setAutoCheck(true);
+    await vi.waitFor(() => expect(h.notices).toEqual(["0.0.10"]));
+    expect(h.installed()).toBe("0.0.9");
+
+    // A due check sends its first request before `start` returns.
+    const checked = h.requests.length;
+    h.create("0.0.9").start();
+    expect(h.requests).toHaveLength(checked);
+  });
+
+  it("keeps a failed automatic check silent", async () => {
+    const h = harness({ status: 500 });
+    h.service.start();
+    h.service.setAutoCheck(true);
+    await vi.waitFor(() => expect(h.requests).toHaveLength(1));
+    await vi.waitFor(() => expect(h.service.getStatus().phase).toBe("idle"));
+    expect(h.service.getStatus().error).toBeUndefined();
+    expect(h.notices).toEqual([]);
+  });
+
+  it("does not announce an older version", async () => {
+    const h = harness({ current: "0.0.11" });
+    h.service.start();
+    h.service.setAutoCheck(true);
+    // The record is written right before the notification would be sent.
+    const record = path.join(h.appPath, "../../.mira/updates/auto-check.json");
+    await vi.waitFor(() => expect(fs.existsSync(record)).toBe(true));
+    expect(h.service.getStatus().available?.downgrade).toBe(true);
+    expect(h.notices).toEqual([]);
   });
 
   it("forgets the version found on the previous channel and saves the choice", async () => {

@@ -12,8 +12,15 @@ import { useUpdateStore } from "../../store/update-store.ts";
 import { Button } from "../ui/button.tsx";
 import { ConfirmDialog } from "../ui/confirm-dialog.tsx";
 import { SegmentedControl } from "../ui/segmented-control.tsx";
+import { Switch } from "../ui/switch.tsx";
 
-const UPDATE_COMMANDS = ["update.status", "update.check", "update.install", "update.channel"] as const;
+const UPDATE_COMMANDS = [
+  "update.status",
+  "update.check",
+  "update.install",
+  "update.channel",
+  "update.autoCheck",
+] as const;
 
 function describeStatus(status: UpdateStatus, t: TFunction): string {
   switch (status.phase) {
@@ -54,6 +61,7 @@ export function UpdateSettingsSection() {
   const checkUpdate = useUpdateStore((s) => s.checkUpdate);
   const installUpdate = useUpdateStore((s) => s.installUpdate);
   const setUpdateChannel = useUpdateStore((s) => s.setUpdateChannel);
+  const setUpdateAutoCheck = useUpdateStore((s) => s.setUpdateAutoCheck);
   const reopenDesktopApp = useDaemonStore((s) => s.reopenDesktopApp);
   const [confirmDowngrade, setConfirmDowngrade] = useState(false);
 
@@ -146,6 +154,25 @@ export function UpdateSettingsSection() {
               { value: "beta", label: t("settings.general.updateChannelBeta") },
             ]}
             onValueChange={(channel) => run(() => setUpdateChannel(channel))}
+          />
+        </div>
+        <div
+          data-setting-id="general.updateAutoCheck"
+          className="flex items-center justify-between gap-4 px-4 py-3"
+        >
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium text-[var(--fg)]">
+              {t("settings.general.updateAutoCheckLabel")}
+            </div>
+            <div className="mt-0.5 text-[11.5px] text-[var(--fg-muted)]">
+              {t("settings.general.updateAutoCheckHint")}
+            </div>
+          </div>
+          <Switch
+            checked={status.autoCheck}
+            disabled={!status.supported}
+            onCheckedChange={(checked) => run(() => setUpdateAutoCheck(checked))}
+            aria-label={t("settings.general.updateAutoCheckLabel")}
           />
         </div>
       </div>

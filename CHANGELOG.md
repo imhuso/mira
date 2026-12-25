@@ -2,7 +2,7 @@
 
 Notable changes to Mira are recorded here, in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-The list of changes in each release is in its [GitHub Release notes](https://github.com/imhuso/mira/releases), which `bun run release` creates.
+The list of changes in each release is in its [GitHub Release notes](https://github.com/imhuso/mira/releases), which `bun run release beta` and `bun run release stable` create.
 
 ## [Unreleased]
 
