@@ -1,9 +1,10 @@
 import { copyText } from "../../lib/clipboard.ts";
-import { Bot, ChevronDown, Copy, Minus, MoreHorizontal, Plus } from "lucide-react";
+import { Bot, ChevronDown, ChevronRight, Copy, Minus, MoreHorizontal, Plus } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
+import { useDisclosurePresence } from "../../lib/use-ui-motion.ts";
 import {
   AUTOPILOT_BATCH_SIZE_WARN_ABOVE,
   AUTOPILOT_MAX_TARGET,
@@ -57,7 +58,9 @@ function AutopilotProgressBar({ status }: { readonly status: AutopilotStatusView
   const running = pool ? progress.running : count("running") - waiting;
   const total = pool ? progress.total : status.items.length;
   const done = pool ? progress.done : total - failed - running - waiting - count("skipped");
-  if (total === 0 || (!status.enabled && progress.target === undefined)) return null;
+  if (total === 0 || (!status.enabled && progress.target === undefined)) {
+    return <HostingDeliveryCounts status={status} className="mt-1.5" />;
+  }
 
   const segments = [
     { key: "done", value: done, className: "bg-[var(--success)]" },
@@ -78,8 +81,18 @@ function AutopilotProgressBar({ status }: { readonly status: AutopilotStatusView
   const text = appendAwaitingUser(summary, status.enabled ? waiting : 0, t);
 
   return (
-    <div data-testid="autopilot-progress" className="mt-2.5 flex items-center gap-3">
-      <div aria-hidden className="flex h-1.5 min-w-0 flex-1 gap-0.5 overflow-hidden rounded-full">
+    <div className="mt-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+        <span
+          data-testid="autopilot-progress"
+          className="min-w-0 text-[12px] font-medium leading-4 tabular-nums text-[var(--fg)]"
+        >
+          {text}
+        </span>
+        {/* Otherwise the summary already gives the same number. */}
+        {(status.draining || !!progress.takenOver) && <HostingDeliveryCounts status={status} />}
+      </div>
+      <div aria-hidden className="mt-1.5 flex h-1.5 gap-0.5 overflow-hidden rounded-full">
         {segments.map((segment) => (
           <span
             key={segment.key}
@@ -91,7 +104,6 @@ function AutopilotProgressBar({ status }: { readonly status: AutopilotStatusView
           />
         ))}
       </div>
-      <span className="shrink-0 text-[11px] tabular-nums text-[var(--fg-muted)]">{text}</span>
     </div>
   );
 }
@@ -126,7 +138,7 @@ function AutopilotTargetControl({
       data-testid="autopilot-target-bar"
       className="mt-2.5 flex items-center justify-between gap-3"
     >
-      <span className="min-w-0 truncate text-[12px] text-[var(--fg-muted)]">
+      <span className="min-w-0 truncate text-[12px] text-[var(--fg)]">
         {t("autopilot.start.target")}
       </span>
       <div className="flex shrink-0 items-center gap-3">
@@ -156,7 +168,6 @@ function AutopilotTargetControl({
         </div>
         <SegmentedControl
           size="sm"
-          disabled={status.draining !== undefined}
           ariaLabel={t("autopilot.start.target")}
           className="[@media(pointer:coarse)]:[&_button]:h-10"
           value={target === undefined ? "all" : "count"}
@@ -226,10 +237,10 @@ function AutopilotBatchSizeControl({
       className="mt-2.5 flex items-center justify-between gap-3"
     >
       <span className="min-w-0">
-        <span className="block truncate text-[12px] text-[var(--fg-muted)]">
+        <span className="block truncate text-[12px] text-[var(--fg)]">
           {t("autopilot.start.batchSize")}
         </span>
-        <span className="block truncate text-[11px] leading-4 text-[var(--fg-subtle)]">
+        <span className="block truncate text-[11px] leading-4 text-[var(--fg-muted)]">
           {t(
             status.mode === "rolling"
               ? "autopilot.panel.batchSizeRollingHint"
@@ -320,13 +331,13 @@ function AutopilotIntakeRow({
   return (
     <label
       data-testid="autopilot-intake-bar"
-      className="mt-2.5 flex cursor-pointer items-center justify-between gap-3 [@media(pointer:coarse)]:min-h-11"
+      className="mt-3 flex cursor-pointer items-center justify-between gap-3 [@media(pointer:coarse)]:min-h-11"
     >
       <span className="min-w-0">
-        <span className="block truncate text-[12px] text-[var(--fg-muted)]">
+        <span className="block truncate text-[12px] text-[var(--fg)]">
           {t("autopilot.panel.intake")}
         </span>
-        <span className="block truncate text-[11px] leading-4 text-[var(--fg-subtle)]">
+        <span className="block truncate text-[11px] leading-4 text-[var(--fg-muted)]">
           {t(accepting ? "autopilot.panel.intakeOnHint" : "autopilot.panel.intakeOffHint")}
         </span>
       </span>
@@ -337,6 +348,67 @@ function AutopilotIntakeRow({
         onCheckedChange={(next) => void change(next)}
       />
     </label>
+  );
+}
+
+/** Rarely changed settings, folded to a one-line summary so the issue list keeps the space. */
+function AutopilotRunSettings({
+  status,
+  projectPath,
+  busy,
+}: {
+  readonly status: AutopilotStatusView;
+  readonly projectPath: string;
+  readonly busy: boolean;
+}) {
+  const { t } = useTranslation();
+  const connected = useSessionStore((s) => s.connectionState === "connected");
+  const [open, setOpen] = useState(false);
+  const { mounted } = useDisclosurePresence(open);
+  const { target } = resolveAutopilotProgress(status);
+  // Neither setting has any effect while finishing up.
+  if (status.draining) return null;
+
+  return (
+    <div data-testid="autopilot-run-settings" className="mt-1.5">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="-mx-1.5 flex min-h-7 w-[calc(100%+12px)] cursor-pointer items-center justify-between gap-3 rounded-[6px] px-1.5 text-left text-[12px] transition-colors duration-[120ms] hover:bg-[var(--hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)] [@media(pointer:coarse)]:min-h-11"
+      >
+        <span className="shrink-0 text-[var(--fg)]">{t("autopilot.panel.settings")}</span>
+        <span className="flex min-w-0 items-center gap-1 text-[11px] tabular-nums text-[var(--fg-muted)]">
+          <span className="truncate">
+            {target === undefined
+              ? t("autopilot.panel.settingsSummaryAll", { size: status.batchSize })
+              : t("autopilot.panel.settingsSummaryTarget", { size: status.batchSize, target })}
+          </span>
+          <ChevronRight
+            aria-hidden
+            strokeWidth={1.5}
+            className={cn(
+              "size-3.5 shrink-0 transition-transform duration-[160ms] ease-[var(--ease)]",
+              open && "rotate-90",
+            )}
+          />
+        </span>
+      </button>
+      <div className="ui-disclosure" data-open={open ? "true" : "false"}>
+        <div className="ui-disclosure-inner" inert={!open || undefined}>
+          {mounted && (
+            <div className="pb-1">
+              <AutopilotBatchSizeControl
+                status={status}
+                projectPath={projectPath}
+                busy={busy || !connected}
+              />
+              <AutopilotTargetControl status={status} projectPath={projectPath} busy={busy} />
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -408,7 +480,7 @@ export function AutopilotPanelHeader({
                   <span className="truncate">{driverLabel}</span>
                   <ChevronDown aria-hidden className="size-3 shrink-0" strokeWidth={1.5} />
                 </button>
-                <span className="min-w-0 truncate">· {modeLine}</span>
+                <span className="shrink-0">· {mode}</span>
               </>
             ) : (
               <span className="truncate">
@@ -447,24 +519,13 @@ export function AutopilotPanelHeader({
         )}
       </div>
       <AutopilotProgressBar status={status} />
-      <HostingDeliveryCounts status={status} />
       {driverUnavailable && <AutopilotDriverUnavailableNotice className="mt-2.5" />}
       {status.enabled && <AutopilotDriverStatus status={status} />}
       <AutopilotQueueHoldNotice status={status} />
       {status.enabled && (
         <>
           <AutopilotIntakeRow status={status} projectPath={projectPath} busy={busy} />
-          <AutopilotBatchSizeControl
-            status={status}
-            projectPath={projectPath}
-            busy={busy || !connected || status.draining !== undefined}
-          />
-          {/* Kept in place but disabled while finishing up, when the target has no effect. */}
-          <AutopilotTargetControl
-            status={status}
-            projectPath={projectPath}
-            busy={busy || status.draining !== undefined}
-          />
+          <AutopilotRunSettings status={status} projectPath={projectPath} busy={busy} />
         </>
       )}
     </div>

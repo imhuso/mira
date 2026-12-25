@@ -1,4 +1,4 @@
-import { ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
@@ -11,11 +11,12 @@ import { StatusDot, type StatusTone } from "../ui/status-dot.tsx";
 import {
   HostingItemDetails,
   HostingRunningMeta,
+  HostingStartedAt,
   HostingTimeRange,
 } from "../hosting/panel/HostingItemDetails.tsx";
 import { HostingTruncatedText } from "../hosting/panel/HostingTruncatedText.tsx";
 import { splitModelAndEffort } from "../settings/config-layer-utils.ts";
-import { formatAutopilotStartedAt, issueDisplayKey, skipReasonText } from "./autopilot-helpers.ts";
+import { issueDisplayKey, skipReasonText } from "./autopilot-helpers.ts";
 
 const STATE_STYLE: Record<
   AutopilotItemView["state"],
@@ -42,7 +43,7 @@ export function AutopilotItemRow({
   /** Always-visible control stacked above the row's jump area. */
   readonly action?: ReactNode;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const session = useSessionStore((s) =>
     item.sessionId ? s.sessions.find((candidate) => candidate.id === item.sessionId) : undefined,
@@ -108,16 +109,8 @@ export function AutopilotItemRow({
               {t(`autopilot.state.${item.state}`)}
             </span>
           )}
-          {running && item.startedAt !== undefined && (
-            <time
-              data-testid="autopilot-item-started"
-              dateTime={new Date(item.startedAt).toISOString()}
-              className="shrink-0 tabular-nums text-[var(--fg-subtle)]"
-            >
-              {t("autopilot.panel.startedAt", {
-                time: formatAutopilotStartedAt(item.startedAt, i18n.language),
-              })}
-            </time>
+          {wait && item.startedAt !== undefined && (
+            <HostingStartedAt startedAt={item.startedAt} />
           )}
           {skipped && (
             <span className="truncate">
@@ -145,17 +138,17 @@ export function AutopilotItemRow({
               type="button"
               aria-expanded={expanded}
               onClick={() => setExpanded((value) => !value)}
-              className="touch-target relative z-[1] inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-[4px] text-[var(--fg-muted)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)]"
+              className="touch-target relative z-[1] ml-auto inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-[4px] text-[var(--fg-muted)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)]"
             >
-              <ChevronRight
+              {t("hosting.panel.details")}
+              <ChevronDown
                 aria-hidden
                 strokeWidth={1.5}
                 className={cn(
                   "size-3 transition-transform duration-[160ms] ease-[var(--ease)]",
-                  expanded && "rotate-90",
+                  expanded && "rotate-180",
                 )}
               />
-              {t("hosting.panel.details")}
             </button>
           )}
         </div>
