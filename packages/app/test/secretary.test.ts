@@ -1064,6 +1064,14 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
           (blockedStart.content[0] as { type: "text"; text: string }).text,
         ).toContain("untrusted_turn");
 
+        const blockedResume = await byName.get("autopilot_resume")!.execute(
+          { id: "ap_7", arguments: { projectId: wsA.id } },
+          { sessionId: opened.sessionId },
+        );
+        expect(
+          (blockedResume.content[0] as { type: "text"; text: string }).text,
+        ).toContain("untrusted_turn");
+
         const blockedStop = await byName.get("autopilot_stop")!.execute(
           { id: "ap_6", arguments: { projectId: wsA.id } },
           { sessionId: opened.sessionId },

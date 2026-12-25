@@ -1848,6 +1848,8 @@ describe("Autopilot driver switch, epoch guard, multi-wait, maxTotalRunning, sta
 
     const tools = sec.buildSessionTools();
     const stopTool = tools.find((t) => t.name === "autopilot_stop")!;
+    const resumeTool = tools.find((t) => t.name === "autopilot_resume")!;
+    const startTool = tools.find((t) => t.name === "autopilot_start")!;
     const sendTool = tools.find((t) => t.name === "session_send")!;
     const sessionStopTool = tools.find((t) => t.name === "session_stop")!;
     await h.service.start({ cwd, ids: ["local:1"], driver: "human" });
@@ -1866,6 +1868,12 @@ describe("Autopilot driver switch, epoch guard, multi-wait, maxTotalRunning, sta
     );
     expect(denied.isError).toBe(true);
     expect(toolText(denied)).toContain("AUTOPILOT_DRIVER_SUPERSEDED");
+
+    const deniedResume = await resumeTool.execute(
+      { id: "c1r", arguments: { projectId: cwd } },
+      { sessionId: secSessionId } as never,
+    );
+    expect(toolText(deniedResume)).toContain("AUTOPILOT_DRIVER_SUPERSEDED");
 
     const deniedSend = await sendTool.execute(
       { id: "c1b", arguments: { sessionId: "sess-1", message: "ping" } },
@@ -1897,6 +1905,30 @@ describe("Autopilot driver switch, epoch guard, multi-wait, maxTotalRunning, sta
       programmatic: false,
       text: "please stop autopilot",
     });
+    const readStatus = async () => (await h.service.status({ cwd })) as AutopilotStatus;
+
+    // Restarting a running run is a no-op and says so instead of looking successful.
+    const restarted = await startTool.execute(
+      { id: "c2a", arguments: { projectId: cwd, driver: "human", ids: ["local:1"] } },
+      { sessionId: secSessionId } as never,
+    );
+    expect(JSON.parse(toolText(restarted)).notice).toContain("afterCurrent=true");
+
+    // "Take no new issues" keeps the run and its work managed, and can be undone.
+    const drained = await stopTool.execute(
+      { id: "c2b", arguments: { projectId: cwd, afterCurrent: true } },
+      { sessionId: secSessionId } as never,
+    );
+    expect(drained.isError).toBeUndefined();
+    expect(await readStatus()).toMatchObject({ enabled: true, draining: { remaining: 1 } });
+    const resumed = await resumeTool.execute(
+      { id: "c2c", arguments: { projectId: cwd } },
+      { sessionId: secSessionId } as never,
+    );
+    expect(resumed.isError).toBeUndefined();
+    expect((await readStatus()).enabled).toBe(true);
+    expect((await readStatus()).draining).toBeUndefined();
+
     const allowed = await stopTool.execute(
       { id: "c2", arguments: { projectId: cwd } },
       { sessionId: secSessionId } as never,
