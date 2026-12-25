@@ -1,5 +1,5 @@
 # Kept apart from architecture.yml, which also runs on "edited": a job skipped on that event would count as a passed required check.
-# The branch rules require `verify` and every `desktop (...)` job by name, so these always run and skip steps instead.
+# The branch rules require only `verify`, which checks the result of every other job here.
 name: PR
 
 on:
@@ -54,25 +54,59 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - run: sudo apt-get update && sudo apt-get install -y ripgrep gnome-keyring libsecret-tools dbus-x11
       - run: bun install --frozen-lockfile
-      - run: bun run test --shard=${{ matrix.shard }}/3
+      # With a throwaway Secret Service, so the platform tests use a real one.
+      - run: |
+          dbus-run-session -- bash -ec '
+            echo ci-throwaway | gnome-keyring-daemon --unlock --components=secrets
+            bun run test --shard=${{ matrix.shard }}/3
+          '
+        env:
+          MIRA_PLATFORM_CI: "1"
 
   verify:
     # Without always(), a failed dependency would skip this job, and a skipped required check counts as passed.
     if: ${{ always() && !github.event.repository.private }}
-    needs: [check, test]
+    needs: [check, test, rust, desktop]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: test "$CHECK" = success && test "$TEST" = success
+      # `desktop` may be skipped only when `rust` found nothing to check.
+      - run: |
+          test "$CHECK" = success
+          test "$TEST" = success
+          test "$RUST" = success
+          test "$DESKTOP" = success || { test "$DESKTOP" = skipped && test "$CHANGED" = false; }
         env:
           CHECK: ${{ needs.check.result }}
           TEST: ${{ needs.test.result }}
+          RUST: ${{ needs.rust.result }}
+          CHANGED: ${{ needs.rust.outputs.changed }}
+          DESKTOP: ${{ needs.desktop.result }}
+
+  rust:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # HEAD is a merge commit on a pull request and a squash commit on main: its first parent is the base.
+      - id: diff
+        run: |
+          files=$(git diff --name-only HEAD^1 HEAD -- apps/desktop/src-tauri .github/workflows/pr.yml)
+          echo "$files"
+          if [ -n "$files" ]; then changed=true; else changed=false; fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
 
   desktop:
-    # Verified locally while the repository is private; runs on its own once public.
-    if: ${{ !github.event.repository.private }}
+    needs: rust
+    if: needs.rust.outputs.changed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -85,24 +119,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
-      # HEAD is a merge commit on a pull request and a squash commit on main: its first parent is the base.
-      - id: rust
-        shell: bash
-        run: |
-          files=$(git diff --name-only HEAD^1 HEAD -- apps/desktop/src-tauri .github/workflows/pr.yml)
-          echo "$files"
-          if [ -n "$files" ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; fi
-      - if: steps.rust.outputs.changed
-        run: rustup toolchain install 1.93.1 --profile minimal && rustup default 1.93.1
-      - if: steps.rust.outputs.changed && runner.os == 'Linux'
+      - run: rustup toolchain install 1.93.1 --profile minimal && rustup default 1.93.1
+      - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev
       # Tauri requires the sidecar to exist; its content does not matter for a type check.
-      - if: steps.rust.outputs.changed
-        run: |
+      - run: |
           mkdir -p binaries
           touch binaries/${{ matrix.sidecar }}
           cargo check --locked
