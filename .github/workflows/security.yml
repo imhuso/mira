@@ -45,8 +45,8 @@ jobs:
           fail-on-severity: high
 
   codeql:
-    # Code scanning is not available while the repository is private.
-    if: ${{ !github.event.repository.private }}
+    # Runs on main, so before every release, and weekly. Not available while the repository is private.
+    if: ${{ github.event_name != 'pull_request' && !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -61,10 +61,10 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      # The Rust scan is the slowest one. Pull requests without Rust changes leave it to the runs on main.
+      # The Rust scan is the slowest one. Pushes without Rust changes leave it to the weekly run.
       - id: scan
         run: |
-          if [ "$LANGUAGE" = rust ] && [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+          if [ "$LANGUAGE" = rust ] && [ "$GITHUB_EVENT_NAME" = push ] &&
             git diff --quiet HEAD^1 HEAD -- apps/desktop/src-tauri .github/workflows/security.yml; then
             echo "No Rust changes"
           else

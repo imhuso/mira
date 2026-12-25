@@ -91,6 +91,9 @@ function readMermaidThemeVariables(isDark: boolean): Record<string, string> {
     actorLineColor: muted,
     signalColor: muted,
     signalTextColor: fg,
+    // Entity attribute rows; the derived defaults are unreadable on dark surfaces.
+    rowOdd: surface,
+    rowEven: cluster,
     noteBkgColor: cluster,
     noteTextColor: fg,
     noteBorderColor: brand,

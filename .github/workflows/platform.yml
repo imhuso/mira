@@ -16,12 +16,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  runtime:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  # Linux runs these tests in pr.yml, as part of the whole suite.
+  windows:
+    runs-on: windows-latest
     timeout-minutes: 30
     env:
       MIRA_PLATFORM_CI: "1"
@@ -36,20 +33,6 @@ jobs:
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
-      - name: Tests (Windows)
-        if: runner.os == 'Windows'
-        run: >-
+      - run: >-
           bunx vitest run packages/app/test/platform-runtime.test.ts apps/cli/test/core-lifecycle.test.ts
           packages/app/test/powershell.test.ts packages/app/test/plan-mode.test.ts
-      - name: Tests (Linux, with a throwaway Secret Service)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gnome-keyring libsecret-tools dbus-x11
-          dbus-run-session -- bash -ec '
-            echo ci-throwaway | gnome-keyring-daemon --unlock --components=secrets
-            bunx vitest run packages/app/test/platform-runtime.test.ts apps/cli/test/core-lifecycle.test.ts \
-              packages/app/test/tool-permissions.test.ts packages/app/test/eval-tool.test.ts \
-              packages/app/test/bash-tool.test.ts packages/app/test/automation-command-source.test.ts \
-              packages/app/test/powershell.test.ts
-          '
