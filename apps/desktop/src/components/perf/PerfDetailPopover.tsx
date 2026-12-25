@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import type { PerfSnapshot } from "@mira/ui-api";
 import { Check, Copy, EyeOff, RefreshCw } from "lucide-react";
 import { memo, useMemo, useState } from "react";
@@ -109,7 +110,7 @@ export const PerfDetailPopover = memo(function PerfDetailPopover({
       snapshot,
       stream: streamPerf,
     });
-    void navigator.clipboard?.writeText(text).then(() => {
+    void copyText(text).then(() => {
       setCopied(true);
       toast.success(t("perf.copiedSnapshot"));
       window.setTimeout(() => setCopied(false), 1600);

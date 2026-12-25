@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import {
   AlertTriangle,
   Check,
@@ -227,7 +228,7 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
   const copyPayload = () => {
     const payload =
       effectiveView === "preview" && currentSvg ? currentSvg : source;
-    void navigator.clipboard?.writeText(payload).then(() => {
+    void copyText(payload).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });

@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import type {
   BrowserDomHighlightBox,
   BrowserFrameHeader,
@@ -491,7 +492,7 @@ export function BrowserInspectorView({
             cursor?: string;
           };
           if (msg.type === "clipboard" && typeof msg.text === "string" && msg.text) {
-            void navigator.clipboard?.writeText(msg.text).catch(() => {});
+            void copyText(msg.text).catch(() => {});
           } else if (msg.type === "cursor" && typeof msg.cursor === "string") {
             if (canvasRef.current) {
               canvasRef.current.style.cursor = msg.cursor;
@@ -800,7 +801,7 @@ export function BrowserInspectorView({
             .join("\n")}\n\n${url}`
         : `[${title}](${url})`;
       if (standaloneWindow && tauriDesktop) {
-        await navigator.clipboard?.writeText(snippet);
+        await copyText(snippet);
         toast.success(t("browser.quoteCopiedToast"));
         return;
       }
@@ -822,7 +823,7 @@ export function BrowserInspectorView({
         toast.message(t("browser.selectionEmptyToast"));
         return;
       }
-      await navigator.clipboard?.writeText(sel.text);
+      await copyText(sel.text);
       toast.success(t("browser.copiedToast"));
     } catch (err) {
       toast.error(formatUserError(err, t));
@@ -1597,7 +1598,7 @@ export function BrowserInspectorView({
           )}
 
           {/* Bottom Floating Status & Takeover / Sign-in Resume Capsule */}
-          {!(activeTab.controlState === "manual" && canControl) && (
+          {!(activeTab.controlState === "manual" && canControl && !activeTab.ownerSessionId) && (
           <div className="pointer-events-auto absolute bottom-3 left-1/2 z-20 flex max-w-[92%] -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-sidebar)_92%,transparent)] px-3 py-1.5 shadow-[var(--shadow-pop)] backdrop-blur-md">
             {activeTab.controlState === "agent" && (
               <>
@@ -1676,8 +1677,20 @@ export function BrowserInspectorView({
               <>
                 <Hand className="size-3.5 shrink-0 text-[var(--fg-muted)]" strokeWidth={1.5} />
                 <span className="truncate text-[11.5px] text-[var(--fg-muted)]">
-                  {t("browser.watchOnlyRemote")}
+                  {canControl ? t("browser.userInControl") : t("browser.watchOnlyRemote")}
                 </span>
+                {canControl && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={busyAction === "resume"}
+                    onClick={() => void handleResume()}
+                    className="h-6 rounded-full px-2.5 text-[11.5px]"
+                  >
+                    <Play className="size-3" strokeWidth={1.5} />
+                    <span>{t("browser.handBack")}</span>
+                  </Button>
+                )}
               </>
             )}
           </div>

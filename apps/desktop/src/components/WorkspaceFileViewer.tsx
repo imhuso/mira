@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import { defaultKeymap } from "@codemirror/commands";
 import { foldGutter, foldKeymap } from "@codemirror/language";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
@@ -625,7 +626,7 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
   );
 
   const copyPath = () => {
-    void navigator.clipboard?.writeText(resolvedPath).then(() => {
+    void copyText(resolvedPath).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
     });

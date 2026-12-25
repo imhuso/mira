@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import { BarChart2, Check, Copy, Maximize2, Table2 } from "lucide-react";
 import { memo, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -112,7 +113,7 @@ export const MarkdownTable = memo(function MarkdownTable({
             ].join("\n")
           : "";
     if (!text) return;
-    void navigator.clipboard?.writeText(text).then(() => {
+    void copyText(text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });

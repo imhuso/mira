@@ -8266,7 +8266,10 @@ export class AutopilotService {
       const summary = this.options.sessions.getSession(sessionId);
       if (!isSessionArchivedOrDisposed(summary)) {
         try {
-          await this.options.sessions.archiveSession(sessionId, { force: true });
+          await this.options.sessions.archiveSession(sessionId, {
+            force: true,
+            whenSettled: true,
+          });
         } catch (err) {
           console.error(`[autopilot] failed to archive session ${sessionId}:`, err);
         }
@@ -8330,8 +8333,10 @@ export class AutopilotService {
     let archived = summaryBefore?.archived === true;
     if (options.archiveSession && !isSessionArchivedOrDisposed(summaryBefore)) {
       try {
-        await this.options.sessions.archiveSession(sessionId);
-        archived = true;
+        const after = await this.options.sessions.archiveSession(sessionId, {
+          whenSettled: true,
+        });
+        archived = after.archived === true;
       } catch (err) {
         console.error(`[autopilot] failed to archive completed session ${sessionId}:`, err);
       }

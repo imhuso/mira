@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import { Brain, Check, ChevronRight, Code2, Copy } from "lucide-react";
 import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -33,15 +34,15 @@ export const MemoryRetainCard = memo(function MemoryRetainCard({
   const extraItems = data.items.slice(DEFAULT_VISIBLE_ITEMS);
   const hiddenCount = extraItems.length;
 
-  const copyText = data.items
+  const textToCopy = data.items
     .map((item) =>
       item.context ? `- ${item.content} (${item.context})` : `- ${item.content}`,
     )
     .join("\n");
 
   const handleCopy = () => {
-    if (!copyText) return;
-    void navigator.clipboard?.writeText(copyText).then(() => {
+    if (!textToCopy) return;
+    void copyText(textToCopy).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
     });
@@ -174,7 +175,7 @@ export const MemoryRetainCard = memo(function MemoryRetainCard({
           </div>
         )}
 
-        {(onToggleRaw || copyText) && (
+        {(onToggleRaw || textToCopy) && (
           <div className="flex shrink-0 items-center gap-1">
             {onToggleRaw && (
               <button
@@ -186,7 +187,7 @@ export const MemoryRetainCard = memo(function MemoryRetainCard({
                 <span>{t("stream.viewRaw")}</span>
               </button>
             )}
-            {copyText && (
+            {textToCopy && (
               <button
                 type="button"
                 onClick={handleCopy}

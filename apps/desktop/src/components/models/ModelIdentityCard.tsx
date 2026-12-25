@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import { Check, Copy, Layers } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -102,7 +103,7 @@ function CopyRefButton({ text }: { readonly text: string }) {
       aria-label={copied ? t("common.copied") : t("models.identity.copyId")}
       onClick={(e) => {
         e.stopPropagation();
-        void navigator.clipboard?.writeText(text).then(() => {
+        void copyText(text).then(() => {
           setCopied(true);
           setTimeout(() => setCopied(false), 1400);
         });

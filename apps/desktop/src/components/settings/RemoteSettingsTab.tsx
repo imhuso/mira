@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import type {
   DevicePlatform,
@@ -219,8 +220,7 @@ export function RemoteSettingsTab({
   }, [status, t]);
 
   const markCopied = useCallback((key: string, text: string) => {
-    void navigator.clipboard
-      .writeText(text)
+    void copyText(text)
       .then(() => {
         setCopiedKey(key);
         window.setTimeout(() => {

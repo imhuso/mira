@@ -628,6 +628,7 @@
     "focusOnTaskPrompt": "Focus on task: {{task}}"
   },
   "attachments": {
+    "tooLarge": "This image is too large to upload",
     "imageFallbackName": "Image",
     "previewAria": "Preview image {{name}}",
     "removeAria": "Remove image {{name}}",
@@ -6942,6 +6943,8 @@
     "stopAndTakeover": "Stop & Take Over",
     "waitingForSignIn": "Waiting for manual sign-in or verification",
     "signedInResume": "Signed in, Resume",
+    "userInControl": "You're in control",
+    "handBack": "Hand Back & Continue",
     "revealWindow": "Finish in browser window",
     "taskEnded": "Task finished · You can use the page directly",
     "taskEndedReadOnly": "Task finished",

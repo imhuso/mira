@@ -768,9 +768,7 @@ describe("AutopilotService", () => {
     });
     await harness.flush();
 
-    expect(harness.archiveSession).toHaveBeenCalledWith("sess-1", {
-      force: true,
-    });
+    expect(harness.archiveSession).toHaveBeenCalledWith("sess-1", { force: true, whenSettled: true });
     expect(harness.dispatch).toHaveBeenCalledWith("issue.release", {
       id: "local:1",
       cwd,
@@ -1238,9 +1236,7 @@ describe("AutopilotService", () => {
     });
     await harness2.flush();
 
-    expect(harness2.archiveSession).toHaveBeenCalledWith("sess-1", {
-      force: true,
-    });
+    expect(harness2.archiveSession).toHaveBeenCalledWith("sess-1", { force: true, whenSettled: true });
     const nextStatus = (await harness2.service.status({ cwd })) as AutopilotStatus;
     expect(nextStatus.batch).toBe(2);
     expect(nextStatus.items[0]).toMatchObject({
@@ -3399,7 +3395,7 @@ describe("AutopilotService external driver lifecycle closure & restart wakeup", 
     });
     await harness.flush();
 
-    expect(harness.archiveSession).toHaveBeenCalledWith("sess-2826");
+    expect(harness.archiveSession).toHaveBeenCalledWith("sess-2826", { whenSettled: true });
     expect(harness.dispatch).toHaveBeenCalledWith("issue.release", {
       id: "local:2826",
       cwd,
@@ -3527,7 +3523,7 @@ describe("AutopilotService external driver lifecycle closure & restart wakeup", 
       state: "completed",
       archived: true,
     });
-    expect(harness.archiveSession).toHaveBeenCalledWith("sess-1");
+    expect(harness.archiveSession).toHaveBeenCalledWith("sess-1", { whenSettled: true });
     expect(harness.dispatch).toHaveBeenCalledWith("issue.release", {
       id: "local:1",
       cwd,
@@ -3646,7 +3642,7 @@ describe("AutopilotService external driver lifecycle closure & restart wakeup", 
     });
     await harness.flush();
 
-    expect(harness.archiveSession).toHaveBeenCalledWith("sess-2639", { force: true });
+    expect(harness.archiveSession).toHaveBeenCalledWith("sess-2639", { force: true, whenSettled: true });
     expect(harness.dispatch).toHaveBeenCalledWith("issue.release", {
       id: "local:2639",
       cwd,
@@ -4400,7 +4396,7 @@ describe("AutopilotService external driver lifecycle closure & restart wakeup", 
 
     status = (await service.status({ cwd })) as AutopilotStatus;
     expect(status.items[0]?.state).toBe("merged");
-    expect(harness.archiveSession).toHaveBeenCalledWith("sess-3119", { force: true });
+    expect(harness.archiveSession).toHaveBeenCalledWith("sess-3119", { force: true, whenSettled: true });
 
     const feed = await service.events({ cwd, after: 0 });
     expect(feed.events.some((e) => e.kind === "item_merged")).toBe(true);

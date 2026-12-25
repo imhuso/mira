@@ -384,7 +384,7 @@ export function registerBrowserRpcCommands(
     id: "browser.resume",
     domain: "browser",
     action: "resume",
-    description: "Resume a paused browser agent after completing manual sign-in or verification",
+    description: "Hand a browser tab back to the agent after a takeover, sign-in or verification",
     positionalArgs: ["tab"],
     inputSchema: {
       type: "object",

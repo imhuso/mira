@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import {
   Check,
   ChevronLeft,
@@ -222,7 +223,7 @@ export function ImageLightbox() {
 
   const handleCopyPath = () => {
     if (!current.path) return;
-    void navigator.clipboard?.writeText(current.path).then(() => {
+    void copyText(current.path).then(() => {
       setCopiedKind("path");
       setTimeout(() => setCopiedKind(null), 1500);
     });
