@@ -532,7 +532,6 @@ export interface UpdateInfo {
   readonly version: string;
   readonly channel: UpdateChannel;
   readonly url: string;
-  readonly publishedAt?: string;
   /** Older than the running version; installing it needs explicit confirmation. */
   readonly downgrade: boolean;
 }

@@ -37,6 +37,12 @@ import { parseUpdateManifest, type UpdateManifest } from "./update-manifest.ts";
 
 export const UPDATE_CHANGED_TOPIC = "update.changed";
 
+/**
+ * Releases are read from github.com, not the GitHub API: the API allows 60 anonymous requests an
+ * hour per IP address, and everyone behind the same proxy or office network shares them.
+ */
+const RELEASES_URL = `https://github.com/${MIRA_REPOSITORY}/releases`;
+
 const REQUEST_TIMEOUT_MS = 20_000;
 const DOWNLOAD_STALL_TIMEOUT_MS = 60_000;
 const PROGRESS_INTERVAL_MS = 250;
@@ -51,19 +57,6 @@ export class UpdateError extends Error {
     super(message);
     this.code = code;
   }
-}
-
-interface ReleaseAsset {
-  readonly name: string;
-  readonly url: string;
-}
-
-export interface PublishedRelease {
-  readonly version: string;
-  readonly prerelease: boolean;
-  readonly publishedAt?: string;
-  readonly url: string;
-  readonly assets: readonly ReleaseAsset[];
 }
 
 /** Written before the app is replaced, so an interrupted or rolled-back update can be undone. */
@@ -93,54 +86,22 @@ export interface UpdateServiceOptions {
   readonly settleDelayMs?: number;
 }
 
-function parseRelease(raw: unknown): PublishedRelease | undefined {
-  if (!raw || typeof raw !== "object") return undefined;
-  const rec = raw as Record<string, unknown>;
-  if (rec.draft === true || typeof rec.tag_name !== "string" || typeof rec.html_url !== "string") {
-    return undefined;
-  }
-  const version = rec.tag_name.replace(/^v/, "");
-  if (!parseReleaseVersion(version)) return undefined;
-  const assets = Array.isArray(rec.assets) ? rec.assets : [];
+/** Version of a release page URL (`…/releases/tag/v1.2.3`). */
+function versionOfTagUrl(url: string): string | undefined {
+  const version = /\/releases\/tag\/v([^/]+)$/.exec(url)?.[1];
+  return version && parseReleaseVersion(version) ? version : undefined;
+}
+
+function assetUrl(version: string, name: string): string {
+  return `${RELEASES_URL}/download/v${version}/${name}`;
+}
+
+function toUpdateInfo(version: string, currentVersion: string): UpdateInfo {
   return {
     version,
-    prerelease: rec.prerelease === true,
-    ...(typeof rec.published_at === "string" ? { publishedAt: rec.published_at } : {}),
-    url: rec.html_url,
-    assets: assets.flatMap((a: unknown) => {
-      const asset = a as { name?: unknown; browser_download_url?: unknown } | null;
-      return typeof asset?.name === "string" && typeof asset.browser_download_url === "string"
-        ? [{ name: asset.name, url: asset.browser_download_url }]
-        : [];
-    }),
-  };
-}
-
-/**
- * Highest installable version on a channel: stable sees only stable releases, beta sees both.
- * Releases whose build has not been attached yet are skipped.
- */
-export function selectRelease(
-  releases: readonly PublishedRelease[],
-  channel: UpdateChannel,
-): PublishedRelease | undefined {
-  let best: PublishedRelease | undefined;
-  for (const release of releases) {
-    const isBeta = release.prerelease || parseReleaseVersion(release.version)?.beta !== undefined;
-    if (channel === "stable" && isBeta) continue;
-    if (!release.assets.some((a) => a.name === UPDATE_MANIFEST_ASSET)) continue;
-    if (!best || compareReleaseVersions(release.version, best.version) > 0) best = release;
-  }
-  return best;
-}
-
-function toUpdateInfo(release: PublishedRelease, currentVersion: string): UpdateInfo {
-  return {
-    version: release.version,
-    channel: parseReleaseVersion(release.version)?.beta === undefined ? "stable" : "beta",
-    url: release.url,
-    ...(release.publishedAt ? { publishedAt: release.publishedAt } : {}),
-    downgrade: compareReleaseVersions(release.version, currentVersion) < 0,
+    channel: parseReleaseVersion(version)?.beta === undefined ? "stable" : "beta",
+    url: `${RELEASES_URL}/tag/v${version}`,
+    downgrade: compareReleaseVersions(version, currentVersion) < 0,
   };
 }
 
@@ -165,7 +126,8 @@ export class UpdateService {
 
   private phase: UpdateStatus["phase"] = "idle";
   private progress: UpdateStatus["progress"];
-  private release: PublishedRelease | undefined;
+  /** Manifest of the release found by the last check. */
+  private release: UpdateManifest | undefined;
   private lastCheckedAt: string | undefined;
   private error: UpdateStatus["error"];
   private lastChannel: UpdateChannel;
@@ -256,7 +218,7 @@ export class UpdateService {
     const supported = this.platform === "darwin-arm64" && this.resolveInstalledApp() !== undefined;
     const available =
       this.release && compareReleaseVersions(this.release.version, this.version) !== 0
-        ? toUpdateInfo(this.release, this.version)
+        ? toUpdateInfo(this.release.version, this.version)
         : undefined;
     return {
       supported,
@@ -297,11 +259,12 @@ export class UpdateService {
     return error;
   }
 
-  private async request(url: string, accept: string): Promise<Response> {
+  private async request(url: string, redirect: "follow" | "manual" = "follow"): Promise<Response> {
     let res: Response;
     try {
       res = await this.fetchImpl(url, {
-        headers: { accept, "user-agent": `Mira/${this.version}` },
+        headers: { "user-agent": `Mira/${this.version}` },
+        redirect,
         signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
       });
     } catch (err) {
@@ -309,6 +272,7 @@ export class UpdateService {
     }
     if (res.ok) return res;
     await res.body?.cancel().catch(() => {});
+    if (redirect === "manual" && res.status >= 300 && res.status < 400) return res;
     if (res.status === 403 || res.status === 429) {
       throw new UpdateError("rate-limited", "GitHub is limiting requests; try again later");
     }
@@ -318,12 +282,33 @@ export class UpdateService {
     throw new UpdateError("network", `GitHub answered with status ${res.status}`);
   }
 
-  private async fetchReleases(channel: UpdateChannel): Promise<readonly PublishedRelease[]> {
-    const base = `https://api.github.com/repos/${MIRA_REPOSITORY}/releases`;
-    // `latest` never returns a prerelease, so stable is found however many betas came after it.
-    const url = channel === "stable" ? `${base}/latest` : `${base}?per_page=30`;
-    const body: unknown = await (await this.request(url, "application/vnd.github+json")).json();
-    return (Array.isArray(body) ? body : [body]).flatMap((raw) => parseRelease(raw) ?? []);
+  /** Published versions a channel may install, highest first: beta also receives stable ones. */
+  private async listVersions(channel: UpdateChannel): Promise<readonly string[]> {
+    if (channel === "stable") {
+      // `latest` never leads to a prerelease, so stable is found however many betas came after it.
+      const res = await this.request(`${RELEASES_URL}/latest`, "manual");
+      return [versionOfTagUrl(res.headers.get("location") ?? "") ?? []].flat();
+    }
+    const feed = await (await this.request(`${RELEASES_URL}.atom`)).text();
+    // Release notes are escaped in the feed, so only the entries' own links match.
+    return [...feed.matchAll(/<link [^>]*href="([^"]+)"/g)]
+      .flatMap((m) => versionOfTagUrl(m[1]!) ?? [])
+      .sort((a, b) => compareReleaseVersions(b, a));
+  }
+
+  /** Highest release on the channel whose build is attached; undefined while none is. */
+  private async findRelease(channel: UpdateChannel): Promise<UpdateManifest | undefined> {
+    const versions = await this.listVersions(channel);
+    if (versions.length === 0) throw new UpdateError("no-release", "No published release was found");
+    for (const version of versions) {
+      try {
+        return await this.downloadManifest(version);
+      } catch (err) {
+        // No manifest yet: the release is still being built.
+        if (!(err instanceof UpdateError && err.code === "no-release")) throw err;
+      }
+    }
+    return undefined;
   }
 
   async check(): Promise<UpdateStatus> {
@@ -332,7 +317,7 @@ export class UpdateService {
     this.setPhase("checking");
     const channel = this.getChannel();
     try {
-      const release = selectRelease(await this.fetchReleases(channel), channel);
+      const release = await this.findRelease(channel);
       // The channel changed meanwhile: this answer is for the wrong one.
       if (channel === this.getChannel()) {
         this.release = release;
@@ -379,16 +364,15 @@ export class UpdateService {
     return this.getStatus();
   }
 
-  private async runInstall(release: PublishedRelease): Promise<void> {
+  private async runInstall(manifest: UpdateManifest): Promise<void> {
     const workDir = path.join(this.updatesDir, "download");
     try {
       const destApp = this.resolveInstalledApp();
       if (!destApp) throw new UpdateError("unsupported", "The installed Mira app was not found");
       fs.rmSync(workDir, { recursive: true, force: true });
       fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
-      const manifest = await this.downloadManifest(release);
       const zipPath = path.join(workDir, manifest.file);
-      await this.downloadPackage(release, manifest, zipPath);
+      await this.downloadPackage(manifest, zipPath);
       this.setPhase("installing");
       const newApp = await this.openPackage(zipPath, path.join(workDir, "app"), manifest);
       await this.switchTo(newApp, destApp, manifest.version);
@@ -399,15 +383,8 @@ export class UpdateService {
     }
   }
 
-  private assetUrl(release: PublishedRelease, name: string): string {
-    const asset = release.assets.find((a) => a.name === name);
-    if (!asset) throw new UpdateError("verification-failed", `Release v${release.version} has no ${name}`);
-    return asset.url;
-  }
-
-  private async downloadManifest(release: PublishedRelease): Promise<UpdateManifest> {
-    const url = this.assetUrl(release, UPDATE_MANIFEST_ASSET);
-    const res = await this.request(url, "application/octet-stream");
+  private async downloadManifest(version: string): Promise<UpdateManifest> {
+    const res = await this.request(assetUrl(version, UPDATE_MANIFEST_ASSET));
     const bytes = Buffer.from(await res.arrayBuffer());
     if (bytes.length > MAX_MANIFEST_BYTES) {
       throw new UpdateError("verification-failed", `${UPDATE_MANIFEST_ASSET} is unexpectedly large`);
@@ -419,17 +396,13 @@ export class UpdateService {
       throw new UpdateError("verification-failed", err instanceof Error ? err.message : String(err));
     }
     // A manifest of another release must not pass as this one.
-    if (manifest.version !== release.version) {
-      throw new UpdateError("verification-failed", `Manifest is for v${manifest.version}, not v${release.version}`);
+    if (manifest.version !== version) {
+      throw new UpdateError("verification-failed", `Manifest is for v${manifest.version}, not v${version}`);
     }
     return manifest;
   }
 
-  private async downloadPackage(
-    release: PublishedRelease,
-    manifest: UpdateManifest,
-    zipPath: string,
-  ): Promise<void> {
+  private async downloadPackage(manifest: UpdateManifest, zipPath: string): Promise<void> {
     const stall = new AbortController();
     let stallTimer = setTimeout(() => stall.abort(), DOWNLOAD_STALL_TIMEOUT_MS);
     const file = await fs.promises.open(zipPath, "wx", 0o600);
@@ -437,7 +410,7 @@ export class UpdateService {
     let received = 0;
     let lastEmit = 0;
     try {
-      const res = await this.fetchImpl(this.assetUrl(release, manifest.file), {
+      const res = await this.fetchImpl(assetUrl(manifest.version, manifest.file), {
         headers: { accept: "application/octet-stream", "user-agent": `Mira/${this.version}` },
         signal: AbortSignal.any([this.abort.signal, stall.signal]),
       });
