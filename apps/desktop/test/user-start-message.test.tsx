@@ -96,6 +96,22 @@ describe("structured start message", () => {
     expectNoSkillContent(container);
   });
 
+  it("marks GitHub issues with the GitHub icon and others without it", () => {
+    const issue = { key: "o/r#12", number: "#12", title: "Fix login" };
+    const { container } = renderMessage({
+      display: {
+        kind: "start-work",
+        issues: [
+          { ...issue, url: "https://github.com/o/r/issues/12" },
+          { ...issue, key: "local:1", providerLabel: "Local" },
+        ],
+      },
+    });
+    const origins = [...container.querySelectorAll("[data-issue-origin]")];
+    expect(origins.map((el) => el.getAttribute("data-issue-origin"))).toEqual(["github", "local"]);
+    expect(origins[0]?.querySelector("svg")).toBeTruthy();
+  });
+
   it("renders description and comments as Markdown once expanded", () => {
     const { container } = renderMessage({ display: DISPLAY });
     const trigger = screen.getByRole("button", { name: "Show description and comments" });

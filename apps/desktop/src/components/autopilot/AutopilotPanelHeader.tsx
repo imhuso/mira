@@ -1,9 +1,11 @@
 import { copyText } from "../../lib/clipboard.ts";
 import { Bot, ChevronDown, Copy, Minus, MoreHorizontal, Plus } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import {
+  AUTOPILOT_BATCH_SIZE_WARN_ABOVE,
   AUTOPILOT_MAX_TARGET,
   autopilotUserWait,
   resolveAutopilotProgress,
@@ -29,6 +31,11 @@ import {
   formatAutopilotProgress,
 } from "./autopilot-helpers.ts";
 import { HostingDeliveryCounts } from "../hosting/panel/HostingDeliveryCounts.tsx";
+import {
+  AutopilotBatchSizeInput,
+  AutopilotBatchSizeWarning,
+  parseBatchSize,
+} from "./AutopilotBatchSize.tsx";
 import { AutopilotDriverStatus } from "./AutopilotDriverStatus.tsx";
 import {
   AutopilotDriverUnavailableNotice,
@@ -172,6 +179,81 @@ function AutopilotTargetControl({
           }}
         />
       </div>
+    </div>
+  );
+}
+
+function AutopilotBatchSizeControl({
+  status,
+  projectPath,
+  busy,
+}: {
+  readonly status: AutopilotStatusView;
+  readonly projectPath: string;
+  readonly busy: boolean;
+}) {
+  const { t } = useTranslation();
+  const setBatchSize = useAutopilotStore((s) => s.setBatchSize);
+  /** Text being edited; `null` shows the live value. */
+  const [draft, setDraft] = useState<string | null>(null);
+  const [pending, setPending] = useState<number | null>(null);
+
+  const apply = async (next: number) => {
+    setPending(null);
+    try {
+      await setBatchSize(projectPath, next);
+    } catch (err) {
+      toast.error(`${t("autopilot.panel.batchSizeFailed")}: ${formatUserError(err, t)}`);
+    } finally {
+      setDraft(null);
+    }
+  };
+
+  const request = (next: number | undefined) => {
+    if (busy || pending !== null) return;
+    if (next === undefined || next === status.batchSize) {
+      setDraft(null);
+      return;
+    }
+    setDraft(String(next));
+    if (next > AUTOPILOT_BATCH_SIZE_WARN_ABOVE && next > status.batchSize) setPending(next);
+    else void apply(next);
+  };
+
+  return (
+    <div
+      data-testid="autopilot-batch-size-bar"
+      className="mt-2.5 flex items-center justify-between gap-3"
+    >
+      <span className="min-w-0">
+        <span className="block truncate text-[12px] text-[var(--fg-muted)]">
+          {t("autopilot.start.batchSize")}
+        </span>
+        <span className="block truncate text-[11px] leading-4 text-[var(--fg-subtle)]">
+          {t(
+            status.mode === "rolling"
+              ? "autopilot.panel.batchSizeRollingHint"
+              : "autopilot.panel.batchSizeBatchHint",
+          )}
+        </span>
+      </span>
+      <AutopilotBatchSizeInput
+        text={draft ?? String(status.batchSize)}
+        disabled={busy}
+        onTextChange={setDraft}
+        onStep={request}
+        onCommit={() => {
+          if (draft !== null) request(parseBatchSize(draft));
+        }}
+      />
+      <AutopilotBatchSizeWarning
+        size={pending}
+        onConfirm={() => pending !== null && void apply(pending)}
+        onCancel={() => {
+          setPending(null);
+          setDraft(null);
+        }}
+      />
     </div>
   );
 }
@@ -372,6 +454,11 @@ export function AutopilotPanelHeader({
       {status.enabled && (
         <>
           <AutopilotIntakeRow status={status} projectPath={projectPath} busy={busy} />
+          <AutopilotBatchSizeControl
+            status={status}
+            projectPath={projectPath}
+            busy={busy || !connected || status.draining !== undefined}
+          />
           {/* Kept in place but disabled while finishing up, when the target has no effect. */}
           <AutopilotTargetControl
             status={status}

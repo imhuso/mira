@@ -101,7 +101,10 @@ export const AUTOPILOT_EVENT_TOPIC = "autopilot.event";
 export const AUTOPILOT_DEFAULT_MODE: AutopilotMode = "rolling";
 export const AUTOPILOT_DEFAULT_BATCH_SIZE = 4;
 export const AUTOPILOT_MIN_BATCH_SIZE = 1;
-export const AUTOPILOT_MAX_BATCH_SIZE = 8;
+/** Free slots listed in a status; concurrency has no upper limit, so the list must. */
+const EMPTY_SLOT_PREVIEW_LIMIT = 8;
+/** Keeps the failure breaker effective however high concurrency is set. */
+const MAX_FAILURE_WINDOW = 16;
 export const AUTOPILOT_MAX_TARGET = 999;
 export const AUTOPILOT_QUEUED_PREVIEW_LIMIT = 20;
 export const AUTOPILOT_NEXT_DEFAULT_TIMEOUT_MS = 300_000;
@@ -203,6 +206,12 @@ export type {
   AutopilotStoppedReason,
 };
 
+function assertValidBatchSize(batchSize: number): void {
+  if (!Number.isSafeInteger(batchSize) || batchSize < AUTOPILOT_MIN_BATCH_SIZE) {
+    throw new Error("batchSize must be a positive integer");
+  }
+}
+
 export interface AutopilotStartInput {
   readonly cwd: string;
   readonly batchSize?: number;
@@ -293,6 +302,12 @@ export interface AutopilotSetTargetInput extends AutopilotDriverEpochGuard {
   readonly cwd: string;
   /** New delivery target; `null` removes the limit. */
   readonly target: number | null;
+}
+
+export interface AutopilotSetBatchSizeInput extends AutopilotDriverEpochGuard {
+  readonly cwd: string;
+  /** New number of issues worked on at once; running work is never interrupted. */
+  readonly batchSize: number;
 }
 
 export interface AutopilotStopInput extends AutopilotDriverEpochGuard {
@@ -567,7 +582,7 @@ export interface AutopilotStatus {
   readonly items: readonly AutopilotItem[];
   /** Taken-over items of an enabled run (any batch) that can be handed back now. */
   readonly takenOver?: readonly AutopilotItem[];
-  /** One entry per free concurrency slot of an enabled run. */
+  /** One entry per free concurrency slot of an enabled run, up to a preview limit. */
   readonly emptySlots?: AutopilotEmptySlot[];
   readonly progress: AutopilotProgress;
   readonly queuedCandidates?: readonly AutopilotPlanCandidate[];
@@ -3442,7 +3457,7 @@ export class AutopilotService {
     const free = batchSize - this.occupiedSlotCount(state);
     if (free <= 0) return [];
     const fill = (reason: AutopilotEmptySlot["reason"], count: number): AutopilotEmptySlot[] =>
-      Array.from({ length: count }, () => ({ reason }));
+      Array.from({ length: Math.min(count, EMPTY_SLOT_PREVIEW_LIMIT) }, () => ({ reason }));
     if (state.pendingBatchApproval) return fill("awaiting_batch", free);
     if (queueHold) return fill("queue_hold", free);
     if (mode === "batch" && this.activeRunningCount(state) > 0) {
@@ -3450,11 +3465,16 @@ export class AutopilotService {
         .filter((item) => this.hasLiveUserWait(item))
         .slice(0, free)
         .map((item) => ({ reason: "awaiting_user", issueId: item.issueId }));
-      return [...waiting, ...fill("awaiting_batch", free - waiting.length)];
+      return [...waiting, ...fill("awaiting_batch", free - waiting.length)].slice(
+        0,
+        EMPTY_SLOT_PREVIEW_LIMIT,
+      );
     }
     const open = Math.min(free, this.targetRemaining(state));
     const reached = fill("target_reached", free - open);
-    if (state.cappedByGlobalLimit) return [...fill("queue_hold", open), ...reached];
+    if (state.cappedByGlobalLimit) {
+      return [...fill("queue_hold", open), ...reached].slice(0, EMPTY_SLOT_PREVIEW_LIMIT);
+    }
 
     const blocked = new Map<string, AutopilotEmptySlot>();
     const add = (
@@ -3504,7 +3524,7 @@ export class AutopilotService {
       ...explained,
       ...fill(startable ? "other" : "no_candidates", open - explained.length),
       ...reached,
-    ];
+    ].slice(0, EMPTY_SLOT_PREVIEW_LIMIT);
   }
 
   private toStatus(state: InternalState): AutopilotStatus {
@@ -3711,15 +3731,7 @@ export class AutopilotService {
     }
     const cwd = this.normalizeCwd(input.cwd);
     const batchSize = input.batchSize ?? AUTOPILOT_DEFAULT_BATCH_SIZE;
-    if (
-      !Number.isInteger(batchSize) ||
-      batchSize < AUTOPILOT_MIN_BATCH_SIZE ||
-      batchSize > AUTOPILOT_MAX_BATCH_SIZE
-    ) {
-      throw new Error(
-        `batchSize must be an integer between ${AUTOPILOT_MIN_BATCH_SIZE} and ${AUTOPILOT_MAX_BATCH_SIZE}`,
-      );
-    }
+    assertValidBatchSize(batchSize);
     const mode =
       input.mode ?? (input.confirmBatches === true ? "batch" : AUTOPILOT_DEFAULT_MODE);
     if (mode !== "batch" && mode !== "rolling") {
@@ -5076,15 +5088,7 @@ export class AutopilotService {
     const existing = this.stateOf(cwd);
     const batchSize =
       input.batchSize ?? existing?.record.batchSize ?? AUTOPILOT_DEFAULT_BATCH_SIZE;
-    if (
-      !Number.isInteger(batchSize) ||
-      batchSize < AUTOPILOT_MIN_BATCH_SIZE ||
-      batchSize > AUTOPILOT_MAX_BATCH_SIZE
-    ) {
-      throw new Error(
-        `batchSize must be an integer between ${AUTOPILOT_MIN_BATCH_SIZE} and ${AUTOPILOT_MAX_BATCH_SIZE}`,
-      );
-    }
+    assertValidBatchSize(batchSize);
     if (!this.isIssueBoardAvailable()) {
       throw new AppError(
         "AUTOPILOT_UNAVAILABLE",
@@ -5189,6 +5193,49 @@ export class AutopilotService {
         read: true,
       });
       if (await this.stopIfTargetReached(state)) return this.toStatus(state);
+      this.emitStatus(state);
+      if (state.record.mode === "rolling" && !state.record.waitingForSession) {
+        this.schedule(cwd, () => this.fillRolling(state));
+      }
+      return this.toStatus(state);
+    });
+  }
+
+  /** Rolling runs refill right away; whole-batch runs use the new size from the next batch. */
+  async setBatchSize(input: AutopilotSetBatchSizeInput): Promise<AutopilotStatus> {
+    if (!input || typeof input.cwd !== "string" || input.cwd.trim().length === 0) {
+      throw new Error("cwd is required");
+    }
+    const { batchSize } = input;
+    assertValidBatchSize(batchSize);
+    const cwd = this.normalizeCwd(input.cwd);
+    return this.enqueue(cwd, async () => {
+      const state = this.stateOf(cwd);
+      if (!state?.record.enabled) {
+        throw new AppError(
+          "AUTOPILOT_NOT_RUNNING",
+          -32050,
+          this.text(
+            "Project autopilot is not currently enabled for this project.",
+            "当前项目尚未开启项目托管。",
+          ),
+        );
+      }
+      this.assertDriverEpoch(state, input);
+      if (state.record.batchSize === batchSize) return this.toStatus(state);
+      state.record = { ...state.record, batchSize, updatedAt: this.now() };
+      await this.persistRun(state);
+      this.logActivity({
+        level: "info",
+        tone: "brand",
+        title: this.text("Autopilot concurrency updated", "项目托管并发数已调整"),
+        message: this.text(
+          `Project ${cwd}: up to ${batchSize} at a time`,
+          `项目 ${cwd}：同时最多 ${batchSize} 个`,
+        ),
+        details: { cwd, batchSize, event: "batch_size_updated" },
+        read: true,
+      });
       this.emitStatus(state);
       if (state.record.mode === "rolling" && !state.record.waitingForSession) {
         this.schedule(cwd, () => this.fillRolling(state));
@@ -7432,7 +7479,7 @@ export class AutopilotService {
 
   private async checkRollingFailureRate(state: InternalState): Promise<boolean> {
     if (!state.record.enabled || state.record.mode !== "rolling") return false;
-    const windowSize = Math.max(4, state.record.batchSize * 2);
+    const windowSize = Math.min(MAX_FAILURE_WINDOW, Math.max(4, state.record.batchSize * 2));
     const settled = state.items
       .filter((item) => item.state !== "running" && item.state !== "skipped")
       .map((item, idx) => ({ item, idx }))
