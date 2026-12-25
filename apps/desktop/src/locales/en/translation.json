@@ -635,6 +635,7 @@
     "loadFailed": "Could not load image",
     "missingFile": "Original image file was moved or deleted",
     "missingShort": "Image file missing",
+    "previewUnavailable": "Image unavailable",
     "copyImage": "Copy image",
     "copyPath": "Copy image path",
     "zoomIn": "Zoom in",

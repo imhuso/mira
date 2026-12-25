@@ -1023,6 +1023,30 @@ export function safeJson(value: unknown): string {
   }
 }
 
+export interface ReadImageInfo {
+  readonly path: string;
+  readonly mimeType: string;
+  readonly size: number;
+}
+
+// The whole output of an image read. Text reads always carry a `[path#TAG]` header, and
+// batched reads join several results, so neither can match.
+const READ_IMAGE_RE = /^\[(.+)\] Image file \((image\/(?:png|jpeg|gif|webp|bmp|avif|x-icon|tiff)), (\d+) bytes\)\.$/;
+const RASTER_PATH_RE = /\.(?:png|jpe?g|gif|webp|bmp|avif|ico|tiff?)$/i;
+
+/** Detects a successful raster image `read` from its output. */
+export function extractReadImage(output: unknown): ReadImageInfo | null {
+  const match = READ_IMAGE_RE.exec(extractToolOutput(output, "read").text);
+  if (!match) return null;
+  const [, path, mimeType, size] = match;
+  const hasImageBlock =
+    isRecord(output) &&
+    Array.isArray(output.content) &&
+    output.content.some((block) => isRecord(block) && block.type === "image");
+  if (!hasImageBlock && !RASTER_PATH_RE.test(path!)) return null;
+  return { path: path!, mimeType: mimeType!, size: Number(size) };
+}
+
 export interface InlinePatchLine {
   readonly kind: "ctx" | "add" | "del" | "skip";
   readonly content: string;

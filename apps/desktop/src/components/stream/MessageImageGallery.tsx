@@ -1,36 +1,18 @@
 import type { UserAttachment } from "@mira/runtime-api";
 import { ImageOff } from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  formatAttachmentSize,
-  getCachedImageSrc,
-  loadImageSrc,
-} from "../../lib/attachment-client.ts";
+import { formatAttachmentSize } from "../../lib/attachment-client.ts";
 import { cn } from "../../lib/cn.ts";
+import { useImageSrc } from "../../lib/use-image-src.ts";
 import { openImageLightbox } from "../ImageLightbox.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
 
-function resolveInitialSrc(
-  att: UserAttachment,
-  cwd?: string,
-): { readonly src?: string; readonly missing: boolean } {
-  if (att.content) {
-    const src = att.content.startsWith("data:")
-      ? att.content
-      : `data:${att.mimeType || "image/png"};base64,${att.content}`;
-    return { src, missing: false };
-  }
-  if (att.path) {
-    const cached = getCachedImageSrc(att.path, cwd);
-    if (cached?.status === "ready" && cached.src) {
-      return { src: cached.src, missing: false };
-    }
-    if (cached?.status === "missing") {
-      return { missing: true };
-    }
-  }
-  return { missing: false };
+function inlineImageSrc(att: UserAttachment): string | undefined {
+  if (!att.content) return undefined;
+  return att.content.startsWith("data:")
+    ? att.content
+    : `data:${att.mimeType || "image/png"};base64,${att.content}`;
 }
 
 function GalleryImageTile({
@@ -45,44 +27,7 @@ function GalleryImageTile({
   readonly onOpen: () => void;
 }) {
   const { t } = useTranslation();
-  const initial = resolveInitialSrc(att, cwd);
-  const [src, setSrc] = useState<string | undefined>(initial.src);
-  const [missing, setMissing] = useState<boolean>(initial.missing);
-
-  useEffect(() => {
-    if (att.content) {
-      setSrc(
-        att.content.startsWith("data:")
-          ? att.content
-          : `data:${att.mimeType || "image/png"};base64,${att.content}`,
-      );
-      setMissing(false);
-      return;
-    }
-    if (!att.path) {
-      setMissing(true);
-      return;
-    }
-    const cached = getCachedImageSrc(att.path, cwd);
-    if (cached?.status === "ready" && cached.src) {
-      setSrc(cached.src);
-      setMissing(false);
-      return;
-    }
-    let cancelled = false;
-    void loadImageSrc(att.path, cwd).then((res) => {
-      if (cancelled) return;
-      if (res.status === "ready" && res.src) {
-        setSrc(res.src);
-        setMissing(false);
-      } else {
-        setMissing(true);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [att.content, att.mimeType, att.path, cwd]);
+  const { src, missing } = useImageSrc(att.path, cwd, inlineImageSrc(att));
 
   const displayName =
     att.name ||
@@ -166,11 +111,7 @@ export const MessageImageGallery = memo(function MessageImageGallery({
   const openAt = (index: number) => {
     openImageLightbox(
       images.map((att) => {
-        const inlineSrc = att.content
-          ? att.content.startsWith("data:")
-            ? att.content
-            : `data:${att.mimeType || "image/png"};base64,${att.content}`
-          : undefined;
+        const inlineSrc = inlineImageSrc(att);
         return {
           ...(inlineSrc ? { src: inlineSrc } : {}),
           ...(att.path ? { path: att.path } : {}),
