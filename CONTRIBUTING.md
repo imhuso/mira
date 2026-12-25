@@ -58,11 +58,11 @@ You are responsible for everything you submit, including generated code. Do not 
 
 ## Releases
 
-Maintainers publish releases. Every version is a beta first; a stable release is the code of a beta that has been tried out.
+Maintainers publish releases. Each version is built once: it is published as a prerelease, and making it stable only changes the marks of its GitHub Release. The stable version is the very file that was tried out.
 
-1. `bun run release status` shows the published versions and what `main` has that no release contains.
-2. `bun run release beta` releases `main` as a beta. GitHub builds the packages, and the command ends once apps on the beta channel can update to it.
-3. Install the beta through **Settings → General → Updates** and use it. If something is wrong, fix it on `main` and release the next beta.
-4. `bun run release stable` releases the code of the newest beta as stable. Changes merged after that beta are not included.
+`bun run release status` shows the published versions and what `main` has that no release contains. Then either:
 
-`bun run release withdraw <tag>` stops offering a release. Installed copies keep running it, so release a fixed version as well. If a command stops while GitHub is building, continue with `bun run release verify <tag>`.
+- `bun run release stable` releases what is new on `main` and makes it stable in one go. With nothing new, it makes the newest prerelease stable.
+- `bun run release beta` publishes a prerelease to try through **Settings → General → Updates** on the beta channel. `bun run release stable` makes it stable afterwards; name a tag (`stable vX.Y.Z`) if `main` has moved on since.
+
+Every release takes the next version number, so stable versions may skip numbers. `bun run release withdraw <tag>` stops offering a release. Installed copies keep running it, so release a fixed version as well. If a command stops while GitHub is building, continue with `bun run release verify <tag>`.
