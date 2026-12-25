@@ -1,12 +1,15 @@
 /** GitHub repository that hosts the source code and releases. */
 export const MIRA_REPOSITORY = "imhuso/mira";
 
-/** Release versions are `X.Y.Z` (stable) or `X.Y.Z-beta.N` (beta). */
+/**
+ * Release versions are `X.Y.Z`; whether one is stable is a mark of its GitHub Release. Older releases
+ * also used `X.Y.Z-beta.N`, which installed copies may still report.
+ */
 export interface ReleaseVersion {
   readonly major: number;
   readonly minor: number;
   readonly patch: number;
-  /** Beta sequence number; absent for a stable version. */
+  /** Sequence number of an `X.Y.Z-beta.N` version. */
   readonly beta?: number;
 }
 
