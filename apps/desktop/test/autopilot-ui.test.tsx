@@ -242,6 +242,28 @@ describe("autopilot UI", () => {
     );
   });
 
+  it("shows the issue limit and widens it from the panel", async () => {
+    const live = status({ mode: "rolling", issueScope: { outsideReady: 12 } });
+    const widened = status({ mode: "rolling" });
+    vi.spyOn(getCoreClient(), "query").mockImplementation((async (q: { name: string }) =>
+      q.name === "autopilot.status" ? [live] : []) as never);
+    const dispatch = vi.spyOn(getCoreClient(), "dispatch").mockResolvedValue(widened as never);
+    useAutopilotStore.setState({ byCwd: { [CWD]: live } });
+    render(<HostingControl />);
+    fireEvent.click(screen.getByTestId("topbar-hosting-control"));
+    await screen.findByTestId("hosting-panel");
+
+    expect(screen.getByTestId("autopilot-scope-bar").textContent).toContain(
+      "范围外还有 12 个可开工",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "扩大到全部" }));
+    await waitFor(() => expect(screen.queryByTestId("autopilot-scope-bar")).toBeNull());
+    expect(dispatch).toHaveBeenCalledWith({
+      name: "autopilot.clear-scope",
+      payload: { cwd: CWD },
+    });
+  });
+
   it("switches taking new issues off and on again from the panel", async () => {
     const live = status({ mode: "rolling" });
     const draining = status({ mode: "rolling", draining: { remaining: 2 } });
@@ -1468,6 +1490,21 @@ describe("autopilot UI", () => {
       fireEvent.click(screen.getByRole("button", { name: "开启全托管" }));
       await waitFor(() => expect(warning).toHaveBeenCalled());
       expect(warning.mock.calls[0]?.[0]).toContain("决策方没有更换");
+      expect(success).not.toHaveBeenCalled();
+    });
+
+    it("says the options were not applied when only those differ from the running ones", async () => {
+      vi.spyOn(getCoreClient(), "dispatch").mockResolvedValue({
+        ...current(),
+        alreadyRunning: true,
+      } as never);
+      const warning = vi.spyOn(toast, "warning");
+      const success = vi.spyOn(toast, "success");
+      openStartDialog();
+      fireEvent.click(screen.getByRole("button", { name: "开启全托管" }));
+      await waitFor(() => expect(warning).toHaveBeenCalled());
+      expect(warning.mock.calls[0]?.[0]).toBe(i18n.t("autopilot.start.optionsIgnored"));
+      expect(warning.mock.calls[0]?.[0]).not.toContain("决策方没有更换");
       expect(success).not.toHaveBeenCalled();
     });
 

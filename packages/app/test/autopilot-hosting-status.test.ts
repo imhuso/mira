@@ -16,7 +16,7 @@ import {
   COMMAND_CONTRIBUTION_POINT,
   type AutomationSourceExcludedItem,
 } from "@mira/ui-api";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerBuiltinAutopilotDrivers } from "../src/autopilot/autopilot-driver.ts";
 import {
   AutopilotService,
@@ -82,7 +82,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-function createHarness() {
+function createHarness(options: { readonly refillCheckIntervalMs?: number } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-hosting-"));
   const cwd = resolveCanonicalProjectRoot(dir);
   const kernel = createKernel();
@@ -93,7 +93,7 @@ function createHarness() {
   const dispatchResults = new Map<string, unknown>();
   const pool: string[] = [];
   const excluded: AutomationSourceExcludedItem[] = [];
-  const state = { clock: 1_000, maxTotalRunning: 0, queueHoldAt: 0, queued: 0 };
+  const state = { clock: 1_000, maxTotalRunning: 0, queueHoldAt: 0, queued: 0, pollFails: false };
 
   kernel.contributions.add(
     COMMAND_CONTRIBUTION_POINT,
@@ -112,10 +112,13 @@ function createHarness() {
     {
       id: "issue",
       title: "Issues",
-      poll: async () => ({
-        items: pool.map((key) => ({ key, title: key, data: { issueId: key, title: key } })),
-        excluded,
-      }),
+      poll: async () => {
+        if (state.pollFails) throw new Error("offline");
+        return {
+          items: pool.map((key) => ({ key, title: key, data: { issueId: key, title: key } })),
+          excluded,
+        };
+      },
     },
     "test",
   );
@@ -173,7 +176,7 @@ function createHarness() {
     stallThresholdMs: 60_000,
     stallCheckIntervalMs: 0,
     deliveryReconcileIntervalMs: 0,
-    refillCheckIntervalMs: 0,
+    refillCheckIntervalMs: options.refillCheckIntervalMs ?? 0,
     issueWatchIntervalMs: 0,
   });
   cleanups.push(() => {
@@ -464,5 +467,151 @@ describe("autopilot hosting status", () => {
 
     // A held queue still lets one issue through, so only the second slot waits.
     expect((await h.status()).emptySlots).toEqual([{ reason: "queue_hold" }]);
+  });
+
+  describe("runs limited to explicit ids", () => {
+    const limited = async (outside: string[]) => {
+      const h = createHarness();
+      h.pool.push("local:1", "local:2", ...outside);
+      await h.start({ ids: ["local:1", "local:2"], batchSize: 3 });
+      await settle();
+      h.patch("local:2", { outcome: outcome("can_close", "Done") });
+      await h.close("local:2");
+      return h;
+    };
+
+    it("tells an exhausted limit apart and counts ready issues outside it", async () => {
+      const h = await limited(["local:3", "local:4"]);
+      const status = await h.status();
+      expect(status.emptySlots).toEqual([
+        { reason: "scope_exhausted" },
+        { reason: "scope_exhausted" },
+      ]);
+      expect(status.issueScope).toEqual({ outsideReady: 2 });
+      // Still "beyond the target", which this run does not have.
+      expect(status.progress).toMatchObject({ remaining: 0, outOfScope: 0 });
+      expect([...h.sessions.keys()]).toEqual(["s-local-1", "s-local-2"]);
+    });
+
+    it("keeps the cause after intake is paused and resumed", async () => {
+      const h = await limited(["local:3"]);
+      await h.service.stop({ cwd: h.cwd, afterCurrent: true });
+      await h.service.resume({ cwd: h.cwd });
+      await settle();
+      const status = await h.status();
+      expect(status.emptySlots?.[0]).toEqual({ reason: "scope_exhausted" });
+      expect(status.issueScope).toEqual({ outsideReady: 1 });
+    });
+
+    it("reports no_candidates when nothing is ready outside the limit or without one", async () => {
+      const h = await limited([]);
+      expect((await h.status()).emptySlots?.[0]).toEqual({ reason: "no_candidates" });
+      expect((await h.status()).issueScope).toEqual({ outsideReady: 0 });
+
+      const all = createHarness();
+      all.pool.push("local:1");
+      await all.start({ batchSize: 2 });
+      await settle();
+      expect((await all.status()).emptySlots).toEqual([{ reason: "no_candidates" }]);
+      expect((await all.status()).issueScope).toBeUndefined();
+    });
+
+    it("does not claim there is nothing outside when the board cannot be read", async () => {
+      const h = createHarness();
+      h.state.pollFails = true;
+      await h.start({ ids: ["local:1"], batchSize: 2 });
+      await settle();
+      expect((await h.status()).emptySlots).toEqual([{ reason: "scope_exhausted" }]);
+      expect((await h.status()).issueScope).toEqual({});
+    });
+
+    it("refreshes the outside count while slots stay free", async () => {
+      const h = createHarness({ refillCheckIntervalMs: 10 });
+      await h.start({ ids: ["local:1"], batchSize: 2 });
+      await settle();
+      expect((await h.status()).issueScope).toEqual({ outsideReady: 0 });
+      h.pool.push("local:3");
+      await vi.waitFor(async () =>
+        expect((await h.status()).issueScope).toEqual({ outsideReady: 1 }),
+      );
+      expect(h.sessions.has("s-local-3")).toBe(false);
+    });
+
+    it("widens to all issues and keeps managing the session in flight", async () => {
+      const h = await limited(["local:3", "local:4", "local:5"]);
+      const before = await h.status();
+      const widened = await h.service.clearScope({ cwd: h.cwd });
+      expect(widened.issueScope).toBeUndefined();
+      expect(widened.progress.remaining).toBe(3);
+      await settle();
+
+      const status = await h.status();
+      expect(status.driverEpoch).toBe(before.driverEpoch);
+      expect(await h.item("local:1")).toMatchObject({ state: "running", sessionId: "s-local-1" });
+      expect(status.progress).toMatchObject({ done: 1, running: 3, remaining: 1 });
+      expect(h.store.runs.get(h.cwd)?.idsOnly).toBeUndefined();
+
+      // Settling the original session is still noticed, and its slot goes to a board issue.
+      h.patch("local:1", { outcome: outcome("can_close", "Done") });
+      await h.close("local:1");
+      expect((await h.item("local:1")).state).toBe("completed");
+      expect((await h.item("local:5")).state).toBe("running");
+    });
+
+    it("leaves intake paused when widened while finishing up", async () => {
+      const h = await limited(["local:3"]);
+      await h.service.stop({ cwd: h.cwd, afterCurrent: true });
+      await h.service.clearScope({ cwd: h.cwd });
+      await settle();
+      expect((await h.status()).draining).toEqual({ remaining: 1 });
+      expect(h.sessions.has("s-local-3")).toBe(false);
+      await h.service.resume({ cwd: h.cwd });
+      await settle();
+      expect(h.sessions.has("s-local-3")).toBe(true);
+    });
+
+    it("rejects widening when Autopilot is not running", async () => {
+      const h = createHarness();
+      await expect(h.service.clearScope({ cwd: h.cwd })).rejects.toMatchObject({
+        code: "AUTOPILOT_NOT_RUNNING",
+      });
+    });
+  });
+
+  it("names the options a repeated start did not apply and how to apply them", async () => {
+    const h = createHarness();
+    h.pool.push("local:1", "local:2");
+    await h.start({ ids: ["local:1"], batchSize: 2 });
+    await settle();
+
+    const changed = await h.start({
+      ids: ["local:2"],
+      batchSize: 3,
+      target: 5,
+      mode: "batch",
+      confirmBatches: true,
+    });
+    expect(changed.alreadyRunning).toBe(true);
+    expect(changed.driverSwitched).toBeUndefined();
+    expect(changed.ignoredOptions?.map((entry) => entry.option)).toEqual([
+      "target",
+      "batchSize",
+      "ids",
+      "mode",
+      "confirmBatches",
+    ]);
+    expect(changed.message).toContain("--target 5");
+    expect(changed.message).toContain("--batchSize 3");
+    expect(changed.message).toContain("--afterCurrent");
+    expect(changed).toMatchObject({ batchSize: 2, mode: "rolling" });
+
+    // No ids does not mean "all issues" for a run that is already limited.
+    const bare = await h.start({});
+    expect(bare.ignoredOptions).toBeUndefined();
+    expect(bare.message).toContain("mira autopilot clear-scope");
+
+    const same = await h.start({ ids: ["local:1"], batchSize: 2, mode: "rolling" });
+    expect(same.alreadyRunning).toBeUndefined();
+    expect(same.message).toBeUndefined();
   });
 });

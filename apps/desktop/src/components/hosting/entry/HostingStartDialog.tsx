@@ -178,6 +178,7 @@ export function HostingStartDialog() {
     setStarting(true);
     const started: string[] = [];
     const alreadyRunning: string[] = [];
+    let driverKept = false;
     const failed: { name: string; message: string }[] = [];
     for (const project of list) {
       const running =
@@ -193,7 +194,8 @@ export function HostingStartDialog() {
           ...(driver ? { driver } : {}),
           ...(pace === "batch" && confirmBatches ? { confirmBatches: true } : {}),
         });
-        if (status.alreadyRunning && status.driverSwitched === false) {
+        if (status.alreadyRunning) {
+          if (status.driverSwitched === false) driverKept = true;
           alreadyRunning.push(project.name);
         } else {
           started.push(project.name);
@@ -210,7 +212,10 @@ export function HostingStartDialog() {
         return;
       }
       if (alreadyRunning.length > 0) {
-        toast.warning(t("autopilot.start.alreadyRunning"), { durationMs: 6000 });
+        toast.warning(
+          t(driverKept ? "autopilot.start.alreadyRunning" : "autopilot.start.optionsIgnored"),
+          { durationMs: 6000 },
+        );
       } else {
         toast.success(t("autopilot.start.started"));
       }
