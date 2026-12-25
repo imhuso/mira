@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import { Check, ChevronRight, Copy, Square } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -49,7 +50,7 @@ function CopyButton({ text, label }: { readonly text: string; readonly label: st
       small
       label={copied ? t("statusLine.jobsPopover.copied") : label}
       onClick={() => {
-        void navigator.clipboard?.writeText(text).then(
+        void copyText(text).then(
           () => setCopied(true),
           () => {},
         );

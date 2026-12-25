@@ -628,6 +628,7 @@
     "focusOnTaskPrompt": "优先处理任务：{{task}}"
   },
   "attachments": {
+    "tooLarge": "图片太大，无法上传",
     "imageFallbackName": "图片",
     "previewAria": "查看图片 {{name}}",
     "removeAria": "移除图片 {{name}}",
@@ -6942,6 +6943,8 @@
     "stopAndTakeover": "停止并接管",
     "waitingForSignIn": "等待人工完成登录或验证",
     "signedInResume": "已完成，继续",
+    "userInControl": "你正在操作",
+    "handBack": "交还并继续",
     "revealWindow": "在浏览器窗口中完成",
     "taskEnded": "任务已结束 · 可直接在画面内操作",
     "taskEndedReadOnly": "任务已结束",

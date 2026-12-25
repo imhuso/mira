@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import type { CommandMetadata } from "@mira/ui-api";
 import { Command } from "cmdk";
 import {
@@ -1557,7 +1558,7 @@ export function CommandPalette({
                   const runCoreCommand = () => {
                     if (copyModifierRef.current) {
                       copyModifierRef.current = false;
-                      void navigator.clipboard?.writeText(cliSyntax);
+                      void copyText(cliSyntax);
                       toast.message(t("palette.copiedCli", { cmd: cliSyntax }));
                       return;
                     }
@@ -1622,7 +1623,7 @@ export function CommandPalette({
                         void openProjectFolder();
                         return;
                       default:
-                        void navigator.clipboard?.writeText(cliSyntax);
+                        void copyText(cliSyntax);
                         toast.message(t("palette.copiedCli", { cmd: cliSyntax }));
                     }
                   };

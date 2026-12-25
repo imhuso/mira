@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import {
   BookOpen,
   Check,
@@ -61,7 +62,7 @@ export const SkillInspectorViewer = memo(function SkillInspectorViewer({
   }, [loadSkill]);
 
   const handleCopyCommand = () => {
-    void navigator.clipboard?.writeText(`/${skillName}`).then(() => {
+    void copyText(`/${skillName}`).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
     });

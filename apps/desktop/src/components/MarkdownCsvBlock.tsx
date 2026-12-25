@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import { BarChart2, Check, Code2, Copy, Maximize2, Table2 } from "lucide-react";
 import { memo, useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -160,7 +161,7 @@ export const MarkdownCsvBlock = memo(function MarkdownCsvBlock({
 
   const copy = () => {
     const payload = view === "chart" && chart ? chart.svg : source;
-    void navigator.clipboard?.writeText(payload).then(() => {
+    void copyText(payload).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });

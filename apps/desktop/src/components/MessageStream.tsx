@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertTriangle,
@@ -139,13 +140,13 @@ function MessageMenu({
           <>
             <ContextMenuItem
               onSelect={() =>
-                void navigator.clipboard.writeText(window.getSelection()?.toString() || text)
+                void copyText(window.getSelection()?.toString() || text)
               }
             >
               <Copy strokeWidth={1.5} />
               {t("stream.copy")}
             </ContextMenuItem>
-            <ContextMenuItem onSelect={() => void navigator.clipboard.writeText(text)}>
+            <ContextMenuItem onSelect={() => void copyText(text)}>
               <Copy strokeWidth={1.5} />
               {t("stream.copyMarkdown")}
             </ContextMenuItem>
@@ -155,7 +156,7 @@ function MessageMenu({
           <>
             {text && <ContextMenuSeparator />}
             <ContextMenuItem
-              onSelect={() => void navigator.clipboard.writeText(imagePaths.join("\n"))}
+              onSelect={() => void copyText(imagePaths.join("\n"))}
             >
               <Link2 strokeWidth={1.5} />
               {t("attachments.copyPath")}
@@ -1241,6 +1242,9 @@ export const MessageStream = memo(function MessageStream() {
   }, [continueActiveSession]);
   const archiveSession = useSessionStore((s) => s.archiveSession);
   const activeSessionIdForArchive = activeSession?.id;
+  const canArchiveHandled =
+    activeSession?.delivery?.archivable === true &&
+    activeSession.activity?.state !== "waiting_agents";
   const handleArchiveHandled = useCallback(() => {
     if (activeSessionIdForArchive) void archiveSession(activeSessionIdForArchive);
   }, [archiveSession, activeSessionIdForArchive]);
@@ -1574,7 +1578,7 @@ export const MessageStream = memo(function MessageStream() {
                     onContinue={handleContinueInterrupted}
                     onReply={requestComposerFocus}
                     onArchive={
-                      activeSession.delivery?.archivable
+                      canArchiveHandled
                         ? handleArchiveHandled
                         : undefined
                     }
@@ -1617,7 +1621,7 @@ export const MessageStream = memo(function MessageStream() {
                 onContinue={handleContinueInterrupted}
                 onReply={requestComposerFocus}
                 onArchive={
-                  activeSession.delivery?.archivable
+                  canArchiveHandled
                     ? handleArchiveHandled
                     : undefined
                 }

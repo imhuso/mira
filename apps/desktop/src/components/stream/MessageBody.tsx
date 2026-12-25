@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import { formatTokenCount } from "@mira/ui-api";
 import type { Decision, UserAttachment } from "@mira/runtime-api";
 import {
@@ -242,7 +243,7 @@ function CopyIconAction({
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(text).then(() => {
+    void copyText(text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
     });

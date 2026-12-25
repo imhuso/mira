@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import type {
   NotificationChannelDelivery,
   NotificationLogEntry,
@@ -440,7 +441,7 @@ const CompactLogRow = memo(function CompactLogRow({
       ...(entry.details ? { details: entry.details } : {}),
     };
     try {
-      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      await copyText(JSON.stringify(payload, null, 2));
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     } catch {

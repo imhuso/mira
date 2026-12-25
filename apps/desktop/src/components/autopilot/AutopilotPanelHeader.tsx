@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import { Bot, ChevronDown, Copy, Minus, MoreHorizontal, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
@@ -278,7 +279,7 @@ export function AutopilotPanelHeader({
 
   const handleCopyCommand = async () => {
     try {
-      await navigator.clipboard.writeText(
+      await copyText(
         buildExternalNextCommand(status.cwd, status.cursor ?? 0),
       );
       toast.success(t("autopilot.panel.externalCommandCopied"));

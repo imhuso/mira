@@ -807,6 +807,7 @@ function hasDistinctMetadataPrBranch(
 }
 
 const CLEAN_ARCHIVE_CONCURRENCY = 4;
+const DEFERRED_ARCHIVE_SETTLE_MS = 30_000;
 const WORKTREE_CLEANUP_CONCURRENCY = 4;
 
 interface BatchWorktreeCleanupContext {
@@ -1207,6 +1208,11 @@ export interface ReorderSessionsOptions {
 
 export interface ArchiveSessionOptions {
   readonly force?: boolean;
+  /**
+   * For archiving nobody asked for by hand: while the session or a subagent is still
+   * working, wait for it to finish. A new user message cancels the wait.
+   */
+  readonly whenSettled?: boolean;
 }
 
 export interface InspectSessionDeliveryOptions {
@@ -2352,6 +2358,11 @@ export class SessionService {
   private readonly checkedGitWorktreesSig = new WeakMap<object, string>();
   /** Root sessions with an in-flight `autoArchiveOnMerged` archive. */
   private readonly autoArchivingSessionIds = new Set<string>();
+  /** Archives waiting for running work to finish (`whenSettled`). */
+  private readonly deferredArchives = new Map<
+    string,
+    { readonly options: ArchiveSessionOptions; timer?: ReturnType<typeof setTimeout> }
+  >();
   private readonly hardGateOnceGrants = new Map<
     string,
     Array<{
@@ -2921,6 +2932,7 @@ export class SessionService {
       };
       this.kernel.events.emit(SESSION_ACTIVITY_CHANGED_TOPIC, payload);
       this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(managed));
+      this.scheduleDeferredArchive(managed);
     }
   }
 
@@ -12784,7 +12796,7 @@ export class SessionService {
     if (this.autoArchivingSessionIds.has(managed.id)) return;
     this.autoArchivingSessionIds.add(managed.id);
     queueMicrotask(() => {
-      void this.archiveSession(managed.id)
+      void this.archiveSession(managed.id, { whenSettled: true })
         .catch((err: unknown) => logIgnoredError("autoArchiveOnMerged", err))
         .finally(() => {
           this.autoArchivingSessionIds.delete(managed.id);
@@ -13262,7 +13274,48 @@ export class SessionService {
     sessionId: string,
     options?: ArchiveSessionOptions,
   ): Promise<SessionSummary> {
+    if (options?.whenSettled) {
+      const managed = this.requireSession(sessionId);
+      if (!managed.archived && this.hasRunningWork(managed)) {
+        this.cancelDeferredArchive(sessionId);
+        this.deferredArchives.set(sessionId, { options });
+        this.scheduleDeferredArchive(managed);
+        return this.toSummary(managed);
+      }
+    }
     return this.archiveSessionInternal(sessionId, options);
+  }
+
+  private hasRunningWork(managed: ManagedSession): boolean {
+    return [managed, ...this.collectDescendantSessions(managed.id)].some(
+      (s) => s.status === "running" || this.countActiveSubagents(s.id) > 0,
+    );
+  }
+
+  private cancelDeferredArchive(sessionId: string): void {
+    clearTimeout(this.deferredArchives.get(sessionId)?.timer);
+    this.deferredArchives.delete(sessionId);
+  }
+
+  /** Waits a moment after work ends: a finished subagent's result starts another turn. */
+  private scheduleDeferredArchive(managed: ManagedSession): void {
+    const pending = this.deferredArchives.get(managed.id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pending.timer = setTimeout(() => {
+      if (this.deferredArchives.get(managed.id) !== pending) return;
+      if (this.hasRunningWork(managed)) {
+        // A nested subagent may finish without changing this session's own activity.
+        this.scheduleDeferredArchive(managed);
+        return;
+      }
+      this.deferredArchives.delete(managed.id);
+      if (managed.archived || managed.status === "disposed") return;
+      void this.archiveSession(managed.id, pending.options).catch((err: unknown) =>
+        logIgnoredError("deferredArchive", err),
+      );
+    }, DEFERRED_ARCHIVE_SETTLE_MS);
+    pending.timer.unref?.();
   }
 
   private async archiveSessionInternal(
@@ -14158,6 +14211,7 @@ export class SessionService {
       } satisfies SessionOutcomeChangedPayload);
     }
     if (turnSource === "user") {
+      this.cancelDeferredArchive(sessionId);
       this.supersedePendingAsks(sessionId);
     } else if (prevOutcomeAskId) {
       this.cancelPendingAskById(sessionId, prevOutcomeAskId);
@@ -20163,6 +20217,7 @@ export class SessionService {
 
   async disposeAll(): Promise<void> {
     this.shuttingDown = true;
+    for (const id of [...this.deferredArchives.keys()]) this.cancelDeferredArchive(id);
     await this.flushDirtySessionSummariesAsync();
     if (this.stallCheckTimer) {
       clearInterval(this.stallCheckTimer);

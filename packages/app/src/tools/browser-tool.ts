@@ -9,6 +9,7 @@ import {
 import {
   BROWSER_SERVICE_NAME,
   BrowserService,
+  BrowserWaitingForUserError,
   formatPageSnapshotForAgent,
   resolvePreferredBrowserBinary,
   scrubSensitiveUrl,
@@ -396,6 +397,19 @@ export class WebFetchToolManager {
   }
 }
 
+/** Settles as soon as the turn is stopped, even if the browser is still starting or loading. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error("stopped by the user"));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+    void work
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
 export class BrowserToolManager {
   private standaloneService: BrowserService | null = null;
 
@@ -473,7 +487,7 @@ export class BrowserToolManager {
             ? args.cdpUrl.trim()
             : undefined;
 
-        const opened = await service.openTab({
+        const opening = service.openTab({
           url,
           tabId,
           profileSpec,
@@ -482,6 +496,15 @@ export class BrowserToolManager {
           sessionId,
           projectCwd,
           cdpUrl,
+        });
+        const opened = await untilAborted(opening, ctx?.signal).catch((err: unknown) => {
+          // A tab that finishes opening after the stop must not stay marked as driven.
+          if (ctx?.signal?.aborted && sessionId) {
+            void opening
+              .catch(() => {})
+              .then(() => service.releaseSessionTabs(sessionId));
+          }
+          throw err;
         });
         return {
           content: [
@@ -520,7 +543,7 @@ export class BrowserToolManager {
             : normalizedAction === "press" && typeof args.target === "string"
               ? args.target
               : undefined;
-      const res = await service.performAction({
+      const acting = service.performAction({
         action: normalizedAction,
         tabId,
         sessionId,
@@ -549,6 +572,7 @@ export class BrowserToolManager {
         expression: typeof args.expression === "string" ? args.expression : undefined,
         requireAgentOwnership: Boolean(sessionId),
       });
+      const res = await untilAborted(acting, ctx?.signal);
 
       if (res.screenshot) {
         return {
@@ -624,6 +648,16 @@ export class BrowserToolManager {
 
       return { content: [{ type: "text", text: "OK" }] };
     } catch (err) {
+      if (err instanceof BrowserWaitingForUserError) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `[tab: ${err.tabId}] Waiting for the user in the browser panel: ${err.reason}\nDo not retry or poll. Continue with other work, or tell the user what is needed and end your turn; a notice arrives when they are done.`,
+            },
+          ],
+        };
+      }
       return {
         content: [
           {

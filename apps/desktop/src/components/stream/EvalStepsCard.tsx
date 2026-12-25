@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import type { ToolProgressStep } from "@mira/runtime-api";
 import {
   Check,
@@ -264,7 +265,7 @@ export const EvalStepsCard = memo(function EvalStepsCard({
 
   const handleCopySource = useCallback(() => {
     if (!copyableSource) return;
-    void navigator.clipboard?.writeText(copyableSource);
+    void copyText(copyableSource);
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   }, [copyableSource]);
