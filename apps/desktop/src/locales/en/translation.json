@@ -109,6 +109,12 @@
     "statusTooltip": "Teammates in this session: {{summary}} ({{total}} in total)"
   },
   "notices": {
+    "update": {
+      "available": {
+        "title": "Mira v{{version}} is available",
+        "message": "Install it in Settings → General."
+      }
+    },
     "automation": {
       "runStarted": {
         "title": "{{name}}",
@@ -2632,6 +2638,8 @@
       "updateChannelHint": "Beta versions arrive earlier and may be less reliable.",
       "updateChannelStable": "Stable",
       "updateChannelBeta": "Beta",
+      "updateAutoCheckLabel": "Check automatically",
+      "updateAutoCheckHint": "Looks for a new version on GitHub once a day and notifies you. You choose when to install.",
       "updateDowngradeTitle": "Install the older v{{version}}?",
       "updateDowngradeDescription": "You are running v{{current}}. Data or settings created by the newer version may not work in v{{version}}. Mira checks that the older version can start before switching.",
       "updateErrors": {

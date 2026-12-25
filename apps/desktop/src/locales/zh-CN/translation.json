@@ -109,6 +109,12 @@
     "statusTooltip": "当前会话队员：{{summary}}，共 {{total}} 名"
   },
   "notices": {
+    "update": {
+      "available": {
+        "title": "Mira v{{version}} 可以更新了",
+        "message": "可在「设置 → 通用」中安装。"
+      }
+    },
     "automation": {
       "runStarted": {
         "title": "{{name}}",
@@ -2632,6 +2638,8 @@
       "updateChannelHint": "测试版更早推出，但可能不够稳定。",
       "updateChannelStable": "正式版",
       "updateChannelBeta": "测试版",
+      "updateAutoCheckLabel": "自动检查更新",
+      "updateAutoCheckHint": "每天从 GitHub 检查一次新版本，发现后提醒你，由你决定何时安装。",
       "updateDowngradeTitle": "安装较旧的 v{{version}}？",
       "updateDowngradeDescription": "当前运行的是 v{{current}}。新版本产生的数据或设置在 v{{version}} 中可能无法使用。切换前会先检查旧版本能否正常启动。",
       "updateErrors": {

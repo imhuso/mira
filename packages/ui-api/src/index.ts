@@ -542,6 +542,8 @@ export interface UpdateStatus {
   readonly supported: boolean;
   readonly currentVersion: string;
   readonly channel: UpdateChannel;
+  /** Whether Mira looks for a new version once a day. */
+  readonly autoCheck: boolean;
   readonly phase:
     | "idle"
     | "checking"
