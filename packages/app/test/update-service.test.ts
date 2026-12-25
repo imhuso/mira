@@ -24,6 +24,8 @@ interface HarnessOptions {
   readonly latest?: string;
   /** Versions in the release feed, in feed order; defaults to `latest`. */
   readonly published?: readonly string[];
+  /** Published versions marked as prereleases, besides the `-beta.N` ones. */
+  readonly prereleases?: readonly string[];
   readonly resident?: boolean;
   readonly tamper?: (files: Map<string, Buffer>) => void;
   readonly packagedVersion?: string;
@@ -91,7 +93,7 @@ function harness(options: HarnessOptions = {}) {
         if (options.status) return new Response("", { status: options.status });
         const published = options.published ?? [latest];
         if (url === `${RELEASES_URL}/latest`) {
-          const stable = published.find((v) => !v.includes("-"));
+          const stable = published.find((v) => !v.includes("-") && !options.prereleases?.includes(v));
           const location = stable ? `${RELEASES_URL}/tag/v${stable}` : RELEASES_URL;
           return new Response(null, { status: 302, headers: { location } });
         }
@@ -226,13 +228,33 @@ describe("UpdateService", () => {
     expect(h.installed()).toBe("0.0.9");
   });
 
+  it.each([
+    ["0.1.1-beta.2", "beta", true, "0.1.2"],
+    ["0.1.1-beta.2", "stable", true, undefined],
+    ["0.1.1-beta.2", "beta", false, "0.1.2"],
+    ["0.1.1-beta.2", "stable", false, "0.1.2"],
+    ["0.1.1", "beta", true, "0.1.2"],
+    ["0.1.1", "stable", true, undefined],
+    ["0.1.1", "beta", false, "0.1.2"],
+    ["0.1.1", "stable", false, "0.1.2"],
+  ] as const)("on %s, channel %s with 0.1.2 as prerelease=%s offers %s", async (current, channel, pre, offered) => {
+    const h = harness({
+      current,
+      latest: "0.1.2",
+      published: ["0.1.2", "0.1.1", "0.1.1-beta.2"],
+      prereleases: pre ? ["0.1.2"] : [],
+    });
+    h.service.setChannel(channel);
+    expect((await h.service.check()).available?.version).toBe(offered);
+  });
+
   it("offers beta users the highest version that has a build", async () => {
     const h = harness({
       latest: "0.0.10-beta.10",
       published: ["0.0.10-beta.2", "0.0.11", "0.0.10-beta.10", "0.0.9"],
     });
     h.service.setChannel("beta");
-    expect((await h.service.check()).available).toMatchObject({ version: "0.0.10-beta.10", channel: "beta" });
+    expect((await h.service.check()).available).toMatchObject({ version: "0.0.10-beta.10" });
   });
 
   it("offers nothing while the newest stable release has no build yet", async () => {

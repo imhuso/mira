@@ -1,6 +1,7 @@
 # `bun run release` pushes the tag after the maintainer confirms (see CONTRIBUTING.md).
 # This workflow only builds that tag for every platform, writes the macOS update manifest, and
-# attaches both to its GitHub Release. `vX.Y.Z-beta.N` tags are prereleases.
+# attaches both to its GitHub Release, which becomes public as a prerelease. Only the release script
+# marks a version stable; the files stay as they are.
 # Updates are not signed: the manifest only carries the size and SHA-256 of the download.
 # The Windows installer is not code-signed; in-app updates are macOS only.
 name: Release
@@ -28,17 +29,12 @@ jobs:
       - name: Check that the tag matches the app version and comes from main
         run: |
           version_files="apps/cli/package.json apps/desktop/package.json apps/desktop/src-tauri/Cargo.lock apps/desktop/src-tauri/Cargo.toml apps/desktop/src-tauri/tauri.conf.json bun.lock"
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "v$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)" = "$GITHUB_REF_NAME"
-          case "$GITHUB_REF_NAME" in
-            *-beta.*) git merge-base --is-ancestor HEAD origin/main ;;
-            *)
-              # A stable release is a published beta plus one commit that only sets the version.
-              beta=$(git describe --tags --exact-match --match "$GITHUB_REF_NAME-beta.*" HEAD^)
-              git merge-base --is-ancestor HEAD^ origin/main
-              other=$(git diff --name-only HEAD^ HEAD | grep -vxF "$(tr ' ' '\n' <<<"$version_files")" || true)
-              if [ -n "$other" ]; then echo "Not in $beta: $other"; exit 1; fi
-              ;;
-          esac
+          git merge-base --is-ancestor HEAD origin/main
+          # The tagged commit only sets the version: everything else was checked on main before it.
+          other=$(git diff --name-only HEAD^ HEAD | grep -vxF "$(tr ' ' '\n' <<<"$version_files")" || true)
+          if [ -n "$other" ]; then echo "Not a version file: $other"; exit 1; fi
 
   package:
     needs: check
@@ -94,11 +90,17 @@ jobs:
           TAG: ${{ github.ref_name }}
       # The release script creates the draft right after pushing the tag. It becomes public only
       # with every file attached, so nobody is offered a release that cannot be downloaded.
+      # A rerun only continues a draft still marked as prerelease. A published release must keep its
+      # files and marks, and `bun run release withdraw` removes the mark so it stays withdrawn.
       - run: |
-          case "$TAG" in *-beta.*) kind="--prerelease --latest=false" ;; *) kind="--prerelease=false --latest" ;; esac
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Mira $TAG" --generate-notes
+          if ! marks=$(gh release view "$TAG" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"' 2>/dev/null); then
+            gh release create "$TAG" --draft --prerelease --verify-tag --title "Mira $TAG" --generate-notes
+          elif [ "$marks" != "true true" ]; then
+            echo "$TAG was published before; nothing to change."
+            exit 0
+          fi
           gh release upload "$TAG" release/Mira-* release/SHA256SUMS release/mira-update.json --clobber
-          gh release edit "$TAG" --draft=false $kind
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

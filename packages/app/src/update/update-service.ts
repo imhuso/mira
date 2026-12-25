@@ -4,7 +4,6 @@ import * as path from "node:path";
 import type { Kernel } from "@mira/kernel";
 import {
   compareReleaseVersions,
-  parseReleaseVersion,
   type UpdateChannel,
   type UpdateErrorCode,
   type UpdateInfo,
@@ -89,7 +88,6 @@ export interface UpdateServiceOptions {
 function toUpdateInfo(version: string, currentVersion: string): UpdateInfo {
   return {
     version,
-    channel: parseReleaseVersion(version)?.beta === undefined ? "stable" : "beta",
     url: `${RELEASES_URL}/tag/v${version}`,
     downgrade: compareReleaseVersions(version, currentVersion) < 0,
   };
