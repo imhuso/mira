@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import {
   ArrowDown,
   ArrowUp,
@@ -293,8 +294,7 @@ export const ProjectSection = memo(function ProjectSection({
   };
 
   const copyProjectPath = () => {
-    void navigator.clipboard
-      ?.writeText(project.path)
+    void copyText(project.path)
       .then(() => {
         toast.success(
           t("common.copied"),

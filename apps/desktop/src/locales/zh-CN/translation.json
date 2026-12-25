@@ -628,6 +628,7 @@
     "focusOnTaskPrompt": "优先处理任务：{{task}}"
   },
   "attachments": {
+    "tooLarge": "图片太大，无法上传",
     "imageFallbackName": "图片",
     "previewAria": "查看图片 {{name}}",
     "removeAria": "移除图片 {{name}}",
@@ -2629,6 +2630,9 @@
       "updateDownloading": "正在下载… {{percent}}%",
       "updateInstalling": "正在校验并安装…",
       "updateSwitching": "正在等待运行中的任务结束，随后切换版本…",
+      "updateSwitchNow": "立即更新",
+      "updateSwitchNowTitle": "不等任务结束，立即更新？",
+      "updateSwitchNowDescription": "运行中的任务会被中断，更新后自动继续。正在执行的命令可能会停在中途。",
       "updateRestartRequired": "更新已安装，重新打开 Mira 即可完成。",
       "updateUpToDate": "已是此通道的最新版本。",
       "updateAvailable": "有新版本 v{{version}}。",
@@ -5301,6 +5305,11 @@
         "description": "自动排批与合入归档，所有提问与审批留给你亲自决策。"
       }
     },
+    "batchSizeWarning": {
+      "title": "同时进行的数量较多",
+      "description": "最多会同时推进 {{size}} 个 Issue，可能导致电脑变慢、模型额度快速消耗、合并冲突增多。",
+      "confirm": "仍然使用"
+    },
     "start": {
       "unavailable": "需求看板不可用，请先在插件设置中安装并启用需求看板插件。",
       "target": "本次目标",
@@ -5313,7 +5322,8 @@
       "previewTarget": "完成 {{target}} 个后自动停止，同时最多 {{size}} 个；失败的不计入，会换下一个。",
       "previewShort": "目前只有 {{available}} 个可做，做完即停。",
       "batchSize": "同时进行",
-      "batchSizeHint": "同一时间最多推进几个 Issue（1–8）。",
+      "batchSizeHint": "同一时间最多推进几个 Issue，数量不限。",
+      "batchSizeInvalid": "「同时进行」请输入不小于 1 的整数。",
       "decrease": "减少",
       "increase": "增加",
       "mode": "模式",
@@ -5372,6 +5382,9 @@
       "targetIncrease": "增加目标",
       "targetDecrease": "减少目标",
       "targetFailed": "无法调整目标",
+      "batchSizeFailed": "无法调整同时进行的数量",
+      "batchSizeRollingHint": "立即生效，不会中断进行中的 Issue",
+      "batchSizeBatchHint": "从下一批开始生效",
       "emptyQueued": "没有待排的 Issue。",
       "excluded": {
         "title": "暂不可排（{{total}}）",
@@ -5443,6 +5456,9 @@
       "stopNow": "立即停止",
       "adopt": "交回",
       "intake": "接新任务",
+      "settings": "运行设置",
+      "settingsSummaryAll": "同时 {{size}} 个 · 全部做完",
+      "settingsSummaryTarget": "同时 {{size}} 个 · 目标 {{target}} 个",
       "intakeOnHint": "关闭后，做完当前任务就结束",
       "intakeOffHint": "不再接新任务，做完当前的就结束",
       "pauseFailed": "无法停止接新任务",
@@ -6939,6 +6955,8 @@
     "stopAndTakeover": "停止并接管",
     "waitingForSignIn": "等待人工完成登录或验证",
     "signedInResume": "已完成，继续",
+    "userInControl": "你正在操作",
+    "handBack": "交还并继续",
     "revealWindow": "在浏览器窗口中完成",
     "taskEnded": "任务已结束 · 可直接在画面内操作",
     "taskEndedReadOnly": "任务已结束",

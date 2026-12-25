@@ -893,6 +893,54 @@ describe("session delivery state", () => {
     }
   });
 
+  it("automatic archive waits for running subagents, and a new user message cancels it", async () => {
+    const h = setup(() => null);
+    const settleMs = 31_000;
+    try {
+      const s = await h.newSession("feat/wait");
+      const internals = h.sessions as unknown as {
+        sessions: Map<string, unknown>;
+        countActiveSubagents(id: string): number;
+        refreshActivity(managed: unknown): void;
+      };
+      let active = 1;
+      vi.spyOn(internals, "countActiveSubagents").mockImplementation((id) =>
+        id === s.id ? active : 0,
+      );
+      const setActive = (n: number) => {
+        active = n;
+        internals.refreshActivity(internals.sessions.get(s.id));
+      };
+      const archived = () => h.sessions.getSession(s.id)?.archived === true;
+      const requestArchive = () =>
+        h.sessions.archiveSession(s.id, { force: true, whenSettled: true });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+      setActive(1);
+      await requestArchive();
+      await vi.advanceTimersByTimeAsync(settleMs);
+      expect(archived()).toBe(false);
+
+      await h.sessions.prompt(s.id, { text: "one more thing" });
+      setActive(0);
+      await vi.advanceTimersByTimeAsync(settleMs);
+      expect(archived()).toBe(false);
+
+      setActive(1);
+      await requestArchive();
+      await vi.advanceTimersByTimeAsync(settleMs);
+      expect(archived()).toBe(false);
+      // Ends without an activity event, as when only a nested subagent was running.
+      active = 0;
+      await vi.advanceTimersByTimeAsync(settleMs);
+      vi.useRealTimers();
+      await h.waitForSession(s.id, (summary) => summary?.archived === true);
+    } finally {
+      vi.useRealTimers();
+      await h.cleanup();
+    }
+  });
+
   it("per-session requirement overrides the project rule", async () => {
     const h = setup(() => null);
     try {

@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import type { UserAttachment } from "@mira/runtime-api";
 import { formatUserError } from "../lib/humanize-error.ts";
 import {
@@ -1503,7 +1504,7 @@ export const Composer = memo(function Composer() {
               ? extractLastShellCommand(msgs)
               : extractLastCodeBlock(msgs);
           if (extracted) {
-            void navigator.clipboard?.writeText(extracted).catch(() => {});
+            void copyText(extracted).catch(() => {});
             toast.success(
               t("composer.copyCmd.copiedTitle", { target: prefixCmd.target }),
             );

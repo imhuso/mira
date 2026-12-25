@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import {
   Check,
   ChevronRight,
@@ -64,7 +65,7 @@ export function BtwNotesPanel({
   };
 
   const handleCopy = (note: BtwNoteItem) => {
-    void navigator.clipboard?.writeText(note.answer).catch(() => {});
+    void copyText(note.answer).catch(() => {});
     setCopiedId(note.id);
     setTimeout(() => {
       setCopiedId((cur) => (cur === note.id ? null : cur));

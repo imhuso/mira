@@ -5,6 +5,7 @@ import deepseekColorSvg from "@lobehub/icons-static-svg/icons/deepseek-color.svg
 import deepseekSvg from "@lobehub/icons-static-svg/icons/deepseek.svg?raw";
 import geminiColorSvg from "@lobehub/icons-static-svg/icons/gemini-color.svg?raw";
 import geminiSvg from "@lobehub/icons-static-svg/icons/gemini.svg?raw";
+import githubSvg from "@lobehub/icons-static-svg/icons/github.svg?raw";
 import openaiSvg from "@lobehub/icons-static-svg/icons/openai.svg?raw";
 import openrouterSvg from "@lobehub/icons-static-svg/icons/openrouter.svg?raw";
 import { useEffect, useId, useState } from "react";
@@ -14,7 +15,7 @@ function cleanInlineSvg(raw: string): string {
   return raw.replace(/<title>.*?<\/title>/gi, "");
 }
 
-// Keep the 5 most frequent flagship icons synchronous for frame-0 / SSR render;
+// Keep the most frequent icons synchronous for frame-0 / SSR render;
 // all other 70+ vendor SVGs are lazy-loaded in ProviderIconSvgs.ts.
 const INLINE_MONO_SVGS: Partial<Record<ProviderBrandIconKey, string>> = {
   openai: cleanInlineSvg(openaiSvg),
@@ -23,6 +24,7 @@ const INLINE_MONO_SVGS: Partial<Record<ProviderBrandIconKey, string>> = {
   gemini: cleanInlineSvg(geminiSvg),
   deepseek: cleanInlineSvg(deepseekSvg),
   openrouter: cleanInlineSvg(openrouterSvg),
+  github: cleanInlineSvg(githubSvg),
 };
 
 const INLINE_COLOR_SVGS: Partial<Record<ProviderBrandIconKey, string>> = {

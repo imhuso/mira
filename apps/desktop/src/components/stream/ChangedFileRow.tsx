@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import {
   AlertCircle,
   ArrowRight,
@@ -57,7 +58,7 @@ export const ChangedFileRow = memo(function ChangedFileRow({
   };
 
   const handleCopyPath = () => {
-    void navigator.clipboard?.writeText(entry.relPath).then(() => {
+    void copyText(entry.relPath).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
     });

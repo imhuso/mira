@@ -35,7 +35,7 @@ import {
 } from "@mira/ui-api";
 import type { LayeredConfigService } from "../config/index.ts";
 import { isEnglishUiLanguage, resolveMiraHomeDir, type MiraConfigStore } from "../mira-config.ts";
-import { SESSION_ACTIVITY_CHANGED_TOPIC } from "../session/session-helpers.ts";
+import { SESSION_ACTIVITY_CHANGED_TOPIC, SESSION_UPDATED_TOPIC } from "../session/session-helpers.ts";
 import type { SessionService } from "../session-service.ts";
 import type { BashJobManager } from "../tools/bash-tool.ts";
 import {
@@ -74,6 +74,20 @@ import {
 
 export const BROWSER_SERVICE_NAME = "browser";
 
+const HANDBACK_HINT =
+  "Do not retry or poll; a notice arrives if the user hands the tab back.";
+
+/** The page needs the user; the session is woken by a notice, so its turn must not wait. */
+export class BrowserWaitingForUserError extends Error {
+  constructor(
+    readonly tabId: string,
+    readonly reason: string,
+  ) {
+    super(`Browser tab "${tabId}" is waiting for the user: ${reason}`);
+    this.name = "BrowserWaitingForUserError";
+  }
+}
+
 interface ManagedTab {
   readonly id: string;
   targetId: string;
@@ -92,6 +106,8 @@ interface ManagedTab {
     readonly resolve: (resumed: boolean) => void;
     /** Resume without a click once the site's verification page is gone. */
     readonly untilChallengeCleared: boolean;
+    /** No tool call is waiting; the outcome reaches the session as a notice. */
+    readonly notifiesSession: boolean;
   };
   /** Profile picked by default rather than requested: persistent project profile or temporary. */
   implicitProfile?: "project" | "ephemeral";
@@ -195,6 +211,15 @@ export interface BrowserAttentionSink {
   notifyChanged(): void;
 }
 
+interface BrowserInboxSink {
+  enqueue(input: {
+    readonly sessionId: string;
+    readonly kind: "system.notice";
+    readonly sourceId: string;
+    readonly payload: { readonly title: string; readonly body: string };
+  }): Promise<unknown>;
+}
+
 export interface BrowserServiceOptions {
   readonly kernel: Kernel;
   readonly miraHome?: string;
@@ -263,6 +288,7 @@ export class BrowserService {
   private externalCdpConn: CdpConnection | null = null;
   private unregisterAttention?: () => void;
   private readonly unsubscribeActivity: () => void;
+  private readonly unsubscribeSessions: () => void;
 
   constructor(private readonly options: BrowserServiceOptions) {
     this.miraHome = options.miraHome ?? resolveMiraHomeDir();
@@ -375,10 +401,14 @@ export class BrowserService {
         };
         const state = payload?.activity?.state;
         if (payload?.sessionId && (state === "idle" || state === "interrupted")) {
-          this.releaseSessionTabs(payload.sessionId);
+          this.releaseSessionTabs(payload.sessionId, state === "idle");
         }
       },
     );
+    this.unsubscribeSessions = options.kernel.events.on(SESSION_UPDATED_TOPIC, (raw) => {
+      const summary = raw as { readonly id?: string; readonly archived?: boolean };
+      if (summary?.id && summary.archived) this.releaseSessionTabs(summary.id);
+    });
 
     const initialAttention = options.attention?.();
     if (initialAttention) {
@@ -733,12 +763,13 @@ export class BrowserService {
   }
 
   /** Hands tabs back once the owning session's run ends, fails, or is interrupted. */
-  private releaseSessionTabs(sessionId: string): void {
+  releaseSessionTabs(sessionId: string, keepWaitingForUser = false): void {
     let changed = false;
     for (const tab of this.tabs.values()) {
       if (
         tab.ownerSessionId !== sessionId ||
-        (tab.controlState !== "agent" && tab.controlState !== "paused_auth")
+        (tab.controlState !== "agent" && tab.controlState !== "paused_auth") ||
+        (keepWaitingForUser && tab.pauseWaiter?.notifiesSession)
       ) {
         continue;
       }
@@ -904,6 +935,8 @@ export class BrowserService {
     if (passed) {
       return { snapshot: await tab.controller.snapshotAfterLoad(), byHuman: false };
     }
+    // Taken over or stopped during the grace period: do not turn that back into a pause.
+    if (tab.controlState !== "agent") await this.waitForHumanYield(tab);
     const reason = this.isEn()
       ? "This site asks for verification. Complete it in the browser and the task continues automatically."
       : "该网站要求验证，请在浏览器中完成，通过后任务会自动继续。";
@@ -1018,7 +1051,7 @@ export class BrowserService {
       }
       if (requireAgentOwnership && found.controlState === "manual") {
         throw new Error(
-          `Browser tab "${tabId}" was taken over by the user (manual control).`,
+          `Browser tab "${tabId}" was taken over by the user (manual control). ${HANDBACK_HINT}`,
         );
       }
       return requireAgentOwnership ? this.reclaimIfIdle(found, sessionId) : found;
@@ -1031,7 +1064,7 @@ export class BrowserService {
       if (owned) {
         if (requireAgentOwnership && owned.controlState === "manual") {
           throw new Error(
-            `Browser tab "${owned.id}" was taken over by the user (manual control).`,
+            `Browser tab "${owned.id}" was taken over by the user (manual control). ${HANDBACK_HINT}`,
           );
         }
         return requireAgentOwnership ? this.reclaimIfIdle(owned, sessionId) : owned;
@@ -1109,6 +1142,7 @@ export class BrowserService {
         input.sessionId,
         input.controlState === "agent",
       );
+      if (input.controlState === "agent") this.assertNotWaitingForUser(existing);
       let snapshot = await this.navigateManagedTab(existing, url);
       if (input.controlState === "agent" && existing.controller.challengeActive) {
         snapshot = (await this.passChallenge(existing)).snapshot;
@@ -1392,8 +1426,14 @@ export class BrowserService {
     tab.updatedAt = Date.now();
 
     const attentionId = `browser-auth:${tab.id}:${Date.now()}`;
+    const inbox = this.inboxForLeadSession(tab.ownerSessionId);
     const waitPromise = new Promise<boolean>((resolve) => {
-      tab.pauseWaiter = { attentionId, resolve, untilChallengeCleared };
+      tab.pauseWaiter = {
+        attentionId,
+        resolve,
+        untilChallengeCleared,
+        notifiesSession: inbox !== undefined,
+      };
     });
 
     this.options.kernel.events.emit(BROWSER_CURSOR_TOPIC, {
@@ -1405,15 +1445,81 @@ export class BrowserService {
     this.publishTabsUpdated();
     void this.options.attention?.()?.notifyChanged();
 
+    if (inbox && tab.ownerSessionId) {
+      const sessionId = tab.ownerSessionId;
+      void waitPromise.then((resumed) => {
+        // Released because the run was stopped or the session archived: nothing to continue.
+        if (!resumed && tab.controlState !== "manual") return;
+        return inbox
+          .enqueue({
+            sessionId,
+            kind: "system.notice",
+            sourceId: `browser:${tab.id}`,
+            payload: {
+              title: resumed ? "Browser ready to continue" : "Browser taken over by the user",
+              body: resumed
+                ? `The user finished in browser tab "${tab.id}". Take a new snapshot and continue the browser task.`
+                : `The user took manual control of browser tab "${tab.id}". Do not act on that tab.`,
+            },
+          })
+          .catch((err: unknown) => {
+            console.error("[browser] failed to notify session:", err);
+          });
+      });
+      throw new BrowserWaitingForUserError(tab.id, reason);
+    }
+
     const resumed = await waitPromise;
     if (!resumed) {
       throw new Error(
         (tab.controlState as BrowserTabControlState) === "idle"
           ? "The browser task ended while waiting for the user."
-          : "User stopped the browser agent and took manual control of the tab.",
+          : `User stopped the browser agent and took manual control of the tab. ${HANDBACK_HINT}`,
       );
     }
     return tab.controller.snapshotAfterLoad();
+  }
+
+  /** Subagents keep waiting in their call; only a lead session would block the user's chat. */
+  private inboxForLeadSession(sessionId: string | undefined): BrowserInboxSink | undefined {
+    if (!sessionId) return undefined;
+    const session = this.options.sessions?.()?.getSession(sessionId);
+    if (!session || session.parentSessionId) return undefined;
+    return this.options.kernel.services.tryGet<BrowserInboxSink>("inbox");
+  }
+
+  /** After a takeover no tool call is left waiting, so the lead session has to be told. */
+  private notifyHandedBack(tab: ManagedTab): void {
+    const ownerId = tab.ownerSessionId;
+    if (!ownerId) return;
+    const owner = this.options.sessions?.()?.getSession(ownerId);
+    // An idle subagent never ends another run, which is what would release the tab.
+    if (owner?.parentSessionId && owner.status !== "running") tab.controlState = "idle";
+    const leadId = this.resolveRootSessionId(ownerId) ?? ownerId;
+    const lead = this.options.sessions?.()?.getSession(leadId);
+    if (!lead || lead.archived) return;
+    void this.inboxForLeadSession(leadId)
+      ?.enqueue({
+        sessionId: leadId,
+        kind: "system.notice",
+        sourceId: `browser:${tab.id}`,
+        payload: {
+          title: "Browser handed back by the user",
+          body:
+            leadId === ownerId
+              ? `The user handed browser tab "${tab.id}" back to you. The page may have changed: take a new snapshot and continue the browser task.`
+              : `The user handed browser tab "${tab.id}" back to subagent "${ownerId}". If its browser task is unfinished, message that subagent to take a new snapshot and continue.`,
+        },
+      })
+      .catch((err: unknown) => {
+        console.error("[browser] failed to notify session:", err);
+      });
+  }
+
+  private assertNotWaitingForUser(tab: ManagedTab): void {
+    if (tab.pauseWaiter?.notifiesSession) {
+      throw new BrowserWaitingForUserError(tab.id, tab.pauseReason ?? "");
+    }
   }
 
   takeoverTab(tabId: string, caller?: CallerContext): BrowserTabView {
@@ -1445,10 +1551,12 @@ export class BrowserService {
     const tab = this.tabs.get(tabId);
     if (!tab) throw new Error(`Browser tab "${tabId}" not found.`);
 
+    const handedBack = tab.controlState === "manual";
     tab.controlState = "agent";
     tab.pauseReason = undefined;
     tab.activeStep = undefined;
     tab.updatedAt = Date.now();
+    if (handedBack) this.notifyHandedBack(tab);
     if (tab.pauseWaiter) {
       const w = tab.pauseWaiter;
       tab.pauseWaiter = undefined;
@@ -1489,6 +1597,7 @@ export class BrowserService {
     input: BrowserActionInput,
     isAgentAction: boolean,
   ): Promise<BrowserActionResult> {
+    if (isAgentAction) this.assertNotWaitingForUser(tab);
     const act = input.action.trim().toLowerCase();
 
     if (MUTATING_ACTIONS[act]) {
@@ -1648,6 +1757,7 @@ export class BrowserService {
       };
     } catch (err) {
       if (err instanceof HumanHandoffRequiredError) {
+        if (isAgentAction && tab.controlState === "manual") await this.waitForHumanYield(tab);
         const snapshot = await this.pauseTabForHuman(tab, err.reason);
         return { tab: this.toTabView(tab), snapshot, resumedFromHuman: true };
       }
@@ -1702,7 +1812,9 @@ export class BrowserService {
   private async waitForHumanYield(tab: ManagedTab): Promise<void> {
     for (;;) {
       if (tab.controlState === "manual") {
-        throw new Error("User stopped the browser agent and took manual control of the tab.");
+        throw new Error(
+          `User stopped the browser agent and took manual control of the tab. ${HANDBACK_HINT}`,
+        );
       }
       if (tab.controlState === "idle") {
         throw new Error("The browser task already ended.");
@@ -1899,6 +2011,7 @@ export class BrowserService {
   async dispose(): Promise<void> {
     this.unregisterAttention?.();
     this.unsubscribeActivity();
+    this.unsubscribeSessions();
     await this.closeAllTabs();
     await this.frameHub.disposeAll();
     await this.profiles.disposeAll();

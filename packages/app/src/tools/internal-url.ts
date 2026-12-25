@@ -1495,6 +1495,12 @@ export async function readInternalUrl(
           ? `\n\n${formatAgentBrief(agent)}`
           : "";
       const metaLines: string[] = [];
+      const verdict = agent.verdict;
+      if (verdict) {
+        metaLines.push(
+          `Verdict: outcome=${verdict.outcome} kind=${verdict.kind} commit=${verdict.commit ?? "none"} treeHash=${verdict.treeHash ?? "none"}`,
+        );
+      }
       if (agent.modelSwitch) {
         const ms = agent.modelSwitch;
         const fromText = ms.from

@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import {
   Check,
@@ -164,7 +165,7 @@ export const UserShellCard = memo(function UserShellCard({
     const textToCopy = shell.output.trim()
       ? `$ ${shell.command}\n${shell.output}`
       : shell.command;
-    void navigator.clipboard?.writeText(textToCopy).then(() => {
+    void copyText(textToCopy).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });

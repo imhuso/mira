@@ -768,9 +768,7 @@ describe("AutopilotService", () => {
     });
     await harness.flush();
 
-    expect(harness.archiveSession).toHaveBeenCalledWith("sess-1", {
-      force: true,
-    });
+    expect(harness.archiveSession).toHaveBeenCalledWith("sess-1", { force: true, whenSettled: true });
     expect(harness.dispatch).toHaveBeenCalledWith("issue.release", {
       id: "local:1",
       cwd,
@@ -1238,9 +1236,7 @@ describe("AutopilotService", () => {
     });
     await harness2.flush();
 
-    expect(harness2.archiveSession).toHaveBeenCalledWith("sess-1", {
-      force: true,
-    });
+    expect(harness2.archiveSession).toHaveBeenCalledWith("sess-1", { force: true, whenSettled: true });
     const nextStatus = (await harness2.service.status({ cwd })) as AutopilotStatus;
     expect(nextStatus.batch).toBe(2);
     expect(nextStatus.items[0]).toMatchObject({
@@ -1404,6 +1400,39 @@ describe("AutopilotService delivery target", () => {
     expect(status.stoppedReason).toBe("target_reached");
     expect(startedIds(harness)).toHaveLength(4);
     await expect(service.setTarget({ cwd, target: 3 })).rejects.toThrow();
+    service.dispose();
+  });
+
+  it("changes concurrency while running without interrupting work", async () => {
+    const harness = createHarness({ pollItems: six });
+    const { cwd, service } = harness;
+    await service.start({ cwd, batchSize: 1 });
+    await harness.flush();
+    expect(startedIds(harness)).toHaveLength(1);
+
+    await service.setBatchSize({ cwd, batchSize: 3 });
+    await harness.flush();
+    expect(startedIds(harness)).toHaveLength(3);
+
+    await service.setBatchSize({ cwd, batchSize: 1 });
+    await harness.flush();
+    expect((await read(harness)).progress.running).toBe(3);
+    await merge(harness, 1);
+    await merge(harness, 2);
+    expect(startedIds(harness)).toHaveLength(3);
+    await merge(harness, 3);
+    expect(startedIds(harness)).toHaveLength(4);
+
+    const large = await service.setBatchSize({ cwd, batchSize: 1_000_000 });
+    expect(large.batchSize).toBe(1_000_000);
+    await harness.flush();
+    expect(startedIds(harness)).toHaveLength(6);
+    expect((await read(harness)).emptySlots?.length).toBeLessThanOrEqual(8);
+    await expect(service.setBatchSize({ cwd, batchSize: 0 })).rejects.toThrow();
+    await service.stop({ cwd });
+    await expect(service.setBatchSize({ cwd, batchSize: 2 })).rejects.toMatchObject({
+      code: "AUTOPILOT_NOT_RUNNING",
+    });
     service.dispose();
   });
 
@@ -3399,7 +3428,7 @@ describe("AutopilotService external driver lifecycle closure & restart wakeup", 
     });
     await harness.flush();
 
-    expect(harness.archiveSession).toHaveBeenCalledWith("sess-2826");
+    expect(harness.archiveSession).toHaveBeenCalledWith("sess-2826", { whenSettled: true });
     expect(harness.dispatch).toHaveBeenCalledWith("issue.release", {
       id: "local:2826",
       cwd,
@@ -3527,7 +3556,7 @@ describe("AutopilotService external driver lifecycle closure & restart wakeup", 
       state: "completed",
       archived: true,
     });
-    expect(harness.archiveSession).toHaveBeenCalledWith("sess-1");
+    expect(harness.archiveSession).toHaveBeenCalledWith("sess-1", { whenSettled: true });
     expect(harness.dispatch).toHaveBeenCalledWith("issue.release", {
       id: "local:1",
       cwd,
@@ -3646,7 +3675,7 @@ describe("AutopilotService external driver lifecycle closure & restart wakeup", 
     });
     await harness.flush();
 
-    expect(harness.archiveSession).toHaveBeenCalledWith("sess-2639", { force: true });
+    expect(harness.archiveSession).toHaveBeenCalledWith("sess-2639", { force: true, whenSettled: true });
     expect(harness.dispatch).toHaveBeenCalledWith("issue.release", {
       id: "local:2639",
       cwd,
@@ -4400,7 +4429,7 @@ describe("AutopilotService external driver lifecycle closure & restart wakeup", 
 
     status = (await service.status({ cwd })) as AutopilotStatus;
     expect(status.items[0]?.state).toBe("merged");
-    expect(harness.archiveSession).toHaveBeenCalledWith("sess-3119", { force: true });
+    expect(harness.archiveSession).toHaveBeenCalledWith("sess-3119", { force: true, whenSettled: true });
 
     const feed = await service.events({ cwd, after: 0 });
     expect(feed.events.some((e) => e.kind === "item_merged")).toBe(true);

@@ -58,6 +58,9 @@ async function chooseStop(name: string) {
   fireEvent.click(await screen.findByRole("menuitem", { name }));
 }
 
+const openRunSettings = () =>
+  fireEvent.click(screen.getByRole("button", { name: /运行设置/ }));
+
 describe("autopilot UI", () => {
   beforeAll(async () => {
     globalThis.ResizeObserver ??= class {
@@ -109,6 +112,66 @@ describe("autopilot UI", () => {
       name: "autopilot.start",
       payload: { cwd: CWD, batchSize: 6, mode: "batch", async: true },
     });
+  });
+
+  it("warns about high concurrency before starting but lets the user continue", async () => {
+    const dispatch = vi
+      .spyOn(getCoreClient(), "dispatch")
+      .mockResolvedValue(status({ mode: "rolling" }) as never);
+    openStartDialog();
+    const input = screen.getByRole("spinbutton", { name: "同时进行" });
+    const start = screen.getByRole("button", { name: "开启全托管" }) as HTMLButtonElement;
+    fireEvent.change(input, { target: { value: "0" } });
+    expect(start.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "50" } });
+    fireEvent.click(start);
+    expect((await screen.findByTestId("autopilot-batch-size-warning")).textContent).toContain("50");
+    expect(dispatch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "仍然使用" }));
+    await waitFor(() =>
+      expect(dispatch).toHaveBeenLastCalledWith({
+        name: "autopilot.start",
+        payload: { cwd: CWD, batchSize: 50, mode: "rolling", async: true },
+      }),
+    );
+  });
+
+  it("changes concurrency from the panel and warns only when it gets high", async () => {
+    const live = status({ mode: "rolling" });
+    vi.spyOn(getCoreClient(), "query").mockImplementation((async (q: { name: string }) =>
+      q.name === "autopilot.status" ? [live] : []) as never);
+    const dispatch = vi.spyOn(getCoreClient(), "dispatch").mockResolvedValue(live as never);
+    useAutopilotStore.setState({ byCwd: { [CWD]: live } });
+    render(<HostingControl />);
+    fireEvent.click(screen.getByTestId("topbar-hosting-control"));
+    await screen.findByTestId("hosting-panel");
+    // Folded by default, with the current values still readable.
+    expect(screen.queryByTestId("autopilot-batch-size-bar")).toBeNull();
+    expect(screen.getByTestId("autopilot-run-settings").textContent).toContain("同时 4 个 · 全部做完");
+    openRunSettings();
+    const setTo = (batchSize: number) => ({
+      name: "autopilot.set-batch-size",
+      payload: { cwd: CWD, batchSize },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "增加" }));
+    await waitFor(() => expect(dispatch).toHaveBeenLastCalledWith(setTo(5)));
+
+    const input = () =>
+      screen.getByRole("spinbutton", { name: "同时进行", hidden: true }) as HTMLInputElement;
+    await waitFor(() => expect(input().disabled).toBe(false));
+    fireEvent.change(input(), { target: { value: "20" } });
+    fireEvent.keyDown(input(), { key: "Enter" });
+    await screen.findByTestId("autopilot-batch-size-warning");
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(input().value).toBe("4");
+    expect(screen.getByTestId("hosting-panel")).toBeTruthy();
+
+    fireEvent.change(input(), { target: { value: "20" } });
+    fireEvent.keyDown(input(), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("button", { name: "仍然使用" }));
+    await waitFor(() => expect(dispatch).toHaveBeenLastCalledWith(setTo(20)));
   });
 
   it("start dialog explains when the issue board is unavailable", async () => {
@@ -195,7 +258,8 @@ describe("autopilot UI", () => {
     await screen.findByTestId("hosting-panel");
 
     const intake = screen.getByRole("switch", { name: "接新任务" });
-    const targetAll = screen.getByRole<HTMLButtonElement>("button", { name: "全部做完" });
+    const settings = () => screen.queryByTestId("autopilot-run-settings");
+    expect(settings()).not.toBeNull();
     expect(intake.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(intake);
     await waitFor(() => expect(intake.getAttribute("aria-checked")).toBe("false"));
@@ -204,11 +268,13 @@ describe("autopilot UI", () => {
       payload: { cwd: CWD, afterCurrent: true },
     });
     expect(chip.textContent).toContain("AP · 收尾中 · 剩 2 个");
-    expect(targetAll.disabled).toBe(true);
+    // Settings without effect are gone, and the limit no longer suggests free slots.
+    expect(settings()).toBeNull();
+    expect(screen.getByRole("tab", { name: /进行中/ }).textContent).not.toContain("/");
 
     fireEvent.click(intake);
     await waitFor(() => expect(intake.getAttribute("aria-checked")).toBe("true"));
-    expect(targetAll.disabled).toBe(false);
+    expect(settings()).not.toBeNull();
     expect(dispatch).toHaveBeenLastCalledWith({
       name: "autopilot.resume",
       payload: { cwd: CWD },
@@ -704,6 +770,7 @@ describe("autopilot UI", () => {
     expect(panel.textContent).not.toContain("Beyond goal");
     expect(panel.textContent).toContain("另有 4 个不在本次目标内");
 
+    openRunSettings();
     fireEvent.click(screen.getByRole("button", { name: "增加目标" }));
     await waitFor(() =>
       expect(dispatch).toHaveBeenLastCalledWith({
@@ -742,6 +809,7 @@ describe("autopilot UI", () => {
       const panel = await screen.findByTestId("hosting-panel");
       expect(panel.closest("[data-layout-mode]")?.getAttribute("data-layout-mode")).toBe("compact");
 
+      openRunSettings();
       fireEvent.click(screen.getByRole("button", { name: "指定数量" }));
       await waitFor(() =>
         expect(dispatch).toHaveBeenLastCalledWith({
@@ -930,6 +998,7 @@ describe("autopilot UI", () => {
     fireEvent.click(screen.getByTestId("topbar-hosting-control"));
     await screen.findByTestId("hosting-panel");
 
+    openRunSettings();
     fireEvent.click(screen.getByRole("button", { name: "指定数量" }));
     await waitFor(() =>
       expect(dispatch).toHaveBeenLastCalledWith({

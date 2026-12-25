@@ -799,7 +799,9 @@ export const Sidebar = memo(function Sidebar({
       const target = sessions.find((s) => s.id === sessionId);
       const isActive = Boolean(
         target &&
-          (target.status === "running" || waitingSessionIds.has(sessionId)),
+          (target.status === "running" ||
+            target.activity?.state === "waiting_agents" ||
+            waitingSessionIds.has(sessionId)),
       );
       if (!isActive) {
         void archiveSession(sessionId).then((res) => {
@@ -834,7 +836,9 @@ export const Sidebar = memo(function Sidebar({
       const target = sessions.find((s) => s.id === sessionId);
       const isActive = Boolean(
         target &&
-          (target.status === "running" || waitingSessionIds.has(sessionId)),
+          (target.status === "running" ||
+            target.activity?.state === "waiting_agents" ||
+            waitingSessionIds.has(sessionId)),
       );
       setPendingConfirm({
         kind: "delete-thread",

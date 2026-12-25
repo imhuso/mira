@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import type { OpenInTargetInfo } from "@mira/ui-api";
 import { Check, Copy, Folder, GitFork } from "lucide-react";
 import { Fragment, useState } from "react";
@@ -71,8 +72,7 @@ export function OpenInDropdownContent({
 
   const handleCopyPath = (e: React.MouseEvent) => {
     e.stopPropagation();
-    void navigator.clipboard
-      ?.writeText(resolvedPath)
+    void copyText(resolvedPath)
       .then(() => {
         setCopied(true);
         toast.success(t("common.copied"), {

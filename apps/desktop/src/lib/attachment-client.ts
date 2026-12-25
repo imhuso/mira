@@ -1,5 +1,6 @@
 import type { UserAttachment } from "@mira/runtime-api";
 import { invoke } from "@tauri-apps/api/core";
+import { i18n } from "../i18n/index.ts";
 import { getCoreClient } from "../store/session-store.ts";
 import { BoundedCache } from "./bounded-cache.ts";
 import { isTauriEnvironment } from "./core-client.ts";
@@ -360,11 +361,86 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-export async function saveClipboardImageBlob(
+/** Models reject images above roughly 5 MB once base64-encoded. */
+const MAX_UPLOAD_IMAGE_BYTES = 3.5 * 1024 * 1024;
+/** Largest image whose base64 form still fits one Core message (16 MiB). */
+const MAX_SENDABLE_IMAGE_BYTES = 11 * 1024 * 1024;
+/** Tried in order until the photo fits `MAX_UPLOAD_IMAGE_BYTES`. */
+const SHRINK_STEPS = [
+  { edge: 2560, quality: 0.85 },
+  { edge: 2048, quality: 0.75 },
+  { edge: 1536, quality: 0.65 },
+] as const;
+
+/** One at a time: decoding several full-size photos at once exhausts a phone's memory. */
+let shrinkQueue: Promise<unknown> = Promise.resolve();
+
+async function encodeSmallerJpeg(blob: Blob): Promise<Blob> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas 2D unavailable");
+    let result = blob;
+    for (const { edge, quality } of SHRINK_STEPS) {
+      const scale = Math.min(1, edge / Math.max(img.naturalWidth, img.naturalHeight));
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      // JPEG has no transparency; without this, clear areas turn black.
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      result = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (out) => (out ? resolve(out) : reject(new Error("JPEG encode failed"))),
+          "image/jpeg",
+          quality,
+        );
+      });
+      if (result.size <= MAX_UPLOAD_IMAGE_BYTES) break;
+    }
+    return result;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** Shrinks large photos, and converts HEIC, which models cannot read. */
+export async function prepareImageForUpload(
   blob: Blob,
-  nameHint?: string,
+  name?: string,
+): Promise<{ readonly blob: Blob; readonly name?: string }> {
+  const original = { blob, ...(name ? { name } : {}) };
+  // Some web views report no type for HEIC files.
+  const isHeic =
+    /^image\/hei[cf]/i.test(blob.type) || (!blob.type && /\.hei[cf]$/i.test(name ?? ""));
+  if (blob.size <= MAX_UPLOAD_IMAGE_BYTES && !isHeic) return original;
+  const run = shrinkQueue.then(() => encodeSmallerJpeg(blob));
+  shrinkQueue = run.catch(() => {});
+  try {
+    const smaller = await run;
+    if (smaller.size >= blob.size && !isHeic) return original;
+    return {
+      blob: smaller,
+      ...(name ? { name: `${name.replace(/\.[^.]+$/, "")}.jpg` } : {}),
+    };
+  } catch {
+    if (blob.size > MAX_SENDABLE_IMAGE_BYTES) {
+      throw new Error(i18n.t("attachments.tooLarge"));
+    }
+    return original;
+  }
+}
+
+export async function saveClipboardImageBlob(
+  source: Blob,
+  sourceName?: string,
   previewUrl?: string,
 ): Promise<SavedImageAttachment> {
+  const { blob, name: nameHint } = await prepareImageForUpload(source, sourceName);
   const dataUrl = await blobToDataUrl(blob);
   const saved = await getCoreClient().dispatch<
     { dataBase64: string; mimeType?: string; name?: string },
