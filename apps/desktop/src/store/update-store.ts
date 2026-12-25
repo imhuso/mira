@@ -17,6 +17,7 @@ export interface UpdateStoreState {
   fetchUpdate: () => Promise<void>;
   checkUpdate: () => Promise<void>;
   installUpdate: (options: { readonly allowDowngrade: boolean }) => Promise<void>;
+  switchUpdateNow: () => Promise<void>;
   setUpdateChannel: (channel: UpdateChannel) => Promise<void>;
   setUpdateAutoCheck: (enabled: boolean) => Promise<void>;
   applyStatus: (status: UpdateStatus) => void;
@@ -42,6 +43,7 @@ export const useUpdateStore = create<UpdateStoreState>((set) => {
     },
     checkUpdate: () => dispatch("update.check", {}),
     installUpdate: (options) => dispatch("update.install", { ...options }),
+    switchUpdateNow: () => dispatch("update.switchNow", {}),
     setUpdateChannel: (channel) => dispatch("update.channel", { channel }),
     setUpdateAutoCheck: (enabled) => dispatch("update.autoCheck", { enabled }),
     applyStatus: (status) => set({ status }),

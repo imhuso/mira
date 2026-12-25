@@ -373,6 +373,12 @@ export class UpdateService {
     return this.getStatus();
   }
 
+  /** Stops waiting for running tasks and switches versions; does nothing unless an update is waiting. */
+  switchNow(): UpdateStatus {
+    if (this.phase === "switching") this.daemon.cutoverNow();
+    return this.getStatus();
+  }
+
   private async runInstall(manifest: UpdateManifest): Promise<void> {
     const workDir = path.join(this.updatesDir, "download");
     try {

@@ -74,6 +74,18 @@ export function registerUpdateRpcCommands(ctx: RpcContext): void {
   });
 
   ctx.commands.register({
+    id: "update.switchNow",
+    domain: "update",
+    action: "switchNow",
+    kind: "command",
+    description:
+      "Switch to the update being installed without waiting for running tasks, which are interrupted",
+    inputSchema: { type: "object", properties: {} },
+    outputSchema: { type: "object" },
+    handler: () => ctx.update.switchNow(),
+  });
+
+  ctx.commands.register({
     id: "update.channel",
     domain: "update",
     action: "channel",

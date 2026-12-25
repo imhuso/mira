@@ -28,6 +28,8 @@ interface HarnessOptions {
   readonly tamper?: (files: Map<string, Buffer>) => void;
   readonly packagedVersion?: string;
   readonly upgradeError?: string;
+  /** Core keeps waiting for running tasks until it is told to switch. */
+  readonly busy?: boolean;
   readonly selfCheckError?: string;
   readonly failReplace?: boolean;
   readonly status?: number;
@@ -62,6 +64,7 @@ function harness(options: HarnessOptions = {}) {
   kernel.events.on<UpdateStatus>("update.changed", (s) => void events.push(s));
 
   const upgrades: string[] = [];
+  let cutovers = 0;
   const daemon = {
     getStatus: async () => ({ installed: resident }),
     selfCheck: async () =>
@@ -69,7 +72,9 @@ function harness(options: HarnessOptions = {}) {
     upgrade: async ({ from }: { from: string }) => {
       upgrades.push(from);
       if (options.upgradeError) throw new Error(options.upgradeError);
+      if (options.busy) await vi.waitUntil(() => cutovers > 0);
     },
+    cutoverNow: () => void cutovers++,
   } as unknown as DaemonService;
 
   const create = (version: string) => {
@@ -131,6 +136,7 @@ function harness(options: HarnessOptions = {}) {
     notices,
     requests,
     upgrades,
+    cutovers: () => cutovers,
     appPath,
     config,
     installed: () => fs.readFileSync(execPath, "utf8"),
@@ -194,6 +200,19 @@ describe("UpdateService", () => {
     expect(h.installed()).toBe("0.0.9");
     expect(h.leftovers()).toEqual([]);
     expect(h.service.getStatus().phase).toBe("idle");
+  });
+
+  it("switches on request only while an update is waiting", async () => {
+    const h = harness({ busy: true });
+    h.service.switchNow();
+    expect(h.cutovers()).toBe(0);
+
+    await h.service.check();
+    await h.service.install();
+    await vi.waitFor(() => expect(h.service.getStatus().phase).toBe("switching"));
+    h.service.switchNow();
+    await vi.waitFor(() => expect(h.service.getStatus().phase).toBe("restart-required"));
+    expect(h.cutovers()).toBe(1);
   });
 
   it("installs an older stable version only after confirmation", async () => {

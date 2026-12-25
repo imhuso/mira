@@ -402,6 +402,45 @@ describe("DaemonService self-upgrade & auto-rollback", () => {
     expect(resolveVersionSymlinkId(coreCurrentLinkPath(miraHome))).toBe("0.2.0-bbb2222");
   });
 
+  it.each(["while waiting", "during the self-check"])("cuts over on request %s", async (when) => {
+    const { homeDir, miraHome, makeFakeBin } = makeEnv();
+    const v1Bin = makeFakeBin(`v1.app/Contents/MacOS/${CORE_BINARY_FILENAME}`, "#!/bin/sh\n# v1\n");
+    const v2Bin = makeFakeBin("v2-mira-core", "#!/bin/sh\n# v2\n");
+    const clock = new FakeClock();
+    const svc: DaemonService = new DaemonService(createKernel(), {
+      supervisor: new MockUpgradeSupervisor(),
+      sessions: {
+        hasBusySessions: () => true,
+        listSessions: () => [{ id: "s1", status: "running" }],
+        hasRunningTurns: () => true,
+        setDraining: () => {},
+        isDraining: () => true,
+      } as unknown as SessionService,
+      homeDir,
+      miraHome,
+      execPath: v1Bin,
+      version: "0.1.0",
+      commit: "aaa1111",
+      mode: "launchd",
+      clock,
+      selfCheckRunner: async () => {
+        if (when === "during the self-check") svc.cutoverNow();
+        return { ok: true, version: "0.2.0", commit: "bbb2222" };
+      },
+    });
+    await svc.install();
+
+    const upgrade = svc.upgrade({ from: v2Bin });
+    if (when === "while waiting") {
+      await new Promise((r) => setImmediate(r));
+      expect(resolveVersionSymlinkId(coreCurrentLinkPath(miraHome))).toBe("0.1.0-aaa1111");
+      svc.cutoverNow();
+      clock.advance(500);
+    }
+    await upgrade;
+    expect(resolveVersionSymlinkId(coreCurrentLinkPath(miraHome))).toBe("0.2.0-bbb2222");
+  });
+
   it("auto-rolls back to previous after >= 2 startup crashes and emits rollback notification", async () => {
     const { homeDir, miraHome, makeFakeBin, notices, notifications } = makeEnv();
     const v1Bin = makeFakeBin(

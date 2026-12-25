@@ -274,6 +274,8 @@ export class DaemonService {
   private requestSelfShutdown?: () => void;
 
   private pendingRestart = false;
+  /** Set by `cutoverNow`: the running upgrade stops waiting for in-flight turns. */
+  private skipDrainWait = false;
   private pendingHandoffUnsub?: () => void;
   private confirmTimer: ReturnType<typeof setTimeout> | null = null;
   private lifecycleStarted = false;
@@ -979,6 +981,11 @@ export class DaemonService {
     return this.selfCheckRunner(binaryPath, checkEnv);
   }
 
+  /** Makes a running `upgrade` switch without waiting for in-flight turns, as it does at its deadline. */
+  cutoverNow(): void {
+    this.skipDrainWait = true;
+  }
+
   /**
    * Stages, self-checks, drains (no new turns; waits for in-flight turns up to a
    * deadline), atomically switches `previous`/`current`, launches the
@@ -1004,6 +1011,7 @@ export class DaemonService {
       throw new DaemonError(err instanceof Error ? err.message : String(err));
     }
 
+    this.skipDrainWait = false;
     const versionsRoot = coreVersionsDir(this.miraHome);
     fs.mkdirSync(versionsRoot, { recursive: true, mode: 0o700 });
     const stagingDir = path.join(
@@ -1068,14 +1076,15 @@ export class DaemonService {
     const sessions = this.getSessions();
     if (!this.headless && options.waitIdle !== false && sessions) {
       sessions.setDraining(true);
-      if (sessions.hasRunningTurns()) {
+      const mustWait = () => !this.skipDrainWait && sessions.hasRunningTurns();
+      if (mustWait()) {
         waitedForIdle = true;
         this.pendingRestart = true;
         await this.emitChanged();
         try {
           await this.waitForIdle({
             timeoutMs: options.timeoutMs ?? DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
-            isBusy: () => sessions.hasRunningTurns(),
+            isBusy: mustWait,
           });
         } catch (err) {
           if (this.disposed) {
