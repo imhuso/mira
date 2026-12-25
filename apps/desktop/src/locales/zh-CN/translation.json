@@ -3838,7 +3838,6 @@
     "newWorktree": "在新 worktree 中工作",
     "newWorktreeDesc": "不动当前检出",
     "agentWorktreeDesc": "不动当前检出，开启会话后由 Agent 创建",
-    "agentWorktreeTooltipPath": "开启会话后由 Agent 在 {{dir}} 下创建隔离 worktree",
     "worktreeSelected": "新 Worktree",
     "configurePathShort": "路径设置",
     "creatingWorktree": "正在创建 worktree…",
@@ -3847,7 +3846,10 @@
     "searchPlaceholder": "搜索本地分支…",
     "noMatches": "没有匹配的分支",
     "worktreeActiveTitle": "Worktree 隔离中",
-    "worktreePendingTitle": "将在新 Worktree 中工作",
+    "worktreeTurnOn": "开启：在新 worktree 中工作",
+    "worktreeTurnOff": "关闭：改回当前检出",
+    "worktreeRememberHint": "本项目新会话会沿用",
+    "worktreeDetails": "Worktree 详情",
     "worktreeStatusIsolated": "已隔离",
     "worktreeStatusPending": "待创建",
     "worktreeRunningHint": "会话运行中，完成后可切换分支或开关 Worktree",
@@ -4680,8 +4682,7 @@
       "bashRecent": "{{count}} 最近结束",
       "gitChangesCount": "{{count}} 改动",
       "gitChangesGeneric": "有改动",
-      "worktreeIsolated": "Worktree · 已隔离",
-      "worktreePending": "Worktree · 待创建"
+      "worktreeIsolated": "Worktree · 已隔离"
     },
     "gitChangesTooltip": {
       "title": "未提交改动",

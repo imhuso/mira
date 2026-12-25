@@ -143,6 +143,8 @@ export interface GitWorktreeConfigView {
   readonly defaultUseWorktreeGlobal: boolean;
   /** Explicit project-level override for `defaultUseWorktree`, if set. */
   readonly defaultUseWorktreeProjectOverride?: boolean;
+  /** Last worktree choice for new chats in this project (false until chosen, or outside Git). */
+  readonly newSessionWorktree: boolean;
 }
 
 export const GIT_UPDATED_TOPIC = "git.updated";
@@ -719,7 +721,7 @@ export class GitService {
         "Missing working directory path",
       );
     }
-    const { repoRoot } = await this.resolveRepoRoot(cwd);
+    const { isRepo, repoRoot } = await this.resolveRepoRoot(cwd);
     const projectName = path.basename(repoRoot) || "project";
     const projectSubdir = sanitizeWorktreeDirSlug(projectName);
 
@@ -789,6 +791,7 @@ export class GitService {
       ...(typeof projectUseWorktreeRaw === "boolean"
         ? { defaultUseWorktreeProjectOverride: projectUseWorktreeRaw }
         : {}),
+      newSessionWorktree: isRepo && storedProject?.newSessionWorktree === true,
     };
   }
 
@@ -798,6 +801,7 @@ export class GitService {
       readonly worktreeDir?: string | null;
       readonly strictMainCheckout?: boolean | null;
       readonly defaultUseWorktree?: boolean | null;
+      readonly newSessionWorktree?: boolean | null;
     },
   ): Promise<GitWorktreeConfigView> {
     if (!cwd || typeof cwd !== "string") {
@@ -840,17 +844,25 @@ export class GitService {
             ? undefined
             : Boolean(options.defaultUseWorktree)
           : prevEntry.defaultUseWorktree;
+      const nextNewSessionWorktree =
+        options.newSessionWorktree !== undefined
+          ? (options.newSessionWorktree ?? undefined)
+          : prevEntry.newSessionWorktree;
 
       if (
         nextWorktreeDir ||
         nextStrict !== undefined ||
-        nextDefaultUseWorktree !== undefined
+        nextDefaultUseWorktree !== undefined ||
+        nextNewSessionWorktree !== undefined
       ) {
         nextProjects[repoRoot] = {
           ...(nextWorktreeDir ? { worktreeDir: nextWorktreeDir } : {}),
           ...(nextStrict !== undefined ? { strictMainCheckout: nextStrict } : {}),
           ...(nextDefaultUseWorktree !== undefined
             ? { defaultUseWorktree: nextDefaultUseWorktree }
+            : {}),
+          ...(nextNewSessionWorktree !== undefined
+            ? { newSessionWorktree: nextNewSessionWorktree }
             : {}),
         };
       } else {

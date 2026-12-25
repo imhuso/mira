@@ -13,6 +13,8 @@ export function Popover({
 }
 export const PopoverTrigger = PopoverPrimitive.Trigger;
 
+export const PopoverAnchor = PopoverPrimitive.Anchor;
+
 export const PopoverContent = forwardRef<
   HTMLDivElement,
   ComponentPropsWithoutRef<typeof PopoverPrimitive.Content>

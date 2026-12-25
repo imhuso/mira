@@ -932,6 +932,17 @@ export function updateAssistantMessage(
   return { ...messagesBySession, [sessionId]: nextList };
 }
 
+/** Whether the next new chat in `cwd` uses a worktree; undefined until the project's choice is loaded. */
+export function resolveNewChatWorktree(
+  state: {
+    readonly pendingWorktreeMode: boolean | null;
+    readonly newSessionWorktreeByCwd: Readonly<Record<string, boolean>>;
+  },
+  cwd: string,
+): boolean | undefined {
+  return state.pendingWorktreeMode ?? state.newSessionWorktreeByCwd[cwd];
+}
+
 export const INITIAL_DATA_STATE = {
   connectionState: "disconnected" as ConnectionState,
   connectionError: null as string | null,
@@ -968,7 +979,8 @@ export const INITIAL_DATA_STATE = {
   archivedSessionCount: 0,
   activeSessionId: null as string | null,
   cwd: ".",
-  pendingWorktreeMode: false,
+  pendingWorktreeMode: null as boolean | null,
+  newSessionWorktreeByCwd: {} as Readonly<Record<string, boolean>>,
   pendingTeamMode: null as boolean | null,
   pendingPermissionMode: null as PermissionMode | null,
   pendingThinkingLevel: null as ThinkingLevel | null,

@@ -782,6 +782,8 @@ export interface StoredProjectConfig {
   readonly worktreeDir?: string;
   readonly strictMainCheckout?: boolean;
   readonly defaultUseWorktree?: boolean;
+  /** Last worktree choice made for a new chat in this project; new chats start from it. */
+  readonly newSessionWorktree?: boolean;
 }
 
 export interface StoredStatusLineConfig {
@@ -1936,15 +1938,21 @@ export function parseMiraConfig(raw: string): MiraConfig {
           typeof entry.defaultUseWorktree === "boolean"
             ? entry.defaultUseWorktree
             : undefined;
+        const newSessionWorktree =
+          typeof entry.newSessionWorktree === "boolean"
+            ? entry.newSessionWorktree
+            : undefined;
         if (
           wtDir ||
           strictMainCheckout !== undefined ||
-          defaultUseWorktree !== undefined
+          defaultUseWorktree !== undefined ||
+          newSessionWorktree !== undefined
         ) {
           cleanedProjects[normalizeProjectConfigKey(key)] = {
             ...(wtDir ? { worktreeDir: wtDir } : {}),
             ...(strictMainCheckout !== undefined ? { strictMainCheckout } : {}),
             ...(defaultUseWorktree !== undefined ? { defaultUseWorktree } : {}),
+            ...(newSessionWorktree !== undefined ? { newSessionWorktree } : {}),
           };
         }
       }
@@ -3446,15 +3454,21 @@ export function serializeMiraConfig(
         typeof entry?.defaultUseWorktree === "boolean"
           ? entry.defaultUseWorktree
           : undefined;
+      const newSessionWorktree =
+        typeof entry?.newSessionWorktree === "boolean"
+          ? entry.newSessionWorktree
+          : undefined;
       if (
         wtDir.length > 0 ||
         strictMainCheckout !== undefined ||
-        defaultUseWorktree !== undefined
+        defaultUseWorktree !== undefined ||
+        newSessionWorktree !== undefined
       ) {
         projectsOut[normalizeProjectConfigKey(rawKey)] = {
           ...(wtDir.length > 0 ? { worktreeDir: wtDir } : {}),
           ...(strictMainCheckout !== undefined ? { strictMainCheckout } : {}),
           ...(defaultUseWorktree !== undefined ? { defaultUseWorktree } : {}),
+          ...(newSessionWorktree !== undefined ? { newSessionWorktree } : {}),
         };
       }
     }

@@ -3838,7 +3838,6 @@
     "newWorktree": "Work in a New Worktree",
     "newWorktreeDesc": "Keeps your checkout untouched",
     "agentWorktreeDesc": "Keeps checkout untouched; created by Agent on start",
-    "agentWorktreeTooltipPath": "Agent will create an isolated worktree under {{dir}} when the session starts",
     "worktreeSelected": "New Worktree",
     "configurePathShort": "Path",
     "creatingWorktree": "Creating worktree…",
@@ -3847,7 +3846,10 @@
     "searchPlaceholder": "Filter local branches…",
     "noMatches": "No matching branches",
     "worktreeActiveTitle": "Isolated Worktree Active",
-    "worktreePendingTitle": "New Worktree Pending",
+    "worktreeTurnOn": "Turn on: work in a new worktree",
+    "worktreeTurnOff": "Turn off: work in the current checkout",
+    "worktreeRememberHint": "New chats in this project keep this choice",
+    "worktreeDetails": "Worktree details",
     "worktreeStatusIsolated": "Isolated",
     "worktreeStatusPending": "Pending",
     "worktreeRunningHint": "Session is running; switch branches or toggle Worktree once idle",
@@ -4680,8 +4682,7 @@
       "bashRecent": "{{count}} recent",
       "gitChangesCount": "{{count}} changed",
       "gitChangesGeneric": "Changed",
-      "worktreeIsolated": "Worktree · Isolated",
-      "worktreePending": "Worktree · Pending"
+      "worktreeIsolated": "Worktree · Isolated"
     },
     "gitChangesTooltip": {
       "title": "Uncommitted changes",

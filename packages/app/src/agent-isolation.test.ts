@@ -398,6 +398,32 @@ describe("T8 Agent Isolation", () => {
     expect(kernel).toBeDefined();
   });
 
+  it("remembers the new-chat worktree choice per project without touching other settings", async () => {
+    const repoDir = makeTempGitRepo();
+    const plainDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-wt-plain-"));
+    const miraHome = fs.mkdtempSync(path.join(os.tmpdir(), "mira-wt-choice-"));
+    cleanupDirs.push(repoDir, plainDir, miraHome);
+    const configPath = path.join(miraHome, "config.yml");
+    const git = new GitService(() => new MiraConfigStore(configPath));
+
+    expect((await git.getWorktreeConfig(repoDir)).newSessionWorktree).toBe(false);
+
+    await git.setProjectWorktreeConfig(repoDir, { defaultUseWorktree: false });
+    await git.setProjectWorktreeConfig(repoDir, { newSessionWorktree: true });
+    const saved = await git.getWorktreeConfig(repoDir);
+    expect(saved.newSessionWorktree).toBe(true);
+    expect(saved.defaultUseWorktree).toBe(false);
+
+    await git.setProjectWorktreeConfig(repoDir, { newSessionWorktree: null });
+    const cleared = await git.getWorktreeConfig(repoDir);
+    expect(cleared.newSessionWorktree).toBe(false);
+    expect(cleared.defaultUseWorktreeSource).toBe("project");
+
+    // Outside Git there is nothing to create a worktree from.
+    await git.setProjectWorktreeConfig(plainDir, { newSessionWorktree: true });
+    expect((await git.getWorktreeConfig(plainDir)).newSessionWorktree).toBe(false);
+  });
+
   it("persists unified strictMainCheckout in git.worktree.config and MiraConfigStore", async () => {
     const repoDir = makeTempGitRepo();
     const miraHome = fs.mkdtempSync(path.join(os.tmpdir(), "mira-t8-strict-"));
