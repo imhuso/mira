@@ -49,8 +49,13 @@
     "cmdk": "^1.1.1",
     "i18next": "^27.2.16",
     "katex": "^0.19.1",
+<<<<<<< HEAD
     "lucide-react": "^0.511.0",
     "mermaid": "^13.0.0",
+=======
+    "lucide-react": "^1.94.0",
+    "mermaid": "^12.4.1",
+>>>>>>> origin/main
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-i18next": "^18.0.4",
