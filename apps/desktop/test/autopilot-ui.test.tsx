@@ -111,6 +111,62 @@ describe("autopilot UI", () => {
     });
   });
 
+  it("warns about high concurrency before starting but lets the user continue", async () => {
+    const dispatch = vi
+      .spyOn(getCoreClient(), "dispatch")
+      .mockResolvedValue(status({ mode: "rolling" }) as never);
+    openStartDialog();
+    const input = screen.getByRole("spinbutton", { name: "同时进行" });
+    const start = screen.getByRole("button", { name: "开启全托管" }) as HTMLButtonElement;
+    fireEvent.change(input, { target: { value: "0" } });
+    expect(start.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "50" } });
+    fireEvent.click(start);
+    expect((await screen.findByTestId("autopilot-batch-size-warning")).textContent).toContain("50");
+    expect(dispatch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "仍然使用" }));
+    await waitFor(() =>
+      expect(dispatch).toHaveBeenLastCalledWith({
+        name: "autopilot.start",
+        payload: { cwd: CWD, batchSize: 50, mode: "rolling", async: true },
+      }),
+    );
+  });
+
+  it("changes concurrency from the panel and warns only when it gets high", async () => {
+    const live = status({ mode: "rolling" });
+    vi.spyOn(getCoreClient(), "query").mockImplementation((async (q: { name: string }) =>
+      q.name === "autopilot.status" ? [live] : []) as never);
+    const dispatch = vi.spyOn(getCoreClient(), "dispatch").mockResolvedValue(live as never);
+    useAutopilotStore.setState({ byCwd: { [CWD]: live } });
+    render(<HostingControl />);
+    fireEvent.click(screen.getByTestId("topbar-hosting-control"));
+    await screen.findByTestId("hosting-panel");
+    const setTo = (batchSize: number) => ({
+      name: "autopilot.set-batch-size",
+      payload: { cwd: CWD, batchSize },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "增加" }));
+    await waitFor(() => expect(dispatch).toHaveBeenLastCalledWith(setTo(5)));
+
+    const input = () =>
+      screen.getByRole("spinbutton", { name: "同时进行", hidden: true }) as HTMLInputElement;
+    await waitFor(() => expect(input().disabled).toBe(false));
+    fireEvent.change(input(), { target: { value: "20" } });
+    fireEvent.keyDown(input(), { key: "Enter" });
+    await screen.findByTestId("autopilot-batch-size-warning");
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(input().value).toBe("4");
+    expect(screen.getByTestId("hosting-panel")).toBeTruthy();
+
+    fireEvent.change(input(), { target: { value: "20" } });
+    fireEvent.keyDown(input(), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("button", { name: "仍然使用" }));
+    await waitFor(() => expect(dispatch).toHaveBeenLastCalledWith(setTo(20)));
+  });
+
   it("start dialog explains when the issue board is unavailable", async () => {
     const dispatch = vi.spyOn(getCoreClient(), "dispatch");
     useSessionStore.setState({ registeredCommands: {} } as never);

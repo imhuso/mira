@@ -2164,7 +2164,8 @@ export class SecretaryService {
             },
             batchSize: {
               type: "integer",
-              description: "Optional concurrent batch size (1–8, default 4)",
+              description:
+                "Optional number of issues worked on at once (positive integer, default 4); go above 8 only when the user asks",
             },
             mode: {
               type: "string",

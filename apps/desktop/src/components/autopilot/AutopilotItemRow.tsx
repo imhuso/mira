@@ -5,6 +5,7 @@ import { cn } from "../../lib/cn.ts";
 import { type AutopilotItemView, autopilotUserWait } from "../../store/autopilot-store.ts";
 import { useSessionStore } from "../../store/session-store.ts";
 import { QueueWaited } from "../agent-hub/AgentQueueDetails.tsx";
+import { IssueOriginIcon } from "../issues/IssueOriginIcon.tsx";
 import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
 import { StatusDot, type StatusTone } from "../ui/status-dot.tsx";
 import {
@@ -93,7 +94,10 @@ export function AutopilotItemRow({
           </div>
         )}
         <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[11px] leading-4 text-[var(--fg-muted)]">
-          <span className="shrink-0 font-mono tabular-nums">#{issueDisplayKey(item.issueId)}</span>
+          <span className="shrink-0 font-mono tabular-nums">
+            <IssueOriginIcon issueId={item.issueId} className="mr-1 align-[-2px]" />
+            #{issueDisplayKey(item.issueId)}
+          </span>
           {wait && (
             <span className="shrink-0 font-medium text-[var(--warning)]">
               {t("autopilot.wait.label")}

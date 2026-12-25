@@ -1,15 +1,13 @@
-import { Minus, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatUserError } from "../../../lib/humanize-error.ts";
 import { useCommandAvailable } from "../../../lib/use-command-allowed.ts";
 import {
+  AUTOPILOT_BATCH_SIZE_WARN_ABOVE,
   AUTOPILOT_DEFAULT_BATCH_SIZE,
   AUTOPILOT_DEFAULT_MODE,
   AUTOPILOT_DEFAULT_TARGET,
-  AUTOPILOT_MAX_BATCH_SIZE,
   AUTOPILOT_MAX_TARGET,
-  AUTOPILOT_MIN_BATCH_SIZE,
   type AutopilotMode,
   autopilotKey,
   useAutopilotStore,
@@ -20,13 +18,17 @@ import { useSessionStore } from "../../../store/session-store.ts";
 import { toast } from "../../../store/toast-store.ts";
 import { useUnattendedStore } from "../../../store/unattended-store.ts";
 import {
+  AutopilotBatchSizeInput,
+  AutopilotBatchSizeWarning,
+  parseBatchSize,
+} from "../../autopilot/AutopilotBatchSize.tsx";
+import {
   AutopilotDriverField,
   useSelectableAutopilotDrivers,
 } from "../../autopilot/AutopilotDriverField.tsx";
 import { Button } from "../../ui/button.tsx";
 import { Checkbox } from "../../ui/checkbox.tsx";
 import { Dialog, DialogFooter, DialogHeader } from "../../ui/dialog.tsx";
-import { IconButton } from "../../ui/icon-button.tsx";
 import { Input } from "../../ui/input.tsx";
 import { SegmentedControl } from "../../ui/segmented-control.tsx";
 import { Switch } from "../../ui/switch.tsx";
@@ -59,7 +61,9 @@ export function HostingStartDialog() {
   const [outcome, setOutcome] = useState<StartOutcome | null>(null);
   const [starting, setStarting] = useState(false);
 
-  const [batchSize, setBatchSize] = useState(AUTOPILOT_DEFAULT_BATCH_SIZE);
+  const [batchSizeText, setBatchSizeText] = useState(String(AUTOPILOT_DEFAULT_BATCH_SIZE));
+  const [warningSize, setWarningSize] = useState<number | null>(null);
+  const batchSize = parseBatchSize(batchSizeText);
   const [pace, setPace] = useState<AutopilotMode>(AUTOPILOT_DEFAULT_MODE);
   const [confirmBatches, setConfirmBatches] = useState(false);
   const [selectedDriver, setSelectedDriver] = useState<string | undefined>(undefined);
@@ -93,7 +97,8 @@ export function HostingStartDialog() {
     setSelected(initial ? [initial] : []);
     setConfirming(null);
     setOutcome(null);
-    setBatchSize(AUTOPILOT_DEFAULT_BATCH_SIZE);
+    setBatchSizeText(String(AUTOPILOT_DEFAULT_BATCH_SIZE));
+    setWarningSize(null);
     setPace(AUTOPILOT_DEFAULT_MODE);
     setConfirmBatches(false);
     setSelectedDriver(undefined);
@@ -126,7 +131,9 @@ export function HostingStartDialog() {
   const target = Number(targetText);
   const targetValid = Number.isInteger(target) && target >= 1 && target <= AUTOPILOT_MAX_TARGET;
   const targetHint =
-    targetScope === "all"
+    batchSize === undefined
+      ? t("autopilot.start.batchSizeInvalid")
+      : targetScope === "all"
       ? t("autopilot.start.previewAll", { size: batchSize })
       : !targetValid
         ? t("autopilot.start.targetInvalid", { max: AUTOPILOT_MAX_TARGET })
@@ -147,7 +154,10 @@ export function HostingStartDialog() {
     !starting &&
     (mode === "standard"
       ? !standardOn && !standardBusy
-      : canStartIssue && targets.length > 0 && (targetScope === "all" || targetValid));
+      : canStartIssue &&
+        targets.length > 0 &&
+        batchSize !== undefined &&
+        (targetScope === "all" || targetValid));
 
   const startStandard = async () => {
     const { activeSessionId, sessionsById, sessions } = useSessionStore.getState();
@@ -164,6 +174,7 @@ export function HostingStartDialog() {
   };
 
   const startFull = async (list: readonly Project[]) => {
+    if (batchSize === undefined) return;
     setStarting(true);
     const started: string[] = [];
     const alreadyRunning: string[] = [];
@@ -212,11 +223,18 @@ export function HostingStartDialog() {
     }
   };
 
+  const proceedFull = () => {
+    setWarningSize(null);
+    if (scope === "every") setConfirming(projects);
+    else void startFull(targets);
+  };
+
   const submit = () => {
     if (!canConfirm) return;
     if (mode === "standard") void startStandard();
-    else if (scope === "every") setConfirming(projects);
-    else void startFull(targets);
+    else if (batchSize !== undefined && batchSize > AUTOPILOT_BATCH_SIZE_WARN_ABOVE) {
+      setWarningSize(batchSize);
+    } else proceedFull();
   };
 
   const modeOptions = [
@@ -413,30 +431,12 @@ export function HostingStartDialog() {
                       {t("autopilot.start.batchSizeHint")}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <IconButton
-                      label={t("autopilot.start.decrease")}
-                      size="icon-sm"
-                      disabled={starting || batchSize <= AUTOPILOT_MIN_BATCH_SIZE}
-                      onClick={() => setBatchSize((n) => Math.max(AUTOPILOT_MIN_BATCH_SIZE, n - 1))}
-                    >
-                      <Minus strokeWidth={1.5} />
-                    </IconButton>
-                    <span
-                      data-testid="autopilot-batch-size"
-                      className="w-6 text-center text-[13px] font-medium tabular-nums text-[var(--fg)]"
-                    >
-                      {batchSize}
-                    </span>
-                    <IconButton
-                      label={t("autopilot.start.increase")}
-                      size="icon-sm"
-                      disabled={starting || batchSize >= AUTOPILOT_MAX_BATCH_SIZE}
-                      onClick={() => setBatchSize((n) => Math.min(AUTOPILOT_MAX_BATCH_SIZE, n + 1))}
-                    >
-                      <Plus strokeWidth={1.5} />
-                    </IconButton>
-                  </div>
+                  <AutopilotBatchSizeInput
+                    text={batchSizeText}
+                    disabled={starting}
+                    onTextChange={setBatchSizeText}
+                    onStep={(next) => setBatchSizeText(String(next))}
+                  />
                 </div>
 
                 <div className="space-y-1.5">
@@ -535,6 +535,11 @@ export function HostingStartDialog() {
           </>
         )}
       </DialogFooter>
+      <AutopilotBatchSizeWarning
+        size={warningSize}
+        onConfirm={proceedFull}
+        onCancel={() => setWarningSize(null)}
+      />
     </Dialog>
   );
 }

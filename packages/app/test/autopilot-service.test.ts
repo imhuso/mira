@@ -1403,6 +1403,39 @@ describe("AutopilotService delivery target", () => {
     service.dispose();
   });
 
+  it("changes concurrency while running without interrupting work", async () => {
+    const harness = createHarness({ pollItems: six });
+    const { cwd, service } = harness;
+    await service.start({ cwd, batchSize: 1 });
+    await harness.flush();
+    expect(startedIds(harness)).toHaveLength(1);
+
+    await service.setBatchSize({ cwd, batchSize: 3 });
+    await harness.flush();
+    expect(startedIds(harness)).toHaveLength(3);
+
+    await service.setBatchSize({ cwd, batchSize: 1 });
+    await harness.flush();
+    expect((await read(harness)).progress.running).toBe(3);
+    await merge(harness, 1);
+    await merge(harness, 2);
+    expect(startedIds(harness)).toHaveLength(3);
+    await merge(harness, 3);
+    expect(startedIds(harness)).toHaveLength(4);
+
+    const large = await service.setBatchSize({ cwd, batchSize: 1_000_000 });
+    expect(large.batchSize).toBe(1_000_000);
+    await harness.flush();
+    expect(startedIds(harness)).toHaveLength(6);
+    expect((await read(harness)).emptySlots?.length).toBeLessThanOrEqual(8);
+    await expect(service.setBatchSize({ cwd, batchSize: 0 })).rejects.toThrow();
+    await service.stop({ cwd });
+    await expect(service.setBatchSize({ cwd, batchSize: 2 })).rejects.toMatchObject({
+      code: "AUTOPILOT_NOT_RUNNING",
+    });
+    service.dispose();
+  });
+
   it("excludes failed items from the setTarget floor", async () => {
     const harness = createHarness({ pollItems: six });
     const { cwd, service } = harness;

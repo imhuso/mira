@@ -5305,6 +5305,11 @@
         "description": "Schedules batches and archives merged work while leaving all decisions to you."
       }
     },
+    "batchSizeWarning": {
+      "title": "Run this many at once?",
+      "description": "Up to {{size}} issues will run at the same time. This can slow down your computer, use up model quota quickly, and cause more merge conflicts.",
+      "confirm": "Use anyway"
+    },
     "start": {
       "unavailable": "The issue board is unavailable. Install and enable the issue board plugin in plugin settings first.",
       "target": "Goal",
@@ -5317,7 +5322,8 @@
       "previewTarget": "Stops after {{target}} finished, up to {{size}} at a time. Failed issues don't count and are replaced.",
       "previewShort": "Only {{available}} available now; stops once they are done.",
       "batchSize": "At the same time",
-      "batchSizeHint": "Most issues worked on at once (1–8).",
+      "batchSizeHint": "Most issues worked on at once. Set any number.",
+      "batchSizeInvalid": "Enter a whole number of 1 or more for \"At the same time\".",
       "decrease": "Fewer",
       "increase": "More",
       "mode": "Mode",
@@ -5376,6 +5382,9 @@
       "targetIncrease": "Raise goal",
       "targetDecrease": "Lower goal",
       "targetFailed": "Could not change the goal",
+      "batchSizeFailed": "Could not change how many run at once",
+      "batchSizeRollingHint": "Applies now; running issues are not interrupted",
+      "batchSizeBatchHint": "Applies from the next batch",
       "emptyQueued": "No issues waiting.",
       "excluded": {
         "title": "Can't queue yet ({{total}})",

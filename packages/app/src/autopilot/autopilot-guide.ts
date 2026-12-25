@@ -27,7 +27,7 @@ mira autopilot start --cwd <repo> --driver external --driverLabel "<host name>" 
 - \`--confirmBatches\` pauses before each new batch with \`batch_approval_pending\`.
 - Keep the returned \`cursor\` and \`driverEpoch\`.
 - Pass \`--driverEpoch <epoch>\` on every subsequent decision command:
-  - \`autopilot\`: \`next\`, \`advance\`, \`stop\`, \`resume\`, \`set-target\`, \`prompt\`, \`complete\`, \`takeover\`, \`adopt\`
+  - \`autopilot\`: \`next\`, \`advance\`, \`stop\`, \`resume\`, \`set-target\`, \`set-batch-size\`, \`prompt\`, \`complete\`, \`takeover\`, \`adopt\`
   - \`session\`: \`prompt\`, \`steer\`, \`continue\`, \`abort\`, \`respond\`, \`delivery.continue\`, \`answer\`, \`inbox\`, \`inbox.deliver\`, \`inbox.clear\`
   - \`unattended\`: \`resolve\`, \`resolve-batch\`, \`resume\`
   This guards against acting with a stale driver generation; it is a mistake guard, not a credential.
@@ -153,6 +153,7 @@ mira autopilot switch-driver --cwd <repo> --driver external --driverLabel "<host
 mira autopilot batches --cwd <repo> --json     # batch history
 mira autopilot events --cwd <repo> --after 0 --json
 mira autopilot set-target --cwd <repo> --driverEpoch <epoch> --target 8   # or --all to remove the limit
+mira autopilot set-batch-size --cwd <repo> --driverEpoch <epoch> --batchSize 6   # issues worked on at once; no upper limit, but above 8 strains the machine and model quotas
 mira autopilot takeover <sessionId> --driverEpoch <epoch>               # explicitly take over a running session
 mira autopilot adopt <sessionId> --driverEpoch <epoch>                  # hand a session back to the active run
 mira autopilot stop --cwd <repo> --driverEpoch <epoch> --afterCurrent   # start nothing new, finish current work, then stop
