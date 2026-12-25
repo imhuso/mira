@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import {
   Activity,
   ArrowLeft,
@@ -123,7 +124,7 @@ export function SessionOverview({
 
   const handleCopySessionId = () => {
     if (!activeSession?.id) return;
-    void navigator.clipboard?.writeText(activeSession.id);
+    void copyText(activeSession.id);
     setCopiedId(true);
     window.setTimeout(() => setCopiedId(false), 1500);
   };

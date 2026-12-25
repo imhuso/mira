@@ -913,6 +913,120 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     expect(svc.listTabs()[0]?.controlState).toBe("manual");
   }, 60_000);
 
+  it("frees a lead session's turn while the user signs in, then wakes it", async () => {
+    const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
+    if (!chromeBin) return;
+    const kernel = createKernel();
+    const notices: { sessionId: string; payload: { title: string } }[] = [];
+    kernel.services.register(
+      "inbox",
+      { enqueue: async (item: (typeof notices)[number]) => void notices.push(item) },
+      "test",
+    );
+    const svc = new BrowserService({
+      kernel,
+      miraHome,
+      getBinary: () => chromeBin,
+      sessions: () => ({ getSession: (id: string) => ({ id }) }) as never,
+    });
+    services.push(svc);
+    kernel.services.register("browser", svc, "test");
+    const tool = createCoreBrowserToolProvider(kernel);
+    const call = (args: Record<string, unknown>) =>
+      tool.callTool({ id: "c", name: "browser", arguments: args }, {
+        metadata: { sessionId: "lead" },
+      } as never);
+    const endRun = (state: string) =>
+      kernel.events.emit("session.activity.changed", { sessionId: "lead", activity: { state } });
+
+    await call({ action: "open", url: "about:blank" });
+    const paused = await call({ action: "pause_for_human", reason: "sign in" });
+    expect(paused.isError).toBeFalsy();
+    expect(JSON.stringify(paused.content)).toContain("Waiting for the user");
+    endRun("idle");
+    const tab = svc.listTabs()[0]!;
+    expect(tab.controlState).toBe("paused_auth");
+    expect(JSON.stringify((await call({ action: "snapshot" })).content)).toContain(
+      "Waiting for the user",
+    );
+    expect(notices).toHaveLength(0);
+
+    svc.resumeTab(tab.id);
+    await expect.poll(() => notices.length).toBe(1);
+    expect(notices[0]).toMatchObject({ sessionId: "lead" });
+    expect((await call({ action: "snapshot" })).isError).toBeFalsy();
+
+    // Taking over mid-task fails the agent's next action at once; handing back wakes it.
+    svc.takeoverTab(tab.id);
+    const refused = await call({ action: "snapshot" });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain("manual control");
+    endRun("idle");
+    expect(svc.listTabs()[0]?.controlState).toBe("manual");
+    svc.resumeTab(tab.id);
+    expect(notices).toHaveLength(2);
+    expect(notices[1]).toMatchObject({
+      sessionId: "lead",
+      payload: { title: "Browser handed back by the user" },
+    });
+    expect((await call({ action: "snapshot" })).isError).toBeFalsy();
+
+    await call({ action: "pause_for_human", reason: "again" });
+    endRun("interrupted");
+    expect(svc.listTabs()[0]?.controlState).toBe("idle");
+    expect(notices).toHaveLength(2);
+  }, 60_000);
+
+  it("tells the lead when a finished subagent's tab is handed back", async () => {
+    const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
+    if (!chromeBin) return;
+    const kernel = createKernel();
+    const notified: string[] = [];
+    kernel.services.register(
+      "inbox",
+      { enqueue: async (item: { sessionId: string }) => void notified.push(item.sessionId) },
+      "test",
+    );
+    const svc = new BrowserService({
+      kernel,
+      miraHome,
+      getBinary: () => chromeBin,
+      sessions: () =>
+        ({
+          getSession: (id: string) =>
+            id === "child" ? { id, status: "idle", parentSessionId: "lead" } : { id },
+        }) as never,
+    });
+    services.push(svc);
+    const { tab } = await svc.openTab({ url: "about:blank", sessionId: "child" });
+    svc.takeoverTab(tab.id);
+    expect(svc.resumeTab(tab.id).controlState).toBe("idle");
+    expect(notified).toEqual(["lead"]);
+  }, 60_000);
+
+  it("stops waiting for a browser that is still starting when the turn is stopped", async () => {
+    let finishOpening = (_: unknown) => {};
+    const released: string[] = [];
+    const kernel = createKernel();
+    kernel.services.register(
+      "browser",
+      {
+        openTab: () => new Promise((resolve) => (finishOpening = resolve)),
+        releaseSessionTabs: (id: string) => released.push(id),
+      },
+      "test",
+    );
+    const stop = new AbortController();
+    const result = createCoreBrowserToolProvider(kernel).callTool(
+      { id: "c", name: "browser", arguments: { action: "open", url: "https://example.com" } },
+      { signal: stop.signal, metadata: { sessionId: "lead" } } as never,
+    );
+    stop.abort();
+    expect((await result).isError).toBe(true);
+    finishOpening({});
+    await expect.poll(() => released).toEqual(["lead"]);
+  });
+
   it("hands a full-page site verification to the user and resumes once it clears", async () => {
     const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
     if (!chromeBin) return;

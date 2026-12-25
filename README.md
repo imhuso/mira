@@ -2,7 +2,7 @@
 
 Mira is a cross-platform desktop workspace for coding agents. They write, review and test your code, and you decide how much they may do on their own.
 
-**English** | [简体中文](README.zh-CN.md) | [Website](https://getmira.cv)
+**English** | [简体中文](README.zh-CN.md)
 
 ## Screenshot
 

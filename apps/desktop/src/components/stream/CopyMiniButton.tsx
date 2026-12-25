@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import { Check, Copy } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,7 +9,7 @@ export function CopyMiniButton({ text }: { readonly text: string }) {
   const [copied, setCopied] = useState(false);
 
   const onCopy = () => {
-    void navigator.clipboard?.writeText(text).then(() => {
+    void copyText(text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
     });

@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import type { UserShellRunStatus } from "@mira/ui-api";
 import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
@@ -246,7 +247,7 @@ export const ShellCommandBlock = memo(function ShellCommandBlock({
   }
 
   const copy = () => {
-    void navigator.clipboard?.writeText(normalizedCommand).then(() => {
+    void copyText(normalizedCommand).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });

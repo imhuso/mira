@@ -12,8 +12,16 @@ import { useUpdateStore } from "../../store/update-store.ts";
 import { Button } from "../ui/button.tsx";
 import { ConfirmDialog } from "../ui/confirm-dialog.tsx";
 import { SegmentedControl } from "../ui/segmented-control.tsx";
+import { Switch } from "../ui/switch.tsx";
 
-const UPDATE_COMMANDS = ["update.status", "update.check", "update.install", "update.channel"] as const;
+const UPDATE_COMMANDS = [
+  "update.status",
+  "update.check",
+  "update.install",
+  "update.switchNow",
+  "update.channel",
+  "update.autoCheck",
+] as const;
 
 function describeStatus(status: UpdateStatus, t: TFunction): string {
   switch (status.phase) {
@@ -53,9 +61,12 @@ export function UpdateSettingsSection() {
   const fetchUpdate = useUpdateStore((s) => s.fetchUpdate);
   const checkUpdate = useUpdateStore((s) => s.checkUpdate);
   const installUpdate = useUpdateStore((s) => s.installUpdate);
+  const switchUpdateNow = useUpdateStore((s) => s.switchUpdateNow);
   const setUpdateChannel = useUpdateStore((s) => s.setUpdateChannel);
+  const setUpdateAutoCheck = useUpdateStore((s) => s.setUpdateAutoCheck);
   const reopenDesktopApp = useDaemonStore((s) => s.reopenDesktopApp);
   const [confirmDowngrade, setConfirmDowngrade] = useState(false);
+  const [confirmSwitch, setConfirmSwitch] = useState(false);
 
   useEffect(() => {
     if (connected && allowed) void fetchUpdate();
@@ -98,6 +109,10 @@ export function UpdateSettingsSection() {
             {phase === "restart-required" ? (
               <Button size="sm" variant="secondary" onClick={() => run(reopenDesktopApp)}>
                 {t("composer.banners.reopenApp")}
+              </Button>
+            ) : phase === "switching" ? (
+              <Button size="sm" variant="secondary" onClick={() => setConfirmSwitch(true)}>
+                {t("settings.general.updateSwitchNow")}
               </Button>
             ) : available && status.supported ? (
               <Button
@@ -148,6 +163,25 @@ export function UpdateSettingsSection() {
             onValueChange={(channel) => run(() => setUpdateChannel(channel))}
           />
         </div>
+        <div
+          data-setting-id="general.updateAutoCheck"
+          className="flex items-center justify-between gap-4 px-4 py-3"
+        >
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium text-[var(--fg)]">
+              {t("settings.general.updateAutoCheckLabel")}
+            </div>
+            <div className="mt-0.5 text-[11.5px] text-[var(--fg-muted)]">
+              {t("settings.general.updateAutoCheckHint")}
+            </div>
+          </div>
+          <Switch
+            checked={status.autoCheck}
+            disabled={!status.supported}
+            onCheckedChange={(checked) => run(() => setUpdateAutoCheck(checked))}
+            aria-label={t("settings.general.updateAutoCheckLabel")}
+          />
+        </div>
       </div>
       <ConfirmDialog
         open={confirmDowngrade && available !== undefined}
@@ -162,6 +196,18 @@ export function UpdateSettingsSection() {
         onConfirm={() => {
           setConfirmDowngrade(false);
           run(() => installUpdate({ allowDowngrade: true }));
+        }}
+      />
+      <ConfirmDialog
+        open={confirmSwitch}
+        title={t("settings.general.updateSwitchNowTitle")}
+        description={t("settings.general.updateSwitchNowDescription")}
+        confirmLabel={t("settings.general.updateSwitchNow")}
+        cancelLabel={t("common.cancel")}
+        onCancel={() => setConfirmSwitch(false)}
+        onConfirm={() => {
+          setConfirmSwitch(false);
+          run(switchUpdateNow);
         }}
       />
     </section>

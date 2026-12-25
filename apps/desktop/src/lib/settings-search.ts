@@ -278,6 +278,14 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     hintKey: "settings.general.updateChannelHint",
     keywords: ["updates.channel", "stable", "beta", "prerelease", "正式版", "测试版"],
   },
+  {
+    id: "general.updateAutoCheck",
+    tab: "general",
+    sectionKey: "settings.general.updateSection",
+    labelKey: "settings.general.updateAutoCheckLabel",
+    hintKey: "settings.general.updateAutoCheckHint",
+    keywords: ["updates.autoCheck", "automatic", "daily", "自动检查", "更新提醒"],
+  },
 
   // ── General: Background Service ───────────────────────────────────────────
   {

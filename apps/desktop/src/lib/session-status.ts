@@ -8,7 +8,7 @@ import type { SessionDelivery } from "./delivery.ts";
  *
  * - `delivery`: the session wrote files; the label is the furthest delivery step.
  * - `outcome`: pure conversation; the label is the reported outcome.
- * - `running`: a turn is in flight.
+ * - `running`: a turn or a subagent is in flight.
  */
 export interface SessionStatusBadge {
   readonly kind: "running" | "delivery" | "outcome";
@@ -21,12 +21,13 @@ export interface SessionStatusBadge {
 
 export function sessionStatusBadge(session: {
   readonly status: string;
+  readonly activity?: { readonly state: string };
   readonly outcome?: SessionOutcome;
   readonly delivery?: SessionDelivery;
 }): SessionStatusBadge | null {
   const d = session.delivery;
   const wroteFiles = d !== undefined && d.state !== "none";
-  if (session.status === "running") {
+  if (session.status === "running" || session.activity?.state === "waiting_agents") {
     return {
       kind: "running",
       tone: "running",

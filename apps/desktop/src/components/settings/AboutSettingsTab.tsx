@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import { MIRA_REPOSITORY, type PerfSnapshot } from "@mira/ui-api";
 import {
@@ -298,7 +299,7 @@ export function AboutSettingsTab() {
         snapshot: snap,
         stream: null,
       });
-      await navigator.clipboard.writeText(report);
+      await copyText(report);
       toast.success(t("perf.copiedSnapshot"));
     } catch (err) {
       toast.error(formatUserError(err, t));
@@ -548,8 +549,7 @@ export function AboutSettingsTab() {
 
   const copyTextWithToast = useCallback(
     (value: string) => {
-      void navigator.clipboard
-        ?.writeText(value)
+      void copyText(value)
         .then(() => {
           toast.success(
             t("common.copied"),

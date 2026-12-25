@@ -1,3 +1,4 @@
+import { copyText } from "./clipboard.ts";
 import { formatUserError } from "./humanize-error.ts";
 import {
   MIRA_DEEPLINK_SCHEME,
@@ -174,7 +175,7 @@ export function buildSessionDeepLinkUri(sessionId: string): string {
 export async function copySessionDeepLink(sessionId: string): Promise<void> {
   const uri = buildSessionDeepLinkUri(sessionId);
   try {
-    await navigator.clipboard.writeText(uri);
+    await copyText(uri);
     useToastStore.getState().push({
       message: i18n.t("sidebar.copiedThreadLink"),
       tone: "success",

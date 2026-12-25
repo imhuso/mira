@@ -17,7 +17,7 @@ This applies to issues, pull requests, discussions and any other space run by th
 
 ## Reporting
 
-Report a problem privately through [GitHub private vulnerability reporting](https://github.com/imhuso/mira/security/advisories/new), the channel named in [SECURITY.md](SECURITY.md). Start the title with "Code of Conduct". Do not open a public issue about it.
+Report a problem privately by email to [me@imhuso.com](mailto:me@imhuso.com). Start the subject with "Code of Conduct". Do not open a public issue about it.
 
 ## Enforcement
 

@@ -2,7 +2,7 @@
 
 Mira 是一个跨平台的编码智能体桌面工作台：智能体替你编写、评审和测试代码，能放手到什么程度由你决定。
 
-[English](README.md) | **简体中文** | [官网](https://getmira.cv)
+[English](README.md) | **简体中文**
 
 ## 界面截图
 

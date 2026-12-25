@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import { Check, Copy, FileText } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -62,10 +63,10 @@ export function MarkdownPreviewDialog({
   const metaParts = [shortPath, ...(badges?.map((b) => b.label) ?? [])];
 
   const handleCopy = () => {
-    if (!trimmed || typeof navigator === "undefined" || !navigator.clipboard) {
+    if (!trimmed) {
       return;
     }
-    void navigator.clipboard.writeText(content).then(() => {
+    void copyText(content).then(() => {
       setCopied(true);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);

@@ -11,6 +11,7 @@ export {
   BROWSER_SERVICE_NAME,
   BrowserService,
   type BrowserServiceOptions,
+  BrowserWaitingForUserError,
   formatPageSnapshotForAgent,
   HUMAN_ACTIVITY_YIELD_MS,
 } from "./browser-service.ts";

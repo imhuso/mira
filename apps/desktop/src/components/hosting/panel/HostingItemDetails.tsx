@@ -4,19 +4,44 @@ import { formatAutopilotStartedAt } from "../../autopilot/autopilot-helpers.ts";
 import { formatClock, formatSpan, useNow } from "./hosting-format.ts";
 import { HostingTruncatedText } from "./HostingTruncatedText.tsx";
 
+export function HostingStartedAt({ startedAt }: { readonly startedAt: number }) {
+  const { t, i18n } = useTranslation();
+  return (
+    <time
+      data-testid="autopilot-item-started"
+      dateTime={new Date(startedAt).toISOString()}
+      className="shrink-0 tabular-nums"
+    >
+      {t("autopilot.panel.startedAt", {
+        time: formatAutopilotStartedAt(startedAt, i18n.language),
+      })}
+    </time>
+  );
+}
+
 /** How long a task has been running, what it does now and when it last did something. */
 export function HostingRunningMeta({ item }: { readonly item: AutopilotItemView }) {
   const { t, i18n } = useTranslation();
   const now = useNow();
   const { startedAt, currentActivity, lastActivityAt } = item;
   return (
-    <div data-testid="hosting-running" className="text-[11px] leading-4 text-[var(--fg-muted)]">
-      <div className="flex flex-wrap gap-x-1.5 tabular-nums">
+    <div
+      data-testid="hosting-running"
+      className="space-y-0.5 text-[11px] leading-4 text-[var(--fg-muted)]"
+    >
+      {currentActivity && (
+        <HostingTruncatedText
+          text={currentActivity}
+          className="text-[11.5px] text-[var(--fg)]"
+        />
+      )}
+      <div className="flex flex-wrap gap-x-3 tabular-nums">
         <span>
           {startedAt === undefined
             ? t("hosting.panel.startUnknown")
             : t("hosting.panel.runningFor", { duration: formatSpan(now - startedAt, t) })}
         </span>
+        {startedAt !== undefined && <HostingStartedAt startedAt={startedAt} />}
         {lastActivityAt !== undefined && (
           <span>
             {t("hosting.panel.lastActivity", {
@@ -25,9 +50,6 @@ export function HostingRunningMeta({ item }: { readonly item: AutopilotItemView 
           </span>
         )}
       </div>
-      {currentActivity && (
-        <HostingTruncatedText text={currentActivity} className="text-[var(--fg)]" />
-      )}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import {
   ArchiveRestore,
   ArrowDown,
@@ -379,8 +380,7 @@ export const SessionRow = memo(function SessionRow({
   };
 
   const copySessionId = () => {
-    void navigator.clipboard
-      ?.writeText(session.id)
+    void copyText(session.id)
       .then(() => {
         toast.success(
           t("common.copied"),
