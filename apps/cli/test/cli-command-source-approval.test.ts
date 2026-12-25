@@ -149,7 +149,8 @@ async function wsCalls(
   return replies;
 }
 
-describe("CLI & WS command automation source approval", () => {
+// Command sources need the macOS sandbox; automation-command-source.test.ts covers the refusal elsewhere.
+describe.runIf(process.platform === "darwin")("CLI & WS command automation source approval", () => {
   const headlessIo = (core: Awaited<ReturnType<typeof createHeadlessFactory>>) => ({
     dispatch: (m: string, p: Record<string, unknown>) => core.router.dispatch(m, p),
     dispose: async () => {},
