@@ -23,6 +23,7 @@ import {
   extractToolOutput,
   parseReadCodeOutput,
   safeJson,
+  extractReadImage,
   shortenWorkspacePath,
   toWorkspaceRelativePath,
 } from "../../lib/tool-display.ts";
@@ -47,6 +48,7 @@ import { MemoryRetainCard } from "./MemoryRetainCard.tsx";
 import { WebSearchCard } from "./WebSearchCard.tsx";
 import { buildAgentBatchEntries, parseTaskToolOutput } from "./AgentBatchCard.tsx";
 import { CopyMiniButton } from "./CopyMiniButton.tsx";
+import { ReadImagePreviewCard } from "./ReadImagePreviewCard.tsx";
 import { DispatchRejectionNote } from "./DispatchRejectionNote.tsx";
 import { resolveDispatchRejection } from "./dispatch-rejection.ts";
 import { extractAskDisplay } from "../../lib/ask-display.ts";
@@ -517,11 +519,20 @@ export const ToolDetailView = memo(function ToolDetailView({
     }
   }, [isRunning, outputLines.length]);
 
+  const readImage = useMemo(
+    () =>
+      kind === "read" && tool.status !== "running" && tool.status !== "error" && !tool.error
+        ? extractReadImage(tool.output)
+        : null,
+    [kind, tool.status, tool.error, tool.output],
+  );
   const isReadWithCode =
+    !readImage &&
     kind === "read" &&
     Boolean(fileTarget) &&
     !fileTarget?.isDirectory &&
     outputInfo.kind !== "empty";
+  const hasReadPreview = isReadWithCode || Boolean(readImage);
 
   const bashLineNumWidth = Math.max(2, String(outputLines.length).length);
 
@@ -725,7 +736,7 @@ export const ToolDetailView = memo(function ToolDetailView({
   const hasStandardOutputCard = Boolean(
     !rejection &&
       !bashCommand &&
-      !isReadWithCode &&
+      !hasReadPreview &&
       !parsedUnifiedEditDiff &&
       (!formattedSpecialOutput || showRaw) &&
       // Task batch JSON is covered by the agent cards; a failure reason or a call
@@ -743,7 +754,7 @@ export const ToolDetailView = memo(function ToolDetailView({
     !bashCommand &&
       !editInfo &&
       !parsedUnifiedEditDiff &&
-      !isReadWithCode &&
+      !hasReadPreview &&
       (compactArgs.length > 0 ||
         Boolean(formattedSpecialOutput) ||
         Boolean(splitOutput) ||
@@ -753,11 +764,11 @@ export const ToolDetailView = memo(function ToolDetailView({
 
   const hasExternalArgsRow =
     compactArgs.length > 0 &&
-    !isReadWithCode &&
+    !hasReadPreview &&
     (presentation.args.length > 0 || (!hasResultCard && canToggleRaw));
 
   const showRawArgsInsideCard =
-    showRaw && compactArgs.length > 0 && !isReadWithCode && !hasExternalArgsRow;
+    showRaw && compactArgs.length > 0 && !hasReadPreview && !hasExternalArgsRow;
 
   const rawToggleButton = canToggleRaw ? (
     <button
@@ -959,8 +970,15 @@ export const ToolDetailView = memo(function ToolDetailView({
           cwd={cwd}
         />
       )}
+      {readImage && (
+        <ReadImagePreviewCard
+          image={readImage}
+          displayPath={shortenWorkspacePath(readImage.path, cwd)}
+          cwd={cwd}
+        />
+      )}
 
-      {/* Compact key-value arguments (skip redundant args when ReadCodePreviewCard is shown or when hidden into result card) */}
+      {/* Compact key-value arguments (skip redundant args when a read preview is shown or when hidden into result card) */}
       {hasExternalArgsRow && (
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
           <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1">

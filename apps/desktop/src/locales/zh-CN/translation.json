@@ -635,6 +635,7 @@
     "loadFailed": "无法读取此图片",
     "missingFile": "原图片文件已移动或删除",
     "missingShort": "图片文件不存在",
+    "previewUnavailable": "图片无法读取",
     "copyImage": "复制图片",
     "copyPath": "复制图片路径",
     "zoomIn": "放大",

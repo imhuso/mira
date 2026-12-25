@@ -131,14 +131,27 @@ export function seedImagePreviewCache(
   setPreviewCache(cacheKey(resolvedPath), entry);
 }
 
+/** Cache key of one version of a file, so an older version never replaces a newer one. */
+function versionKey(key: string, size: number): string {
+  return `${key}\0${size}`;
+}
+
+/**
+ * With `expectedSize`, returns only an entry that stands for that version of the file:
+ * one loaded for it, or a path entry of exactly that size.
+ */
 export function getCachedImageSrc(
   rawPath: string,
   cwd?: string,
+  expectedSize?: number,
 ): CachedImageEntry | undefined {
-  return (
-    previewCache.get(cacheKey(rawPath, cwd)) ??
-    previewCache.get(cacheKey(rawPath))
-  );
+  const key = cacheKey(rawPath, cwd);
+  if (expectedSize !== undefined) {
+    const versioned = previewCache.get(versionKey(key, expectedSize));
+    if (versioned) return versioned;
+  }
+  const entry = previewCache.get(key) ?? previewCache.get(cacheKey(rawPath));
+  return expectedSize === undefined || entry?.size === expectedSize ? entry : undefined;
 }
 
 function dataUrlToObjectUrl(dataUrl: string): string {
@@ -164,11 +177,16 @@ function dataUrlToObjectUrl(dataUrl: string): string {
   }
 }
 
+/**
+ * `expectedSize` reads the file again unless that version is cached. The result is kept for
+ * that size even when the disk now differs, so each version is requested only once.
+ */
 export async function loadImageSrc(
   rawPath: string,
   cwd?: string,
+  expectedSize?: number,
 ): Promise<CachedImageEntry> {
-  const existing = getCachedImageSrc(rawPath, cwd);
+  const existing = getCachedImageSrc(rawPath, cwd, expectedSize);
   if (existing) {
     return existing;
   }
@@ -176,7 +194,8 @@ export async function loadImageSrc(
     return { status: "ready", path: rawPath, src: rawPath };
   }
 
-  const key = cacheKey(rawPath, cwd);
+  const pathKey = cacheKey(rawPath, cwd);
+  const key = expectedSize === undefined ? pathKey : versionKey(pathKey, expectedSize);
   const pending = inflightLoads.get(key);
   if (pending) {
     return pending;
@@ -206,7 +225,7 @@ export async function loadImageSrc(
           ...(res.size !== undefined ? { size: res.size } : {}),
         };
         setPreviewCache(key, entry);
-        if (res.path && res.path !== rawPath) {
+        if (expectedSize === undefined && res.path && res.path !== rawPath) {
           setPreviewCache(cacheKey(res.path), entry);
         }
         return entry;
