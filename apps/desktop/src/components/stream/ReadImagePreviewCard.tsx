@@ -19,7 +19,7 @@ export const ReadImagePreviewCard = memo(function ReadImagePreviewCard({
   readonly cwd?: string;
 }) {
   const { t } = useTranslation();
-  const { src, missing } = useImageSrc(image.path, cwd);
+  const { src, missing } = useImageSrc(image.path, cwd, undefined, image.size);
   const [brokenSrc, setBrokenSrc] = useState<string>();
   const unavailable = missing || (src !== undefined && src === brokenSrc);
   const name = image.path.split("/").filter(Boolean).pop() ?? image.path;
@@ -55,7 +55,8 @@ export const ReadImagePreviewCard = memo(function ReadImagePreviewCard({
             type="button"
             onClick={() =>
               openImageLightbox([
-                { path: image.path, name, size: image.size, ...(cwd ? { cwd } : {}) },
+                // `src` keeps the lightbox on the version this card shows.
+                { src, path: image.path, name, size: image.size, ...(cwd ? { cwd } : {}) },
               ])
             }
             aria-label={t("attachments.previewAria", { name })}

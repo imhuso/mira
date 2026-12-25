@@ -7,16 +7,21 @@ export interface ImageSrcState {
 }
 
 /** Preview source for a local image: inline data first, then the cache, then `attachment.read`. */
-export function useImageSrc(path?: string, cwd?: string, inlineSrc?: string): ImageSrcState {
-  const key = `${cwd ?? ""}\n${path ?? ""}`;
+export function useImageSrc(
+  path?: string,
+  cwd?: string,
+  inlineSrc?: string,
+  expectedSize?: number,
+): ImageSrcState {
+  const key = `${cwd ?? ""}\n${path ?? ""}\n${expectedSize ?? ""}`;
   const [loaded, setLoaded] = useState<ImageSrcState & { readonly key: string }>();
-  const cached = !inlineSrc && path ? getCachedImageSrc(path, cwd) : undefined;
+  const cached = !inlineSrc && path ? getCachedImageSrc(path, cwd, expectedSize) : undefined;
   const settled = Boolean(inlineSrc) || !path || cached !== undefined;
 
   useEffect(() => {
     if (settled || !path) return;
     let cancelled = false;
-    void loadImageSrc(path, cwd).then((res) => {
+    void loadImageSrc(path, cwd, expectedSize).then((res) => {
       if (cancelled) return;
       setLoaded(
         res.status === "ready" && res.src
@@ -27,7 +32,7 @@ export function useImageSrc(path?: string, cwd?: string, inlineSrc?: string): Im
     return () => {
       cancelled = true;
     };
-  }, [settled, key, path, cwd]);
+  }, [settled, key, path, cwd, expectedSize]);
 
   if (inlineSrc) return { src: inlineSrc, missing: false };
   if (!path) return { missing: true };

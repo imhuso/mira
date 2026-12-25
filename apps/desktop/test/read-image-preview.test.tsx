@@ -57,7 +57,7 @@ describe("extractReadImage", () => {
 
 describe("read image preview", () => {
   it("shows the image with type and size, without code chrome, and opens the lightbox", () => {
-    seedImagePreviewCache("/tmp/x.png", "data:image/png;base64,iVBORw0KGgo=");
+    seedImagePreviewCache("/tmp/x.png", "data:image/png;base64,iVBORw0KGgo=", { size: 84494 });
     const opened = vi.fn();
     window.addEventListener("mira:open-image-lightbox", opened);
     const { container } = renderRead("/tmp/x.png", imageOutput("/tmp/x.png"));
@@ -82,7 +82,7 @@ describe("read image preview", () => {
   });
 
   it("replaces an image that fails to decode with the missing state", () => {
-    seedImagePreviewCache("/tmp/bad.png", "data:image/png;base64,AAAA");
+    seedImagePreviewCache("/tmp/bad.png", "data:image/png;base64,AAAA", { size: 84494 });
     const { container } = renderRead("/tmp/bad.png", imageOutput("/tmp/bad.png"));
     fireEvent.error(container.querySelector("img")!);
 
