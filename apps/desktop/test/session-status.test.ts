@@ -22,6 +22,16 @@ const outcome = (state: "done" | "needs_user") => ({
 });
 
 describe("sessionStatusBadge", () => {
+  it("stays running while subagents work, even if the earlier work was delivered", () => {
+    const b = sessionStatusBadge({
+      status: "idle",
+      activity: { state: "waiting_agents" },
+      outcome: outcome("done"),
+      delivery: delivery({ state: "delivered" }),
+    });
+    expect(b).toMatchObject({ kind: "running", tone: "running" });
+  });
+
   it("pure conversation shows the outcome even when the checkout has foreign changes", () => {
     const b = sessionStatusBadge({
       status: "idle",

@@ -252,6 +252,7 @@ async function tryConnectRunningCore(
         method === "autopilot.switch-driver" ||
         method === "autopilot.advance" ||
         method === "autopilot.set-target" ||
+        method === "autopilot.set-batch-size" ||
         method === "autopilot.stop" ||
         method === "autopilot.resume" ||
         method === "autopilot.next" ||

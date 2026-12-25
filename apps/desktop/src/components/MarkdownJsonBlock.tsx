@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import {
   Braces,
   Check,
@@ -236,7 +237,7 @@ export const MarkdownJsonBlock = memo(function MarkdownJsonBlock({
   );
 
   const copySource = () => {
-    void navigator.clipboard?.writeText(source).then(() => {
+    void copyText(source).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });

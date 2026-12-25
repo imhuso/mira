@@ -4083,7 +4083,7 @@ export class AutomationService {
     // Finished cleanly: archive so routine runs don't pile up in the sidebar. The
     // non-forced archive re-checks delivery, so sessions with undelivered work stay.
     if (outcomeState === "done" || outcomeState === "can_close") {
-      await this.sessions.archiveSession(sessionId).catch(() => {});
+      await this.sessions.archiveSession(sessionId, { whenSettled: true }).catch(() => {});
     }
 
     if (!tracker.dispatching && tracker.pendingSessions.size === 0) {

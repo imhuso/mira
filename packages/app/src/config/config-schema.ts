@@ -1093,6 +1093,7 @@ export const presenceConfigSchema = z.object({
 
 export const updatesConfigSchema = z.object({
   channel: z.enum(["stable", "beta"]).default("stable"),
+  autoCheck: z.boolean().default(false),
 });
 
 export const unattendedConfigSchema = z.object({
@@ -2152,6 +2153,8 @@ export const CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
 
     // updates
     keyDoc("updates.channel", G, "接收哪类版本更新（默认 stable）。", "Which releases to receive as updates (default stable).", { values: [val("stable", "仅正式版（默认）", "Stable releases only (default)"), val("beta", "测试版与正式版中较新的一个", "The newest of beta and stable releases")], example: "stable" }),
+
+    keyDoc("updates.autoCheck", G, "每天检查一次新版本，发现后只提醒、不自动安装（默认关闭）。", "Check for a new version once a day; notifies and never installs (off by default).", { values: BOOL_VALUES, example: "false" }),
 
     // unattended
     keyDoc("unattended.autoContinueMax", GPL, "无人值守时单次最多自动续跑轮数（默认 50）。", "Maximum automatic continuations in unattended mode (default 50).", { example: "50" }),

@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import {
   AlertCircle,
@@ -79,7 +80,7 @@ function CopyTextButton({
   const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
     try {
-      await navigator.clipboard.writeText(value);
+      await copyText(value);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {

@@ -11,6 +11,7 @@ import {
   useAutopilotStore,
 } from "../../store/autopilot-store.ts";
 import { toast } from "../../store/toast-store.ts";
+import { IssueOriginIcon } from "../issues/IssueOriginIcon.tsx";
 import { Button } from "../ui/button.tsx";
 import { StatusDot } from "../ui/status-dot.tsx";
 import { formatExcludedDetail, issueDisplayKey } from "./autopilot-helpers.ts";
@@ -126,6 +127,7 @@ export function AutopilotExcludedSection({
                           {item.title}
                         </span>
                         <span className="shrink-0 font-mono text-[11px] leading-[18px] tabular-nums text-[var(--fg-muted)]">
+                          <IssueOriginIcon issueId={item.issueId} className="mr-1 align-[-2px]" />
                           #{issueDisplayKey(item.issueId)}
                         </span>
                       </div>

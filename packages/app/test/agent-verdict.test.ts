@@ -29,6 +29,7 @@ import {
   validateYieldSchema,
   verdictMatchesCommit,
 } from "../src/index.ts";
+import { readInternalUrl } from "../src/tools/internal-url.ts";
 
 function initTempGitRepo(): { readonly dir: string; readonly headSha: string } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-verdict-test-"));
@@ -311,6 +312,77 @@ describe("agent-verdict", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
       fs.rmSync(miraHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it("warns that a dirty-tree verdict is not bound to HEAD and shows it in agent:// views", async () => {
+    const { dir, headSha } = initTempGitRepo();
+    try {
+      const { kernel, sessions, agents } = makeAgentHarness();
+      const parent = await sessions.createSession({
+        cwd: dir,
+        permissionMode: "auto",
+        model: { provider: "anthropic", id: "claude-opus-5-5" },
+      });
+      const spawned = await agents.spawn({
+        parentSessionId: parent.id,
+        tasks: [
+          { task: "verify", agent: "qa", name: "qa-clean" },
+          { task: "verify after edits", agent: "qa", name: "qa-dirty" },
+          { task: "explore", agent: "scout", name: "scout-plain" },
+        ],
+      });
+      const [cleanId, dirtyId, scoutId] = spawned.agents.map((a) => a.id);
+      const submit = async (agentId: string) =>
+        agents.recordYield(await childSessionOf(agents, agentId), {
+          data: { summary: "ok" },
+          verdict: { outcome: "pass", commit: headSha, findings: [] },
+        });
+      const read = async (url: string) => {
+        const ctx = { cwd: dir, metadata: { sessionId: parent.id } };
+        const res = await readInternalUrl(url, ctx, kernel);
+        return res!.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+      };
+
+      const clean = await submit(cleanId!);
+      expect(clean).toEqual({ ok: true });
+      expect(agents.findAgent(cleanId!)!.verdict?.commit).toBe(headSha);
+
+      fs.writeFileSync(path.join(dir, "a.txt"), "changed\n", "utf8");
+      for (let i = 0; i < 22; i++) fs.writeFileSync(path.join(dir, `new-${i}.txt`), "x\n", "utf8");
+      const dirty = await submit(dirtyId!);
+      expect(dirty.ok).toBe(true);
+      expect(dirty.warning).toContain(`declared commit "${headSha}" was not bound`);
+      expect(dirty.warning).toContain("a.txt");
+      expect(dirty.warning).toContain("(and 3 more)");
+      const verdict = agents.findAgent(dirtyId!)!.verdict!;
+      expect(verdict.commit).toBeUndefined();
+      expect(verdictMatchesCommit(verdict, headSha, await resolveCommitTreeHash(dir, headSha))).toBe(
+        false,
+      );
+
+      const summary = `Verdict: outcome=pass kind=gate commit=none treeHash=${verdict.treeHash}`;
+      expect(await read("agent://qa-dirty")).toContain(summary);
+      const dirtyYield = await read("agent://qa-dirty/yield");
+      expect(dirtyYield).not.toContain("Verdict:");
+      expect(JSON.parse(dirtyYield)).toEqual({ summary: "ok" });
+      await agents.recordYield(await childSessionOf(agents, scoutId!), { data: { summary: "ok" } });
+      expect(await read("agent://scout-plain")).not.toContain("Verdict:");
+      expect(JSON.parse(await read("agent://scout-plain/yield"))).toEqual({ summary: "ok" });
+
+      execFileSync("git", ["add", "-A"], { cwd: dir });
+      execFileSync("git", ["commit", "-q", "-m", "same content"], { cwd: dir });
+      const newHead = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: dir,
+        encoding: "utf8",
+      }).trim();
+      expect(
+        verdictMatchesCommit(verdict, newHead, await resolveCommitTreeHash(dir, newHead)),
+      ).toBe(true);
+
+      await agents.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 

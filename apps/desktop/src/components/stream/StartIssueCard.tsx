@@ -2,6 +2,7 @@ import type { PromptDisplayComment, PromptDisplayIssue } from "@mira/ui-api";
 import { useTranslation } from "react-i18next";
 import { openExternalUrl } from "../../lib/project-actions.ts";
 import { formatArchivedFullDateTime } from "../archived/archived-helpers.ts";
+import { IssueOriginIcon } from "../issues/IssueOriginIcon.tsx";
 import { MarkdownContent } from "../MarkdownContent.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
 import { StartDisclosure } from "./StartDisclosure.tsx";
@@ -85,6 +86,9 @@ export function StartIssueCard({
     <section data-testid="start-issue-card" className={START_CARD_CLASS}>
       <div className="px-3.5 py-2.5">
         <div className="flex min-w-0 items-baseline gap-2 text-[13px] leading-[19px]">
+          <span className="flex h-[19px] shrink-0 items-center self-start">
+            <IssueOriginIcon url={issue.url} providerLabel={issue.providerLabel} />
+          </span>
           <IssueNumber issue={issue} />
           <span className="min-w-0 flex-1 font-medium break-words [overflow-wrap:anywhere] text-[var(--fg)] select-text">
             {issue.title}

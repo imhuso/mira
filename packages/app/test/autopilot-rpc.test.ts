@@ -21,6 +21,7 @@ function createRegistry(): {
   readonly adoptSession: Mock;
   readonly advanceBatch: Mock;
   readonly setTarget: Mock;
+  readonly setBatchSize: Mock;
   readonly resume: Mock;
 } {
   const kernel = createKernel();
@@ -48,6 +49,7 @@ function createRegistry(): {
   const adoptSession = vi.fn(async () => ({ enabled: true, items: [] }));
   const advanceBatch = vi.fn(async () => ({ enabled: true, batch: 2 }));
   const setTarget = vi.fn(async () => ({ enabled: true }));
+  const setBatchSize = vi.fn(async () => ({ enabled: true }));
   const resume = vi.fn(async () => ({ enabled: true }));
   const ctx = {
     commands,
@@ -66,6 +68,7 @@ function createRegistry(): {
       adoptSession,
       advanceBatch,
       setTarget,
+      setBatchSize,
       resume,
     } as unknown as AutopilotService,
   } as unknown as RpcContext;
@@ -86,6 +89,7 @@ function createRegistry(): {
     adoptSession,
     advanceBatch,
     setTarget,
+    setBatchSize,
     resume,
   };
 }
@@ -162,6 +166,21 @@ describe("autopilot RPC commands", () => {
     );
   });
 
+  it("accepts any positive concurrency on start and set-batch-size", async () => {
+    const { commands, start, setBatchSize } = createRegistry();
+    const cwd = "/tmp/project";
+    await commands.get("autopilot.start")?.handler({ cwd, batchSize: 50 });
+    expect(start).toHaveBeenLastCalledWith({ cwd, batchSize: 50 });
+
+    const command = commands.get("autopilot.set-batch-size");
+    await command?.handler({ cwd, batchSize: 50 });
+    expect(setBatchSize).toHaveBeenLastCalledWith({ cwd, batchSize: 50 });
+    for (const batchSize of [undefined, 0, -1, 1.5, "2"]) {
+      await expect(command?.handler({ cwd, batchSize })).rejects.toBeInstanceOf(RpcParamError);
+    }
+    expect(setBatchSize).toHaveBeenCalledTimes(1);
+  });
+
   it("autopilot.start rejects invalid parameters with RpcParamError", async () => {
     const { commands, start } = createRegistry();
     const command = commands.get("autopilot.start");
@@ -172,7 +191,7 @@ describe("autopilot RPC commands", () => {
       command?.handler({ cwd: "/tmp/project", batchSize: 0 }),
     ).rejects.toBeInstanceOf(RpcParamError);
     await expect(
-      command?.handler({ cwd: "/tmp/project", batchSize: 9 }),
+      command?.handler({ cwd: "/tmp/project", batchSize: -1 }),
     ).rejects.toBeInstanceOf(RpcParamError);
     await expect(
       command?.handler({ cwd: "/tmp/project", batchSize: 1.5 }),
@@ -355,7 +374,7 @@ describe("autopilot RPC commands", () => {
     await commands.get("autopilot.plan")?.handler({ cwd: "/tmp/project", batchSize: 3 });
     expect(plan).toHaveBeenLastCalledWith({ cwd: "/tmp/project", batchSize: 3 });
     await expect(
-      commands.get("autopilot.plan")?.handler({ cwd: "/tmp/project", batchSize: 9 }),
+      commands.get("autopilot.plan")?.handler({ cwd: "/tmp/project", batchSize: 0 }),
     ).rejects.toBeInstanceOf(RpcParamError);
 
     await commands.get("autopilot.prompt")?.handler({

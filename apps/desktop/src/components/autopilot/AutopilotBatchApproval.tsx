@@ -6,6 +6,7 @@ import {
   useAutopilotStore,
 } from "../../store/autopilot-store.ts";
 import { toast } from "../../store/toast-store.ts";
+import { IssueOriginIcon } from "../issues/IssueOriginIcon.tsx";
 import { Button } from "../ui/button.tsx";
 import { issueDisplayKey } from "./autopilot-helpers.ts";
 
@@ -63,6 +64,7 @@ export function AutopilotBatchApproval({
               className="flex min-w-0 items-baseline gap-1.5 text-[12px] leading-[18px] text-[var(--fg)]"
             >
               <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--fg-muted)]">
+                <IssueOriginIcon issueId={candidate.issueId} className="mr-1 align-[-2px]" />
                 #{issueDisplayKey(candidate.issueId)}
               </span>
               <span className="truncate">{candidate.title}</span>

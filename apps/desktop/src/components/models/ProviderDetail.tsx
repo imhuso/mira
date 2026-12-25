@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import { errorRawText, formatUserError } from "../../lib/humanize-error.ts";
 import { openExternalUrl } from "../../lib/project-actions.ts";
 import { useDisclosurePresence } from "../../lib/use-ui-motion.ts";
@@ -574,7 +575,7 @@ export function ProviderDetail({
   };
 
   const handleCopyDeviceCode = (code: string) => {
-    void navigator.clipboard?.writeText(code);
+    void copyText(code);
     clearCopyTimer();
     setCodeCopied(true);
     copyTimerRef.current = window.setTimeout(() => {

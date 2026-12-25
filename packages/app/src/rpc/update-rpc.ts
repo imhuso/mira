@@ -1,6 +1,6 @@
 import type { UpdateChannel } from "@mira/ui-api";
 import { AppError } from "../errors.ts";
-import { UpdateError } from "../update/update-service.ts";
+import { UpdateError } from "../update/release-feed.ts";
 import { optionalBoolean, requireString } from "./params.ts";
 import { RpcParamError, type RpcContext } from "./types.ts";
 
@@ -74,6 +74,18 @@ export function registerUpdateRpcCommands(ctx: RpcContext): void {
   });
 
   ctx.commands.register({
+    id: "update.switchNow",
+    domain: "update",
+    action: "switchNow",
+    kind: "command",
+    description:
+      "Switch to the update being installed without waiting for running tasks, which are interrupted",
+    inputSchema: { type: "object", properties: {} },
+    outputSchema: { type: "object" },
+    handler: () => ctx.update.switchNow(),
+  });
+
+  ctx.commands.register({
     id: "update.channel",
     domain: "update",
     action: "channel",
@@ -94,6 +106,28 @@ export function registerUpdateRpcCommands(ctx: RpcContext): void {
         throw new RpcParamError(`Invalid "channel": expected one of ${UPDATE_CHANNELS.join(", ")}`);
       }
       return wrapUpdateCall(() => ctx.update.setChannel(channel));
+    },
+  });
+
+  ctx.commands.register({
+    id: "update.autoCheck",
+    domain: "update",
+    action: "autoCheck",
+    kind: "command",
+    description: "Turn the daily check for a new version on or off; it notifies and never installs",
+    positionalArgs: ["enabled"],
+    inputSchema: {
+      type: "object",
+      required: ["enabled"],
+      properties: {
+        enabled: { type: "boolean", description: "true | false" },
+      },
+    },
+    outputSchema: { type: "object" },
+    handler: (p) => {
+      const enabled = optionalBoolean(p, "enabled");
+      if (enabled === undefined) throw new RpcParamError('Missing "enabled": expected true or false');
+      return wrapUpdateCall(() => ctx.update.setAutoCheck(enabled));
     },
   });
 }
