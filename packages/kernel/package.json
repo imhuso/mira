@@ -1,0 +1,23 @@
+{
+  "name": "@mira/kernel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "mitt": "^3.0.1",
+    "semver": "^7.7.1",
+    "yaml": "^2.7.1",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/semver": "^7.5.8"
+  }
+}

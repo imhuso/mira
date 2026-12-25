@@ -1,0 +1,63 @@
+# Kept apart from architecture.yml, which also runs on "edited": a job skipped on that event would count as a passed required check.
+name: PR
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    # Verified locally while the repository is private; runs on its own once public.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run test
+
+  desktop:
+    # Verified locally while the repository is private; runs on its own once public.
+    if: ${{ !github.event.repository.private }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, sidecar: mira-core-aarch64-apple-darwin }
+          - { runner: windows-2025, sidecar: mira-core-x86_64-pc-windows-msvc.exe }
+          - { runner: ubuntu-22.04, sidecar: mira-core-x86_64-unknown-linux-gnu }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.93.1 --profile minimal && rustup default 1.93.1
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev
+      # Tauri requires the sidecar to exist; its content does not matter for a type check.
+      - run: |
+          mkdir -p binaries
+          touch binaries/${{ matrix.sidecar }}
+          cargo check --locked
+        shell: bash
+        working-directory: apps/desktop/src-tauri

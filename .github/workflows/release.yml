@@ -1,0 +1,95 @@
+# `bun run release` pushes the tag after the maintainer confirms.
+# This workflow only builds that tag for every platform, writes the macOS update manifest, and
+# attaches both to its GitHub Release. `vX.Y.Z-beta.N` tags are prereleases.
+# Updates are not signed: the manifest only carries the size and SHA-256 of the download.
+# The Windows installer is not code-signed; in-app updates are macOS only.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that the tag is on main and matches the app version
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          test "v$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)" = "$GITHUB_REF_NAME"
+
+  package:
+    needs: check
+    uses: ./.github/workflows/package.yml
+
+  # Runs only when every platform was built and verified.
+  attest:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: release
+      - run: cd release && sha256sum Mira-* > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/Mira-*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    needs: attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # No dependency install here: only code from this repository runs with write access.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Write the update manifest
+        run: bun scripts/write-update-manifest.ts "release/Mira-$TAG-macos-arm64.zip" "${TAG#v}" "$GITHUB_SHA"
+        env:
+          TAG: ${{ github.ref_name }}
+      # The release script normally creates the Release right after pushing the tag. The manifest
+      # goes last: the updater ignores a Release until it is there.
+      - run: |
+          case "$TAG" in *-beta.*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "Mira $TAG" --generate-notes "$kind"
+          gh release upload "$TAG" release/Mira-* release/SHA256SUMS --clobber
+          gh release upload "$TAG" release/mira-update.json --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}

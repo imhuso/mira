@@ -1,0 +1,132 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createIssueLocalProvider,
+  parseIssueDocument,
+  resolveLocalIssueLocation,
+  serializeIssueDocument,
+} from "../src/provider.ts";
+
+const temps: string[] = [];
+
+function tempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  temps.push(dir);
+  return dir;
+}
+
+function clock(start = "2026-12-17T08:00:00.000Z"): () => Date {
+  let current = new Date(start).getTime();
+  return () => {
+    const date = new Date(current);
+    current += 60_000;
+    return date;
+  };
+}
+
+function requireProvider(options: Parameters<typeof createIssueLocalProvider>[0]) {
+  const provider = createIssueLocalProvider(options);
+  const { create, update, comment, get, list, detect } = provider;
+  if (!create || !update || !comment || !get || !list || !detect) {
+    throw new Error("本地需求来源缺少必需方法");
+  }
+  return { provider, create, update, comment, get, list, detect };
+}
+
+afterEach(() => {
+  for (const dir of temps.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("issue-local provider", () => {
+  it("stores, updates, comments and lists issues inside a git project", async () => {
+    const repo = tempDir("mira-issue-repo-");
+    fs.mkdirSync(path.join(repo, ".git"));
+    const { create, update, comment, get, list, detect } = requireProvider({
+      miraHomeDir: tempDir("mira-issue-home-"),
+      now: clock(),
+      defaultAuthor: "测试用户",
+    });
+    expect(await detect({ cwd: repo })).toBe(true);
+    const scope = { cwd: repo };
+    const first = await create(scope, {
+      title: "第一个需求",
+      body: "正文",
+      labels: ["功能", "功能"],
+    });
+    expect(first.id).toBe("local:1");
+    expect(first.ref).toEqual({ providerId: "local", key: "1" });
+    expect(first.labels).toEqual(["功能"]);
+    const second = await create(scope, { title: "第二个需求" });
+    expect(second.ref.key).toBe("2");
+
+    const updated = await update(scope, "1", {
+      status: "in_progress",
+      blockedBy: ["2"],
+      parent: "2",
+    });
+    expect(updated.status).toBe("in_progress");
+    expect(updated.blockedBy).toEqual(["local:2"]);
+    expect(updated.parent).toBe("local:2");
+    await comment(scope, "1", "进展正常");
+    const detail = await get(scope, "1");
+    expect(detail.body).toBe("正文");
+    expect(detail.comments).toHaveLength(1);
+    expect(detail.comments[0]).toMatchObject({ author: "测试用户", body: "进展正常" });
+
+    const all = await list(scope);
+    expect(all.map((issue) => issue.ref.key)).toEqual(["1", "2"]);
+    const ready = await list(scope, { status: "ready" });
+    expect(ready.map((issue) => issue.ref.key)).toEqual(["2"]);
+    expect(fs.readdirSync(path.join(repo, ".mira", "issues"))).toHaveLength(2);
+  });
+
+  it("falls back to the mirahub directory outside git", async () => {
+    const project = tempDir("mira-issue-plain-");
+    const home = tempDir("mira-issue-home-");
+    const { create, list, detect } = requireProvider({ miraHomeDir: home, now: clock() });
+    expect(await detect({ cwd: project })).toBe(true);
+    const scope = { cwd: project };
+    const created = await create(scope, { title: "无仓库项目需求" });
+    expect(created.ref.key).toBe("1");
+    const location = resolveLocalIssueLocation(project, { miraHomeDir: home });
+    expect(location.isGit).toBe(false);
+    expect(location.issuesDir.startsWith(path.join(home, "projects"))).toBe(true);
+    expect((await list(scope))[0]?.title).toBe("无仓库项目需求");
+  });
+
+  it("marks duplicate number files with distinct keys and conflict information", async () => {
+    const repo = tempDir("mira-issue-dup-");
+    fs.mkdirSync(path.join(repo, ".git"));
+    const { create, list } = requireProvider({
+      miraHomeDir: tempDir("mira-issue-home-"),
+      now: clock(),
+    });
+    const scope = { cwd: repo };
+    const first = await create(scope, { title: "A" });
+    expect(first.ref.key).toBe("1");
+    const issuesDir = path.join(repo, ".mira", "issues");
+    const original = fs.readdirSync(issuesDir)[0];
+    if (!original) {
+      throw new Error("expected issue file");
+    }
+    fs.copyFileSync(path.join(issuesDir, original), path.join(issuesDir, "1-copy.md"));
+    const issues = await list(scope);
+    expect(issues).toHaveLength(2);
+    expect(issues.every((issue) => Boolean(issue.conflict))).toBe(true);
+    expect(new Set(issues.map((issue) => issue.ref.key)).size).toBe(2);
+  });
+
+  it("round-trips frontmatter documents", () => {
+    const doc = parseIssueDocument(
+      "---\nid: 3\ntitle: \"标题\"\nstatus: done\n---\n\n正文\n",
+      1,
+    );
+    expect(doc.id).toBe(3);
+    expect(doc.status).toBe("done");
+    expect(parseIssueDocument(serializeIssueDocument(doc), 1).title).toBe("标题");
+  });
+});

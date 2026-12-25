@@ -1,0 +1,233 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { createKernel } from "@mira/kernel";
+import type { UpdateStatus } from "@mira/ui-api";
+import { afterEach, describe, expect, it } from "vitest";
+import { LayeredConfigService } from "../src/config/layered-config-service.ts";
+import type { DaemonService } from "../src/daemon/daemon-service.ts";
+import { appBackupPath, DESKTOP_BUNDLE_ID, replaceAppBundle } from "../src/update/app-bundle.ts";
+import { selectRelease, UpdateService, type PublishedRelease } from "../src/update/update-service.ts";
+import { writeUpdateManifest } from "../../../scripts/write-update-manifest.ts";
+
+const COMMIT = "a".repeat(40);
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0).reverse()) fn();
+});
+
+const release = (version: string, extra: Partial<PublishedRelease> = {}): PublishedRelease => ({
+  version,
+  prerelease: version.includes("-"),
+  url: `https://example.test/v${version}`,
+  assets: [{ name: "mira-update.json", url: "https://example.test/manifest" }],
+  ...extra,
+});
+
+describe("selectRelease", () => {
+  const releases = [release("0.0.9"), release("0.0.10-beta.2"), release("0.0.10-beta.10")];
+
+  it("offers stable users only stable releases and beta users the highest of both", () => {
+    expect(selectRelease(releases, "stable")?.version).toBe("0.0.9");
+    expect(selectRelease(releases, "beta")?.version).toBe("0.0.10-beta.10");
+    expect(selectRelease([...releases, release("0.0.10")], "beta")?.version).toBe("0.0.10");
+  });
+
+  it("skips releases without a manifest and stable-looking versions marked as prerelease", () => {
+    expect(selectRelease([...releases, release("0.0.11", { assets: [] })], "stable")?.version).toBe("0.0.9");
+    expect(selectRelease([...releases, release("0.0.11", { prerelease: true })], "stable")?.version).toBe("0.0.9");
+  });
+});
+
+interface HarnessOptions {
+  readonly current?: string;
+  readonly latest?: string;
+  readonly resident?: boolean;
+  readonly tamper?: (files: Map<string, Buffer>) => void;
+  readonly packagedVersion?: string;
+  readonly upgradeError?: string;
+  readonly selfCheckError?: string;
+  readonly failReplace?: boolean;
+  readonly status?: number;
+}
+
+function harness(options: HarnessOptions = {}) {
+  const { current = "0.0.9", latest = "0.0.10", resident = true } = options;
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-update-"));
+  cleanups.push(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const miraHome = path.join(homeDir, ".mira");
+  const appPath = path.join(homeDir, "Applications", "Mira.app");
+  const execPath = path.join(appPath, "Contents", "MacOS", "mira-core");
+  fs.mkdirSync(path.dirname(execPath), { recursive: true });
+  fs.writeFileSync(execPath, current);
+
+  const zipName = `Mira-v${latest}-macos-arm64.zip`;
+  const releaseDir = path.join(homeDir, "release");
+  fs.mkdirSync(releaseDir);
+  fs.writeFileSync(path.join(releaseDir, zipName), latest);
+  writeUpdateManifest({ zipPath: path.join(releaseDir, zipName), version: latest, commit: COMMIT });
+  const files = new Map(fs.readdirSync(releaseDir).map((f) => [f, fs.readFileSync(path.join(releaseDir, f))]));
+  options.tamper?.(files);
+
+  const kernel = createKernel();
+  const config = new LayeredConfigService({ globalConfigPath: path.join(miraHome, "config.yml"), homeDir });
+  kernel.services.register("config.layered", config, "core");
+  const events: UpdateStatus[] = [];
+  kernel.events.on<UpdateStatus>("update.changed", (s) => void events.push(s));
+
+  const upgrades: string[] = [];
+  const daemon = {
+    getStatus: async () => ({ installed: resident }),
+    selfCheck: async () =>
+      options.selfCheckError ? { ok: false, version: "", error: options.selfCheckError } : { ok: true, version: latest },
+    upgrade: async ({ from }: { from: string }) => {
+      upgrades.push(from);
+      if (options.upgradeError) throw new Error(options.upgradeError);
+    },
+  } as unknown as DaemonService;
+
+  const create = (version: string) => {
+    const service = new UpdateService(kernel, {
+      daemon,
+      miraHome,
+      homeDir,
+      version,
+      execPath,
+      platform: "darwin-arm64",
+      settleDelayMs: 0,
+      fetch: async (url) => {
+        if (options.status) return new Response("", { status: options.status });
+        if (url.startsWith("https://api.github.com/")) {
+          const body = {
+            tag_name: `v${latest}`,
+            prerelease: latest.includes("-"),
+            html_url: "https://example.test/release",
+            assets: [...files.keys()].map((name) => ({ name, browser_download_url: `https://example.test/${name}` })),
+          };
+          return Response.json(url.endsWith("/latest") ? body : [body]);
+        }
+        return new Response(new Uint8Array(files.get(path.basename(url)) ?? Buffer.alloc(0)));
+      },
+      bundle: {
+        extract: async (zip, dir) => {
+          const app = path.join(dir, "Mira.app");
+          fs.mkdirSync(path.join(app, "Contents", "MacOS"), { recursive: true });
+          fs.copyFileSync(zip, path.join(app, "Contents", "MacOS", "mira-core"));
+          return app;
+        },
+        readInfo: async () => ({ bundleId: DESKTOP_BUNDLE_ID, version: options.packagedVersion ?? latest }),
+        replace: (sourceApp, destApp) =>
+          replaceAppBundle({
+            sourceApp,
+            destApp,
+            copy: (from, to) => {
+              fs.cpSync(from, to, { recursive: true });
+              if (options.failReplace) throw new Error("disk full");
+            },
+          }),
+      },
+    });
+    cleanups.push(() => service.dispose());
+    return service;
+  };
+  return {
+    service: create(current),
+    create,
+    events,
+    upgrades,
+    appPath,
+    config,
+    installed: () => fs.readFileSync(execPath, "utf8"),
+    leftovers: () => fs.readdirSync(path.dirname(appPath)).filter((f) => f !== "Mira.app"),
+  };
+}
+
+const editManifest = (edit: (manifest: Record<string, unknown>) => void): HarnessOptions => ({
+  tamper: (f) => {
+    const manifest = JSON.parse(f.get("mira-update.json")!.toString()) as Record<string, unknown>;
+    edit(manifest);
+    f.set("mira-update.json", Buffer.from(JSON.stringify(manifest)));
+  },
+});
+
+describe("UpdateService", () => {
+  it("replaces the app, hands Core over, and drops the old app once the new version runs", async () => {
+    const h = harness();
+    expect((await h.service.check()).available).toMatchObject({ version: "0.0.10", downgrade: false });
+    expect((await h.service.install({ wait: true })).phase).toBe("restart-required");
+    expect(h.installed()).toBe("0.0.10");
+    expect(h.upgrades).toEqual([h.appPath]);
+    expect(h.events.map((e) => e.phase)).toEqual(
+      expect.arrayContaining(["checking", "downloading", "installing", "switching", "restart-required"]),
+    );
+    await expect(h.service.check()).rejects.toMatchObject({ code: "restart-required" });
+
+    expect(fs.existsSync(appBackupPath(h.appPath))).toBe(true);
+    h.create("0.0.10").start();
+    await expect.poll(h.leftovers).toEqual([]);
+    expect(h.installed()).toBe("0.0.10");
+  });
+
+  it("restores the old app when Core comes back on the old version", async () => {
+    const h = harness();
+    await h.service.install({ wait: true });
+    const next = h.create("0.0.9");
+    next.start();
+    expect(h.installed()).toBe("0.0.9");
+    expect(h.leftovers()).toEqual([]);
+    expect(next.getStatus().error?.code).toBe("rolled-back");
+  });
+
+  it.each<[string, HarnessOptions, string]>([
+    ["a changed package", { tamper: (f) => f.set("Mira-v0.0.10-macos-arm64.zip", Buffer.from("0.0.66")) }, "verification-failed"],
+    ["a longer package", { tamper: (f) => f.set("Mira-v0.0.10-macos-arm64.zip", Buffer.from("0.0.10 and more")) }, "verification-failed"],
+    ["a truncated package", { tamper: (f) => f.set("Mira-v0.0.10-macos-arm64.zip", Buffer.from("0.0")) }, "verification-failed"],
+    ["a wrong SHA-256 in the manifest", editManifest((m) => void (m.sha256 = "0".repeat(64))), "verification-failed"],
+    ["a wrong size in the manifest", editManifest((m) => void (m.size = 7)), "verification-failed"],
+    ["a manifest of another version", editManifest((m) => void (m.version = "0.0.8")), "verification-failed"],
+    ["a manifest without a hash", editManifest((m) => void delete m.sha256), "verification-failed"],
+    ["a manifest that is not JSON", { tamper: (f) => f.set("mira-update.json", Buffer.from("not json")) }, "verification-failed"],
+    ["an oversized manifest", editManifest((m) => void (m.padding = "x".repeat(64 * 1024))), "verification-failed"],
+    ["an app of another version", { packagedVersion: "0.0.8" }, "verification-failed"],
+    ["a failed copy", { failReplace: true }, "install-failed"],
+    ["a refused Core upgrade", { upgradeError: "self-check failed" }, "install-failed"],
+    ["a failed self-check without a resident Core", { resident: false, selfCheckError: "bad" }, "install-failed"],
+  ])("keeps the current app for %s", async (_name, options, code) => {
+    const h = harness(options);
+    await expect(h.service.install({ wait: true })).rejects.toMatchObject({ code });
+    expect(h.installed()).toBe("0.0.9");
+    expect(h.leftovers()).toEqual([]);
+    expect(h.service.getStatus().phase).toBe("idle");
+  });
+
+  it("installs an older stable version only after confirmation", async () => {
+    const h = harness({ current: "0.0.10-beta.2", latest: "0.0.9" });
+    h.service.setChannel("beta");
+    h.service.setChannel("stable");
+    expect((await h.service.check()).available).toMatchObject({ version: "0.0.9", downgrade: true });
+    await expect(h.service.install({ wait: true })).rejects.toMatchObject({ code: "downgrade" });
+    expect(h.installed()).toBe("0.0.10-beta.2");
+    await h.service.install({ wait: true, allowDowngrade: true });
+    expect(h.installed()).toBe("0.0.9");
+  });
+
+  it("forgets the version found on the previous channel and saves the choice", async () => {
+    const h = harness();
+    await h.service.check();
+    const status = h.service.setChannel("beta");
+    expect(status).toMatchObject({ channel: "beta" });
+    expect(status.available).toBeUndefined();
+    expect(h.config.explain("updates.channel").value).toBe("beta");
+  });
+
+  it.each([
+    [404, "no-release"],
+    [403, "rate-limited"],
+    [500, "network"],
+  ])("reports GitHub status %i as %s", async (status, code) => {
+    const h = harness({ status });
+    await expect(h.service.check()).rejects.toMatchObject({ code });
+    expect(h.service.getStatus()).toMatchObject({ phase: "idle", error: { code } });
+  });
+});

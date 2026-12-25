@@ -1,0 +1,132 @@
+# Builds and checks the desktop packages of every platform. `release.yml` calls it for a tag; a pull
+# request that touches packaging runs it too. It holds no secrets and publishes nothing.
+name: Package
+
+on:
+  workflow_call:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/package.yml
+      - .github/workflows/release.yml
+      - apps/desktop/package.json
+      - apps/desktop/src-tauri/**
+      - scripts/build-sidecar.ts
+      - scripts/third-party-notices.ts
+      - scripts/licenses/**
+      - scripts/verify-package.ts
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos-arm64, runner: macos-15, bundles: app }
+          - { platform: windows-x64, runner: windows-2025, bundles: nsis }
+          # The oldest hosted Ubuntu: the glibc it links against is the minimum the packages need.
+          - { platform: linux-x64, runner: ubuntu-22.04, bundles: "appimage,deb" }
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - run: rustup toolchain install 1.93.1 --profile minimal && rustup default 1.93.1
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf
+      - run: bun install --frozen-lockfile
+      - run: bun run build:sidecar
+      - run: bun run --cwd apps/desktop tauri build --bundles ${{ matrix.bundles }}
+        env:
+          # Stripping a `bun build --compile` executable drops the program appended to it.
+          NO_STRIP: "true"
+      - name: Package
+        run: |
+          version="v$(jq -r .version apps/desktop/src-tauri/tauri.conf.json | tr -d '\r')"
+          name="Mira-$version-${{ matrix.platform }}"
+          bundle=apps/desktop/src-tauri/target/release/bundle
+          mkdir release
+          case "$RUNNER_OS" in
+            macOS)
+              app="$bundle/macos/Mira.app"
+              cp -R apps/desktop/dist "$app/Contents/MacOS/desktop-dist"
+              # Ad-hoc signature: valid, but not notarized by Apple.
+              codesign --force --deep --preserve-metadata=identifier --sign - "$app"
+              codesign --verify --deep --strict "$app"
+              ditto -c -k --keepParent "$app" "release/$name.zip"
+              ;;
+            Windows)
+              cp "$bundle"/nsis/*-setup.exe "release/$name.exe"
+              ;;
+            Linux)
+              cp "$bundle"/appimage/*.AppImage "release/$name.AppImage"
+              cp "$bundle"/deb/*.deb "release/$name.deb"
+              ;;
+          esac
+          ls -l release
+      # Each package is unpacked the way a user would get it, then checked and its Core run.
+      - name: Verify the macOS package
+        if: runner.os == 'macOS'
+        run: |
+          ditto -x -k release/*.zip "$RUNNER_TEMP/zip"
+          codesign --verify --deep --strict "$RUNNER_TEMP/zip/Mira.app"
+          bun scripts/verify-package.ts "$RUNNER_TEMP/zip"
+      - name: Verify the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = (Get-Item release/*.exe).FullName
+          $target = Join-Path $env:RUNNER_TEMP 'installed'
+          # NSIS requires /D to be last and unquoted.
+          $process = Start-Process -FilePath $installer -ArgumentList '/S', "/D=$target" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
+          bun scripts/verify-package.ts $target
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          dpkg-deb --info release/*.deb
+          # A clean container: the runner's build libraries would hide a missing dependency.
+          docker run --rm -e DEBIAN_FRONTEND=noninteractive \
+            -v "$PWD:/w:ro" -v "$(command -v bun):/usr/local/bin/bun:ro" -w /w \
+            ubuntu:22.04 bash -euo pipefail -c '
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends "./$1" >/tmp/apt.log || { cat /tmp/apt.log; exit 1; }
+              dpkg -s mira
+              dpkg -L mira | grep -v /desktop-dist/
+              command -v secret-tool
+              test -x /usr/bin/mira-desktop
+              test -x /usr/bin/mira-core
+              if ldd /usr/bin/mira-desktop /usr/bin/mira-core | grep "not found"; then exit 1; fi
+              bun scripts/verify-package.ts /usr
+            ' _ release/*.deb
+          appimage=$(realpath release/*.AppImage)
+          chmod +x "$appimage"
+          mkdir "$RUNNER_TEMP/appimage"
+          (cd "$RUNNER_TEMP/appimage" && "$appimage" --appimage-extract >/dev/null)
+          bun scripts/verify-package.ts "$RUNNER_TEMP/appimage/squashfs-root"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.platform }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

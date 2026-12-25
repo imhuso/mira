@@ -1,0 +1,57 @@
+---
+name: team-collaboration
+description: "Team collaboration workflow: check what a subagent can do before assigning work, classify failures, follow the rigor gate, choose the team shape, build vertical slices with a live entry point, review through agent:// without copying, send fixes straight back, and close with a structured yield."
+---
+
+# Team Collaboration
+
+Coordinate multi-step engineering tasks in Mira with a lead agent orchestrating specialized subagents, avoiding wasted fan-out, duplicate work, and redundant narration.
+
+## 1. Scheduling, Capabilities, and Failure Diagnosis
+
+- **Dependencies first & reuse warm teammates**: Check dependencies before parallelizing — only fan out tasks that can advance independently without sharing an edit loop. Prefer continuing an existing teammate with warm context (`write agent://<name>`) over spawning a new one; assign strictly one owner per file.
+- **Check capabilities & delivery mode before dispatch**: Pass `capabilities` (`write` | `exec` | `network` | `browser`) in `task.tasks[]` whenever a task needs them; Core verifies against the role's actual tools and rejects the whole batch (0 agents created) with capable role suggestions if unsatisfied. Before dispatching a read-only role, verify delivery mode: read-only roles only return conclusions, so file writes or command execution belong to the lead or a writable role. If a project skill names a role lacking a required capability, preserve the goal, dispatch a capable role instead, and explain the substitution in your reply.
+- **Diagnose `failureReason` before acting**: React to structured failure reasons rather than blindly retrying:
+  - `capability` -> switch to a role with the needed tools;
+  - `quota_model` / `timeout` -> transient, may retry as-is;
+  - `task_failed` -> add missing context or narrow the task brief first;
+  - `permission` -> adjust role or task/permission scope.
+  Core blocks re-dispatching the exact same role + normalized brief after a non-transient failure (`capability`, `permission`, `task_failed`) and blocks duplicating an active same-role task. Before dispatching, inspect `read agent://list` to see in-flight teammates and avoid duplicate work.
+- **User priority, UI action sync & quiet waiting**: New user instructions always take priority over in-flight plans. User UI actions (redispatch, stop, model switch, kill) are synced silently to your next turn context and `team://timeline` (`user_action`) without waking you prematurely; respect those in-flight actions rather than re-dispatching. While subagents run, end your turn instead of polling, spinning, or repeating status reports — inbox delivers completions automatically.
+
+## 2. Rigor, Shape, and Staffing
+
+- Inspect/toggle team mode via `team_mode` (`on` / `off` / `status`; `raise_rigor` / `lower_rigor`). Read live state natively via `read("team://roles")` (`team://roles/<role>`), `read("team://sizing")`, `read("team://guard")`, `read("team://rigor")`, `read("team://plan")`, and `read("team://timeline")` — never spawn `mira team ...` in `bash`.
+- **Rigor is decided by Core (`self` / `standard` / `strict`)**: Core predicts opening rigor and recalculates mandatory verdicts from actual diffs across the workspace and unmerged subagent worktrees. `deliveryTarget=pr` never waives verification: before reporting PR delivery or `report_outcome` (`done`), read `team://rigor` and ensure `qa` (`gate`) and a cross-vendor peer reviewer (`review`) both recorded `pass` via top-level `yield.verdict` for `strict` changes (never substitute `scout` or other non-review roles). Lead may raise rigor; `lower_rigor` requires user approval.
+- **Shape and staffing are decided by the lead**: **`solo`** (self-level small localized change), **`delegate`** (1 focused or read-only side task), **`boost`** (1 author + 1 verifier via `/fix`), **`swarm`** (2-5 independent vertical slices on turn 1 after 1-2 quick read-only checks, ~1 verifier per 2-4 authors; never block authors behind a solo phase-1 `scout`), and **`milestone`** (batched swarms with rigor gates per batch). Respect user `--shape`; otherwise record `deviationReason` in `team://plan` when deviating from `team://sizing`.
+- **Verifier routing & atomic batches**: Core enforces cross-vendor verifier routing from authors' actual `servedModel` — never hardcode vendor rules in briefs. `task` batches are atomic (any role/capability/model/name/duplicate/cross-vendor error rejects the whole batch with 0 agents created).
+
+## 3. Self-Contained Briefs and Living Skeletons (`task`)
+
+- Put shared context in `context` and cross-slice interfaces in `team://plan` `contracts` (cited via `contract://<id>`). Every `tasks[]` item must specify:
+  1. **Path ownership**: Exact editable and off-limits paths.
+  2. **Verbatim constraints**: Schemas, formats, edge cases, and compatibility rules.
+  3. **Verification command & done bar**: Fast targeted check; deliver immediately via `yield` once passing.
+- **Living skeleton & plan manifest**: For multi-slice work, land core stubs first, apply patches incrementally (`mira agents isolation <id> apply`), and verify after each merge. Before dispatching >=2 parallel authors, write `team://plan` (`{"version":1,"shape":"swarm","slices":2,"verifiers":1,"goal":{"title":"..."},"threads":[{"id":"slice-id","title":"...","tasks":["exact-task-name"]}]}`) and bind each agent via `tasks[].thread` (or matching `name`). Public briefs are auto-recorded under `team://plan` `briefs`.
+
+## 4. Reference-Based Handoffs, Verdicts, and `/fix` Loop
+
+- **Cite, do not restate**: Pass virtual pointers (`agent://list`, `agent://<name>/assignment|yield|diff|files`) instead of pasting upstream reports. Peers have read-only cross-visibility except through the controlled `/fix` channel.
+- **Structured `yield` verdicts**: Verifiers and `qa` submit top-level `verdict` (`outcome: "pass" | "changes_requested" | "fail"`, optional `commit`, `findings`) via `yield` (markdown report files are optional; read-only verifiers need not write files).
+- **Direct `/fix` rework**: Pass `reviews: ["<author-name>"]` when dispatching verifiers. On actionable defects, inspect `agent://<author>/diff|files` and send JSON to `agent://<author>/fix`:
+  ```json
+  {
+    "verdict": "changes_requested",
+    "items": [
+      {
+        "file": "src/example.ts",
+        "line": 42,
+        "problem": "Missing null guard causes crash",
+        "expected": "Return default value early when null",
+        "severity": "P1"
+      }
+    ],
+    "verify": "bun test test/example.test.ts"
+  }
+  ```
+  Core wakes the `idle` author in its worktree, sends a silent `agent.cc` to the lead inbox, and auto-wakes the verifier once the author yields. Direct rework is capped at **2 rounds**; a 3rd request (or non-idle author) escalates accumulated defects back to the lead inbox.

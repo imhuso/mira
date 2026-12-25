@@ -1,0 +1,207 @@
+import type { AgentFailureReason } from "@mira/store-api";
+import type { RoleDescriptor } from "./role-registry.ts";
+import {
+  isToolExcludedForSubagentRole,
+  READ_ONLY_TOOL_NAMES,
+} from "./session/session-helpers.ts";
+
+export const AGENT_CAPABILITY_NAMES = [
+  "write",
+  "exec",
+  "network",
+  "browser",
+] as const;
+
+export type AgentCapability = (typeof AGENT_CAPABILITY_NAMES)[number];
+
+/** Tool names satisfying each declared capability (any one match suffices). */
+export const CAPABILITY_TOOL_MAP: Readonly<
+  Record<AgentCapability, readonly string[]>
+> = {
+  write: ["write", "edit", "ast_edit"],
+  exec: ["bash"],
+  network: ["web_search"],
+  browser: ["browser"],
+};
+
+export const NON_TRANSIENT_FAILURE_REASONS: ReadonlySet<AgentFailureReason> =
+  new Set<AgentFailureReason>(["capability", "permission", "task_failed"]);
+
+export const TRANSIENT_FAILURE_REASONS: ReadonlySet<AgentFailureReason> =
+  new Set<AgentFailureReason>(["quota_model", "timeout"]);
+
+export function isAgentCapability(value: unknown): value is AgentCapability {
+  return (
+    typeof value === "string" &&
+    (AGENT_CAPABILITY_NAMES as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * Parses and validates an optional `capabilities` input array.
+ * Returns `undefined` when absent/empty; throws on invalid tokens listing valid values.
+ */
+export function parseAgentCapabilities(
+  raw: unknown,
+): readonly AgentCapability[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) {
+    throw new Error(
+      `Invalid "capabilities": expected an array of [${AGENT_CAPABILITY_NAMES.join(", ")}].`,
+    );
+  }
+  if (raw.length === 0) return undefined;
+  const out: AgentCapability[] = [];
+  const seen = new Set<AgentCapability>();
+  const invalid: string[] = [];
+  for (const item of raw) {
+    const normalized = typeof item === "string" ? item.trim().toLowerCase() : "";
+    if (!isAgentCapability(normalized)) {
+      invalid.push(String(item));
+      continue;
+    }
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  }
+  if (invalid.length > 0) {
+    throw new Error(
+      `Invalid capabilities: ${invalid.map((v) => JSON.stringify(v)).join(", ")}. Supported values: ${AGENT_CAPABILITY_NAMES.join(", ")}.`,
+    );
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+/**
+ * Computes the effective capabilities of a role from its descriptor and optional
+ * resolved `allowedTools` list (from `RoleRegistry.resolveForDispatch`).
+ * Read-only roles are bounded by `READ_ONLY_TOOL_NAMES` and never satisfy `write`/`exec`/`browser`.
+ */
+export function computeRoleCapabilities(
+  role: Pick<RoleDescriptor, "name" | "readOnly" | "tools" | "spawns">,
+  allowedTools?: readonly string[],
+): readonly AgentCapability[] {
+  return AGENT_CAPABILITY_NAMES.filter((cap) =>
+    roleSatisfiesCapability(role, cap, allowedTools),
+  );
+}
+
+export function roleSatisfiesCapability(
+  role: Pick<RoleDescriptor, "name" | "readOnly" | "tools" | "spawns">,
+  capability: AgentCapability,
+  allowedTools?: readonly string[],
+): boolean {
+  const requiredTools = CAPABILITY_TOOL_MAP[capability];
+  if (role.readOnly) {
+    if (
+      capability === "write" ||
+      capability === "exec" ||
+      capability === "browser"
+    ) {
+      return false;
+    }
+    const baseReadOnly = allowedTools ?? role.tools;
+    const effectiveReadOnlyTools = baseReadOnly
+      ? baseReadOnly.filter((t) => READ_ONLY_TOOL_NAMES.includes(t))
+      : READ_ONLY_TOOL_NAMES;
+    return requiredTools.some((t) => effectiveReadOnlyTools.includes(t));
+  }
+
+  const explicitTools = allowedTools ?? role.tools;
+  if (explicitTools && explicitTools.length > 0) {
+    const explicitSet = new Set(explicitTools.map((t) => t.trim()));
+    return requiredTools.some((t) => explicitSet.has(t));
+  }
+
+  const canSpawn = Boolean(
+    role.spawns && (role.spawns === "*" || role.spawns.length > 0),
+  );
+  return requiredTools.some(
+    (t) =>
+      !isToolExcludedForSubagentRole(t, {
+        roleName: role.name,
+        canSpawn,
+      }),
+  );
+}
+
+export function roleMissingCapabilities(
+  role: Pick<RoleDescriptor, "name" | "readOnly" | "tools" | "spawns">,
+  required: readonly AgentCapability[],
+  allowedTools?: readonly string[],
+): readonly AgentCapability[] {
+  return required.filter(
+    (cap) => !roleSatisfiesCapability(role, cap, allowedTools),
+  );
+}
+
+export interface CapableRoleCandidate {
+  readonly role: RoleDescriptor;
+  readonly capabilities: readonly AgentCapability[];
+}
+
+export function findCapableRoles(
+  roles: readonly RoleDescriptor[],
+  required: readonly AgentCapability[],
+  allowedSpawns?: readonly string[] | "*",
+): readonly CapableRoleCandidate[] {
+  const spawnSet =
+    Array.isArray(allowedSpawns) && allowedSpawns.length > 0
+      ? new Set(allowedSpawns)
+      : undefined;
+  const out: CapableRoleCandidate[] = [];
+  for (const r of roles) {
+    if (r.disabled || r.error || r.forbiddenByGuard) continue;
+    if (spawnSet && !spawnSet.has(r.name)) continue;
+    if (roleMissingCapabilities(r, required).length === 0) {
+      out.push({
+        role: r,
+        capabilities: computeRoleCapabilities(r),
+      });
+    }
+  }
+  return out;
+}
+
+export function formatCapableRoleCandidates(
+  candidates: readonly CapableRoleCandidate[],
+  isEn: boolean,
+): string {
+  if (candidates.length === 0) {
+    return isEn ? "(none)" : "（无）";
+  }
+  return candidates
+    .map((c) => `${c.role.name} [${c.capabilities.join(", ")}]`)
+    .join(", ");
+}
+
+/** Canonical whitespace-normalized task brief used for duplicate dispatch and retry guards. */
+export function normalizeTaskAssignment(task: string): string {
+  return task.replace(/\r\n/g, "\n").trim().replace(/\s+/g, " ");
+}
+
+export function formatLocalHHMM(ts: number): string {
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+export function formatFailureReasonLabel(
+  reason: AgentFailureReason,
+  isEn: boolean,
+): string {
+  switch (reason) {
+    case "capability":
+      return isEn ? "insufficient role capability" : "角色能力不足";
+    case "permission":
+      return isEn ? "permission denied" : "权限拒绝";
+    case "quota_model":
+      return isEn ? "quota or model error (transient)" : "额度或模型故障（临时）";
+    case "timeout":
+      return isEn ? "timeout (transient)" : "执行超时（临时）";
+    case "task_failed":
+      return isEn ? "task itself failed" : "任务本身失败";
+  }
+}

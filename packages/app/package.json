@@ -1,0 +1,28 @@
+{
+  "name": "@mira/app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mira/kernel": "workspace:*",
+    "@mira/memory-api": "workspace:*",
+    "@mira/privacy-api": "workspace:*",
+    "@mira/model-api": "workspace:*",
+    "@mira/runtime-api": "workspace:*",
+    "@mira/store-api": "workspace:*",
+    "@mira/supervisor-api": "workspace:*",
+    "@mira/tool-api": "workspace:*",
+    "@mira/ui-api": "workspace:*",
+    "croner": "^11.2.0",
+    "yaml": "^2.7.1",
+    "zod": "^4.0.0"
+  }
+}

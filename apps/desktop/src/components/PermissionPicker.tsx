@@ -1,0 +1,665 @@
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
+  Eye,
+  Lock,
+  Settings,
+  Shield,
+  ShieldAlert,
+} from "lucide-react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { cn } from "../lib/cn.ts";
+import { formatKeybindingDisplay } from "../lib/keybindings.ts";
+import { requestComposerFocus } from "../lib/composer-focus.ts";
+import { humanizeError } from "../lib/humanize-error.ts";
+import { useIsCoarsePointer } from "../lib/layout-mode.ts";
+import { getCoreClient, isDraftSessionId, useSessionStore } from "../store/session-store.ts";
+import { useSettingsStore } from "../store/settings-store.ts";
+import { toast } from "../store/toast-store.ts";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
+import { Tooltip } from "./ui/tooltip.tsx";
+
+export type PermissionMode = "review" | "default" | "auto" | "turbo";
+export type PermissionSource = "settings" | "session";
+
+export const PERMISSION_MODES: readonly {
+  readonly id: PermissionMode;
+  readonly labelKey: string;
+  readonly descKey: string;
+  readonly icon: typeof Shield;
+  readonly colorVar: string;
+}[] = [
+  {
+    id: "review",
+    labelKey: "permissions.modes.review.label",
+    descKey: "permissions.modes.review.description",
+    icon: Eye,
+    colorVar: "var(--tone-read)",
+  },
+  {
+    id: "default",
+    labelKey: "permissions.modes.default.label",
+    descKey: "permissions.modes.default.description",
+    icon: Lock,
+    colorVar: "var(--fg-muted)",
+  },
+  {
+    id: "auto",
+    labelKey: "permissions.modes.auto.label",
+    descKey: "permissions.modes.auto.description",
+    icon: Shield,
+    colorVar: "var(--tone-bash)",
+  },
+  {
+    id: "turbo",
+    labelKey: "permissions.modes.turbo.label",
+    descKey: "permissions.modes.turbo.description",
+    icon: ShieldAlert,
+    colorVar: "var(--warning)",
+  },
+];
+
+export const PERMISSION_MODE_CHANGED_EVENT = "mira:permission-mode-changed";
+
+function isPermissionMode(value: unknown): value is PermissionMode {
+  return value === "review" || value === "default" || value === "auto" || value === "turbo";
+}
+
+function isFixtureMode(): boolean {
+  return (
+    import.meta.env.DEV &&
+    typeof location !== "undefined" &&
+    new URLSearchParams(location.search).get("fixture") === "demo"
+  );
+}
+
+function isRealSessionId(id: string | null): id is string {
+  return Boolean(id && !isDraftSessionId(id));
+}
+
+export interface PermissionPickerProps {
+  /** Controlled permission mode (for launch / settings forms). */
+  readonly value?: PermissionMode;
+  /** Controlled change handler. */
+  readonly onChange?: (mode: PermissionMode) => void;
+  /** Trigger visual style: "ghost" capsule (Composer) or bordered "select" (Forms & Settings). */
+  readonly triggerVariant?: "ghost" | "select";
+  /** Stretch bordered select trigger to 100% container width. */
+  readonly fullWidth?: boolean;
+  readonly side?: "top" | "bottom";
+  readonly align?: "start" | "end";
+  /** Disable opening/changing the picker (e.g. read-only remote setting). */
+  readonly disabled?: boolean;
+}
+
+/**
+ * Unified permission mode selector: displays the active permission mode
+ * with semantic icon and opens a rich popover menu for switching between
+ * review, default, auto, and turbo across Composer, Launch dialogs, and Settings.
+ */
+export const PermissionPicker = memo(function PermissionPicker({
+  value,
+  onChange,
+  triggerVariant = "ghost",
+  fullWidth = false,
+  side = "top",
+  align = "end",
+  disabled = false,
+}: PermissionPickerProps = {}) {
+  const { t } = useTranslation();
+  const isControlled = onChange !== undefined;
+  const isCoarsePointer = useIsCoarsePointer();
+  const connectionState = useSessionStore((s) => s.connectionState);
+  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const activeSession = useSessionStore((s) =>
+    s.activeSessionId
+      ? (s.sessionsById[s.activeSessionId] ??
+        s.sessions.find((x) => x.id === s.activeSessionId))
+      : undefined,
+  );
+  const runtimes = useSessionStore((s) => s.runtimes);
+  const globalCapabilities = useSessionStore((s) => s.capabilities);
+  const pendingPermissionMode = useSessionStore((s) => s.pendingPermissionMode);
+  const setPendingPermissionMode = useSessionStore((s) => s.setPendingPermissionMode);
+
+  const sessionRuntimeCaps = activeSession?.runtimeId
+    ? (runtimes.find((r) => r.id === activeSession.runtimeId)?.capabilities ?? globalCapabilities)
+    : globalCapabilities;
+  const supportedPermissionModes = sessionRuntimeCaps?.permissionModes;
+
+  const [open, setOpen] = useState(false);
+  const [settingsMode, setSettingsMode] = useState<PermissionMode>("default");
+  const [mode, setMode] = useState<PermissionMode>("default");
+  const [source, setSource] = useState<PermissionSource>("settings");
+  const [draftPlanOn, setDraftPlanOn] = useState(false);
+  const pendingModeRef = useRef<PermissionMode | null>(null);
+  const pendingPlanRef = useRef(false);
+  const suppressComposerFocusRef = useRef(false);
+  const openSettings = useSettingsStore((s) => s.openSettings);
+
+  const sessionPlanState = activeSession?.planState ?? "off";
+  const isPlanActive =
+    !isControlled &&
+    (isRealSessionId(activeSessionId)
+      ? sessionPlanState === "planning" || sessionPlanState === "awaiting_approval"
+      : draftPlanOn);
+
+  // Sync draft-level pending permission mode from store (and reset when starting a fresh thread).
+  useEffect(() => {
+    if (isRealSessionId(activeSessionId)) return;
+    pendingModeRef.current = pendingPermissionMode;
+    if (pendingPermissionMode) {
+      setMode(pendingPermissionMode);
+      setSource("session");
+    } else {
+      setMode(settingsMode);
+      setSource("settings");
+    }
+  }, [activeSessionId, pendingPermissionMode, settingsMode]);
+
+  // Sync global setting updates from SettingsModal.
+  useEffect(() => {
+    const onSettingsChanged = (e: Event) => {
+      const next = (e as CustomEvent<PermissionMode>).detail;
+      if (!isPermissionMode(next)) return;
+      setSettingsMode(next);
+      setMode((prev) => (source === "settings" ? next : prev));
+    };
+    window.addEventListener(PERMISSION_MODE_CHANGED_EVENT, onSettingsChanged);
+    return () => {
+      window.removeEventListener(PERMISSION_MODE_CHANGED_EVENT, onSettingsChanged);
+    };
+  }, [source]);
+
+  // Load global default permissionMode from Core config.
+  useEffect(() => {
+    if (isFixtureMode() || connectionState !== "connected") return;
+    let cancelled = false;
+    void getCoreClient()
+      .query<{ key: string }, { value?: unknown } | unknown>({
+        name: "config.get",
+        params: { key: "permissionMode" },
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const raw =
+          res && typeof res === "object" && "value" in res
+            ? (res as { value?: unknown }).value
+            : res;
+        if (isPermissionMode(raw)) {
+          setSettingsMode(raw);
+          if (!isRealSessionId(activeSessionId) && !pendingModeRef.current) {
+            setMode(raw);
+            setSource("settings");
+          }
+        }
+      })
+      .catch(() => {
+        // Backend may not expose permissionMode config yet; keep default.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [connectionState, activeSessionId]);
+
+  // Sync with active session's permission mode, or apply pending selection on session creation.
+  useEffect(() => {
+    if (isControlled || isFixtureMode() || connectionState !== "connected") return;
+    if (!isRealSessionId(activeSessionId)) {
+      if (!pendingModeRef.current) {
+        setMode(settingsMode);
+        setSource("settings");
+      }
+      return;
+    }
+
+    const pending = pendingModeRef.current;
+    if (pending) {
+      pendingModeRef.current = null;
+      void getCoreClient()
+        .dispatch({
+          name: "session.setPermissionMode",
+          payload: { sessionId: activeSessionId, mode: pending },
+        })
+        .catch(() => {
+          // Ignore if backend command is not yet available.
+        });
+    }
+    if (pendingPlanRef.current) {
+      pendingPlanRef.current = false;
+      setDraftPlanOn(false);
+      void getCoreClient()
+        .dispatch({
+          name: "session.plan.on",
+          payload: { sessionId: activeSessionId },
+        })
+        .catch(() => {});
+    }
+    if (pending) return;
+
+    let cancelled = false;
+    void getCoreClient()
+      .query<{ sessionId: string }, { permissionMode?: unknown; permissionSource?: unknown }>({
+        name: "session.get",
+        params: { sessionId: activeSessionId },
+      })
+      .then((res) => {
+        if (cancelled) return;
+        if (isPermissionMode(res?.permissionMode)) {
+          setMode(res.permissionMode);
+          setSource(res.permissionSource === "session" ? "session" : "settings");
+        } else {
+          setMode(settingsMode);
+          setSource("settings");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setMode(settingsMode);
+          setSource("settings");
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId, connectionState, isControlled, settingsMode]);
+
+  const effectiveMode: PermissionMode = isControlled
+    ? value && isPermissionMode(value)
+      ? value
+      : settingsMode
+    : mode;
+
+  const handleSelectPlan = useCallback(() => {
+    if (isControlled) return;
+    setOpen(false);
+    requestComposerFocus();
+    if (isFixtureMode()) {
+      setDraftPlanOn(true);
+      return;
+    }
+    if (isRealSessionId(activeSessionId) && connectionState === "connected") {
+      void getCoreClient()
+        .dispatch({
+          name: "session.plan.on",
+          payload: { sessionId: activeSessionId },
+        })
+        .catch((err: unknown) => {
+          toast.error(humanizeError(err, t).title);
+        });
+    } else {
+      pendingPlanRef.current = true;
+      setDraftPlanOn(true);
+    }
+  }, [activeSessionId, connectionState, isControlled, t]);
+
+  const handleSelect = useCallback(
+    (nextMode: PermissionMode) => {
+      if (isControlled) {
+        onChange?.(nextMode);
+        setOpen(false);
+        return;
+      }
+      setMode(nextMode);
+      setSource("session");
+      setOpen(false);
+      requestComposerFocus();
+
+      if (isFixtureMode()) {
+        setDraftPlanOn(false);
+        return;
+      }
+
+      if (isRealSessionId(activeSessionId) && connectionState === "connected") {
+        pendingModeRef.current = null;
+        pendingPlanRef.current = false;
+        setDraftPlanOn(false);
+        setPendingPermissionMode(null);
+        if (sessionPlanState === "planning" || sessionPlanState === "awaiting_approval") {
+          void getCoreClient()
+            .dispatch({
+              name: "session.plan.off",
+              payload: { sessionId: activeSessionId },
+            })
+            .catch(() => {});
+        }
+        void getCoreClient()
+          .dispatch({
+            name: "session.setPermissionMode",
+            payload: { sessionId: activeSessionId, mode: nextMode },
+          })
+          .catch(() => {
+            // Ignore if backend command is not yet available.
+          });
+      } else {
+        pendingPlanRef.current = false;
+        setDraftPlanOn(false);
+        pendingModeRef.current = nextMode;
+        setPendingPermissionMode(nextMode);
+      }
+    },
+    [
+      activeSessionId,
+      connectionState,
+      isControlled,
+      onChange,
+      sessionPlanState,
+      setPendingPermissionMode,
+    ],
+  );
+
+  // Shift+Tab cycles Plan -> Review -> Default -> Auto -> Turbo (desktop/hardware keyboard)
+  useEffect(() => {
+    if (isControlled) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || !e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.isComposing) return;
+      const target = e.target as HTMLElement | null;
+      const inComposerOrBody =
+        !target ||
+        target === document.body ||
+        Boolean(target.closest("[data-composer-dropzone]"));
+      if (!inComposerOrBody) return;
+      e.preventDefault();
+
+      const cycle: readonly ("plan" | PermissionMode)[] = [
+        "plan",
+        "review",
+        "default",
+        "auto",
+        "turbo",
+      ];
+      const currentKey: "plan" | PermissionMode = isPlanActive ? "plan" : effectiveMode;
+      const idx = cycle.indexOf(currentKey);
+      const nextKey = cycle[(idx + 1) % cycle.length]!;
+      if (nextKey === "plan") {
+        handleSelectPlan();
+      } else {
+        handleSelect(nextKey);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [effectiveMode, handleSelect, handleSelectPlan, isControlled, isPlanActive]);
+
+  const handleOpenSettings = () => {
+    suppressComposerFocusRef.current = true;
+    setOpen(false);
+    openSettings("general");
+  };
+
+  const currentMeta = PERMISSION_MODES.find((m) => m.id === effectiveMode) ?? PERMISSION_MODES[1]!;
+  const CurrentIcon = isPlanActive ? ClipboardList : currentMeta.icon;
+  const isTurbo = !isPlanActive && effectiveMode === "turbo";
+  const triggerLabel = isPlanActive
+    ? t("permissions.modes.plan.label")
+    : t(currentMeta.labelKey);
+  const triggerColorVar = isPlanActive ? "var(--tone-read)" : currentMeta.colorVar;
+
+  const triggerSummary = `${t("permissions.title")}: ${triggerLabel}`;
+
+  const triggerNode = (
+    <PopoverTrigger
+      type="button"
+      disabled={disabled}
+      aria-label={triggerSummary}
+      className={cn(
+        "group inline-flex shrink-0 items-center gap-1.5 transition-colors duration-[120ms] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]",
+        disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer",
+        triggerVariant === "select"
+          ? cn(
+              "h-[30px] rounded-[7.5px] border border-[var(--border)] bg-[var(--surface-raised)] px-2.5 text-[12.5px] font-medium text-[var(--fg)] shadow-[var(--shadow-control)] hover:border-[var(--border-strong)] hover:bg-[var(--hover)] data-[state=open]:border-[var(--border-strong)]",
+              fullWidth ? "w-full min-w-0" : "min-w-[148px]",
+            )
+          : cn(
+              "h-7 rounded-full px-2 text-[12px] font-medium text-[var(--fg-muted)] hover:bg-[var(--hover)] hover:text-[var(--fg)] data-[state=open]:bg-[var(--hover)] data-[state=open]:text-[var(--fg)]",
+              isTurbo &&
+                "bg-[color-mix(in_srgb,var(--warning)_10%,transparent)] text-[var(--warning)] hover:bg-[color-mix(in_srgb,var(--warning)_15%,transparent)] hover:text-[var(--warning)] data-[state=open]:bg-[color-mix(in_srgb,var(--warning)_15%,transparent)]",
+              isPlanActive &&
+                "bg-[color-mix(in_srgb,var(--tone-read)_12%,transparent)] text-[var(--tone-read)] hover:bg-[color-mix(in_srgb,var(--tone-read)_18%,transparent)] hover:text-[var(--tone-read)] data-[state=open]:bg-[color-mix(in_srgb,var(--tone-read)_18%,transparent)]",
+            ),
+      )}
+    >
+      <CurrentIcon
+        style={triggerVariant === "select" || isTurbo || isPlanActive ? { color: triggerColorVar } : undefined}
+        className={cn(
+          "size-3.5 shrink-0",
+          triggerVariant === "ghost" &&
+            !isTurbo &&
+            !isPlanActive &&
+            "text-[var(--fg-subtle)] group-hover:text-[var(--fg)]",
+        )}
+        strokeWidth={1.5}
+      />
+      <span
+        className={cn(
+          "min-w-0 truncate text-left",
+          triggerVariant === "select" ? "flex-1" : "mira-compact-hide-label",
+        )}
+      >
+        {triggerLabel}
+      </span>
+      <ChevronDown
+        className={cn(
+          "size-3 shrink-0 text-[var(--fg-subtle)] transition-transform duration-[160ms] group-data-[state=open]:rotate-180",
+          triggerVariant === "ghost" && "mira-compact-hide-label",
+        )}
+        strokeWidth={1.5}
+      />
+    </PopoverTrigger>
+  );
+
+  return (
+    <Popover open={open && !disabled} onOpenChange={(next) => { if (!disabled) setOpen(next); }}>
+      {triggerVariant === "ghost" && !open ? (
+        <Tooltip content={triggerSummary} side="top">
+          {triggerNode}
+        </Tooltip>
+      ) : (
+        triggerNode
+      )}
+
+      <PopoverContent
+        side={side}
+        align={align}
+        className="w-[300px] p-1"
+        onOpenAutoFocus={(e) => {
+          const selectedOption = (
+            e.currentTarget as HTMLElement | null
+          )?.querySelector<HTMLButtonElement>(
+            'button[role="option"][aria-selected="true"]:not(:disabled)',
+          );
+          if (selectedOption) {
+            e.preventDefault();
+            selectedOption.focus();
+          }
+        }}
+        onKeyDown={(e) => {
+          if (
+            e.key !== "ArrowDown" &&
+            e.key !== "ArrowUp" &&
+            e.key !== "Home" &&
+            e.key !== "End"
+          ) {
+            return;
+          }
+          e.preventDefault();
+          const buttons = Array.from(
+            e.currentTarget.querySelectorAll<HTMLButtonElement>(
+              'button[role="option"]:not(:disabled)',
+            ),
+          );
+          if (buttons.length === 0) return;
+          const currentIdx = buttons.indexOf(
+            document.activeElement as HTMLButtonElement,
+          );
+          let nextIdx = 0;
+          if (e.key === "Home") {
+            nextIdx = 0;
+          } else if (e.key === "End") {
+            nextIdx = buttons.length - 1;
+          } else {
+            const delta = e.key === "ArrowDown" ? 1 : -1;
+            nextIdx =
+              currentIdx === -1
+                ? delta > 0
+                  ? 0
+                  : buttons.length - 1
+                : (currentIdx + delta + buttons.length) % buttons.length;
+          }
+          buttons[nextIdx]?.focus();
+        }}
+        onCloseAutoFocus={(e) => {
+          if (suppressComposerFocusRef.current) {
+            suppressComposerFocusRef.current = false;
+            return;
+          }
+          if (!isControlled) {
+            e.preventDefault();
+            requestComposerFocus();
+          }
+        }}
+      >
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[12px] font-medium text-[var(--fg-subtle)]">
+          <span>{t("permissions.title")}</span>
+          {!isControlled && !isCoarsePointer && (
+            <span className="font-mono text-[10.5px] font-normal text-[var(--fg-subtle)]">
+              {formatKeybindingDisplay("Shift+Tab")}
+            </span>
+          )}
+        </div>
+
+        <div
+          role="listbox"
+          aria-label={t("permissions.title")}
+          className="space-y-0.5"
+        >
+          {!isControlled && (
+            <div>
+              <button
+                type="button"
+                role="option"
+                aria-selected={isPlanActive}
+                onClick={handleSelectPlan}
+                className={cn(
+                  "ui-row flex w-full cursor-pointer items-start gap-2.5 rounded-[8px] px-2.5 py-2 text-left",
+                  isPlanActive && "bg-[var(--selected)]",
+                )}
+              >
+                <ClipboardList
+                  style={{ color: "var(--tone-read)" }}
+                  className="mt-0.5 size-4 shrink-0"
+                  strokeWidth={1.5}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[13px] font-medium leading-4 text-[var(--fg)]">
+                      {t("permissions.modes.plan.label")}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[12px] leading-4 text-[var(--fg-muted)]">
+                    {t("permissions.modes.plan.description")}
+                  </div>
+                </div>
+                {isPlanActive && (
+                  <Check
+                    className="mt-0.5 size-3.5 shrink-0 text-[var(--brand)]"
+                    strokeWidth={1.85}
+                  />
+                )}
+              </button>
+            </div>
+          )}
+          {PERMISSION_MODES.map((opt) => {
+            const Icon = opt.icon;
+            const selected = !isPlanActive && opt.id === effectiveMode;
+            const unsupported =
+              Boolean(supportedPermissionModes) && !supportedPermissionModes!.includes(opt.id);
+            const fromSettings =
+              opt.id === settingsMode &&
+              (!isControlled && source === "settings" ? true : !selected);
+
+            const optionBtn = (
+              <button
+                type="button"
+                role="option"
+                aria-selected={selected}
+                disabled={unsupported}
+                onClick={() => {
+                  if (!unsupported) handleSelect(opt.id);
+                }}
+                className={cn(
+                  "ui-row flex w-full items-start gap-2.5 rounded-[8px] px-2.5 py-2 text-left",
+                  unsupported ? "cursor-not-allowed opacity-45" : "cursor-pointer",
+                  selected && "bg-[var(--selected)]",
+                )}
+              >
+                <Icon
+                  style={{ color: opt.colorVar }}
+                  className="mt-0.5 size-4 shrink-0"
+                  strokeWidth={1.5}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[13px] font-medium leading-4 text-[var(--fg)]">
+                      {t(opt.labelKey)}
+                    </span>
+                    {fromSettings && (
+                      <Tooltip content={t("permissions.fromSettingsTooltip")} side="top">
+                        <span className="inline-flex h-[17px] items-center rounded-[4px] bg-[var(--surface)] px-1.5 text-[10.5px] font-medium leading-none text-[var(--fg-subtle)]">
+                          {t("permissions.fromSettings")}
+                        </span>
+                      </Tooltip>
+                    )}
+                  </div>
+                  <div className="mt-0.5 text-[12px] leading-4 text-[var(--fg-muted)]">
+                    {t(opt.descKey)}
+                  </div>
+                </div>
+                {selected && (
+                  <Check
+                    className="mt-0.5 size-3.5 shrink-0 text-[var(--brand)]"
+                    strokeWidth={1.85}
+                  />
+                )}
+              </button>
+            );
+
+            if (unsupported) {
+              return (
+                <Tooltip key={opt.id} content={t("permissions.unsupportedByRuntime")} side="left">
+                  <div className="w-full">{optionBtn}</div>
+                </Tooltip>
+              );
+            }
+
+            return <div key={opt.id}>{optionBtn}</div>;
+          })}
+        </div>
+
+        {!isControlled && (
+          <div className="mt-1 border-t border-[var(--border)] pt-1">
+            <button
+              type="button"
+              onClick={handleOpenSettings}
+              className="ui-row flex w-full cursor-pointer items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] font-medium text-[var(--fg-muted)] transition-colors duration-[120ms] hover:text-[var(--fg)]"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Settings className="size-3.5 shrink-0 text-[var(--fg-subtle)]" strokeWidth={1.5} />
+                <span className="truncate">{t("permissions.openSettings")}</span>
+              </span>
+              <ChevronRight
+                className="size-3.5 shrink-0 text-[var(--fg-subtle)]"
+                strokeWidth={1.5}
+              />
+            </button>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+});

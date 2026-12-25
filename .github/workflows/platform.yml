@@ -1,0 +1,55 @@
+name: platform
+
+on:
+  pull_request:
+    paths:
+      - "packages/**"
+      - "apps/cli/**"
+      - "adapters/**"
+      - ".github/workflows/platform.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      MIRA_PLATFORM_CI: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - name: Tests (Windows)
+        if: runner.os == 'Windows'
+        run: >-
+          bunx vitest run packages/app/test/platform-runtime.test.ts apps/cli/test/core-lifecycle.test.ts
+          packages/app/test/powershell.test.ts packages/app/test/plan-mode.test.ts
+      - name: Tests (Linux, with a throwaway Secret Service)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnome-keyring libsecret-tools dbus-x11
+          dbus-run-session -- bash -ec '
+            echo ci-throwaway | gnome-keyring-daemon --unlock --components=secrets
+            bunx vitest run packages/app/test/platform-runtime.test.ts apps/cli/test/core-lifecycle.test.ts \
+              packages/app/test/tool-permissions.test.ts packages/app/test/eval-tool.test.ts \
+              packages/app/test/bash-tool.test.ts packages/app/test/automation-command-source.test.ts \
+              packages/app/test/powershell.test.ts
+          '

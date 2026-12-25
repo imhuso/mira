@@ -1,0 +1,384 @@
+import { Bot, ChevronDown, Copy, Minus, MoreHorizontal, Plus } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { cn } from "../../lib/cn.ts";
+import { formatUserError } from "../../lib/humanize-error.ts";
+import {
+  AUTOPILOT_MAX_TARGET,
+  autopilotUserWait,
+  resolveAutopilotProgress,
+  type AutopilotStatusView,
+  useAutopilotStore,
+} from "../../store/autopilot-store.ts";
+import { useSessionStore } from "../../store/session-store.ts";
+import { toast } from "../../store/toast-store.ts";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "../ui/dropdown-menu.tsx";
+import { IconButton } from "../ui/icon-button.tsx";
+import { SegmentedControl } from "../ui/segmented-control.tsx";
+import { StatusDot } from "../ui/status-dot.tsx";
+import { Switch } from "../ui/switch.tsx";
+import {
+  appendAwaitingUser,
+  buildExternalNextCommand,
+  formatAutopilotDriverLabel,
+  formatAutopilotProgress,
+} from "./autopilot-helpers.ts";
+import { HostingDeliveryCounts } from "../hosting/panel/HostingDeliveryCounts.tsx";
+import { AutopilotDriverStatus } from "./AutopilotDriverStatus.tsx";
+import {
+  AutopilotDriverUnavailableNotice,
+  useAutopilotDriverUnavailable,
+} from "./AutopilotDriverField.tsx";
+import { AutopilotStopControl } from "./AutopilotStopControl.tsx";
+import { AutopilotWheelIcon } from "./AutopilotWheelIcon.tsx";
+
+function AutopilotProgressBar({ status }: { readonly status: AutopilotStatusView }) {
+  const { t } = useTranslation();
+  const progress = resolveAutopilotProgress(status);
+  const pool = status.mode === "rolling" || progress.target !== undefined;
+  const count = (state: string) => status.items.filter((item) => item.state === state).length;
+  // Pool totals exclude failures (they are replaced); a plain batch counts every item.
+  const failed = pool ? 0 : count("failed");
+  const waiting = pool
+    ? progress.awaitingUser
+    : status.items.filter((item) => autopilotUserWait(item)).length;
+  const running = pool ? progress.running : count("running") - waiting;
+  const total = pool ? progress.total : status.items.length;
+  const done = pool ? progress.done : total - failed - running - waiting - count("skipped");
+  if (total === 0 || (!status.enabled && progress.target === undefined)) return null;
+
+  const segments = [
+    { key: "done", value: done, className: "bg-[var(--success)]" },
+    { key: "failed", value: failed, className: "bg-[var(--danger)]" },
+    { key: "running", value: running, className: "bg-[var(--info)]" },
+    { key: "waiting", value: waiting, className: "bg-[var(--warning)]" },
+    {
+      key: "rest",
+      value: Math.max(0, total - done - failed - running - waiting),
+      className: "bg-[var(--selected)]",
+    },
+  ].filter((segment) => segment.value > 0);
+  const summary = status.draining
+    ? t("autopilot.progress.draining", { left: status.draining.remaining })
+    : pool
+      ? formatAutopilotProgress(progress, t)
+      : `${t("autopilot.panel.current", { batch: status.batch })} · ${total - running - waiting}/${total}`;
+  const text = appendAwaitingUser(summary, status.enabled ? waiting : 0, t);
+
+  return (
+    <div data-testid="autopilot-progress" className="mt-2.5 flex items-center gap-3">
+      <div aria-hidden className="flex h-1.5 min-w-0 flex-1 gap-0.5 overflow-hidden rounded-full">
+        {segments.map((segment) => (
+          <span
+            key={segment.key}
+            className={cn(
+              "min-w-1 basis-0 rounded-full transition-[flex-grow] duration-[240ms] ease-[var(--ease)]",
+              segment.className,
+            )}
+            style={{ flexGrow: segment.value }}
+          />
+        ))}
+      </div>
+      <span className="shrink-0 text-[11px] tabular-nums text-[var(--fg-muted)]">{text}</span>
+    </div>
+  );
+}
+
+function AutopilotTargetControl({
+  status,
+  projectPath,
+  busy,
+}: {
+  readonly status: AutopilotStatusView;
+  readonly projectPath: string;
+  readonly busy: boolean;
+}) {
+  const { t } = useTranslation();
+  const setTarget = useAutopilotStore((s) => s.setTarget);
+  const progress = resolveAutopilotProgress(status);
+  const { target } = progress;
+  // Started work is never cancelled by lowering the target.
+  const minTarget = Math.max(1, progress.done + progress.running + progress.awaitingUser);
+
+  const change = async (next: number | null) => {
+    if (busy) return;
+    try {
+      await setTarget(projectPath, next);
+    } catch (err) {
+      toast.error(`${t("autopilot.panel.targetFailed")}: ${formatUserError(err, t)}`);
+    }
+  };
+
+  return (
+    <div
+      data-testid="autopilot-target-bar"
+      className="mt-2.5 flex items-center justify-between gap-3"
+    >
+      <span className="min-w-0 truncate text-[12px] text-[var(--fg-muted)]">
+        {t("autopilot.start.target")}
+      </span>
+      <div className="flex shrink-0 items-center gap-3">
+        {/* Always laid out so switching modes never moves the segmented control. */}
+        <div className={cn("flex items-center", target === undefined && "invisible")}>
+          <IconButton
+            label={t("autopilot.panel.targetDecrease")}
+            size="icon-sm"
+            className="touch-target"
+            disabled={busy || target === undefined || target <= minTarget}
+            onClick={() => target !== undefined && void change(target - 1)}
+          >
+            <Minus strokeWidth={1.5} />
+          </IconButton>
+          <span className="w-8 text-center text-[12.5px] font-medium tabular-nums text-[var(--fg)]">
+            {target}
+          </span>
+          <IconButton
+            label={t("autopilot.panel.targetIncrease")}
+            size="icon-sm"
+            className="touch-target"
+            disabled={busy || target === undefined || target >= AUTOPILOT_MAX_TARGET}
+            onClick={() => target !== undefined && void change(target + 1)}
+          >
+            <Plus strokeWidth={1.5} />
+          </IconButton>
+        </div>
+        <SegmentedControl
+          size="sm"
+          disabled={status.draining !== undefined}
+          ariaLabel={t("autopilot.start.target")}
+          className="[@media(pointer:coarse)]:[&_button]:h-10"
+          value={target === undefined ? "all" : "count"}
+          options={[
+            { value: "all", label: t("autopilot.start.targetAll") },
+            { value: "count", label: t("autopilot.start.targetCount") },
+          ]}
+          onValueChange={(next) => {
+            if (next === "all" && target !== undefined) void change(null);
+            if (next === "count" && target === undefined) {
+              const dispatchFloor = status.dispatching
+                ? progress.done + status.batchSize
+                : status.batchSize;
+              const defaultCountTarget = Math.min(
+                AUTOPILOT_MAX_TARGET,
+                Math.max(minTarget, progress.total, dispatchFloor),
+              );
+              void change(defaultCountTarget);
+            }
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** Shown while autopilot holds off starting new issues because the teammate queue is long. */
+function AutopilotQueueHoldNotice({ status }: { readonly status: AutopilotStatusView }) {
+  const { t } = useTranslation();
+  const hold = status.queueHold;
+  if (!status.enabled || status.draining || !hold) return null;
+  const occupancy = hold.limit !== null ? `${hold.inUse}/${hold.limit}` : String(hold.inUse);
+  const detail = t("autopilot.panel.queueHoldDetail", {
+    queued: hold.queued,
+    inUse: hold.inUse,
+    occupancy,
+    resumeAt: hold.resumeAt,
+  });
+
+  return (
+    <div
+      data-testid="autopilot-queue-hold-notice"
+      role="status"
+      className="ui-fade-up mt-2.5 flex items-start gap-2 rounded-[8px] border border-[color-mix(in_srgb,var(--warning)_24%,var(--border))] bg-[color-mix(in_srgb,var(--warning)_6%,transparent)] px-2.5 py-2"
+    >
+      <span className="flex h-[18px] shrink-0 items-center">
+        <StatusDot tone="waiting" size="sm" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="text-[12px] font-medium leading-[18px] text-[var(--fg)]">
+          {t("autopilot.panel.queueHoldTitle")}
+        </div>
+        <div className="mt-0.5 text-[11px] leading-4 tabular-nums text-[var(--fg-muted)]">
+          {detail}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Off: finish current work, then stop. On again before that: keep picking up issues. */
+function AutopilotIntakeRow({
+  status,
+  projectPath,
+  busy,
+}: {
+  readonly status: AutopilotStatusView;
+  readonly projectPath: string;
+  readonly busy: boolean;
+}) {
+  const { t } = useTranslation();
+  const stop = useAutopilotStore((s) => s.stop);
+  const resume = useAutopilotStore((s) => s.resume);
+  const connected = useSessionStore((s) => s.connectionState === "connected");
+  const accepting = status.draining === undefined;
+
+  const change = async (next: boolean) => {
+    try {
+      await (next ? resume(projectPath) : stop(projectPath, { afterCurrent: true }));
+    } catch (err) {
+      const title = t(next ? "autopilot.panel.resumeFailed" : "autopilot.panel.pauseFailed");
+      toast.error(`${title}: ${formatUserError(err, t)}`);
+    }
+  };
+
+  return (
+    <label
+      data-testid="autopilot-intake-bar"
+      className="mt-2.5 flex cursor-pointer items-center justify-between gap-3 [@media(pointer:coarse)]:min-h-11"
+    >
+      <span className="min-w-0">
+        <span className="block truncate text-[12px] text-[var(--fg-muted)]">
+          {t("autopilot.panel.intake")}
+        </span>
+        <span className="block truncate text-[11px] leading-4 text-[var(--fg-subtle)]">
+          {t(accepting ? "autopilot.panel.intakeOnHint" : "autopilot.panel.intakeOffHint")}
+        </span>
+      </span>
+      <Switch
+        aria-label={t("autopilot.panel.intake")}
+        checked={accepting}
+        disabled={busy || !connected}
+        onCheckedChange={(next) => void change(next)}
+      />
+    </label>
+  );
+}
+
+export function AutopilotPanelHeader({
+  status,
+  projectPath,
+  busy,
+  onStopped,
+  onChangeDriver,
+}: {
+  readonly status: AutopilotStatusView;
+  readonly projectPath: string;
+  readonly busy: boolean;
+  readonly onStopped: () => void;
+  readonly onChangeDriver: () => void;
+}) {
+  const { t } = useTranslation();
+  const connected = useSessionStore((s) => s.connectionState === "connected");
+  const driverUnavailable = useAutopilotDriverUnavailable(
+    status.enabled ? status.driver?.id : undefined,
+  );
+
+  const handleCopyCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        buildExternalNextCommand(status.cwd, status.cursor ?? 0),
+      );
+      toast.success(t("autopilot.panel.externalCommandCopied"));
+    } catch (err) {
+      toast.error(`${t("autopilot.panel.copyFailed")}: ${formatUserError(err, t)}`);
+    }
+  };
+
+  const mode = t(
+    status.mode === "rolling" ? "autopilot.panel.modeRolling" : "autopilot.panel.modeBatch",
+  );
+  const modeLine = t("autopilot.panel.modeLine", { mode, size: status.batchSize });
+  const stopped =
+    status.stoppedReason && !status.enabled
+      ? t(`autopilot.stopped.${status.stoppedReason}`)
+      : undefined;
+  const driverLabel =
+    !stopped && status.driver ? formatAutopilotDriverLabel(status.driver, t) : undefined;
+
+  return (
+    <div className="shrink-0 px-4 pt-3 pb-2.5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--fg)]">
+            {status.enabled ? (
+              <AutopilotWheelIcon active className="size-4" />
+            ) : (
+              <Bot className="size-4 shrink-0 text-[var(--fg-muted)]" strokeWidth={1.5} />
+            )}
+            <span className="truncate">{t("autopilot.panel.title")}</span>
+          </div>
+          {/* No clipping on the row itself, so the touch area of the driver entry stays whole. */}
+          <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] leading-4 text-[var(--fg-muted)]">
+            {driverLabel && status.enabled ? (
+              <>
+                <button
+                  type="button"
+                  data-testid="autopilot-change-driver"
+                  aria-label={t("autopilot.panel.changeDriver", { driver: driverLabel })}
+                  disabled={busy || !connected}
+                  onClick={onChangeDriver}
+                  className="touch-target inline-flex min-w-0 cursor-pointer items-center gap-0.5 rounded-[4px] font-medium text-[var(--fg)] transition-colors duration-[120ms] hover:bg-[var(--hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <span className="truncate">{driverLabel}</span>
+                  <ChevronDown aria-hidden className="size-3 shrink-0" strokeWidth={1.5} />
+                </button>
+                <span className="min-w-0 truncate">· {modeLine}</span>
+              </>
+            ) : (
+              <span className="truncate">
+                {stopped ?? (driverLabel ? `${driverLabel} · ${modeLine}` : modeLine)}
+              </span>
+            )}
+          </div>
+        </div>
+        {status.enabled && (
+          <div className="flex shrink-0 items-center gap-2">
+            {status.driver?.id === "external" && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <IconButton label={t("autopilot.panel.more")} className="touch-target">
+                    <MoreHorizontal strokeWidth={1.5} />
+                  </IconButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    className="[@media(pointer:coarse)]:h-11"
+                    onSelect={() => void handleCopyCommand()}
+                  >
+                    <Copy strokeWidth={1.5} />
+                    {t("autopilot.panel.copyExternalCommand")}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+            <AutopilotStopControl
+              status={status}
+              variant="secondary"
+              className="touch-target"
+              onStopped={onStopped}
+            />
+          </div>
+        )}
+      </div>
+      <AutopilotProgressBar status={status} />
+      <HostingDeliveryCounts status={status} />
+      {driverUnavailable && <AutopilotDriverUnavailableNotice className="mt-2.5" />}
+      {status.enabled && <AutopilotDriverStatus status={status} />}
+      <AutopilotQueueHoldNotice status={status} />
+      {status.enabled && (
+        <>
+          <AutopilotIntakeRow status={status} projectPath={projectPath} busy={busy} />
+          {/* Kept in place but disabled while finishing up, when the target has no effect. */}
+          <AutopilotTargetControl
+            status={status}
+            projectPath={projectPath}
+            busy={busy || status.draining !== undefined}
+          />
+        </>
+      )}
+    </div>
+  );
+}

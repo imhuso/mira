@@ -1,0 +1,1685 @@
+import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type {
+  BrowserActuationRule,
+  BrowserContextKind,
+  BrowserLeaseConflictPolicy,
+  BrowserProfileLeaseView,
+  BrowserProfileScope,
+  BrowserProfileSnapshotView,
+  BrowserProfileView,
+} from "@mira/ui-api";
+import { parse as parseYaml } from "yaml";
+import { resolveCanonicalProjectRoot, resolveMiraHomeDir } from "../mira-config.ts";
+import {
+  CdpPipeConnection,
+  type CdpConnection,
+  createPageTarget,
+  resolveHeadedBrowserBinary,
+  resolvePreferredBrowserBinary,
+} from "./cdp-pipe.ts";
+import type { EgressProxy } from "./egress-proxy.ts";
+
+const MAX_NAMED_PROFILE_PROCESSES = 3;
+const IDLE_REAP_MS = 5 * 60_000;
+/** How long an unused real window stays open; it shows a Dock icon. */
+export const WINDOW_IDLE_MS = 60_000;
+const DEFAULT_LEASE_WAIT_MS = 60_000;
+
+/** Persistent profile created on demand for each project. */
+export const PROJECT_DEFAULT_PROFILE_NAME = "default";
+
+class ProfileCapacityError extends Error {}
+
+export interface StoredProfileMeta {
+  readonly id: string;
+  name: string;
+  readonly scope: BrowserProfileScope;
+  readonly projectPath?: string;
+  description?: string;
+  startUrl?: string;
+  readonly createdAt: number;
+  lastUsedAt: number;
+  boundOrigins: string[];
+  /**
+   * `chrome`: runs in the installed browser. Absent on older profiles, which keep
+   * the bundled engine: the two encrypt cookies with different keychain entries.
+   */
+  readonly engine?: "chrome";
+}
+
+export interface StoredCookieEntry {
+  readonly name: string;
+  readonly value: string;
+  readonly domain: string;
+  readonly path: string;
+  readonly expires: number;
+  readonly httpOnly: boolean;
+  readonly secure: boolean;
+  readonly sameSite?: string;
+}
+
+export interface StoredOriginStorage {
+  readonly origin: string;
+  readonly localStorage: Record<string, string>;
+  readonly sessionStorage?: Record<string, string>;
+}
+
+export interface StoredProfileSnapshot {
+  readonly id: string;
+  readonly profileId: string;
+  readonly profileName: string;
+  readonly name: string;
+  readonly createdAt: number;
+  readonly cookies: readonly StoredCookieEntry[];
+  readonly origins: readonly StoredOriginStorage[];
+  readonly earliestCookieExpiry?: number;
+}
+
+export interface ProjectBrowserYamlConfig {
+  readonly defaultProfile?: string;
+  readonly evaluate?: boolean;
+  readonly rules?: readonly BrowserActuationRule[];
+  readonly profiles?: Readonly<
+    Record<string, { readonly description?: string; readonly startUrl?: string }>
+  >;
+}
+
+export function readProjectBrowserYaml(projectCwd?: string): ProjectBrowserYamlConfig {
+  if (!projectCwd) return {};
+  const root = resolveCanonicalProjectRoot(projectCwd);
+  const ymlPath = path.join(root, ".mira", "browser.yml");
+  if (!fs.existsSync(ymlPath)) return {};
+  try {
+    const raw = fs.readFileSync(ymlPath, "utf8");
+    const parsed = parseYaml(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const rec = parsed as Record<string, unknown>;
+    const rules: BrowserActuationRule[] = [];
+    if (Array.isArray(rec.rules)) {
+      for (const item of rec.rules) {
+        if (item && typeof item === "object" && !Array.isArray(item)) {
+          const r = item as Record<string, unknown>;
+          if (
+            typeof r.pattern === "string" &&
+            (r.policy === "allow" || r.policy === "ask" || r.policy === "deny")
+          ) {
+            rules.push({
+              pattern: r.pattern.trim(),
+              policy: r.policy,
+              scope: "project",
+            });
+          }
+        }
+      }
+    }
+    const profiles: Record<string, { description?: string; startUrl?: string }> = {};
+    if (rec.profiles && typeof rec.profiles === "object" && !Array.isArray(rec.profiles)) {
+      for (const [k, v] of Object.entries(rec.profiles as Record<string, unknown>)) {
+        const name = k.trim();
+        if (!name) continue;
+        const obj = v && typeof v === "object" && !Array.isArray(v)
+          ? (v as Record<string, unknown>)
+          : {};
+        profiles[name] = {
+          ...(typeof obj.description === "string" ? { description: obj.description } : {}),
+          ...(typeof obj.startUrl === "string" ? { startUrl: obj.startUrl } : {}),
+        };
+      }
+    }
+    return {
+      ...(typeof rec.defaultProfile === "string"
+        ? { defaultProfile: rec.defaultProfile.trim() }
+        : {}),
+      ...(typeof rec.evaluate === "boolean" ? { evaluate: rec.evaluate } : {}),
+      ...(rules.length > 0 ? { rules } : {}),
+      ...(Object.keys(profiles).length > 0 ? { profiles } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+interface ActiveLease {
+  readonly leaseId: string;
+  readonly profileId: string;
+  holderKind: "agent" | "human";
+  holderId: string;
+  sessionId?: string;
+  acquiredAt: number;
+  readonly lockFilePath: string;
+  /** No agent is driving the profile's open tabs, so another holder may take over. */
+  transferable: boolean;
+}
+
+interface RunningProfileProcess {
+  readonly profileId: string;
+  readonly connection: CdpConnection;
+  readonly contextId: string; // EgressProxy context key
+  readonly meta: StoredProfileMeta;
+  readonly proxyUrl: string;
+  /** Runs in a real window, which shows a Dock icon. */
+  readonly headed: boolean;
+  /** Set while a process in the other window mode takes over; keeps the lease and proxy. */
+  replacing?: Promise<unknown>;
+  lastActiveAt: number;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+}
+
+export interface AcquiredBrowserContext {
+  readonly contextKey: string;
+  readonly connection: CdpConnection;
+  readonly browserContextId?: string;
+  readonly profileName: string;
+  readonly profileId?: string;
+  readonly contextKind: BrowserContextKind;
+  /** Currently runs in a real window. */
+  readonly headed?: boolean;
+  /** Can be switched to a real window. */
+  readonly canOpenWindow?: boolean;
+  readonly storageHydrationScript?: string;
+  release(): Promise<void>;
+}
+
+function sanitizeProfileName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$/.test(trimmed)) {
+    throw new Error(
+      `Invalid profile name "${name}". Use 1-63 letters, digits, hyphens, underscores, or dots.`,
+    );
+  }
+  if (trimmed.toLowerCase() === "ephemeral") {
+    throw new Error('"ephemeral" is reserved for temporary non-persistent browser contexts.');
+  }
+  return trimmed;
+}
+
+function tryAcquireCrossProcessFileLock(
+  lockFilePath: string,
+  ownerMeta: Record<string, unknown>,
+): boolean {
+  fs.mkdirSync(path.dirname(lockFilePath), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = fs.openSync(lockFilePath, "wx", 0o600);
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, ...ownerMeta }), "utf8");
+      fs.closeSync(fd);
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw err;
+      }
+      // Check if existing lock belongs to a dead PID
+      try {
+        const raw = JSON.parse(fs.readFileSync(lockFilePath, "utf8")) as { pid?: number };
+        if (typeof raw.pid === "number" && raw.pid !== process.pid) {
+          let alive = false;
+          try {
+            process.kill(raw.pid, 0);
+            alive = true;
+          } catch {
+            alive = false;
+          }
+          if (!alive) {
+            fs.rmSync(lockFilePath, { force: true });
+            continue;
+          }
+        }
+      } catch {
+        // Corrupt lock file -> clean up if older than 10s
+        try {
+          const st = fs.statSync(lockFilePath);
+          if (Date.now() - st.mtimeMs > 10_000) {
+            fs.rmSync(lockFilePath, { force: true });
+            continue;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
+function buildStorageHydrationScript(origins: readonly StoredOriginStorage[]): string | undefined {
+  if (origins.length === 0) return undefined;
+  const map: Record<
+    string,
+    { localStorage: Record<string, string>; sessionStorage?: Record<string, string> }
+  > = {};
+  for (const item of origins) {
+    map[item.origin] = {
+      localStorage: item.localStorage,
+      ...(item.sessionStorage ? { sessionStorage: item.sessionStorage } : {}),
+    };
+  }
+  return `(() => {
+    try {
+      const data = ${JSON.stringify(map)}[location.origin];
+      if (!data) return;
+      const flagKey = "__mira_fork_hydrated__";
+      if (sessionStorage.getItem(flagKey)) return;
+      sessionStorage.setItem(flagKey, "1");
+      if (data.localStorage) {
+        for (const [k, v] of Object.entries(data.localStorage)) {
+          localStorage.setItem(k, String(v));
+        }
+      }
+      if (data.sessionStorage) {
+        for (const [k, v] of Object.entries(data.sessionStorage)) {
+          sessionStorage.setItem(k, String(v));
+        }
+      }
+    } catch {}
+  })();`;
+}
+
+export interface ProfileManagerOptions {
+  readonly miraHome?: string;
+  readonly egressProxy: EgressProxy;
+  readonly getBinary?: () => string | undefined;
+  readonly maxNamedProcesses?: number;
+  readonly idleReapMs?: number;
+  readonly getViewerCountForProfile?: (profileId: string) => number;
+  readonly onProfilesChanged?: () => void;
+}
+
+export class ProfileManager {
+  private readonly miraHome: string;
+  private readonly maxNamedProcesses: number;
+  private readonly idleReapMs: number;
+  private readonly leases = new Map<string, ActiveLease>();
+  private readonly leaseWaiters = new Map<string, Array<() => void>>();
+  private readonly namedProcesses = new Map<string, RunningProfileProcess>();
+  private ephemeralHost: {
+    connection: CdpConnection;
+    userDataDir: string;
+    activeContexts: number;
+    idleTimer: ReturnType<typeof setTimeout> | null;
+  } | null = null;
+  private ephemeralHostPromise: Promise<CdpConnection> | null = null;
+
+  constructor(private readonly options: ProfileManagerOptions) {
+    this.miraHome = options.miraHome ?? resolveMiraHomeDir();
+    this.maxNamedProcesses = options.maxNamedProcesses ?? MAX_NAMED_PROFILE_PROCESSES;
+    this.idleReapMs = options.idleReapMs ?? IDLE_REAP_MS;
+  }
+
+  private profilesRoot(): string {
+    return path.join(this.miraHome, "browser", "profiles");
+  }
+
+  private snapshotsRoot(profileId: string): string {
+    return path.join(this.miraHome, "browser", "snapshots", profileId);
+  }
+
+  downloadsDir(taskId: string): string {
+    const safe = taskId.replace(/[^a-zA-Z0-9._-]/g, "_") || "default";
+    const dir = path.join(this.miraHome, "browser", "downloads", safe);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  private resolveBinaryOrThrow(): string {
+    const custom = this.options.getBinary?.();
+    if (custom) return custom;
+    const found = resolvePreferredBrowserBinary(this.miraHome);
+    if (!found.binary) {
+      throw new Error(
+        "No Chrome for Testing or local Chromium browser found. Run `mira browser engine install` or install Google Chrome.",
+      );
+    }
+    return found.binary;
+  }
+
+  /** Custom binaries (tests) always run headless. */
+  private resolveHeadedBinary(): string | undefined {
+    return this.options.getBinary ? undefined : resolveHeadedBrowserBinary();
+  }
+
+  /**
+   * Restarts a running profile with or without a real window. Its open pages are gone
+   * afterwards; session cookies, which Chrome drops on exit, are carried over.
+   */
+  async restartProfile(profileId: string, headed: boolean): Promise<CdpConnection> {
+    const current = this.namedProcesses.get(profileId);
+    if (!current) throw new Error(`Browser profile "${profileId}" is not running.`);
+    clearTimeout(current.idleTimer ?? undefined);
+    const restart = async () => {
+      const { cookies } = await current.connection.send<{
+        cookies: ReadonlyArray<{ readonly session?: boolean; readonly [key: string]: unknown }>;
+      }>("Storage.getCookies", {});
+      await current.connection.close();
+      const next = this.launchNamedProcess(
+        current.meta,
+        current.contextId,
+        headed,
+        current.proxyUrl,
+      );
+      const sessionCookies = cookies
+        .filter((c) => c.session)
+        .map(({ session: _session, size: _size, expires: _expires, ...cookie }) => cookie);
+      if (sessionCookies.length > 0) {
+        await next.connection.send("Storage.setCookies", { cookies: sessionCookies });
+      }
+      return next.connection;
+    };
+    const replacing = restart();
+    current.replacing = replacing;
+    try {
+      return await replacing;
+    } finally {
+      // The last tab may have closed meanwhile.
+      this.scheduleNamedProcessIdleCheck(profileId);
+    }
+  }
+
+  private async ensureProjectDefaultProfile(projectCwd: string): Promise<string> {
+    const root = resolveCanonicalProjectRoot(projectCwd);
+    const existing = this.readAllStoredMetas().find(
+      (p) =>
+        p.scope === "project" &&
+        p.projectPath === root &&
+        p.name.toLowerCase() === PROJECT_DEFAULT_PROFILE_NAME,
+    );
+    if (existing) return existing.id;
+    const created = await this.createProfile({
+      name: PROJECT_DEFAULT_PROFILE_NAME,
+      scope: "project",
+      projectCwd,
+    });
+    return created.id;
+  }
+
+  /** Lets the next holder take over a profile whose open tabs are no longer agent-driven. */
+  setLeaseTransferable(profileId: string, transferable: boolean): void {
+    const lease = this.leases.get(profileId);
+    if (!lease || lease.transferable === transferable) return;
+    lease.transferable = transferable;
+    if (!transferable) return;
+    const waiters = this.leaseWaiters.get(profileId);
+    const next = waiters?.shift();
+    if (waiters?.length === 0) this.leaseWaiters.delete(profileId);
+    next?.();
+  }
+
+  /** Re-binds an open profile to a session resuming one of its tabs. */
+  reacquireLease(profileId: string, sessionId: string, projectCwd?: string): boolean {
+    const lease = this.leases.get(profileId);
+    const proc = this.namedProcesses.get(profileId);
+    if (!lease || !proc) return false;
+    if (!lease.transferable) return lease.sessionId === sessionId;
+    this.transferLease(lease, { holderKind: "agent", holderId: sessionId, sessionId });
+    this.options.egressProxy.updateContextOwner(proc.contextId, sessionId, projectCwd, "agent");
+    return true;
+  }
+
+  private transferLease(
+    lease: ActiveLease,
+    holder: {
+      readonly holderKind: "agent" | "human";
+      readonly holderId: string;
+      readonly sessionId?: string;
+    },
+  ): void {
+    lease.holderKind = holder.holderKind;
+    lease.holderId = holder.holderId;
+    lease.sessionId = holder.sessionId;
+    lease.acquiredAt = Date.now();
+    lease.transferable = false;
+    this.options.onProfilesChanged?.();
+  }
+
+  private readAllStoredMetas(): StoredProfileMeta[] {
+    const root = this.profilesRoot();
+    if (!fs.existsSync(root)) return [];
+    const out: StoredProfileMeta[] = [];
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const metaPath = path.join(root, entry.name, "meta.json");
+      if (!fs.existsSync(metaPath)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8")) as StoredProfileMeta;
+        if (parsed && typeof parsed.id === "string" && typeof parsed.name === "string") {
+          out.push(parsed);
+        }
+      } catch {
+        // ignore corrupt meta
+      }
+    }
+    return out;
+  }
+
+  private writeMeta(meta: StoredProfileMeta): void {
+    const dir = path.join(this.profilesRoot(), meta.id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify(meta, null, 2), "utf8");
+  }
+
+  private findStoredProfile(
+    nameOrId: string,
+    projectCwd?: string,
+  ): StoredProfileMeta | undefined {
+    const canonicalProject = projectCwd ? resolveCanonicalProjectRoot(projectCwd) : undefined;
+    const all = this.readAllStoredMetas();
+    // Exact ID match first (respecting project visibility)
+    const byId = all.find((p) => p.id === nameOrId);
+    if (byId) {
+      if (byId.scope === "project" && canonicalProject && byId.projectPath !== canonicalProject) {
+        return undefined;
+      }
+      return byId;
+    }
+    // Project-scoped name takes precedence over global name when inside that project
+    if (canonicalProject) {
+      const projMatch = all.find(
+        (p) =>
+          p.scope === "project" &&
+          p.projectPath === canonicalProject &&
+          p.name.toLowerCase() === nameOrId.trim().toLowerCase(),
+      );
+      if (projMatch) return projMatch;
+    }
+    return all.find(
+      (p) => p.scope === "global" && p.name.toLowerCase() === nameOrId.trim().toLowerCase(),
+    );
+  }
+
+  listProfiles(options?: {
+    readonly projectCwd?: string;
+    readonly projectOnly?: boolean;
+  }): readonly BrowserProfileView[] {
+    const canonicalProject = options?.projectCwd
+      ? resolveCanonicalProjectRoot(options.projectCwd)
+      : undefined;
+    const all = this.readAllStoredMetas().filter((p) => {
+      if (p.scope === "global") return !options?.projectOnly;
+      return Boolean(canonicalProject && p.projectPath === canonicalProject);
+    });
+
+    const views: BrowserProfileView[] = all.map((p) => {
+      const lease = this.leases.get(p.id);
+      const leaseView: BrowserProfileLeaseView | undefined = lease
+        ? {
+            holderKind: lease.holderKind,
+            holderId: lease.holderId,
+            ...(lease.sessionId ? { sessionId: lease.sessionId } : {}),
+            acquiredAt: lease.acquiredAt,
+          }
+        : undefined;
+      const snapDir = this.snapshotsRoot(p.id);
+      const snapshotCount = fs.existsSync(snapDir)
+        ? fs.readdirSync(snapDir).filter((f) => f.endsWith(".json")).length
+        : 0;
+      return {
+        id: p.id,
+        name: p.name,
+        scope: p.scope,
+        ...(p.projectPath ? { projectPath: p.projectPath } : {}),
+        ...(p.description ? { description: p.description } : {}),
+        ...(p.startUrl ? { startUrl: p.startUrl } : {}),
+        createdAt: p.createdAt,
+        lastUsedAt: p.lastUsedAt,
+        boundOrigins: p.boundOrigins ?? [],
+        snapshotCount,
+        ...(leaseView ? { lease: leaseView } : {}),
+        processRunning: this.namedProcesses.has(p.id),
+      };
+    });
+
+    // Merge declared-but-missing profiles from `<project>/.mira/browser.yml`
+    if (canonicalProject) {
+      const projYaml = readProjectBrowserYaml(canonicalProject);
+      if (projYaml.profiles) {
+        const existingNames = new Set(views.map((v) => v.name.toLowerCase()));
+        for (const [declName, declMeta] of Object.entries(projYaml.profiles)) {
+          if (existingNames.has(declName.toLowerCase())) continue;
+          views.push({
+            id: `declared:${declName}`,
+            name: declName,
+            scope: "project",
+            projectPath: canonicalProject,
+            ...(declMeta.description ? { description: declMeta.description } : {}),
+            ...(declMeta.startUrl ? { startUrl: declMeta.startUrl } : {}),
+            createdAt: 0,
+            lastUsedAt: 0,
+            boundOrigins: [],
+            snapshotCount: 0,
+            declaredOnly: true,
+          });
+        }
+      }
+    }
+
+    return views.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async createProfile(input: {
+    readonly name: string;
+    readonly scope?: BrowserProfileScope;
+    readonly projectCwd?: string;
+    readonly description?: string;
+    readonly startUrl?: string;
+    readonly fromProfile?: string;
+  }): Promise<BrowserProfileView> {
+    const cleanName = sanitizeProfileName(input.name);
+    const scope: BrowserProfileScope = input.scope ?? (input.projectCwd ? "project" : "global");
+    const canonicalProject =
+      scope === "project" && input.projectCwd
+        ? resolveCanonicalProjectRoot(input.projectCwd)
+        : undefined;
+    if (scope === "project" && !canonicalProject) {
+      throw new Error("Creating a project-scoped profile requires a project workspace path.");
+    }
+
+    const dup = this.readAllStoredMetas().find(
+      (p) =>
+        p.scope === scope &&
+        p.projectPath === canonicalProject &&
+        p.name.toLowerCase() === cleanName.toLowerCase(),
+    );
+    if (dup) {
+      throw new Error(`Browser profile "${cleanName}" already exists in ${scope} scope.`);
+    }
+
+    const id = `prof_${randomUUID().slice(0, 12)}`;
+    const now = Date.now();
+    const projYaml = canonicalProject ? readProjectBrowserYaml(canonicalProject) : {};
+    const decl = projYaml.profiles?.[cleanName];
+
+    const meta: StoredProfileMeta = {
+      id,
+      name: cleanName,
+      scope,
+      ...(canonicalProject ? { projectPath: canonicalProject } : {}),
+      ...(input.description ?? decl?.description
+        ? { description: input.description ?? decl?.description }
+        : {}),
+      ...(input.startUrl ?? decl?.startUrl
+        ? { startUrl: input.startUrl ?? decl?.startUrl }
+        : {}),
+      createdAt: now,
+      lastUsedAt: now,
+      boundOrigins: [],
+      ...(this.resolveHeadedBinary() ? { engine: "chrome" as const } : {}),
+    };
+
+    const userDataDir = path.join(this.profilesRoot(), id, "user-data");
+    fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    this.writeMeta(meta);
+
+    if (input.fromProfile) {
+      const src = this.findStoredProfile(input.fromProfile, input.projectCwd);
+      if (!src) {
+        throw new Error(`Source profile "${input.fromProfile}" not found.`);
+      }
+      const snap = await this.createSnapshot(src.name, {
+        projectCwd: input.projectCwd,
+        snapshotName: `seed-for-${cleanName}`,
+      });
+      await this.restoreSnapshot(cleanName, snap.id, { projectCwd: input.projectCwd });
+    }
+
+    this.options.onProfilesChanged?.();
+    const view = this.listProfiles({ projectCwd: input.projectCwd }).find((v) => v.id === id);
+    if (!view) throw new Error("Failed reading created profile.");
+    return view;
+  }
+
+  renameProfile(
+    currentName: string,
+    newName: string,
+    projectCwd?: string,
+  ): BrowserProfileView {
+    const cleanNew = sanitizeProfileName(newName);
+    const meta = this.findStoredProfile(currentName, projectCwd);
+    if (!meta) {
+      throw new Error(`Browser profile "${currentName}" not found.`);
+    }
+    if (this.leases.has(meta.id)) {
+      throw new Error(`Profile "${meta.name}" is currently leased and cannot be renamed.`);
+    }
+    const dup = this.readAllStoredMetas().find(
+      (p) =>
+        p.id !== meta.id &&
+        p.scope === meta.scope &&
+        p.projectPath === meta.projectPath &&
+        p.name.toLowerCase() === cleanNew.toLowerCase(),
+    );
+    if (dup) {
+      throw new Error(`Browser profile "${cleanNew}" already exists.`);
+    }
+    meta.name = cleanNew;
+    this.writeMeta(meta);
+    this.options.onProfilesChanged?.();
+    return this.listProfiles({ projectCwd }).find((v) => v.id === meta.id)!;
+  }
+
+  async clearProfile(nameOrId: string, projectCwd?: string): Promise<void> {
+    const meta = this.findStoredProfile(nameOrId, projectCwd);
+    if (!meta) {
+      throw new Error(`Browser profile "${nameOrId}" not found.`);
+    }
+    if (this.leases.has(meta.id)) {
+      throw new Error(`Profile "${meta.name}" is currently in use; release or close its tabs before clearing.`);
+    }
+    await this.stopNamedProcess(meta.id);
+    const userDataDir = path.join(this.profilesRoot(), meta.id, "user-data");
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    fs.rmSync(path.join(this.profilesRoot(), meta.id, "storage-cache.json"), { force: true });
+    meta.boundOrigins = [];
+    meta.lastUsedAt = Date.now();
+    this.writeMeta(meta);
+    this.options.onProfilesChanged?.();
+  }
+
+  async deleteProfile(nameOrId: string, projectCwd?: string): Promise<void> {
+    const meta = this.findStoredProfile(nameOrId, projectCwd);
+    if (!meta) {
+      throw new Error(`Browser profile "${nameOrId}" not found.`);
+    }
+    if (this.leases.has(meta.id)) {
+      throw new Error(`Profile "${meta.name}" is currently in use and cannot be deleted.`);
+    }
+    await this.stopNamedProcess(meta.id);
+    fs.rmSync(path.join(this.profilesRoot(), meta.id), { recursive: true, force: true });
+    fs.rmSync(this.snapshotsRoot(meta.id), { recursive: true, force: true });
+    this.options.onProfilesChanged?.();
+  }
+
+  recordOriginStorageCache(
+    profileId: string | undefined,
+    entry: {
+      readonly origin: string;
+      readonly localStorage: Record<string, string>;
+      readonly sessionStorage?: Record<string, string>;
+    },
+  ): void {
+    if (!profileId || !/^https?:\/\//i.test(entry.origin)) return;
+    const cacheFile = path.join(this.profilesRoot(), profileId, "storage-cache.json");
+    if (!fs.existsSync(path.dirname(cacheFile))) return;
+    let existing: Record<string, StoredOriginStorage> = {};
+    try {
+      if (fs.existsSync(cacheFile)) {
+        existing = JSON.parse(fs.readFileSync(cacheFile, "utf8")) as Record<
+          string,
+          StoredOriginStorage
+        >;
+      }
+    } catch {
+      existing = {};
+    }
+    existing[entry.origin] = {
+      origin: entry.origin,
+      localStorage: entry.localStorage,
+      ...(entry.sessionStorage && Object.keys(entry.sessionStorage).length > 0
+        ? { sessionStorage: entry.sessionStorage }
+        : {}),
+    };
+    fs.writeFileSync(cacheFile, JSON.stringify(existing, null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    try {
+      fs.chmodSync(cacheFile, 0o600);
+    } catch {
+      // ignore on platforms without chmod
+    }
+  }
+
+  private readOriginStorageCache(profileId: string): ReadonlyMap<string, StoredOriginStorage> {
+    const out = new Map<string, StoredOriginStorage>();
+    const cacheFile = path.join(this.profilesRoot(), profileId, "storage-cache.json");
+    try {
+      if (fs.existsSync(cacheFile)) {
+        const parsed = JSON.parse(fs.readFileSync(cacheFile, "utf8")) as Record<
+          string,
+          StoredOriginStorage
+        >;
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && typeof v.origin === "string" && v.localStorage) {
+            out.set(k, v);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return out;
+  }
+
+  recordVisitedOrigin(profileId: string | undefined, origin: string): void {
+    if (!profileId) return;
+    const meta = this.readAllStoredMetas().find((p) => p.id === profileId);
+    if (!meta) return;
+    if (!meta.boundOrigins.includes(origin)) {
+      meta.boundOrigins = [...meta.boundOrigins, origin].slice(-25);
+    }
+    meta.lastUsedAt = Date.now();
+    this.writeMeta(meta);
+  }
+
+  private async ensureEphemeralHost(): Promise<CdpConnection> {
+    if (this.ephemeralHost?.connection.isConnected()) {
+      if (this.ephemeralHost.idleTimer) {
+        clearTimeout(this.ephemeralHost.idleTimer);
+        this.ephemeralHost.idleTimer = null;
+      }
+      return this.ephemeralHost.connection;
+    }
+    if (this.ephemeralHostPromise) {
+      return this.ephemeralHostPromise;
+    }
+
+    this.ephemeralHostPromise = (async () => {
+      const binary = this.resolveBinaryOrThrow();
+      const userDataDir = path.join(this.miraHome, "browser", "ephemeral-host");
+      fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+      const fallbackProxy = await this.options.egressProxy.ensureContextProxy({
+        contextId: "ephemeral-host-default",
+      });
+      const conn = new CdpPipeConnection({
+        binary,
+        userDataDir,
+        proxyUrl: fallbackProxy.proxyUrl,
+        proxyBypassList: "<-loopback>",
+        useMockKeychain: true,
+      });
+      conn.onClose(() => {
+        if (this.ephemeralHost?.connection === conn) {
+          this.ephemeralHost = null;
+        }
+        void this.options.egressProxy.releaseContextProxy("ephemeral-host-default");
+      });
+      this.ephemeralHost = {
+        connection: conn,
+        userDataDir,
+        activeContexts: 0,
+        idleTimer: null,
+      };
+      return conn;
+    })();
+
+    try {
+      return await this.ephemeralHostPromise;
+    } finally {
+      this.ephemeralHostPromise = null;
+    }
+  }
+
+  private scheduleEphemeralHostIdleCheck(): void {
+    const host = this.ephemeralHost;
+    if (!host || host.activeContexts > 0) return;
+    if (host.idleTimer) clearTimeout(host.idleTimer);
+    const t = setTimeout(() => {
+      if (this.ephemeralHost === host && host.activeContexts === 0) {
+        this.ephemeralHost = null;
+        void host.connection.close();
+      }
+    }, this.idleReapMs);
+    t.unref?.();
+    host.idleTimer = t;
+  }
+
+  private async evictLruIdleNamedProcessIfNeeded(): Promise<void> {
+    if (this.namedProcesses.size < this.maxNamedProcesses) return;
+    const idleCandidates = [...this.namedProcesses.values()]
+      .filter((p) => {
+        const viewers = this.options.getViewerCountForProfile?.(p.profileId) ?? 0;
+        const lease = this.leases.get(p.profileId);
+        return (!lease || lease.transferable) && viewers === 0;
+      })
+      .sort(
+        (a, b) =>
+          Number(this.leases.has(a.profileId)) - Number(this.leases.has(b.profileId)) ||
+          a.lastActiveAt - b.lastActiveAt,
+      );
+
+    if (idleCandidates.length === 0) {
+      throw new ProfileCapacityError(
+        `Maximum concurrent named browser profile processes (${this.maxNamedProcesses}) reached and all are busy. Use --fork or close an active profile tab.`,
+      );
+    }
+    await this.stopNamedProcess(idleCandidates[0]!.profileId);
+  }
+
+  private async ensureNamedProcess(
+    meta: StoredProfileMeta,
+    ownerSessionId?: string,
+    projectCwd?: string,
+    holderKind?: "agent" | "human",
+  ): Promise<RunningProfileProcess> {
+    await this.namedProcesses.get(meta.id)?.replacing?.catch(() => {});
+    const existing = this.namedProcesses.get(meta.id);
+    if (existing?.connection.isConnected()) {
+      if (existing.idleTimer) {
+        clearTimeout(existing.idleTimer);
+        existing.idleTimer = null;
+      }
+      existing.lastActiveAt = Date.now();
+      this.options.egressProxy.updateContextOwner(
+        existing.contextId,
+        ownerSessionId,
+        projectCwd,
+        holderKind,
+      );
+      return existing;
+    }
+    if (existing) {
+      this.namedProcesses.delete(meta.id);
+    }
+
+    await this.evictLruIdleNamedProcessIfNeeded();
+    const contextId = `named:${meta.id}`;
+    const proxy = await this.options.egressProxy.ensureContextProxy({
+      contextId,
+      holderKind,
+      ownerSessionId,
+      projectCwd: projectCwd ?? meta.projectPath,
+    });
+    this.options.egressProxy.resetContextTaint(contextId);
+    return this.launchNamedProcess(meta, contextId, false, proxy.proxyUrl);
+  }
+
+  private launchNamedProcess(
+    meta: StoredProfileMeta,
+    contextId: string,
+    headed: boolean,
+    proxyUrl: string,
+  ): RunningProfileProcess {
+    const installed = meta.engine === "chrome" ? this.resolveHeadedBinary() : undefined;
+    const userDataDir = path.join(this.profilesRoot(), meta.id, "user-data");
+    fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+
+    const conn = new CdpPipeConnection({
+      binary: installed ?? this.resolveBinaryOrThrow(),
+      userDataDir,
+      proxyUrl,
+      proxyBypassList: "<-loopback>",
+      headless: !headed,
+    });
+
+    const procRec: RunningProfileProcess = {
+      profileId: meta.id,
+      connection: conn,
+      contextId,
+      meta,
+      proxyUrl,
+      headed,
+      lastActiveAt: Date.now(),
+      idleTimer: null,
+    };
+    this.namedProcesses.set(meta.id, procRec);
+
+    conn.onClose(() => {
+      if (procRec.replacing) return;
+      if (this.namedProcesses.get(meta.id) === procRec) {
+        if (procRec.idleTimer) clearTimeout(procRec.idleTimer);
+        this.namedProcesses.delete(meta.id);
+      }
+      void this.options.egressProxy.releaseContextProxy(contextId);
+      this.releaseLeaseByProfileId(meta.id);
+      this.options.onProfilesChanged?.();
+    });
+
+    this.options.onProfilesChanged?.();
+    return procRec;
+  }
+
+  private scheduleNamedProcessIdleCheck(profileId: string): void {
+    const rec = this.namedProcesses.get(profileId);
+    if (!rec) return;
+    if (rec.idleTimer) {
+      clearTimeout(rec.idleTimer);
+      rec.idleTimer = null;
+    }
+    const viewers = this.options.getViewerCountForProfile?.(profileId) ?? 0;
+    if (this.leases.has(profileId) || viewers > 0) return;
+
+    const t = setTimeout(() => {
+      const curViewers = this.options.getViewerCountForProfile?.(profileId) ?? 0;
+      if (!this.leases.has(profileId) && curViewers === 0) {
+        void this.stopNamedProcess(profileId);
+      }
+    }, rec.headed ? Math.min(WINDOW_IDLE_MS, this.idleReapMs) : this.idleReapMs);
+    t.unref?.();
+    rec.idleTimer = t;
+  }
+
+  private async stopNamedProcess(profileId: string): Promise<void> {
+    await this.namedProcesses.get(profileId)?.replacing?.catch(() => {});
+    const rec = this.namedProcesses.get(profileId);
+    if (!rec) return;
+    if (rec.idleTimer) clearTimeout(rec.idleTimer);
+    this.namedProcesses.delete(profileId);
+    await rec.connection.close();
+    await this.options.egressProxy.releaseContextProxy(rec.contextId);
+  }
+
+  private releaseLeaseByProfileId(profileId: string): void {
+    const lease = this.leases.get(profileId);
+    if (!lease) return;
+    this.leases.delete(profileId);
+    try {
+      fs.rmSync(lease.lockFilePath, { force: true });
+    } catch {
+      // ignore
+    }
+    const waiters = this.leaseWaiters.get(profileId);
+    if (waiters && waiters.length > 0) {
+      const next = waiters.shift()!;
+      if (waiters.length === 0) this.leaseWaiters.delete(profileId);
+      next();
+    } else {
+      this.scheduleNamedProcessIdleCheck(profileId);
+    }
+    this.options.onProfilesChanged?.();
+  }
+
+  /**
+   * Acquire an isolated ephemeral context, a forked snapshot context, or a
+   * leased named profile context.
+   */
+  async acquireContext(input: {
+    readonly profileSpec?:
+      | string
+      | { readonly fork: string; readonly snapshotId?: string };
+    readonly holderKind: "agent" | "human";
+    readonly holderId: string;
+    readonly sessionId?: string;
+    readonly projectCwd?: string;
+    readonly onConflict?: BrowserLeaseConflictPolicy;
+    readonly waitTimeoutMs?: number;
+    /** Without an explicit or declared profile, use the project's persistent one. */
+    readonly persistentDefault?: boolean;
+  }): Promise<AcquiredBrowserContext> {
+    const projYaml = readProjectBrowserYaml(input.projectCwd);
+    if (
+      input.persistentDefault &&
+      input.projectCwd &&
+      !input.profileSpec &&
+      !projYaml.defaultProfile
+    ) {
+      const profileId = await this.ensureProjectDefaultProfile(input.projectCwd);
+      try {
+        return await this.acquireContext({
+          ...input,
+          persistentDefault: false,
+          profileSpec: profileId,
+          onConflict: input.onConflict ?? "fork",
+        });
+      } catch (err) {
+        if (!(err instanceof ProfileCapacityError)) throw err;
+        return this.acquireEphemeralContext(input);
+      }
+    }
+    const effectiveSpec =
+      input.profileSpec ?? projYaml.defaultProfile ?? "ephemeral";
+
+    // Case 1: Explicit `{ fork: "<profile>" }`
+    if (typeof effectiveSpec === "object" && effectiveSpec !== null && "fork" in effectiveSpec) {
+      return this.acquireForkContext({
+        sourceProfileName: effectiveSpec.fork,
+        snapshotId: effectiveSpec.snapshotId,
+        holderKind: input.holderKind,
+        sessionId: input.sessionId,
+        projectCwd: input.projectCwd,
+      });
+    }
+
+    const specName = String(effectiveSpec).trim() || "ephemeral";
+
+    // Case 2: Ephemeral context (`Target.createBrowserContext`)
+    if (specName.toLowerCase() === "ephemeral") {
+      return this.acquireEphemeralContext({
+        holderKind: input.holderKind,
+        sessionId: input.sessionId,
+        projectCwd: input.projectCwd,
+      });
+    }
+
+    // Case 3: Named Profile
+    const meta = this.findStoredProfile(specName, input.projectCwd);
+    if (!meta) {
+      const isDeclared = Boolean(projYaml.profiles?.[specName]);
+      if (isDeclared) {
+        throw new Error(
+          `Project declares browser profile "${specName}" in .mira/browser.yml, but it has not been created yet. Run \`mira browser profile create ${specName} --project\` and \`mira browser profile login ${specName}\` first.`,
+        );
+      }
+      throw new Error(
+        `Browser profile "${specName}" not found. Create it with \`mira browser profile create ${specName}\` or use "ephemeral".`,
+      );
+    }
+
+    const lockFilePath = path.join(this.profilesRoot(), meta.id, "lock");
+    const conflictPolicy: BrowserLeaseConflictPolicy = input.onConflict ?? "fail";
+
+    const tryTakeLease = (): ActiveLease | undefined => {
+      const held = this.leases.get(meta.id);
+      if (held) {
+        if (!held.transferable) return undefined;
+        this.transferLease(held, input);
+        return held;
+      }
+      const locked = tryAcquireCrossProcessFileLock(lockFilePath, {
+        holderKind: input.holderKind,
+        holderId: input.holderId,
+        sessionId: input.sessionId,
+        acquiredAt: Date.now(),
+      });
+      if (!locked) return undefined;
+      const lease: ActiveLease = {
+        leaseId: `lease_${randomUUID().slice(0, 10)}`,
+        profileId: meta.id,
+        holderKind: input.holderKind,
+        holderId: input.holderId,
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        acquiredAt: Date.now(),
+        lockFilePath,
+        transferable: false,
+      };
+      this.leases.set(meta.id, lease);
+      this.options.onProfilesChanged?.();
+      return lease;
+    };
+
+    let lease = tryTakeLease();
+    if (!lease) {
+      const currentHolder = this.leases.get(meta.id);
+      if (conflictPolicy === "fork") {
+        return this.acquireForkContext({
+          sourceProfileName: meta.name,
+          sessionId: input.sessionId,
+          projectCwd: input.projectCwd,
+        });
+      }
+      if (conflictPolicy === "fail" || currentHolder?.holderKind === "human") {
+        const who =
+          currentHolder?.holderKind === "human"
+            ? "currently occupied by the user"
+            : `currently leased by session "${currentHolder?.sessionId ?? currentHolder?.holderId ?? "another instance"}"`;
+        throw new Error(
+          `Browser profile "${meta.name}" is ${who}. Pass \`--fork ${meta.name}\` to run in an isolated forked context or wait for it to finish.`,
+        );
+      }
+
+      // `wait` policy: queue up to `waitTimeoutMs`
+      const waitMs = input.waitTimeoutMs ?? DEFAULT_LEASE_WAIT_MS;
+      const deadline = Date.now() + waitMs;
+      while (!lease && Date.now() < deadline) {
+        const remaining = Math.max(10, deadline - Date.now());
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            const list = this.leaseWaiters.get(meta.id);
+            if (list) {
+              const idx = list.indexOf(wake);
+              if (idx !== -1) list.splice(idx, 1);
+            }
+            resolve();
+          }, remaining);
+          const wake = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          const list = this.leaseWaiters.get(meta.id) ?? [];
+          list.push(wake);
+          this.leaseWaiters.set(meta.id, list);
+        });
+        lease = tryTakeLease();
+      }
+
+      if (!lease) {
+        throw new Error(
+          `Timed out waiting (${waitMs}ms) for lease on browser profile "${meta.name}".`,
+        );
+      }
+    }
+
+    try {
+      const procRec = await this.ensureNamedProcess(
+        meta,
+        input.sessionId,
+        input.projectCwd,
+        input.holderKind,
+      );
+      meta.lastUsedAt = Date.now();
+      this.writeMeta(meta);
+
+      let released = false;
+      const capturedLeaseId = lease.leaseId;
+      return {
+        contextKey: procRec.contextId,
+        connection: procRec.connection,
+        profileName: meta.name,
+        profileId: meta.id,
+        contextKind: "named",
+        ...(procRec.headed ? { headed: true } : {}),
+        ...(meta.engine === "chrome" && this.resolveHeadedBinary() ? { canOpenWindow: true } : {}),
+        release: async () => {
+          if (released) return;
+          released = true;
+          const active = this.leases.get(meta.id);
+          if (active?.leaseId === capturedLeaseId) {
+            this.releaseLeaseByProfileId(meta.id);
+          }
+        },
+      };
+    } catch (err) {
+      this.releaseLeaseByProfileId(meta.id);
+      throw err;
+    }
+  }
+
+  private async acquireEphemeralContext(input: {
+    readonly holderKind?: "agent" | "human";
+    readonly sessionId?: string;
+    readonly projectCwd?: string;
+    readonly labelProfileName?: string;
+    readonly contextKind?: "ephemeral" | "fork";
+    readonly seedSnapshot?: StoredProfileSnapshot;
+  }): Promise<AcquiredBrowserContext> {
+    const conn = await this.ensureEphemeralHost();
+    const contextKey = `${input.contextKind ?? "ephemeral"}:${randomUUID().slice(0, 12)}`;
+    const proxy = await this.options.egressProxy.ensureContextProxy({
+      contextId: contextKey,
+      holderKind: input.holderKind,
+      ownerSessionId: input.sessionId,
+      projectCwd: input.projectCwd,
+    });
+
+    const { browserContextId } = await conn.send<{ browserContextId: string }>(
+      "Target.createBrowserContext",
+      {
+        disposeOnDetach: false,
+        proxyServer: proxy.proxyUrl,
+        proxyBypassList: "<-loopback>",
+      },
+    );
+
+    if (this.ephemeralHost) {
+      this.ephemeralHost.activeContexts++;
+    }
+
+    let storageHydrationScript: string | undefined;
+    if (input.seedSnapshot) {
+      if (input.seedSnapshot.cookies.length > 0) {
+        await conn.send("Storage.setCookies", {
+          browserContextId,
+          cookies: input.seedSnapshot.cookies.map((c) => ({
+            name: c.name,
+            value: c.value,
+            domain: c.domain,
+            path: c.path,
+            ...(c.expires > 0 ? { expires: c.expires } : {}),
+            httpOnly: c.httpOnly,
+            secure: c.secure,
+            ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+          })),
+        });
+      }
+      storageHydrationScript = buildStorageHydrationScript(input.seedSnapshot.origins);
+    }
+
+    let released = false;
+    return {
+      contextKey,
+      connection: conn,
+      browserContextId,
+      profileName: input.labelProfileName ?? "ephemeral",
+      contextKind: input.contextKind ?? "ephemeral",
+      ...(storageHydrationScript ? { storageHydrationScript } : {}),
+      release: async () => {
+        if (released) return;
+        released = true;
+        if (conn.isConnected()) {
+          try {
+            await conn.send("Target.disposeBrowserContext", { browserContextId });
+          } catch {
+            // ignore
+          }
+        }
+        await this.options.egressProxy.releaseContextProxy(contextKey);
+        if (this.ephemeralHost) {
+          this.ephemeralHost.activeContexts = Math.max(
+            0,
+            this.ephemeralHost.activeContexts - 1,
+          );
+          this.scheduleEphemeralHostIdleCheck();
+        }
+      },
+    };
+  }
+
+  private async acquireForkContext(input: {
+    readonly sourceProfileName: string;
+    readonly snapshotId?: string;
+    readonly holderKind?: "agent" | "human";
+    readonly sessionId?: string;
+    readonly projectCwd?: string;
+  }): Promise<AcquiredBrowserContext> {
+    const meta = this.findStoredProfile(input.sourceProfileName, input.projectCwd);
+    if (!meta) {
+      throw new Error(`Cannot fork unknown browser profile "${input.sourceProfileName}".`);
+    }
+
+    let snapshot = this.loadSnapshotData(meta.id, input.snapshotId);
+    if (!snapshot) {
+      // If no snapshot exists yet and the profile is currently not leased, capture an automatic base snapshot
+      if (!this.leases.has(meta.id)) {
+        const created = await this.createSnapshot(meta.name, {
+          projectCwd: input.projectCwd,
+          snapshotName: "auto-fork-base",
+        });
+        snapshot = this.loadSnapshotData(meta.id, created.id);
+      } else {
+        // Profile is currently leased -> extract live cookies from its running process without disturbing its lease!
+        const liveProc = this.namedProcesses.get(meta.id);
+        if (liveProc?.connection.isConnected()) {
+          snapshot = await this.captureStorageStateFromConnection(
+            meta,
+            liveProc.connection,
+            "live-fork",
+            false,
+          );
+        }
+      }
+    }
+
+    return this.acquireEphemeralContext({
+      holderKind: input.holderKind,
+      sessionId: input.sessionId,
+      projectCwd: input.projectCwd,
+      labelProfileName: meta.name,
+      contextKind: "fork",
+      seedSnapshot: snapshot,
+    });
+  }
+
+  private loadSnapshotData(
+    profileId: string,
+    snapshotIdOrName?: string,
+  ): StoredProfileSnapshot | undefined {
+    const dir = this.snapshotsRoot(profileId);
+    if (!fs.existsSync(dir)) return undefined;
+    const files = fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith(".json"))
+      .map((f): StoredProfileSnapshot | undefined => {
+        try {
+          return JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as StoredProfileSnapshot;
+        } catch {
+          return undefined;
+        }
+      })
+      .filter((x): x is StoredProfileSnapshot => Boolean(x))
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    if (files.length === 0) return undefined;
+    if (!snapshotIdOrName) return files[0];
+    return files.find(
+      (s) => s.id === snapshotIdOrName || s.name.toLowerCase() === snapshotIdOrName.toLowerCase(),
+    );
+  }
+
+  listSnapshots(
+    profileName: string,
+    projectCwd?: string,
+  ): readonly BrowserProfileSnapshotView[] {
+    const meta = this.findStoredProfile(profileName, projectCwd);
+    if (!meta) {
+      throw new Error(`Browser profile "${profileName}" not found.`);
+    }
+    const dir = this.snapshotsRoot(meta.id);
+    if (!fs.existsSync(dir)) return [];
+    const nowSec = Date.now() / 1000;
+
+    return fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith(".json"))
+      .map((f): BrowserProfileSnapshotView | undefined => {
+        try {
+          const s = JSON.parse(
+            fs.readFileSync(path.join(dir, f), "utf8"),
+          ) as StoredProfileSnapshot;
+          const originSet = new Set<string>(s.origins.map((o) => o.origin));
+          for (const c of s.cookies) {
+            const cleanDom = c.domain.replace(/^\./, "");
+            if (cleanDom) originSet.add(`${c.secure ? "https" : "http"}://${cleanDom}`);
+          }
+          return {
+            id: s.id,
+            profileId: meta.id,
+            profileName: meta.name,
+            name: s.name,
+            createdAt: s.createdAt,
+            origins: [...originSet],
+            cookieCount: s.cookies.length,
+            ...(s.earliestCookieExpiry !== undefined
+              ? { earliestCookieExpiry: s.earliestCookieExpiry }
+              : {}),
+            possiblyExpired:
+              s.earliestCookieExpiry !== undefined && s.earliestCookieExpiry < nowSec,
+          } satisfies BrowserProfileSnapshotView;
+        } catch {
+          return undefined;
+        }
+      })
+      .filter((x): x is BrowserProfileSnapshotView => Boolean(x))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  private async captureStorageStateFromConnection(
+    meta: StoredProfileMeta,
+    conn: CdpConnection,
+    snapshotName: string,
+    persistToDisk: boolean,
+  ): Promise<StoredProfileSnapshot> {
+    const cookieRes = await conn.send<{ cookies?: StoredCookieEntry[] }>("Storage.getCookies", {});
+    const cookies = (cookieRes.cookies ?? []).map((c) => ({
+      name: c.name,
+      value: c.value,
+      domain: c.domain,
+      path: c.path || "/",
+      expires: typeof c.expires === "number" ? c.expires : -1,
+      httpOnly: Boolean(c.httpOnly),
+      secure: Boolean(c.secure),
+      ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+    }));
+
+    // Seed with cached origin localStorage captured before tab closure, then overlay any live open page targets
+    const originsMap = new Map<string, StoredOriginStorage>(
+      this.readOriginStorageCache(meta.id),
+    );
+    try {
+      const targetsRes = await conn.send<{
+        targetInfos?: Array<{ targetId: string; type: string; url: string }>;
+      }>("Target.getTargets", {});
+      let anyPageTargetId: string | undefined;
+      for (const t of targetsRes.targetInfos ?? []) {
+        if (t.type === "page" && !anyPageTargetId) {
+          anyPageTargetId = t.targetId;
+        }
+        if (t.type !== "page" || !/^https?:\/\//i.test(t.url)) continue;
+        try {
+          const att = await conn.send<{ sessionId: string }>("Target.attachToTarget", {
+            targetId: t.targetId,
+            flatten: true,
+          });
+          const evalRes = await conn.send<{
+            result?: {
+              value?: {
+                origin: string;
+                localStorage: Record<string, string>;
+                sessionStorage: Record<string, string>;
+              };
+            };
+          }>(
+            "Runtime.evaluate",
+            {
+              expression: `(() => {
+                const ls = {};
+                for (let i = 0; i < localStorage.length; i++) {
+                  const k = localStorage.key(i);
+                  if (k !== null) ls[k] = localStorage.getItem(k) ?? "";
+                }
+                const ss = {};
+                for (let i = 0; i < sessionStorage.length; i++) {
+                  const k = sessionStorage.key(i);
+                  if (k !== null && k !== "__mira_fork_hydrated__") ss[k] = sessionStorage.getItem(k) ?? "";
+                }
+                return { origin: location.origin, localStorage: ls, sessionStorage: ss };
+              })()`,
+              returnByValue: true,
+            },
+            { sessionId: att.sessionId, timeoutMs: 3_000 },
+          );
+          await conn
+            .send("Target.detachFromTarget", { sessionId: att.sessionId })
+            .catch(() => {});
+          const val = evalRes.result?.value;
+          if (
+            val?.origin &&
+            (Object.keys(val.localStorage).length > 0 ||
+              Object.keys(val.sessionStorage).length > 0)
+          ) {
+            originsMap.set(val.origin, val);
+            this.recordOriginStorageCache(meta.id, val);
+          }
+        } catch {
+          // continue
+        }
+      }
+
+      // Read persisted LevelDB `localStorage` via CDP `DOMStorage.getDOMStorageItems` for visited origins whose tabs are already closed
+      const latestMeta = this.findStoredProfile(meta.id, meta.projectPath) ?? meta;
+      const missingBoundOrigins = (latestMeta.boundOrigins ?? []).filter(
+        (o) => /^https?:\/\//i.test(o) && !originsMap.has(o),
+      );
+      if (missingBoundOrigins.length > 0) {
+        let createdTempTarget = false;
+        if (!anyPageTargetId) {
+          anyPageTargetId = await createPageTarget(conn, {
+            headed: this.namedProcesses.get(meta.id)?.headed,
+          });
+          createdTempTarget = true;
+        }
+        try {
+          const att = await conn.send<{ sessionId: string }>("Target.attachToTarget", {
+            targetId: anyPageTargetId,
+            flatten: true,
+          });
+          await conn
+            .send("DOMStorage.enable", {}, { sessionId: att.sessionId, timeoutMs: 2_500 })
+            .catch(() => {});
+          for (const secOrigin of missingBoundOrigins) {
+            try {
+              const domRes = await conn.send<{ entries?: Array<[string, string]> }>(
+                "DOMStorage.getDOMStorageItems",
+                {
+                  storageId: {
+                    securityOrigin: secOrigin,
+                    isLocalStorage: true,
+                  },
+                },
+                { sessionId: att.sessionId, timeoutMs: 2_500 },
+              );
+              const ls: Record<string, string> = {};
+              for (const pair of domRes.entries ?? []) {
+                if (Array.isArray(pair) && typeof pair[0] === "string") {
+                  ls[pair[0]] = String(pair[1] ?? "");
+                }
+              }
+              if (Object.keys(ls).length > 0) {
+                originsMap.set(secOrigin, { origin: secOrigin, localStorage: ls });
+              }
+            } catch {
+              // ignore origin without persisted DOMStorage
+            }
+          }
+          await conn
+            .send("Target.detachFromTarget", { sessionId: att.sessionId })
+            .catch(() => {});
+        } finally {
+          if (createdTempTarget && anyPageTargetId) {
+            await conn
+              .send("Target.closeTarget", { targetId: anyPageTargetId })
+              .catch(() => {});
+          }
+        }
+      }
+    } catch {
+      // ignore target enumeration failures
+    }
+
+    const positiveExpiries = cookies
+      .map((c) => c.expires)
+      .filter((e) => typeof e === "number" && e > 0);
+    const earliestCookieExpiry =
+      positiveExpiries.length > 0 ? Math.min(...positiveExpiries) : undefined;
+
+    const snapId = `snap_${randomUUID().slice(0, 10)}`;
+    const snapshot: StoredProfileSnapshot = {
+      id: snapId,
+      profileId: meta.id,
+      profileName: meta.name,
+      name: snapshotName.trim() || snapId,
+      createdAt: Date.now(),
+      cookies,
+      origins: [...originsMap.values()],
+      ...(earliestCookieExpiry !== undefined ? { earliestCookieExpiry } : {}),
+    };
+
+    if (persistToDisk) {
+      const snapDir = this.snapshotsRoot(meta.id);
+      fs.mkdirSync(snapDir, { recursive: true, mode: 0o700 });
+      const filePath = path.join(snapDir, `${snapId}.json`);
+      fs.writeFileSync(filePath, JSON.stringify(snapshot, null, 2), {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      fs.chmodSync(filePath, 0o600);
+    }
+    return snapshot;
+  }
+
+  async createSnapshot(
+    profileName: string,
+    options?: { readonly projectCwd?: string; readonly snapshotName?: string },
+  ): Promise<BrowserProfileSnapshotView> {
+    const meta = this.findStoredProfile(profileName, options?.projectCwd);
+    if (!meta) {
+      throw new Error(`Browser profile "${profileName}" not found.`);
+    }
+
+    // If profile process is already running, read from it directly; otherwise acquire temporary lease
+    const running = this.namedProcesses.get(meta.id);
+    let snap: StoredProfileSnapshot;
+    if (running?.connection.isConnected()) {
+      snap = await this.captureStorageStateFromConnection(
+        meta,
+        running.connection,
+        options?.snapshotName ?? `snap-${new Date().toISOString().slice(0, 19)}`,
+        true,
+      );
+    } else {
+      const ctx = await this.acquireContext({
+        profileSpec: meta.name,
+        holderKind: "human",
+        holderId: "snapshot",
+        projectCwd: options?.projectCwd,
+        onConflict: "fail",
+      });
+      try {
+        snap = await this.captureStorageStateFromConnection(
+          meta,
+          ctx.connection,
+          options?.snapshotName ?? `snap-${new Date().toISOString().slice(0, 19)}`,
+          true,
+        );
+      } finally {
+        await ctx.release();
+      }
+    }
+
+    this.options.onProfilesChanged?.();
+    const view = this.listSnapshots(meta.name, options?.projectCwd).find(
+      (s) => s.id === snap.id,
+    );
+    if (!view) throw new Error("Snapshot written, but failed listing snapshot metadata.");
+    return view;
+  }
+
+  async restoreSnapshot(
+    profileName: string,
+    snapshotIdOrName?: string,
+    options?: { readonly projectCwd?: string },
+  ): Promise<BrowserProfileSnapshotView> {
+    const meta = this.findStoredProfile(profileName, options?.projectCwd);
+    if (!meta) {
+      throw new Error(`Browser profile "${profileName}" not found.`);
+    }
+    const snap = this.loadSnapshotData(meta.id, snapshotIdOrName);
+    if (!snap) {
+      throw new Error(
+        snapshotIdOrName
+          ? `Snapshot "${snapshotIdOrName}" not found for profile "${meta.name}".`
+          : `No snapshots available for profile "${meta.name}".`,
+      );
+    }
+
+    const ctx = await this.acquireContext({
+      profileSpec: meta.name,
+      holderKind: "human",
+      holderId: "restore-snapshot",
+      projectCwd: options?.projectCwd,
+      onConflict: "fail",
+    });
+
+    try {
+      await ctx.connection.send("Network.clearBrowserCookies", {}).catch(() => {
+        // Fallback via temporary page target if browser-level Network domain isn't enabled
+      });
+      await ctx.connection.send("Storage.clearCookies", {});
+      if (snap.cookies.length > 0) {
+        await ctx.connection.send("Storage.setCookies", {
+          cookies: snap.cookies.map((c) => ({
+            name: c.name,
+            value: c.value,
+            domain: c.domain,
+            path: c.path || "/",
+            ...(c.expires > 0 ? { expires: c.expires } : {}),
+            httpOnly: c.httpOnly,
+            secure: c.secure,
+            ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+          })),
+        });
+      }
+
+      // Restore per-origin localStorage by briefly visiting or clearing+setting via Storage/Page
+      for (const orig of snap.origins) {
+        if (!/^https?:\/\//i.test(orig.origin)) continue;
+        this.recordOriginStorageCache(meta.id, orig);
+        try {
+          await ctx.connection.send("Storage.clearDataForOrigin", {
+            origin: orig.origin,
+            storageTypes: "local_storage",
+          });
+        } catch {
+          // ignore
+        }
+      }
+    } finally {
+      await ctx.release();
+    }
+
+    const view = this.listSnapshots(meta.name, options?.projectCwd).find(
+      (s) => s.id === snap.id,
+    )!;
+    return view;
+  }
+
+  notifyViewerCountChanged(profileId: string | undefined): void {
+    if (!profileId) return;
+    this.scheduleNamedProcessIdleCheck(profileId);
+  }
+
+  async disposeAll(): Promise<void> {
+    for (const profileId of [...this.leases.keys()]) {
+      this.releaseLeaseByProfileId(profileId);
+    }
+    for (const profileId of [...this.namedProcesses.keys()]) {
+      await this.stopNamedProcess(profileId);
+    }
+    if (this.ephemeralHost) {
+      const host = this.ephemeralHost;
+      if (host.idleTimer) clearTimeout(host.idleTimer);
+      this.ephemeralHost = null;
+      await host.connection.close();
+    }
+  }
+}
