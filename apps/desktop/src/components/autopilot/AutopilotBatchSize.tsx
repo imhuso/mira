@@ -60,7 +60,8 @@ export function AutopilotBatchSizeInput({
           e.preventDefault();
           onCommit?.();
         }}
-        className="w-16 text-center"
+        // The buttons beside the field already step it, so the native spinner is hidden.
+        className="w-12 text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
       />
       <IconButton
         label={t("autopilot.start.increase")}

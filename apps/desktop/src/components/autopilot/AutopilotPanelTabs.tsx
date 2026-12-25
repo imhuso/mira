@@ -292,7 +292,10 @@ export function AutopilotPanelTabs({
         <PanelTab
           value="running"
           label={t("autopilot.state.running")}
-          count={isRolling ? `${runningCount}/${status.batchSize}` : runningCount}
+          // Free slots are not refilled while finishing up, so the limit would only mislead.
+          count={
+            isRolling && !status.draining ? `${runningCount}/${status.batchSize}` : runningCount
+          }
         >
           {waitingCount > 0 && (
             <span className="text-[11px] font-normal tabular-nums text-[var(--warning)]">
