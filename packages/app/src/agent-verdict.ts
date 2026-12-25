@@ -326,11 +326,43 @@ export function relaxOutputSchemaForVerdictChannel(
 export const MISSING_VERDICT_WARNING =
   'No structured verdict was recorded, so merge readiness will not count this delivery. If you verified the work, call `yield` again with the top-level `verdict: { "outcome": "pass" | "changes_requested" | "fail", "findings": [...] }`.';
 
+const DIRTY_VERDICT_FILE_LIMIT = 20;
+
+/** Warning for a verdict recorded while the target working copy was not clean. */
+export function dirtyVerdictWarning(
+  snapshot: GitTargetSnapshot,
+  declaredCommit?: string,
+): string {
+  const files = snapshot.dirtyFiles ?? [];
+  const rest = files.length - DIRTY_VERDICT_FILE_LIMIT;
+  const binding = snapshot.treeHash
+    ? `This verdict is bound to the current file contents (treeHash ${snapshot.treeHash.slice(0, 12)})`
+    : "The current file contents could not be hashed, so this verdict is bound to no version";
+  const head = snapshot.headCommit
+    ? ` and does not count for the existing HEAD ${snapshot.headCommit.slice(0, 12)}`
+    : "";
+  return [
+    `${declaredCommit ? `The declared commit "${declaredCommit}" was not bound` : "No commit was bound"}: the target working copy has uncommitted or untracked files.`,
+    `${binding}${head}.`,
+    ...(snapshot.treeHash
+      ? ["It will match only a commit with exactly the same contents."]
+      : []),
+    ...(files.length > 0
+      ? [
+          `Files: ${files.slice(0, DIRTY_VERDICT_FILE_LIMIT).join(", ")}${rest > 0 ? ` (and ${rest} more)` : ""}.`,
+        ]
+      : []),
+    "Re-verify on a clean merge commit and submit a new verdict.",
+  ].join(" ");
+}
+
 export interface GitTargetSnapshot {
   readonly isGitRepo: boolean;
   readonly headCommit?: string;
   readonly clean?: boolean;
   readonly treeHash?: string;
+  /** `git status` entries (uncommitted and untracked) when the working copy is not clean. */
+  readonly dirtyFiles?: readonly string[];
 }
 
 export interface ResolvedVerdictTarget {
@@ -370,8 +402,11 @@ export async function captureGitTargetSnapshot(cwd: string): Promise<GitTargetSn
   }
   const headRaw = await runGit(cwd, ["rev-parse", "HEAD"]);
   const headCommit = headRaw?.trim() || undefined;
-  const statusRaw = await runGit(cwd, ["status", "--porcelain"]);
+  const statusRaw = await runGit(cwd, ["-c", "core.quotePath=false", "status", "--porcelain"]);
   const clean = statusRaw !== undefined && statusRaw.trim().length === 0;
+  const dirtyFiles = (statusRaw?.split("\n") ?? [])
+    .filter((line) => line.length > 3)
+    .map((line) => line.slice(3));
   if (clean && headCommit) {
     return {
       isGitRepo: true,
@@ -393,6 +428,7 @@ export async function captureGitTargetSnapshot(cwd: string): Promise<GitTargetSn
         isGitRepo: true,
         ...(headCommit ? { headCommit } : {}),
         clean: false,
+        dirtyFiles,
       };
     }
     const treeRaw = await runGit(cwd, ["write-tree"], env);
@@ -401,6 +437,7 @@ export async function captureGitTargetSnapshot(cwd: string): Promise<GitTargetSn
       isGitRepo: true,
       ...(headCommit ? { headCommit } : {}),
       clean: false,
+      dirtyFiles,
       ...(treeHash ? { treeHash } : {}),
     };
   } finally {

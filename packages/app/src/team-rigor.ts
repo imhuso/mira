@@ -472,6 +472,29 @@ export function evaluateMergeReadiness(
     return verdictMatchesCommit(cand.verdict, input.headSha, input.headTreeHash);
   });
 
+  // Recorded verdicts of `kind` that are all bound to other versions: name the newest one so
+  // a version mismatch is not reported as a missing verdict.
+  const versionMismatch = (kind: AgentVerdictKind, roles: readonly string[]): string | undefined => {
+    const { headSha, headTreeHash } = input;
+    if (!headSha) return undefined;
+    let latest: AgentVerdict | undefined;
+    for (const { verdict } of input.verdicts) {
+      if (verdict.kind !== kind) continue;
+      if (verdictMatchesCommit(verdict, headSha, headTreeHash)) return undefined;
+      if (!latest || verdict.at > latest.at) latest = verdict;
+    }
+    if (!latest) return undefined;
+    const bound = latest.commit
+      ? `commit ${latest.commit.slice(0, 8)}`
+      : latest.treeHash
+        ? `treeHash ${latest.treeHash.slice(0, 8)}`
+        : "no version";
+    const wanted = `commit ${headSha.slice(0, 8)}${headTreeHash ? ` (treeHash ${headTreeHash.slice(0, 8)})` : ""}`;
+    const disabled =
+      roles.length > 0 ? "" : `; also, every role eligible to record a ${kind} verdict is disabled`;
+    return `A ${kind} verdict is recorded but its version does not match: outcome ${latest.outcome}, bound to ${bound}; merge readiness requires ${wanted}${disabled}`;
+  };
+
   for (const kind of required) {
     if (kind === "gate") {
       const hit = matchingVerdicts.find((c) => c.verdict.kind === "gate");
@@ -496,9 +519,10 @@ export function evaluateMergeReadiness(
           roles,
           command,
           reason:
-            roles.length > 0
+            versionMismatch("gate", roles) ??
+            (roles.length > 0
               ? `缺少门禁结论（gate）：当前提交 ${shortSha} 尚未有 qa 的 pass 结论`
-              : `缺少门禁结论（gate），且 qa 角色已被禁用`,
+              : `缺少门禁结论（gate），且 qa 角色已被禁用`),
         });
       }
     } else if (kind === "review") {
@@ -566,10 +590,11 @@ export function evaluateMergeReadiness(
           roles,
           command,
           reason:
-            roles.length > 0
+            versionMismatch("review", roles) ??
+            (roles.length > 0
               ? vendorCheckNote ??
                 `缺少跨厂商核验结论（review）：当前提交 ${shortSha} 尚未有合格评审角色的 pass 结论`
-              : `缺少跨厂商核验结论（review），且所有合格评审角色已被禁用`,
+              : `缺少跨厂商核验结论（review），且所有合格评审角色已被禁用`),
         });
       }
     }

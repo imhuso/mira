@@ -97,6 +97,73 @@ describe("team-rigor", () => {
     expect(invalidated.overrideApplied).toBe(false);
   });
 
+  it("reports a version mismatch instead of a missing verdict when a recorded verdict targets another version", () => {
+    const headSha = "0123456789abcdef0123456789abcdef01234567";
+    const headTreeHash = "aaaaaaaa89abcdef0123456789abcdef01234567";
+    const base = {
+      headSha,
+      headTreeHash,
+      files: ["src/auth/login.ts"],
+      config: { strict: { paths: ["src/auth/**"] } },
+      availableGateRoles: ["qa"],
+      availableReviewRoles: ["reviewer"],
+    };
+    const stale = evaluateMergeReadiness({
+      ...base,
+      verdicts: [
+        {
+          agentId: "a1",
+          agentName: "qa-1",
+          role: "qa",
+          verdict: {
+            outcome: "pass",
+            kind: "gate",
+            treeHash: "bbbbbbbb89abcdef0123456789abcdef01234567",
+            findings: [],
+            role: "qa",
+            at: 1,
+          },
+        },
+      ],
+    });
+    expect(stale.ok).toBe(false);
+    const gate = stale.missing.find((m) => m.kind === "gate")!;
+    expect(gate.reason).toContain("version does not match");
+    expect(gate.reason).toContain("outcome pass, bound to treeHash bbbbbbbb");
+    expect(gate.reason).toContain("commit 01234567 (treeHash aaaaaaaa)");
+    expect(stale.blockedReason).toContain(gate.reason);
+    // The review kind has no recorded verdict at all, so it keeps the plain missing text.
+    expect(stale.missing.find((m) => m.kind === "review")!.reason).toContain("缺少跨厂商核验结论");
+
+    const disabled = evaluateMergeReadiness({
+      ...base,
+      availableGateRoles: [],
+      availableReviewRoles: [],
+      verdicts: (["gate", "review"] as const).map((kind) => ({
+        agentId: kind,
+        agentName: kind,
+        role: kind === "gate" ? "qa" : "reviewer",
+        verdict: {
+          outcome: "pass" as const,
+          kind,
+          commit: "fedcba9876543210fedcba9876543210fedcba98",
+          findings: [],
+          role: kind === "gate" ? "qa" : "reviewer",
+          at: 1,
+        },
+      })),
+    });
+    expect(disabled.ok).toBe(false);
+    expect(disabled.missing.map((m) => m.kind)).toEqual(["gate", "review"]);
+    for (const item of disabled.missing) {
+      expect(item.reason).toContain("version does not match");
+      expect(item.reason).toContain("is disabled");
+    }
+
+    const none = evaluateMergeReadiness({ ...base, verdicts: [] });
+    expect(none.missing.find((m) => m.kind === "gate")!.reason).toContain("缺少门禁结论");
+  });
+
   it("blocks merge when required verdicts are missing and passes when verdicts match current commit", () => {
     const headSha = "0123456789abcdef0123456789abcdef01234567";
     const missing = evaluateMergeReadiness({

@@ -76,6 +76,7 @@ import {
   isMisplacedVerdictData,
   MISPLACED_VERDICT_ERROR,
   MISSING_VERDICT_WARNING,
+  dirtyVerdictWarning,
   parseRawVerdictInput,
   resolveVerdictCommitInRepo,
   verdictMatchesCommit,
@@ -6632,6 +6633,9 @@ export class AgentService {
         }
       }
       verdictCwd = targetCwd;
+      if (snapshot.isGitRepo && !snapshot.clean) {
+        warning = dirtyVerdictWarning(snapshot, parsed.verdict.commit);
+      }
       const childSession = this.sessions.getSession(childSessionId);
       const servedModel = resolveAgentServedModel(rec, childSession) ?? rec.model;
       const verdictVendor = vendorOf(servedModel);
