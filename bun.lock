@@ -56,7 +56,7 @@
     },
     "apps/cli": {
       "name": "@mira/cli",
-      "version": "0.1.1-beta.1",
+      "version": "0.1.1-beta.2",
       "bin": {
         "mira": "./src/index.ts",
       },
@@ -82,7 +82,7 @@
     },
     "apps/desktop": {
       "name": "@mira/desktop",
-      "version": "0.1.1-beta.1",
+      "version": "0.1.1-beta.2",
       "dependencies": {
         "@codemirror/commands": "^6.11.2",
         "@codemirror/lang-cpp": "^6.0.3",
