@@ -3300,25 +3300,28 @@ export class PiRuntime implements AgentRuntime {
       noThemes: true,
       noContextFiles: true,
       extensionFactories,
-      skillsOverride: () => ({
-        skills: activePiSkills ?? [],
-        diagnostics: [],
-      }),
-      agentsFilesOverride: () => ({
-        agentsFiles: (activeContextFiles ?? []).map((f) => ({
-          path: f.path,
-          content: f.content,
-        })),
-      }),
-      systemPromptOverride: () =>
-        isExplicitToolless && activeTrimmedSystemPrompt
-          ? activeTrimmedSystemPrompt
-          : MIRA_BASE_SYSTEM_PREAMBLE,
-      appendSystemPromptOverride: () =>
-        !isExplicitToolless && activeTrimmedSystemPrompt
-          ? [activeTrimmedSystemPrompt]
-          : [],
     });
+    // Serve prompt context live. Calling `reload()` after the session is bound would
+    // re-run the extension factories against a runtime PI never initializes, which
+    // breaks the tool and MCP update closures they capture.
+    resourceLoader.getSkills = () => ({
+      skills: activePiSkills ?? [],
+      diagnostics: [],
+    });
+    resourceLoader.getAgentsFiles = () => ({
+      agentsFiles: (activeContextFiles ?? []).map((f) => ({
+        path: f.path,
+        content: f.content,
+      })),
+    });
+    resourceLoader.getSystemPrompt = () =>
+      isExplicitToolless && activeTrimmedSystemPrompt
+        ? activeTrimmedSystemPrompt
+        : MIRA_BASE_SYSTEM_PREAMBLE;
+    resourceLoader.getAppendSystemPrompt = () =>
+      !isExplicitToolless && activeTrimmedSystemPrompt
+        ? [activeTrimmedSystemPrompt]
+        : [];
     await resourceLoader.reload();
 
     const toolModifiers = isExplicitToolless
@@ -3852,7 +3855,6 @@ export class PiRuntime implements AgentRuntime {
       if (patch.systemPrompt !== undefined) {
         activeTrimmedSystemPrompt = patch.systemPrompt.trim();
       }
-      await resourceLoader.reload();
       const internalPi = piSession as unknown as {
         _rebuildSystemPrompt?: (toolNames: string[]) => void;
         _refreshFinalizedContext?: () => void;

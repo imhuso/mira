@@ -1434,6 +1434,62 @@ describe("@mira/runtime-pi", () => {
     }
   });
 
+  it("updates tools and MCP servers after a live prompt context update", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-pi-context-tools-"));
+    const mk = (name: string) => ({
+      name,
+      description: name,
+      inputSchema: { type: "object" },
+      execute: async () => ({ content: [{ type: "text" as const, text: "ok" }] }),
+    });
+    try {
+      const session = await createPiRuntime({
+        agentDir: path.join(tmpDir, "pi"),
+      }).createSession({
+        cwd: tmpDir,
+        systemPrompt: "old prompt",
+        tools: [mk("alpha"), mk("beta")],
+      });
+      const inner = (
+        session as unknown as {
+          session: {
+            getActiveToolNames(): string[];
+            _baseSystemPromptOptions: {
+              appendSystemPrompt?: string;
+              contextFiles?: { path: string; content: string }[];
+            };
+          };
+        }
+      ).session;
+
+      // Same order as a model switch on an idle session; repeat to cover later switches.
+      for (const [round, tool] of ["gamma", "delta"].entries()) {
+        await session.updatePromptContext!({
+          skills: [],
+          contextFiles: [{ path: "AGENTS.md", content: `rules ${round}` }],
+          systemPrompt: `new prompt ${round}`,
+        });
+        await session.updateTools!([mk("alpha"), mk(tool)]);
+        await session.updateMcpServers!([]);
+
+        const active = inner.getActiveToolNames();
+        expect(active).toContain("alpha");
+        expect(active).toContain(tool);
+        expect(active).not.toContain("beta");
+        expect(inner._baseSystemPromptOptions.appendSystemPrompt).toBe(
+          `new prompt ${round}`,
+        );
+        expect(inner._baseSystemPromptOptions.contextFiles).toEqual([
+          { path: "AGENTS.md", content: `rules ${round}` },
+        ]);
+      }
+      expect(inner.getActiveToolNames()).not.toContain("gamma");
+      await session.dispose();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps Core-injected read/bash active when resuming a transcript with a recorded tool loadout", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-pi-resume-loadout-"));
     const mk = (name: string) => ({
