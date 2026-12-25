@@ -9,7 +9,6 @@ on:
     paths:
       - .github/workflows/package.yml
       - .github/workflows/release.yml
-      - apps/desktop/package.json
       - apps/desktop/src-tauri/**
       - scripts/build-sidecar.ts
       - scripts/third-party-notices.ts
