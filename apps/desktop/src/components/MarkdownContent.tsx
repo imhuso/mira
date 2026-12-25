@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import {
   AlertTriangle,
   Bot,
@@ -294,7 +295,7 @@ const CodeBlock = memo(function CodeBlock({
   const lineNoWidthCh = Math.max(2, String(lineCount).length);
 
   const copy = () => {
-    void navigator.clipboard?.writeText(children).then(() => {
+    void copyText(children).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });

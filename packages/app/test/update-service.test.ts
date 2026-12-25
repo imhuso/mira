@@ -3,50 +3,33 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createKernel } from "@mira/kernel";
 import type { UpdateStatus } from "@mira/ui-api";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LayeredConfigService } from "../src/config/layered-config-service.ts";
 import type { DaemonService } from "../src/daemon/daemon-service.ts";
 import { appBackupPath, DESKTOP_BUNDLE_ID, replaceAppBundle } from "../src/update/app-bundle.ts";
-import { selectRelease, UpdateService, type PublishedRelease } from "../src/update/update-service.ts";
+import { UpdateService } from "../src/update/update-service.ts";
 import { writeUpdateManifest } from "../../../scripts/write-update-manifest.ts";
 
 const COMMIT = "a".repeat(40);
+const RELEASES_URL = "https://github.com/imhuso/mira/releases";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const fn of cleanups.splice(0).reverse()) fn();
 });
 
-const release = (version: string, extra: Partial<PublishedRelease> = {}): PublishedRelease => ({
-  version,
-  prerelease: version.includes("-"),
-  url: `https://example.test/v${version}`,
-  assets: [{ name: "mira-update.json", url: "https://example.test/manifest" }],
-  ...extra,
-});
-
-describe("selectRelease", () => {
-  const releases = [release("0.0.9"), release("0.0.10-beta.2"), release("0.0.10-beta.10")];
-
-  it("offers stable users only stable releases and beta users the highest of both", () => {
-    expect(selectRelease(releases, "stable")?.version).toBe("0.0.9");
-    expect(selectRelease(releases, "beta")?.version).toBe("0.0.10-beta.10");
-    expect(selectRelease([...releases, release("0.0.10")], "beta")?.version).toBe("0.0.10");
-  });
-
-  it("skips releases without a manifest and stable-looking versions marked as prerelease", () => {
-    expect(selectRelease([...releases, release("0.0.11", { assets: [] })], "stable")?.version).toBe("0.0.9");
-    expect(selectRelease([...releases, release("0.0.11", { prerelease: true })], "stable")?.version).toBe("0.0.9");
-  });
-});
-
 interface HarnessOptions {
   readonly current?: string;
+  /** The only release with files attached. */
   readonly latest?: string;
+  /** Versions in the release feed, in feed order; defaults to `latest`. */
+  readonly published?: readonly string[];
   readonly resident?: boolean;
   readonly tamper?: (files: Map<string, Buffer>) => void;
   readonly packagedVersion?: string;
   readonly upgradeError?: string;
+  /** Core keeps waiting for running tasks until it is told to switch. */
+  readonly busy?: boolean;
   readonly selfCheckError?: string;
   readonly failReplace?: boolean;
   readonly status?: number;
@@ -73,10 +56,15 @@ function harness(options: HarnessOptions = {}) {
   const kernel = createKernel();
   const config = new LayeredConfigService({ globalConfigPath: path.join(miraHome, "config.yml"), homeDir });
   kernel.services.register("config.layered", config, "core");
+  const notices: string[] = [];
+  const notifications = { notify: async (n: { params: { version: string } }) => void notices.push(n.params.version) };
+  kernel.services.register("notifications", notifications, "core");
+  const requests: string[] = [];
   const events: UpdateStatus[] = [];
   kernel.events.on<UpdateStatus>("update.changed", (s) => void events.push(s));
 
   const upgrades: string[] = [];
+  let cutovers = 0;
   const daemon = {
     getStatus: async () => ({ installed: resident }),
     selfCheck: async () =>
@@ -84,7 +72,9 @@ function harness(options: HarnessOptions = {}) {
     upgrade: async ({ from }: { from: string }) => {
       upgrades.push(from);
       if (options.upgradeError) throw new Error(options.upgradeError);
+      if (options.busy) await vi.waitUntil(() => cutovers > 0);
     },
+    cutoverNow: () => void cutovers++,
   } as unknown as DaemonService;
 
   const create = (version: string) => {
@@ -97,17 +87,25 @@ function harness(options: HarnessOptions = {}) {
       platform: "darwin-arm64",
       settleDelayMs: 0,
       fetch: async (url) => {
+        requests.push(url);
         if (options.status) return new Response("", { status: options.status });
-        if (url.startsWith("https://api.github.com/")) {
-          const body = {
-            tag_name: `v${latest}`,
-            prerelease: latest.includes("-"),
-            html_url: "https://example.test/release",
-            assets: [...files.keys()].map((name) => ({ name, browser_download_url: `https://example.test/${name}` })),
-          };
-          return Response.json(url.endsWith("/latest") ? body : [body]);
+        const published = options.published ?? [latest];
+        if (url === `${RELEASES_URL}/latest`) {
+          const stable = published.find((v) => !v.includes("-"));
+          const location = stable ? `${RELEASES_URL}/tag/v${stable}` : RELEASES_URL;
+          return new Response(null, { status: 302, headers: { location } });
         }
-        return new Response(new Uint8Array(files.get(path.basename(url)) ?? Buffer.alloc(0)));
+        if (url === `${RELEASES_URL}.atom`) {
+          const entries = published.map(
+            (v) =>
+              `<entry><link rel="alternate" type="text/html" href="${RELEASES_URL}/tag/v${v}"/>` +
+              `<content type="html">&lt;a href="${RELEASES_URL}/tag/v99.0.0"&gt;</content></entry>`,
+          );
+          return new Response(`<feed><link rel="self" href="${RELEASES_URL}.atom"/>${entries.join("")}</feed>`);
+        }
+        const prefix = `${RELEASES_URL}/download/v${latest}/`;
+        const file = url.startsWith(prefix) ? files.get(url.slice(prefix.length)) : undefined;
+        return file ? new Response(new Uint8Array(file)) : new Response("", { status: 404 });
       },
       bundle: {
         extract: async (zip, dir) => {
@@ -135,7 +133,10 @@ function harness(options: HarnessOptions = {}) {
     service: create(current),
     create,
     events,
+    notices,
+    requests,
     upgrades,
+    cutovers: () => cutovers,
     appPath,
     config,
     installed: () => fs.readFileSync(execPath, "utf8"),
@@ -201,6 +202,19 @@ describe("UpdateService", () => {
     expect(h.service.getStatus().phase).toBe("idle");
   });
 
+  it("switches on request only while an update is waiting", async () => {
+    const h = harness({ busy: true });
+    h.service.switchNow();
+    expect(h.cutovers()).toBe(0);
+
+    await h.service.check();
+    await h.service.install();
+    await vi.waitFor(() => expect(h.service.getStatus().phase).toBe("switching"));
+    h.service.switchNow();
+    await vi.waitFor(() => expect(h.service.getStatus().phase).toBe("restart-required"));
+    expect(h.cutovers()).toBe(1);
+  });
+
   it("installs an older stable version only after confirmation", async () => {
     const h = harness({ current: "0.0.10-beta.2", latest: "0.0.9" });
     h.service.setChannel("beta");
@@ -210,6 +224,64 @@ describe("UpdateService", () => {
     expect(h.installed()).toBe("0.0.10-beta.2");
     await h.service.install({ wait: true, allowDowngrade: true });
     expect(h.installed()).toBe("0.0.9");
+  });
+
+  it("offers beta users the highest version that has a build", async () => {
+    const h = harness({
+      latest: "0.0.10-beta.10",
+      published: ["0.0.10-beta.2", "0.0.11", "0.0.10-beta.10", "0.0.9"],
+    });
+    h.service.setChannel("beta");
+    expect((await h.service.check()).available).toMatchObject({ version: "0.0.10-beta.10", channel: "beta" });
+  });
+
+  it("offers nothing while the newest stable release has no build yet", async () => {
+    const h = harness({ latest: "0.0.10-beta.1", published: ["0.0.11", "0.0.10-beta.1"] });
+    const status = await h.service.check();
+    expect(status.available).toBeUndefined();
+    expect(status.error).toBeUndefined();
+  });
+
+  it.each(["stable", "beta"] as const)("reports a repository without releases on %s", async (channel) => {
+    const h = harness({ published: [] });
+    h.service.setChannel(channel);
+    await expect(h.service.check()).rejects.toMatchObject({ code: "no-release" });
+  });
+
+  it("checks by itself only when asked to, and announces a version once", async () => {
+    const h = harness();
+    h.service.start();
+    expect(h.requests).toEqual([]);
+
+    h.service.setAutoCheck(true);
+    await vi.waitFor(() => expect(h.notices).toEqual(["0.0.10"]));
+    expect(h.installed()).toBe("0.0.9");
+
+    // A due check sends its first request before `start` returns.
+    const checked = h.requests.length;
+    h.create("0.0.9").start();
+    expect(h.requests).toHaveLength(checked);
+  });
+
+  it("keeps a failed automatic check silent", async () => {
+    const h = harness({ status: 500 });
+    h.service.start();
+    h.service.setAutoCheck(true);
+    await vi.waitFor(() => expect(h.requests).toHaveLength(1));
+    await vi.waitFor(() => expect(h.service.getStatus().phase).toBe("idle"));
+    expect(h.service.getStatus().error).toBeUndefined();
+    expect(h.notices).toEqual([]);
+  });
+
+  it("does not announce an older version", async () => {
+    const h = harness({ current: "0.0.11" });
+    h.service.start();
+    h.service.setAutoCheck(true);
+    // The record is written right before the notification would be sent.
+    const record = path.join(h.appPath, "../../.mira/updates/auto-check.json");
+    await vi.waitFor(() => expect(fs.existsSync(record)).toBe(true));
+    expect(h.service.getStatus().available?.downgrade).toBe(true);
+    expect(h.notices).toEqual([]);
   });
 
   it("forgets the version found on the previous channel and saves the choice", async () => {

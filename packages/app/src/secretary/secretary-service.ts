@@ -22,7 +22,7 @@ import {
 } from "@mira/ui-api";
 import type { AttentionService } from "../attention/attention-service.ts";
 import type { AutomationService } from "../automation-service.ts";
-import type { AutopilotService } from "../autopilot/autopilot-service.ts";
+import type { AutopilotService, AutopilotStatus } from "../autopilot/autopilot-service.ts";
 import {
   BUILTIN_PROMPT_TEMPLATES,
   type LayeredConfigService,
@@ -97,6 +97,7 @@ export const SECRETARY_ALLOWED_TOOL_NAMES: readonly string[] = [
   "autopilot_batches",
   "autopilot_start",
   "autopilot_stop",
+  "autopilot_resume",
   ...SECRETARY_DRIVING_TOOL_NAMES,
   "schedule_add",
   "schedule_list",
@@ -122,6 +123,7 @@ const SECRETARY_SIDE_EFFECT_TOOLS: Readonly<Record<string, true>> = {
   automation_run: true,
   autopilot_start: true,
   autopilot_stop: true,
+  autopilot_resume: true,
   schedule_add: true,
   schedule_remove: true,
   session_remind: true,
@@ -513,6 +515,39 @@ export class SecretaryService {
   /** True while `sessionId`'s current turn has consumed external / untrusted content. */
   isTurnTainted(sessionId: string | undefined): boolean {
     return sessionId !== undefined && this.taintedTurnSessions.has(sessionId);
+  }
+
+  /** Runs an Autopilot control for a visible project once Secretary's authority over it is checked. */
+  private async runAutopilotControl(
+    projectId: unknown,
+    sessionId: string | undefined,
+    control: (autopilot: AutopilotService, cwd: string) => Promise<AutopilotStatus>,
+  ): Promise<RuntimeSessionToolResult> {
+    const { autopilot } = this.deps;
+    if (!autopilot) {
+      return jsonToolResult({ error: "Autopilot service is unavailable" }, true);
+    }
+    try {
+      const ws = await this.dispatch.resolveVisibleWorkspace(String(projectId ?? ""));
+      autopilot.assertSecretaryCanActForCwd?.(ws.path, {
+        userInitiated: this.isUserInitiatedTurn(sessionId),
+      });
+      return jsonToolResult({ status: await control(autopilot, ws.path) });
+    } catch (err) {
+      const code =
+        err && typeof err === "object" && "code" in err && typeof err.code === "string"
+          ? err.code
+          : undefined;
+      const data = err && typeof err === "object" && "data" in err ? err.data : undefined;
+      return jsonToolResult(
+        {
+          error: err instanceof Error ? err.message : String(err),
+          ...(code ? { code } : {}),
+          ...(data !== undefined ? { data } : {}),
+        },
+        true,
+      );
+    }
   }
 
   /** True when `sessionId`'s current turn came directly from the user. */
@@ -2164,7 +2199,8 @@ export class SecretaryService {
             },
             batchSize: {
               type: "integer",
-              description: "Optional concurrent batch size (1–8, default 4)",
+              description:
+                "Optional number of issues worked on at once (positive integer, default 4); go above 8 only when the user asks",
             },
             mode: {
               type: "string",
@@ -2216,6 +2252,8 @@ export class SecretaryService {
                 : undefined;
             const target =
               typeof call.arguments.target === "number" ? call.arguments.target : undefined;
+            const before = await this.deps.autopilot.status({ cwd: ws.path });
+            const wasRunning = !Array.isArray(before) && before.enabled;
             const status = await this.deps.autopilot.start({
               cwd: ws.path,
               driver,
@@ -2225,7 +2263,15 @@ export class SecretaryService {
               ...(batchSize !== undefined ? { batchSize } : {}),
               ...(mode !== undefined ? { mode } : {}),
             });
-            return jsonToolResult({ status });
+            return jsonToolResult({
+              ...(wasRunning
+                ? {
+                    notice:
+                      "Autopilot was already running, so nothing changed and the passed options were ignored. To stop taking new issues, call autopilot_stop with afterCurrent=true; to take them again, call autopilot_resume.",
+                  }
+                : {}),
+              status,
+            });
           } catch (err) {
             return jsonToolResult(
               { error: err instanceof Error ? err.message : String(err) },
@@ -2237,7 +2283,39 @@ export class SecretaryService {
       {
         name: "autopilot_stop",
         label: "Stop Autopilot",
-        description: "Stop project Autopilot (AP) for a visible project.",
+        description:
+          "Stop project Autopilot (AP) for a visible project. When the user wants no new issues taken while current work finishes, pass `afterCurrent: true`: running issues stay managed and Autopilot ends once they are done. Omit it only when the user wants Autopilot itself stopped now.",
+        readOnlyHint: true,
+        toolClass: "read-only",
+        inputSchema: {
+          type: "object",
+          required: ["projectId"],
+          properties: {
+            projectId: {
+              type: "string",
+              description: "Project ID, name, or workspace path",
+            },
+            afterCurrent: {
+              type: "boolean",
+              description:
+                "Take no new issues, finish the running ones, then stop (default false: stop now)",
+            },
+          },
+          additionalProperties: false,
+        },
+        execute: (call, ctx) =>
+          this.runAutopilotControl(call.arguments.projectId, ctx?.sessionId, (autopilot, cwd) =>
+            autopilot.stop({
+              cwd,
+              ...(call.arguments.afterCurrent === true ? { afterCurrent: true } : {}),
+            }),
+          ),
+      },
+      {
+        name: "autopilot_resume",
+        label: "Resume Autopilot Intake",
+        description:
+          "Let a running Autopilot (AP) take new issues again after `autopilot_stop` with `afterCurrent: true`. If it has already ended, use `autopilot_start`.",
         readOnlyHint: true,
         toolClass: "read-only",
         inputSchema: {
@@ -2251,35 +2329,10 @@ export class SecretaryService {
           },
           additionalProperties: false,
         },
-        execute: async (call, ctx) => {
-          if (!this.deps.autopilot) {
-            return jsonToolResult({ error: "Autopilot service is unavailable" }, true);
-          }
-          try {
-            const ref = String(call.arguments.projectId ?? "");
-            const ws = await this.dispatch.resolveVisibleWorkspace(ref);
-            this.deps.autopilot.assertSecretaryCanActForCwd?.(ws.path, {
-              userInitiated: this.isUserInitiatedTurn(ctx?.sessionId),
-            });
-            const status = await this.deps.autopilot.stop({ cwd: ws.path });
-            return jsonToolResult({ status });
-          } catch (err) {
-            const code =
-              err && typeof err === "object" && "code" in err && typeof err.code === "string"
-                ? err.code
-                : undefined;
-            const data =
-              err && typeof err === "object" && "data" in err ? err.data : undefined;
-            return jsonToolResult(
-              {
-                error: err instanceof Error ? err.message : String(err),
-                ...(code ? { code } : {}),
-                ...(data !== undefined ? { data } : {}),
-              },
-              true,
-            );
-          }
-        },
+        execute: (call, ctx) =>
+          this.runAutopilotControl(call.arguments.projectId, ctx?.sessionId, (autopilot, cwd) =>
+            autopilot.resume({ cwd }),
+          ),
       },
       {
         name: "schedule_add",

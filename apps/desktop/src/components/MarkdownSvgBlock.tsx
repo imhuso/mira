@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import { Check, Code2, Copy, Eye, Maximize2, Shapes } from "lucide-react";
 import { memo, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -47,7 +48,7 @@ export const MarkdownSvgBlock = memo(function MarkdownSvgBlock({
   }
 
   const copySource = () => {
-    void navigator.clipboard?.writeText(source).then(() => {
+    void copyText(source).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });

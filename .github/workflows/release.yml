@@ -1,4 +1,4 @@
-# `bun run release` pushes the tag after the maintainer confirms.
+# `bun run release` pushes the tag after the maintainer confirms (see CONTRIBUTING.md).
 # This workflow only builds that tag for every platform, writes the macOS update manifest, and
 # attaches both to its GitHub Release. `vX.Y.Z-beta.N` tags are prereleases.
 # Updates are not signed: the manifest only carries the size and SHA-256 of the download.
@@ -25,10 +25,20 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check that the tag is on main and matches the app version
+      - name: Check that the tag matches the app version and comes from main
         run: |
-          git merge-base --is-ancestor HEAD origin/main
+          version_files="apps/cli/package.json apps/desktop/package.json apps/desktop/src-tauri/Cargo.lock apps/desktop/src-tauri/Cargo.toml apps/desktop/src-tauri/tauri.conf.json bun.lock"
           test "v$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)" = "$GITHUB_REF_NAME"
+          case "$GITHUB_REF_NAME" in
+            *-beta.*) git merge-base --is-ancestor HEAD origin/main ;;
+            *)
+              # A stable release is a published beta plus one commit that only sets the version.
+              beta=$(git describe --tags --exact-match --match "$GITHUB_REF_NAME-beta.*" HEAD^)
+              git merge-base --is-ancestor HEAD^ origin/main
+              other=$(git diff --name-only HEAD^ HEAD | grep -vxF "$(tr ' ' '\n' <<<"$version_files")" || true)
+              if [ -n "$other" ]; then echo "Not in $beta: $other"; exit 1; fi
+              ;;
+          esac
 
   package:
     needs: check
@@ -82,13 +92,13 @@ jobs:
         run: bun scripts/write-update-manifest.ts "release/Mira-$TAG-macos-arm64.zip" "${TAG#v}" "$GITHUB_SHA"
         env:
           TAG: ${{ github.ref_name }}
-      # The release script normally creates the Release right after pushing the tag. The manifest
-      # goes last: the updater ignores a Release until it is there.
+      # The release script creates the draft right after pushing the tag. It becomes public only
+      # with every file attached, so nobody is offered a release that cannot be downloaded.
       - run: |
-          case "$TAG" in *-beta.*) kind=--prerelease ;; *) kind=--latest ;; esac
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "Mira $TAG" --generate-notes "$kind"
-          gh release upload "$TAG" release/Mira-* release/SHA256SUMS --clobber
-          gh release upload "$TAG" release/mira-update.json --clobber
+          case "$TAG" in *-beta.*) kind="--prerelease --latest=false" ;; *) kind="--prerelease=false --latest" ;; esac
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Mira $TAG" --generate-notes
+          gh release upload "$TAG" release/Mira-* release/SHA256SUMS release/mira-update.json --clobber
+          gh release edit "$TAG" --draft=false $kind
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

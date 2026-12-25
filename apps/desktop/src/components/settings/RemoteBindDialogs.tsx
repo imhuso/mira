@@ -1,3 +1,4 @@
+import { copyText } from "../../lib/clipboard.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import type {
   DevicePairBeginResult,
@@ -157,7 +158,7 @@ export function DevicePairDialog({
   const handleCopyUri = useCallback(async () => {
     if (!pairing) return;
     try {
-      await navigator.clipboard.writeText(pairing.pairUri);
+      await copyText(pairing.pairUri);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -457,7 +458,7 @@ export function ChannelBindDialog({
   const handleCopyCommand = async () => {
     if (!pendingBind?.command) return;
     try {
-      await navigator.clipboard.writeText(pendingBind.command);
+      await copyText(pendingBind.command);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     } catch {

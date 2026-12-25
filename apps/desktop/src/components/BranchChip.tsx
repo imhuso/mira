@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertCircle,
@@ -511,7 +512,7 @@ export function WorktreePopoverContent({
 
   const handleCopyPath = () => {
     if (!displayWorktreePath) return;
-    void navigator.clipboard?.writeText(displayWorktreePath).then(() => {
+    void copyText(displayWorktreePath).then(() => {
       setCopiedPath(true);
       setTimeout(() => setCopiedPath(false), 1600);
     });

@@ -3,7 +3,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Kernel } from "@mira/kernel";
 import {
-  MIRA_REPOSITORY,
   compareReleaseVersions,
   parseReleaseVersion,
   type UpdateChannel,
@@ -22,6 +21,7 @@ import {
   writeJsonAtomic,
   type StoredVersionManifest,
 } from "../daemon/version-layout.ts";
+import { NOTIFICATION_SERVICE_NAME, type NotificationService } from "../notification-service.ts";
 import {
   APP_BUNDLE_NAME,
   appBackupPath,
@@ -32,38 +32,31 @@ import {
   restoreAppBundle,
   type AppBundleInfo,
 } from "./app-bundle.ts";
-import { UPDATE_MANIFEST_ASSET } from "./update-asset.ts";
-import { parseUpdateManifest, type UpdateManifest } from "./update-manifest.ts";
+import {
+  assetUrl,
+  createReleaseRequest,
+  type FetchLike,
+  findRelease,
+  RELEASES_URL,
+  type ReleaseRequest,
+  UpdateError,
+} from "./release-feed.ts";
+import type { UpdateManifest } from "./update-manifest.ts";
 
 export const UPDATE_CHANGED_TOPIC = "update.changed";
 
-const REQUEST_TIMEOUT_MS = 20_000;
 const DOWNLOAD_STALL_TIMEOUT_MS = 60_000;
 const PROGRESS_INTERVAL_MS = 250;
 /** Longer than the daemon's health confirmation, after which the old app is no longer needed. */
 const SETTLE_DELAY_MS = 90_000;
-const MAX_MANIFEST_BYTES = 64 * 1024;
+const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/** Polled rather than scheduled a day ahead: a timer does not advance while the computer sleeps. */
+const AUTO_CHECK_POLL_MS = 60 * 60 * 1000;
 
-export class UpdateError extends Error {
-  readonly code: UpdateErrorCode;
-
-  constructor(code: UpdateErrorCode, message: string) {
-    super(message);
-    this.code = code;
-  }
-}
-
-interface ReleaseAsset {
-  readonly name: string;
-  readonly url: string;
-}
-
-export interface PublishedRelease {
-  readonly version: string;
-  readonly prerelease: boolean;
-  readonly publishedAt?: string;
-  readonly url: string;
-  readonly assets: readonly ReleaseAsset[];
+/** Survives restarts, so restarting Mira neither checks nor notifies again. */
+interface AutoCheckRecord {
+  readonly checkedAt: number;
+  readonly notifiedVersion?: string;
 }
 
 /** Written before the app is replaced, so an interrupted or rolled-back update can be undone. */
@@ -88,59 +81,17 @@ export interface UpdateServiceOptions {
   readonly version: string;
   readonly execPath?: string;
   readonly platform?: string;
-  readonly fetch?: (url: string, init?: RequestInit) => Promise<Response>;
+  readonly fetch?: FetchLike;
   readonly bundle?: AppBundleOperations;
   readonly settleDelayMs?: number;
 }
 
-function parseRelease(raw: unknown): PublishedRelease | undefined {
-  if (!raw || typeof raw !== "object") return undefined;
-  const rec = raw as Record<string, unknown>;
-  if (rec.draft === true || typeof rec.tag_name !== "string" || typeof rec.html_url !== "string") {
-    return undefined;
-  }
-  const version = rec.tag_name.replace(/^v/, "");
-  if (!parseReleaseVersion(version)) return undefined;
-  const assets = Array.isArray(rec.assets) ? rec.assets : [];
+function toUpdateInfo(version: string, currentVersion: string): UpdateInfo {
   return {
     version,
-    prerelease: rec.prerelease === true,
-    ...(typeof rec.published_at === "string" ? { publishedAt: rec.published_at } : {}),
-    url: rec.html_url,
-    assets: assets.flatMap((a: unknown) => {
-      const asset = a as { name?: unknown; browser_download_url?: unknown } | null;
-      return typeof asset?.name === "string" && typeof asset.browser_download_url === "string"
-        ? [{ name: asset.name, url: asset.browser_download_url }]
-        : [];
-    }),
-  };
-}
-
-/**
- * Highest installable version on a channel: stable sees only stable releases, beta sees both.
- * Releases whose build has not been attached yet are skipped.
- */
-export function selectRelease(
-  releases: readonly PublishedRelease[],
-  channel: UpdateChannel,
-): PublishedRelease | undefined {
-  let best: PublishedRelease | undefined;
-  for (const release of releases) {
-    const isBeta = release.prerelease || parseReleaseVersion(release.version)?.beta !== undefined;
-    if (channel === "stable" && isBeta) continue;
-    if (!release.assets.some((a) => a.name === UPDATE_MANIFEST_ASSET)) continue;
-    if (!best || compareReleaseVersions(release.version, best.version) > 0) best = release;
-  }
-  return best;
-}
-
-function toUpdateInfo(release: PublishedRelease, currentVersion: string): UpdateInfo {
-  return {
-    version: release.version,
-    channel: parseReleaseVersion(release.version)?.beta === undefined ? "stable" : "beta",
-    url: release.url,
-    ...(release.publishedAt ? { publishedAt: release.publishedAt } : {}),
-    downgrade: compareReleaseVersions(release.version, currentVersion) < 0,
+    channel: parseReleaseVersion(version)?.beta === undefined ? "stable" : "beta",
+    url: `${RELEASES_URL}/tag/v${version}`,
+    downgrade: compareReleaseVersions(version, currentVersion) < 0,
   };
 }
 
@@ -157,7 +108,8 @@ export class UpdateService {
   private readonly version: string;
   private readonly execPath: string;
   private readonly platform: string;
-  private readonly fetchImpl: (url: string, init?: RequestInit) => Promise<Response>;
+  private readonly fetchImpl: FetchLike;
+  private readonly request: ReleaseRequest;
   private readonly bundle: AppBundleOperations;
   private readonly settleDelayMs: number;
   private readonly unsubConfig: () => void;
@@ -165,11 +117,14 @@ export class UpdateService {
 
   private phase: UpdateStatus["phase"] = "idle";
   private progress: UpdateStatus["progress"];
-  private release: PublishedRelease | undefined;
+  /** Manifest of the release found by the last check. */
+  private release: UpdateManifest | undefined;
   private lastCheckedAt: string | undefined;
   private error: UpdateStatus["error"];
   private lastChannel: UpdateChannel;
+  private lastAutoCheck: boolean;
   private settleTimer: ReturnType<typeof setTimeout> | undefined;
+  private autoCheckTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(kernel: Kernel, options: UpdateServiceOptions) {
     this.kernel = kernel;
@@ -181,6 +136,11 @@ export class UpdateService {
     this.execPath = options.execPath ?? process.execPath;
     this.platform = options.platform ?? `${process.platform}-${process.arch}`;
     this.fetchImpl = options.fetch ?? ((url, init) => fetch(url, init));
+    this.request = createReleaseRequest({
+      fetch: this.fetchImpl,
+      userAgent: `Mira/${options.version}`,
+      signal: this.abort.signal,
+    });
     this.bundle = options.bundle ?? {
       extract: extractAppBundle,
       readInfo: readAppBundleInfo,
@@ -188,7 +148,14 @@ export class UpdateService {
     };
     this.settleDelayMs = options.settleDelayMs ?? SETTLE_DELAY_MS;
     this.lastChannel = this.getChannel();
+    this.lastAutoCheck = this.getAutoCheck();
     this.unsubConfig = kernel.events.on("config.updated", () => {
+      const autoCheck = this.getAutoCheck();
+      if (autoCheck !== this.lastAutoCheck) {
+        this.lastAutoCheck = autoCheck;
+        this.emitChanged();
+        if (this.autoCheckTimer) this.runAutoCheck();
+      }
       const channel = this.getChannel();
       if (channel === this.lastChannel) return;
       this.lastChannel = channel;
@@ -208,6 +175,10 @@ export class UpdateService {
     return path.join(this.updatesDir, "pending.json");
   }
 
+  private get autoCheckFile(): string {
+    return path.join(this.updatesDir, "auto-check.json");
+  }
+
   private config(): LayeredConfigService | undefined {
     return this.kernel.services.tryGet<LayeredConfigService>("config.layered");
   }
@@ -216,10 +187,22 @@ export class UpdateService {
     return this.config()?.getEffectiveConfig().updates.channel ?? "stable";
   }
 
+  getAutoCheck(): boolean {
+    return this.config()?.getEffectiveConfig().updates.autoCheck ?? false;
+  }
+
   setChannel(channel: UpdateChannel): UpdateStatus {
+    return this.setConfig("updates.channel", channel);
+  }
+
+  setAutoCheck(enabled: boolean): UpdateStatus {
+    return this.setConfig("updates.autoCheck", enabled);
+  }
+
+  private setConfig(key: string, value: string | boolean): UpdateStatus {
     const config = this.config();
     if (!config) throw new UpdateError("unsupported", "Configuration service is not available");
-    const result = config.set("updates.channel", channel, { scope: "global" });
+    const result = config.set(key, value, { scope: "global" });
     this.kernel.events.emit("config.updated", {
       ok: true,
       key: result.key,
@@ -256,12 +239,13 @@ export class UpdateService {
     const supported = this.platform === "darwin-arm64" && this.resolveInstalledApp() !== undefined;
     const available =
       this.release && compareReleaseVersions(this.release.version, this.version) !== 0
-        ? toUpdateInfo(this.release, this.version)
+        ? toUpdateInfo(this.release.version, this.version)
         : undefined;
     return {
       supported,
       currentVersion: this.version,
       channel: this.getChannel(),
+      autoCheck: this.getAutoCheck(),
       phase: this.phase,
       ...(this.progress ? { progress: this.progress } : {}),
       ...(available ? { available } : {}),
@@ -297,42 +281,13 @@ export class UpdateService {
     return error;
   }
 
-  private async request(url: string, accept: string): Promise<Response> {
-    let res: Response;
-    try {
-      res = await this.fetchImpl(url, {
-        headers: { accept, "user-agent": `Mira/${this.version}` },
-        signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
-      });
-    } catch (err) {
-      throw new UpdateError("network", err instanceof Error ? err.message : String(err));
-    }
-    if (res.ok) return res;
-    await res.body?.cancel().catch(() => {});
-    if (res.status === 403 || res.status === 429) {
-      throw new UpdateError("rate-limited", "GitHub is limiting requests; try again later");
-    }
-    if (res.status === 404) {
-      throw new UpdateError("no-release", "No published release was found");
-    }
-    throw new UpdateError("network", `GitHub answered with status ${res.status}`);
-  }
-
-  private async fetchReleases(channel: UpdateChannel): Promise<readonly PublishedRelease[]> {
-    const base = `https://api.github.com/repos/${MIRA_REPOSITORY}/releases`;
-    // `latest` never returns a prerelease, so stable is found however many betas came after it.
-    const url = channel === "stable" ? `${base}/latest` : `${base}?per_page=30`;
-    const body: unknown = await (await this.request(url, "application/vnd.github+json")).json();
-    return (Array.isArray(body) ? body : [body]).flatMap((raw) => parseRelease(raw) ?? []);
-  }
-
   async check(): Promise<UpdateStatus> {
     this.assertIdle();
     this.error = undefined;
     this.setPhase("checking");
     const channel = this.getChannel();
     try {
-      const release = selectRelease(await this.fetchReleases(channel), channel);
+      const release = await findRelease(channel, this.request);
       // The channel changed meanwhile: this answer is for the wrong one.
       if (channel === this.getChannel()) {
         this.release = release;
@@ -343,6 +298,45 @@ export class UpdateService {
     }
     this.setPhase("idle");
     return this.getStatus();
+  }
+
+  private runAutoCheck(): void {
+    this.autoCheckIfDue().catch((err: unknown) => console.warn("[update] Automatic check failed:", err));
+  }
+
+  /** Runs the daily check when it is enabled and due. Only reports a newer version; never installs it. */
+  private async autoCheckIfDue(): Promise<void> {
+    if (!this.getAutoCheck() || this.phase !== "idle" || !this.getStatus().supported) return;
+    const last = readJsonSafe<AutoCheckRecord>(this.autoCheckFile);
+    const now = Date.now();
+    if (last && now >= last.checkedAt && now - last.checkedAt < AUTO_CHECK_INTERVAL_MS) return;
+    let available: UpdateInfo | undefined;
+    try {
+      available = (await this.check()).available;
+    } catch {
+      // Nobody asked for this check: leave no error behind and try again at the next poll.
+      this.error = undefined;
+      this.emitChanged();
+      return;
+    }
+    const found = available && !available.downgrade ? available : undefined;
+    const notifiedVersion = found?.version ?? last?.notifiedVersion;
+    writeJsonAtomic(this.autoCheckFile, {
+      checkedAt: now,
+      ...(notifiedVersion ? { notifiedVersion } : {}),
+    } satisfies AutoCheckRecord);
+    if (!found || found.version === last?.notifiedVersion) return;
+    await this.kernel.services
+      .tryGet<NotificationService>(NOTIFICATION_SERVICE_NAME)
+      ?.notify({
+        source: "core",
+        title: `Mira v${found.version} is available`,
+        message: "Install it in Settings → General.",
+        code: "update.available",
+        params: { version: found.version },
+        level: "info",
+        navigate: { kind: "settings", section: "general" },
+      });
   }
 
   /**
@@ -379,16 +373,21 @@ export class UpdateService {
     return this.getStatus();
   }
 
-  private async runInstall(release: PublishedRelease): Promise<void> {
+  /** Stops waiting for running tasks and switches versions; does nothing unless an update is waiting. */
+  switchNow(): UpdateStatus {
+    if (this.phase === "switching") this.daemon.cutoverNow();
+    return this.getStatus();
+  }
+
+  private async runInstall(manifest: UpdateManifest): Promise<void> {
     const workDir = path.join(this.updatesDir, "download");
     try {
       const destApp = this.resolveInstalledApp();
       if (!destApp) throw new UpdateError("unsupported", "The installed Mira app was not found");
       fs.rmSync(workDir, { recursive: true, force: true });
       fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
-      const manifest = await this.downloadManifest(release);
       const zipPath = path.join(workDir, manifest.file);
-      await this.downloadPackage(release, manifest, zipPath);
+      await this.downloadPackage(manifest, zipPath);
       this.setPhase("installing");
       const newApp = await this.openPackage(zipPath, path.join(workDir, "app"), manifest);
       await this.switchTo(newApp, destApp, manifest.version);
@@ -399,37 +398,7 @@ export class UpdateService {
     }
   }
 
-  private assetUrl(release: PublishedRelease, name: string): string {
-    const asset = release.assets.find((a) => a.name === name);
-    if (!asset) throw new UpdateError("verification-failed", `Release v${release.version} has no ${name}`);
-    return asset.url;
-  }
-
-  private async downloadManifest(release: PublishedRelease): Promise<UpdateManifest> {
-    const url = this.assetUrl(release, UPDATE_MANIFEST_ASSET);
-    const res = await this.request(url, "application/octet-stream");
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.length > MAX_MANIFEST_BYTES) {
-      throw new UpdateError("verification-failed", `${UPDATE_MANIFEST_ASSET} is unexpectedly large`);
-    }
-    let manifest: UpdateManifest;
-    try {
-      manifest = parseUpdateManifest(bytes.toString("utf8"));
-    } catch (err) {
-      throw new UpdateError("verification-failed", err instanceof Error ? err.message : String(err));
-    }
-    // A manifest of another release must not pass as this one.
-    if (manifest.version !== release.version) {
-      throw new UpdateError("verification-failed", `Manifest is for v${manifest.version}, not v${release.version}`);
-    }
-    return manifest;
-  }
-
-  private async downloadPackage(
-    release: PublishedRelease,
-    manifest: UpdateManifest,
-    zipPath: string,
-  ): Promise<void> {
+  private async downloadPackage(manifest: UpdateManifest, zipPath: string): Promise<void> {
     const stall = new AbortController();
     let stallTimer = setTimeout(() => stall.abort(), DOWNLOAD_STALL_TIMEOUT_MS);
     const file = await fs.promises.open(zipPath, "wx", 0o600);
@@ -437,7 +406,7 @@ export class UpdateService {
     let received = 0;
     let lastEmit = 0;
     try {
-      const res = await this.fetchImpl(this.assetUrl(release, manifest.file), {
+      const res = await this.fetchImpl(assetUrl(manifest.version, manifest.file), {
         headers: { accept: "application/octet-stream", "user-agent": `Mira/${this.version}` },
         signal: AbortSignal.any([this.abort.signal, stall.signal]),
       });
@@ -512,12 +481,19 @@ export class UpdateService {
   }
 
   /**
-   * Settles an update left by the previous process. The new version running means it worked, and
-   * the old app is dropped once Core is confirmed healthy. The old version running means Core
-   * rolled back or the update was interrupted, so the old app is restored to match.
+   * Starts the automatic check and settles an update left by the previous process. The new version
+   * running means it worked, and the old app is dropped once Core is confirmed healthy. The old
+   * version running means Core rolled back or the update was interrupted, so the old app is restored.
    */
   start(): void {
     if (this.headless) return;
+    this.settlePendingUpdate();
+    this.autoCheckTimer = setInterval(() => this.runAutoCheck(), AUTO_CHECK_POLL_MS);
+    this.autoCheckTimer.unref?.();
+    this.runAutoCheck();
+  }
+
+  private settlePendingUpdate(): void {
     const pending = readJsonSafe<PendingAppUpdate>(this.pendingFile);
     if (!pending) return;
     if (this.version === pending.fromVersion) {
@@ -550,5 +526,6 @@ export class UpdateService {
     this.abort.abort();
     this.unsubConfig();
     clearTimeout(this.settleTimer);
+    clearInterval(this.autoCheckTimer);
   }
 }

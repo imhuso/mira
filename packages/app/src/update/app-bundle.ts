@@ -54,8 +54,6 @@ export function appBackupPath(destApp: string): string {
 export function replaceAppBundle(options: {
   readonly sourceApp: string;
   readonly destApp: string;
-  /** Runs on the staged copy before the switch. */
-  readonly prepare?: (stagedApp: string) => void;
   readonly copy?: (from: string, to: string) => void;
 }): void {
   const { sourceApp, destApp } = options;
@@ -66,7 +64,6 @@ export function replaceAppBundle(options: {
   fs.rmSync(staged, { recursive: true, force: true });
   try {
     copy(sourceApp, staged);
-    options.prepare?.(staged);
     if (fs.existsSync(destApp)) {
       fs.rmSync(backup, { recursive: true, force: true });
       fs.renameSync(destApp, backup);

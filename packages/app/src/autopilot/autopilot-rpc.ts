@@ -109,6 +109,14 @@ function parseTarget(raw: unknown): number | undefined {
   return raw;
 }
 
+function parseBatchSize(raw: unknown): number | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 1) {
+    throw new RpcParamError('Parameter "batchSize" must be a positive integer');
+  }
+  return raw;
+}
+
 export function registerAutopilotRpcCommands(ctx: RpcContext): void {
   ctx.commands.register({
     id: "autopilot.start",
@@ -136,7 +144,8 @@ export function registerAutopilotRpcCommands(ctx: RpcContext): void {
         },
         batchSize: {
           type: "integer",
-          description: "Max concurrent issues (1-8, default 4)",
+          description:
+            "Max concurrent issues (positive integer, default 4); above 8 can strain the machine and model quotas",
         },
         mode: {
           type: "string",
@@ -186,21 +195,7 @@ export function registerAutopilotRpcCommands(ctx: RpcContext): void {
           if (!ids.includes(normalized)) ids.push(normalized);
         }
       }
-      const rawBatchSize = p.batchSize;
-      let batchSize: number | undefined;
-      if (rawBatchSize !== undefined) {
-        if (
-          typeof rawBatchSize !== "number" ||
-          !Number.isInteger(rawBatchSize) ||
-          rawBatchSize < 1 ||
-          rawBatchSize > 8
-        ) {
-          throw new RpcParamError(
-            'Parameter "batchSize" must be an integer between 1 and 8',
-          );
-        }
-        batchSize = rawBatchSize;
-      }
+      const batchSize = parseBatchSize(p.batchSize);
       const rawMode = optionalString(p, "mode");
       let mode: AutopilotMode | undefined;
       if (rawMode !== undefined) {
@@ -326,6 +321,43 @@ export function registerAutopilotRpcCommands(ctx: RpcContext): void {
       return ctx.autopilot.setTarget({
         cwd,
         target: target ?? null,
+        ...(driverEpoch !== undefined ? { driverEpoch } : {}),
+        ...(isCliSurfaceCaller(caller) ? { enforceDriverEpoch: true } : {}),
+      });
+    },
+  });
+
+  ctx.commands.register({
+    id: "autopilot.set-batch-size",
+    domain: "autopilot",
+    action: "set-batch-size",
+    kind: "command",
+    description:
+      "Change how many issues a running autopilot works on at once (`--batchSize N`) without interrupting running work",
+    cwdFromShell: true,
+    inputSchema: {
+      type: "object",
+      required: ["cwd", "batchSize"],
+      properties: {
+        cwd: CWD_SCHEMA,
+        batchSize: {
+          type: "integer",
+          description:
+            "Max concurrent issues (positive integer); above 8 can strain the machine and model quotas",
+        },
+        driverEpoch: DRIVER_EPOCH_SCHEMA,
+      },
+    },
+    handler: async (p, caller) => {
+      const cwd = requireString(p, "cwd");
+      const batchSize = parseBatchSize(p.batchSize);
+      if (batchSize === undefined) {
+        throw new RpcParamError('Parameter "batchSize" is required');
+      }
+      const driverEpoch = parseOptionalDriverEpoch(p.driverEpoch);
+      return ctx.autopilot.setBatchSize({
+        cwd,
+        batchSize,
         ...(driverEpoch !== undefined ? { driverEpoch } : {}),
         ...(isCliSurfaceCaller(caller) ? { enforceDriverEpoch: true } : {}),
       });
@@ -711,27 +743,13 @@ export function registerAutopilotRpcCommands(ctx: RpcContext): void {
         cwd: CWD_SCHEMA,
         batchSize: {
           type: "integer",
-          description: "Issues per batch to preview, 1-8 (default 4)",
+          description: "Issues per batch to preview (positive integer, default 4)",
         },
       },
     },
     handler: async (p) => {
       const cwd = requireString(p, "cwd");
-      const rawBatchSize = p.batchSize;
-      let batchSize: number | undefined;
-      if (rawBatchSize !== undefined) {
-        if (
-          typeof rawBatchSize !== "number" ||
-          !Number.isInteger(rawBatchSize) ||
-          rawBatchSize < 1 ||
-          rawBatchSize > 8
-        ) {
-          throw new RpcParamError(
-            'Parameter "batchSize" must be an integer between 1 and 8',
-          );
-        }
-        batchSize = rawBatchSize;
-      }
+      const batchSize = parseBatchSize(p.batchSize);
       return ctx.autopilot.plan({
         cwd,
         ...(batchSize !== undefined ? { batchSize } : {}),

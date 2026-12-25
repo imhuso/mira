@@ -15,6 +15,10 @@ import { killProcessGroup } from "../process-tree.ts";
 
 export const PINNED_CFT_VERSION = "159.0.8154.112";
 
+const COMMAND_TIMEOUT_MS = 10_000;
+/** Commands sent before the browser first responds also wait for it to start, which is slow on a busy machine. */
+const STARTUP_COMMAND_TIMEOUT_MS = 30_000;
+
 export interface CdpEventMessage {
   readonly method: string;
   readonly params?: Record<string, unknown>;
@@ -268,6 +272,7 @@ export class CdpPipeConnection implements CdpConnection {
   private readonly pipeRead: Readable;
   private nextId = 1;
   private closed = false;
+  private started = false;
   private readBuf = Buffer.alloc(0);
   private readonly pending = new Map<number, PendingCdpCommand>();
   private readonly eventListeners = new Set<(ev: CdpEventMessage) => void>();
@@ -312,6 +317,7 @@ export class CdpPipeConnection implements CdpConnection {
   }
 
   private handleData(chunk: Buffer): void {
+    this.started = true;
     this.readBuf = Buffer.concat([this.readBuf, Buffer.from(chunk)]);
     let idx = this.readBuf.indexOf(0);
     while (idx !== -1) {
@@ -389,7 +395,8 @@ export class CdpPipeConnection implements CdpConnection {
       return Promise.reject(new Error(`CDP pipe is not connected ("${method}")`));
     }
     const id = this.nextId++;
-    const timeoutMs = options?.timeoutMs ?? 10_000;
+    const timeoutMs =
+      options?.timeoutMs ?? (this.started ? COMMAND_TIMEOUT_MS : STARTUP_COMMAND_TIMEOUT_MS);
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.pending.delete(id)) {

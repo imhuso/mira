@@ -15,6 +15,7 @@ import {
 } from "../../store/autopilot-store.ts";
 import { toast } from "../../store/toast-store.ts";
 import { Button } from "../ui/button.tsx";
+import { IssueOriginIcon } from "../issues/IssueOriginIcon.tsx";
 import { StatusDot } from "../ui/status-dot.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs.tsx";
 import { HostingEmptySlots } from "../hosting/panel/HostingEmptySlots.tsx";
@@ -265,6 +266,7 @@ export function AutopilotPanelTabs({
                   <span className="line-clamp-2 min-w-0 flex-1 break-words">{candidate.title}</span>
                   <PriorityLabel priority={candidate.priority} />
                   <span className="shrink-0 font-mono text-[11px] leading-[17px] tabular-nums text-[var(--fg-subtle)]">
+                    <IssueOriginIcon issueId={candidate.issueId} className="mr-1 align-[-2px]" />
                     #{issueDisplayKey(candidate.issueId)}
                   </span>
                 </li>
@@ -290,7 +292,10 @@ export function AutopilotPanelTabs({
         <PanelTab
           value="running"
           label={t("autopilot.state.running")}
-          count={isRolling ? `${runningCount}/${status.batchSize}` : runningCount}
+          // Free slots are not refilled while finishing up, so the limit would only mislead.
+          count={
+            isRolling && !status.draining ? `${runningCount}/${status.batchSize}` : runningCount
+          }
         >
           {waitingCount > 0 && (
             <span className="text-[11px] font-normal tabular-nums text-[var(--warning)]">
@@ -427,6 +432,7 @@ export function AutopilotPanelTabs({
                     </span>
                     <PriorityLabel priority={candidate.priority} />
                     <span className="shrink-0 font-mono text-[11px] leading-[18px] tabular-nums text-[var(--fg-muted)]">
+                      <IssueOriginIcon issueId={candidate.issueId} className="mr-1 align-[-2px]" />
                       #{issueDisplayKey(candidate.issueId)}
                     </span>
                   </li>

@@ -7,6 +7,7 @@
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { BunPlugin } from "bun";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 
@@ -134,7 +135,7 @@ const piCodingAgentDir = path.dirname(
     path.join(repoRoot, "adapters", "runtime-pi", "src"),
   ),
 );
-const dedupePiPackagesPlugin: import("bun").BunPlugin = {
+const dedupePiPackagesPlugin: BunPlugin = {
   name: "dedupe-pi-packages",
   setup(build) {
     build.onResolve(
@@ -143,6 +144,31 @@ const dedupePiPackagesPlugin: import("bun").BunPlugin = {
         path: Bun.resolveSync(args.path, piCodingAgentDir),
       }),
     );
+  },
+};
+
+// photon-node reads its WASM from `__dirname`, which does not exist inside the compiled binary.
+// Without it PI cannot resize images and drops every image a user attaches, so embed the bytes.
+const PHOTON_WASM_READ = "require('fs').readFileSync(path)";
+let photonEmbedded = false;
+const embedPhotonWasmPlugin: BunPlugin = {
+  name: "embed-photon-wasm",
+  setup(build) {
+    build.onLoad({ filter: /[\\/]photon-node[\\/]photon_rs\.js$/ }, (args) => {
+      const source = fs.readFileSync(args.path, "utf8");
+      if (!source.includes(PHOTON_WASM_READ)) {
+        throw new Error(`[build:sidecar] ${args.path} no longer loads its WASM as expected`);
+      }
+      const wasm = fs.readFileSync(path.join(path.dirname(args.path), "photon_rs_bg.wasm"));
+      photonEmbedded = true;
+      return {
+        contents: source.replace(
+          PHOTON_WASM_READ,
+          `Buffer.from("${wasm.toString("base64")}", "base64")`,
+        ),
+        loader: "js",
+      };
+    });
   },
 };
 
@@ -155,7 +181,7 @@ const buildResult = await Bun.build({
     __MIRA_BUILD_VERSION__: JSON.stringify(buildVersion),
     __MIRA_BUILD_COMMIT__: JSON.stringify(buildCommit),
   },
-  plugins: [dedupePiPackagesPlugin],
+  plugins: [dedupePiPackagesPlugin, embedPhotonWasmPlugin],
 });
 
 if (!buildResult.success) {
@@ -163,6 +189,9 @@ if (!buildResult.success) {
     console.error(log);
   }
   throw new Error("[build:sidecar] Bun.build --compile failed");
+}
+if (!photonEmbedded) {
+  throw new Error("[build:sidecar] photon-node was not bundled; image resizing would fail");
 }
 
 // Guard against duplicate `@earendil-works/pi-ai` OAuth loader instances (`bundledLoaders2`)

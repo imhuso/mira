@@ -193,7 +193,7 @@ export interface AutopilotStatusView {
   readonly draining?: { readonly remaining: number };
   /** Holding off starting new issues while the global teammate queue is long. */
   readonly queueHold?: AutopilotQueueHoldView;
-  /** One entry per free slot. */
+  /** One entry per free slot, up to a preview limit. */
   readonly emptySlots?: readonly AutopilotEmptySlotView[];
   readonly dispatching?: boolean;
   readonly confirmBatches?: boolean;
@@ -231,7 +231,8 @@ export type AutopilotSwitchDriverInput = { readonly driver: string } & (
 export const AUTOPILOT_DEFAULT_MODE: AutopilotMode = "rolling";
 export const AUTOPILOT_DEFAULT_BATCH_SIZE = 4;
 export const AUTOPILOT_MIN_BATCH_SIZE = 1;
-export const AUTOPILOT_MAX_BATCH_SIZE = 8;
+/** Higher concurrency is allowed, but the user is warned first. */
+export const AUTOPILOT_BATCH_SIZE_WARN_ABOVE = 8;
 export const AUTOPILOT_DEFAULT_TARGET = 5;
 export const AUTOPILOT_MAX_TARGET = 999;
 
@@ -344,6 +345,8 @@ interface AutopilotStoreState {
   switchDriver: (input: AutopilotSwitchDriverInput) => Promise<AutopilotSwitchDriverResult>;
   /** Changes the delivery target of a running autopilot; `null` removes the limit. */
   setTarget: (cwd: string, target: number | null) => Promise<AutopilotStatusView>;
+  /** Changes how many issues a running autopilot works on at once. */
+  setBatchSize: (cwd: string, batchSize: number) => Promise<AutopilotStatusView>;
   /** Number of issues autopilot could pick up right now. */
   fetchAvailable: (cwd: string) => Promise<number | undefined>;
   advance: (
@@ -490,6 +493,21 @@ export const useAutopilotStore = create<AutopilotStoreState>((set, get) => {
           name: "autopilot.set-target",
           payload,
         });
+        get().apply(status);
+        return status;
+      } finally {
+        setBusy(key, false);
+      }
+    },
+
+    async setBatchSize(cwd, batchSize) {
+      const key = autopilotKey(cwd);
+      setBusy(key, true);
+      try {
+        const status = await getCoreClient().dispatch<
+          { cwd: string; batchSize: number },
+          AutopilotStatusView
+        >({ name: "autopilot.set-batch-size", payload: { cwd, batchSize } });
         get().apply(status);
         return status;
       } finally {

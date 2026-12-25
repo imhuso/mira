@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard.ts";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArchiveRestore,
@@ -476,7 +477,7 @@ function ArchivedThreadsModalContent({
 
   const handleCopyId = useCallback(
     (sessionId: string) => {
-      void navigator.clipboard?.writeText(sessionId);
+      void copyText(sessionId);
       toast.message(t("settings.archivedModal.copiedIdToast"));
     },
     [t],
