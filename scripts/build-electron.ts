@@ -253,6 +253,8 @@ try {
       {
         name: "mira-desktop",
         productName: "Mira",
+        // Linux matches running windows to the launcher entry by this name.
+        desktopName: "mira-desktop.desktop",
         version,
         type: "module",
         main: "main.js",

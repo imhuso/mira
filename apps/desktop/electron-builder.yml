@@ -58,6 +58,7 @@ nsis:
 linux:
   icon: apps/desktop/src-tauri/icons/icon.png
   executableName: mira-desktop
+  syncDesktopName: true
   category: Development
   desktop:
     entry:
@@ -85,6 +86,7 @@ appImage:
   artifactName: Mira-v${version}-linux-x64.${ext}
 deb:
   packageName: mira
+  maintainer: The Mira authors
   depends:
     - libgtk-3-0
     - libnotify4
