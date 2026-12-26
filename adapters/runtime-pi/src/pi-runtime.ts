@@ -78,6 +78,7 @@ import type {
   UserInput,
   UserShellExecutionRecord,
 } from "@mira/runtime-api";
+import type { StorageArea } from "@mira/storage-api";
 import { AsyncEventQueue } from "./async-queue.ts";
 import {
   extractOutboundUsageCounts,
@@ -117,6 +118,7 @@ import {
   probePiMcpServer,
 } from "./pi-mcp-oauth.ts";
 import { PiSharedStdioMcpPool } from "./pi-mcp-pool.ts";
+import { createPiStorageArea } from "./storage-area.ts";
 
 export function defaultMiraPiAgentDir(): string {
   const miraHome = process.env.MIRA_HOME?.trim() || path.join(os.homedir(), ".mira");
@@ -2568,6 +2570,39 @@ export class PiRuntime implements AgentRuntime {
       source: "bundled",
       state: "ready",
     };
+  }
+
+  storageArea(): StorageArea {
+    return createPiStorageArea({
+      runtimeId: this.id,
+      agentDir: this.agentDir,
+      isActiveSession: (sessionId, fullPath, realPath) => {
+        if (this.activeSessions.has(sessionId)) {
+          return true;
+        }
+        for (const activeId of this.activeSessions.keys()) {
+          const activeFile = this.sessionFileById.get(activeId);
+          if (!activeFile) continue;
+          const resolvedActive = path.resolve(activeFile);
+          if (resolvedActive === fullPath || resolvedActive === realPath) {
+            return true;
+          }
+        }
+        return false;
+      },
+      getCachedSessionFile: (sessionId) => this.sessionFileById.get(sessionId),
+      clearSessionFileCache: (sessionId, removedPath) => {
+        this.sessionFileById.delete(sessionId);
+        if (removedPath) {
+          const normalized = path.resolve(removedPath);
+          for (const [id, cached] of this.sessionFileById) {
+            if (path.resolve(cached) === normalized) {
+              this.sessionFileById.delete(id);
+            }
+          }
+        }
+      },
+    });
   }
 
   async dispose(): Promise<void> {

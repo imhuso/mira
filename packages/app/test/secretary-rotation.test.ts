@@ -635,4 +635,40 @@ describe("Secretary rotation, ReportBridge, and dispatch_list", () => {
       h.cleanup();
     }
   });
+
+  test("hasPendingSwitchTarget tracks deferred and in-flight secretary resumes", async () => {
+    const t0 = new Date(2026, 11, 8, 20, 0, 0).getTime();
+    const h = createTestHarness(t0);
+    try {
+      const first = await h.service.openSession();
+      const second = await h.service.openSession({ createNew: true });
+      expect(h.sessionsMap.get(first.sessionId)?.archived).toBe(true);
+      expect(h.service.hasPendingSwitchTarget(first.sessionId)).toBe(false);
+
+      // Defer resume while the active conversation is busy
+      h.sessionsMap.get(second.sessionId)!.status = "running";
+      const deferred = await h.service.resumeSession(first.sessionId);
+      expect(deferred.switchPending).toBe(true);
+      expect(h.service.hasPendingSwitchTarget(first.sessionId)).toBe(true);
+      expect(h.service.hasPendingSwitchTarget(second.sessionId)).toBe(true);
+
+      // Also track target while resumeSession is awaiting buildHandoff
+      let releaseHistory: (() => void) | undefined;
+      h.sessions.getHistory = () =>
+        new Promise((resolve) => {
+          releaseHistory = () => resolve([]);
+        });
+      h.sessionsMap.get(second.sessionId)!.status = "idle";
+      const resuming = h.service.resumeSession(first.sessionId);
+      await Promise.resolve();
+      expect(h.service.hasPendingSwitchTarget(first.sessionId)).toBe(true);
+      releaseHistory?.();
+      await resuming;
+
+      expect(h.service.hasPendingSwitchTarget(first.sessionId)).toBe(false);
+      expect(h.sessionsMap.get(first.sessionId)?.archived).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
 });

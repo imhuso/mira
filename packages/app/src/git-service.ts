@@ -16,6 +16,7 @@ import {
   type StoredProjectConfig,
 } from "./mira-config.ts";
 import { AppError } from "./errors.ts";
+import { trimDashes } from "./trim-dashes.ts";
 
 export interface GitStatusResult {
   readonly isRepo: boolean;
@@ -101,12 +102,27 @@ export interface GitWorktreeRemoveOptions {
   readonly branch?: string;
   readonly inspected?: GitWorktreeInspectResult;
   readonly defaultBranch?: { readonly ref: string; readonly localName: string };
+  /**
+   * When true, takes a fresh git inspection right before the synchronous
+   * `recheck` and removal (as the last async step before removal starts).
+   * If the fresh inspection cannot be read or shows dirty/untracked/unpushed
+   * content, removal is aborted with the matching retain reason. If HEAD moved
+   * since `inspected`, the stale branch-deletion decision is not used.
+   */
+  readonly verifyCleanBeforeRemove?: boolean;
+  /**
+   * Synchronous final safety check invoked after any async preparation and
+   * immediately before worktree removal starts, with no `await` in between (S2).
+   * Returning a non-empty reason aborts removal without deleting the worktree.
+   */
+  readonly recheck?: () => string | undefined;
 }
 
 export interface GitWorktreeRemoveResult {
   readonly removed: boolean;
   readonly branchDeleted: boolean;
   readonly branch?: string;
+  readonly skippedReason?: string;
   readonly error?: string;
 }
 
@@ -534,10 +550,7 @@ export interface GitDirtyFilesSnapshot {
 }
 
 function sanitizeWorktreeDirSlug(branch: string): string {
-  return branch
-    .trim()
-    .replace(/[^a-zA-Z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "worktree";
+  return trimDashes(branch.trim().replace(/[^a-zA-Z0-9._-]+/g, "-")) || "worktree";
 }
 
 function resolveConfiguredBaseDir(raw: string, relativeAnchor: string): string {
@@ -3269,7 +3282,67 @@ export class GitService {
       | { readonly ref: string; readonly localName: string }
       | undefined;
 
-    if (options?.deleteBranch) {
+    if (options?.verifyCleanBeforeRemove) {
+      defaultBranch =
+        options.defaultBranch ?? (await this.resolveDefaultBranchRef(repoRoot));
+      const fresh = await this.worktreeInspect(
+        worktreePath,
+        defaultBranch ? { defaultBranch } : undefined,
+      );
+      if (!targetBranch && fresh.branch) {
+        targetBranch = fresh.branch;
+      }
+      if (!fresh.exists || fresh.gitError) {
+        return {
+          removed: false,
+          branchDeleted: false,
+          ...(targetBranch ? { branch: targetBranch } : {}),
+          skippedReason: "remove_failed",
+          ...(fresh.gitError ? { error: fresh.gitError } : {}),
+        };
+      }
+      if (fresh.dirty) {
+        return {
+          removed: false,
+          branchDeleted: false,
+          ...(targetBranch ? { branch: targetBranch } : {}),
+          skippedReason: "dirty",
+        };
+      }
+      if (fresh.untracked) {
+        return {
+          removed: false,
+          branchDeleted: false,
+          ...(targetBranch ? { branch: targetBranch } : {}),
+          skippedReason: "untracked",
+        };
+      }
+      if (
+        fresh.unpushedCommits > 0 &&
+        !(await this.isSquashMerged(worktreePath, fresh))
+      ) {
+        return {
+          removed: false,
+          branchDeleted: false,
+          ...(targetBranch ? { branch: targetBranch } : {}),
+          skippedReason: "unpushed",
+        };
+      }
+      const headMoved =
+        options.inspected?.headSha !== undefined &&
+        fresh.headSha !== options.inspected.headSha;
+      if (
+        options.deleteBranch &&
+        !headMoved &&
+        targetBranch &&
+        targetBranch !== defaultBranch?.localName
+      ) {
+        canDeleteBranch =
+          fresh.merged ||
+          fresh.noOwnCommits === true ||
+          (fresh.remoteExists && fresh.unpushedCommits === 0);
+      }
+    } else if (options?.deleteBranch) {
       defaultBranch =
         options.defaultBranch ?? (await this.resolveDefaultBranchRef(repoRoot));
       const inspected =
@@ -3291,6 +3364,17 @@ export class GitService {
           );
         }
       }
+    }
+
+    // Final synchronous recheck right before removal starts (zero awaits until renameSync/runGit).
+    const skippedReason = options?.recheck?.();
+    if (skippedReason) {
+      return {
+        removed: false,
+        branchDeleted: false,
+        ...(targetBranch ? { branch: targetBranch } : {}),
+        skippedReason,
+      };
     }
 
     if (this.canUseFastTrashRemove(repoRoot, worktreePath)) {

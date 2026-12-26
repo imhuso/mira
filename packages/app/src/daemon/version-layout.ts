@@ -493,6 +493,223 @@ export function readVersionsSnapshot(miraHome: string): DaemonVersionsResult {
   };
 }
 
+export interface VersionPruneEntry {
+  readonly id: string;
+  readonly dir: string;
+  readonly version: string;
+  readonly installedAt: string;
+  readonly installedAtMs: number;
+  readonly reason?:
+    | "current_version"
+    | "previous_version"
+    | "pending_upgrade"
+    | "in_use"
+    | "too_recent";
+}
+
+export interface StagingPruneEntry {
+  readonly name: string;
+  readonly dir: string;
+  readonly mtimeMs: number;
+}
+
+export interface VersionPruneSelection {
+  readonly removable: readonly VersionPruneEntry[];
+  readonly kept: readonly VersionPruneEntry[];
+  readonly stagingRemovable: readonly StagingPruneEntry[];
+  readonly stagingKept: readonly StagingPruneEntry[];
+}
+
+const DEFAULT_STAGING_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+
+function normalizePathForCompare(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === "darwin" || process.platform === "win32"
+    ? resolved.toLowerCase()
+    : resolved;
+}
+
+function collectExecPathCandidates(execPath: string | undefined): readonly string[] {
+  if (!execPath || !execPath.trim()) {
+    return [];
+  }
+  const out = new Set<string>();
+  const resolved = path.resolve(execPath);
+  out.add(normalizePathForCompare(resolved));
+  try {
+    out.add(normalizePathForCompare(fs.realpathSync(resolved)));
+  } catch {
+    // Exec path may not exist in synthetic unit tests; resolved path still checked.
+  }
+  return [...out];
+}
+
+function isAnyPathInsideDir(
+  dir: string,
+  candidates: readonly string[],
+): boolean {
+  if (candidates.length === 0) return false;
+  const dirCandidates = new Set<string>([normalizePathForCompare(dir)]);
+  try {
+    dirCandidates.add(normalizePathForCompare(fs.realpathSync(dir)));
+  } catch {
+    // Ignore missing realpath.
+  }
+  for (const dirNorm of dirCandidates) {
+    for (const candidate of candidates) {
+      if (candidate === dirNorm) return true;
+      const rel = path.relative(dirNorm, candidate);
+      if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Pure read-only selection of Core version directories and `.staging-*` leftovers.
+ * Never mutates the filesystem.
+ *
+ * Always keeps `current`, `previous`, both `pending-upgrade` endpoints (`from` & `to`),
+ * any version referenced by an in-flight switch (`pendingVersionIds`) or `<miraHome>/updates/pending.json`,
+ * the directory containing the running process executable (`process.execPath`),
+ * plus `keepRecent` most recently installed versions when `keepRecent > 0`.
+ * Leftover `.staging-*` directories are only removable when older than `stagingMinAgeMs` (default 24h).
+ */
+export function selectPrunableVersions(
+  miraHome: string,
+  options?: {
+    readonly keepRecent?: number;
+    readonly now?: number;
+    readonly stagingMinAgeMs?: number;
+    readonly execPath?: string;
+    readonly pendingVersionIds?: ReadonlySet<string>;
+  },
+): VersionPruneSelection {
+  const versionsRoot = coreVersionsDir(miraHome);
+  if (!fs.existsSync(versionsRoot)) {
+    return {
+      removable: [],
+      kept: [],
+      stagingRemovable: [],
+      stagingKept: [],
+    };
+  }
+  const keepRecent = Math.max(0, options?.keepRecent ?? 3);
+  const now = options?.now ?? Date.now();
+  const stagingMinAgeMs = options?.stagingMinAgeMs ?? DEFAULT_STAGING_MIN_AGE_MS;
+  const execPathCandidates = collectExecPathCandidates(
+    options?.execPath ?? process.execPath,
+  );
+
+  const currentId = resolveVersionSymlinkId(coreCurrentLinkPath(miraHome));
+  const previousId = resolveVersionSymlinkId(corePreviousLinkPath(miraHome));
+  const pending = readPendingUpgrade(miraHome);
+  const pendingAppUpdate = readJsonSafe<{
+    readonly fromVersion?: unknown;
+    readonly toVersion?: unknown;
+  }>(path.join(miraHome, "updates", "pending.json"));
+  const pendingAppVersions = new Set<string>();
+  if (typeof pendingAppUpdate?.fromVersion === "string" && pendingAppUpdate.fromVersion.trim()) {
+    pendingAppVersions.add(pendingAppUpdate.fromVersion.trim());
+  }
+  if (typeof pendingAppUpdate?.toVersion === "string" && pendingAppUpdate.toVersion.trim()) {
+    pendingAppVersions.add(pendingAppUpdate.toVersion.trim());
+  }
+  const extraPendingIds = options?.pendingVersionIds;
+
+  const candidates: Array<{
+    readonly id: string;
+    readonly dir: string;
+    readonly version: string;
+    readonly installedAt: string;
+    readonly installedAtMs: number;
+  }> = [];
+  const stagingRemovable: StagingPruneEntry[] = [];
+  const stagingKept: StagingPruneEntry[] = [];
+
+  for (const dirent of fs.readdirSync(versionsRoot, { withFileTypes: true })) {
+    if (!dirent.isDirectory()) {
+      continue;
+    }
+    const dir = path.join(versionsRoot, dirent.name);
+    if (dirent.name.includes(".staging-")) {
+      let mtimeMs = now;
+      try {
+        mtimeMs = fs.lstatSync(dir).mtimeMs;
+      } catch {
+        mtimeMs = now;
+      }
+      const entry: StagingPruneEntry = { name: dirent.name, dir, mtimeMs };
+      if (now - mtimeMs >= stagingMinAgeMs) {
+        stagingRemovable.push(entry);
+      } else {
+        stagingKept.push(entry);
+      }
+      continue;
+    }
+
+    const manifest = readJsonSafe<Partial<StoredVersionManifest>>(
+      path.join(dir, "version.json"),
+    );
+    let installedAt = "";
+    let installedAtMs = 0;
+    if (typeof manifest?.installedAt === "string") {
+      installedAt = manifest.installedAt;
+      const parsedMs = Date.parse(manifest.installedAt);
+      installedAtMs = Number.isFinite(parsedMs) ? parsedMs : 0;
+    } else {
+      try {
+        const st = fs.lstatSync(dir);
+        installedAt = st.mtime.toISOString();
+        installedAtMs = st.mtimeMs;
+      } catch {
+        installedAt = new Date(0).toISOString();
+        installedAtMs = 0;
+      }
+    }
+    candidates.push({
+      id: dirent.name,
+      dir,
+      version:
+        typeof manifest?.version === "string" ? manifest.version : dirent.name,
+      installedAt,
+      installedAtMs,
+    });
+  }
+
+  candidates.sort((a, b) => b.installedAt.localeCompare(a.installedAt));
+  const recentIds = new Set<string>();
+  for (const item of candidates.slice(0, keepRecent)) {
+    recentIds.add(item.id);
+  }
+
+  const removable: VersionPruneEntry[] = [];
+  const kept: VersionPruneEntry[] = [];
+  for (const item of candidates) {
+    if (item.id === currentId) {
+      kept.push({ ...item, reason: "current_version" });
+    } else if (item.id === previousId) {
+      kept.push({ ...item, reason: "previous_version" });
+    } else if (
+      (pending && (item.id === pending.from || item.id === pending.to)) ||
+      extraPendingIds?.has(item.id) ||
+      pendingAppVersions.has(item.version)
+    ) {
+      kept.push({ ...item, reason: "pending_upgrade" });
+    } else if (isAnyPathInsideDir(item.dir, execPathCandidates)) {
+      kept.push({ ...item, reason: "in_use" });
+    } else if (recentIds.has(item.id)) {
+      kept.push({ ...item, reason: "too_recent" });
+    } else {
+      removable.push(item);
+    }
+  }
+
+  return { removable, kept, stagingRemovable, stagingKept };
+}
+
 /**
  * Retains `current`, `previous`, any active `pending-upgrade` endpoints, and the
  * `keepRecent` most recently installed versions (default 3), removing older version directories.
@@ -501,54 +718,13 @@ export function pruneVersionDirectories(
   miraHome: string,
   keepRecent = 3,
 ): string[] {
-  const versionsRoot = coreVersionsDir(miraHome);
-  if (!fs.existsSync(versionsRoot)) {
-    return [];
-  }
-  const currentId = resolveVersionSymlinkId(coreCurrentLinkPath(miraHome));
-  const previousId = resolveVersionSymlinkId(corePreviousLinkPath(miraHome));
-  const pending = readPendingUpgrade(miraHome);
-
-  const protectedIds = new Set<string>();
-  if (currentId) protectedIds.add(currentId);
-  if (previousId) protectedIds.add(previousId);
-  if (pending?.from) protectedIds.add(pending.from);
-  if (pending?.to) protectedIds.add(pending.to);
-
-  const candidates: Array<{ readonly id: string; readonly installedAt: string }> = [];
-  for (const dirent of fs.readdirSync(versionsRoot, { withFileTypes: true })) {
-    if (!dirent.isDirectory() || dirent.name.includes(".staging-")) {
-      continue;
-    }
-    const dir = path.join(versionsRoot, dirent.name);
-    const manifest = readJsonSafe<Partial<StoredVersionManifest>>(
-      path.join(dir, "version.json"),
-    );
-    let installedAt = "";
-    if (typeof manifest?.installedAt === "string") {
-      installedAt = manifest.installedAt;
-    } else {
-      try {
-        installedAt = fs.statSync(dir).mtime.toISOString();
-      } catch {
-        installedAt = new Date(0).toISOString();
-      }
-    }
-    candidates.push({ id: dirent.name, installedAt });
-  }
-
-  candidates.sort((a, b) => b.installedAt.localeCompare(a.installedAt));
-  for (const item of candidates.slice(0, Math.max(1, keepRecent))) {
-    protectedIds.add(item.id);
-  }
-
+  const selection = selectPrunableVersions(miraHome, {
+    keepRecent: Math.max(1, keepRecent),
+  });
   const removed: string[] = [];
-  for (const item of candidates) {
-    if (protectedIds.has(item.id)) {
-      continue;
-    }
+  for (const item of selection.removable) {
     try {
-      fs.rmSync(path.join(versionsRoot, item.id), {
+      fs.rmSync(item.dir, {
         recursive: true,
         force: true,
       });

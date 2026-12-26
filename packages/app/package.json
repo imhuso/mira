@@ -17,6 +17,7 @@
     "@mira/privacy-api": "workspace:*",
     "@mira/model-api": "workspace:*",
     "@mira/runtime-api": "workspace:*",
+    "@mira/storage-api": "workspace:*",
     "@mira/store-api": "workspace:*",
     "@mira/supervisor-api": "workspace:*",
     "@mira/tool-api": "workspace:*",

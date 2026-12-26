@@ -2389,6 +2389,15 @@ export class AutopilotService {
     this.assertSecretaryCanActForCwd(binding.cwd, options);
   }
 
+  /** True when `sessionId` (or an ancestor) is currently bound to an enabled autopilot run. */
+  isSessionManaged(sessionId: string): boolean {
+    const rootSessionId = this.resolveBoundSessionId(sessionId);
+    if (!rootSessionId) return false;
+    const binding = this.bindings.get(rootSessionId);
+    if (!binding) return false;
+    return this.stateOf(binding.cwd)?.record.enabled === true;
+  }
+
   private usesUnattendedDriverForSession(sessionId: string): boolean {
     const binding = this.bindings.get(sessionId);
     if (!binding) return true;

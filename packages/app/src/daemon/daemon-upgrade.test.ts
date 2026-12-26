@@ -26,6 +26,7 @@ import {
   evaluateEarlyBootPendingUpgrade,
   readPendingUpgrade,
   resolveVersionSymlinkId,
+  selectPrunableVersions,
 } from "./version-layout.ts";
 
 class FakeClock implements DaemonClock {
@@ -667,5 +668,78 @@ describe("DaemonService self-upgrade & auto-rollback", () => {
     expect(resolveVersionSymlinkId(coreCurrentLinkPath(miraHome))).toBe(
       "0.4.0-sha4",
     );
+  });
+
+  it("exposes inFlightUpgradeVersionId during drain wait so selectPrunableVersions keeps the staged target", async () => {
+    const { homeDir, miraHome, makeFakeBin } = makeEnv();
+    const v1Bin = makeFakeBin("mira-core-v1", "#!/bin/sh\necho v1\n");
+    const v2Bin = makeFakeBin("mira-core-v2", "#!/bin/sh\necho v2\n");
+    const supervisor = new MockUpgradeSupervisor();
+    const clock = new FakeClock();
+    const kernel = createKernel();
+
+    let running = true;
+    const mockSessions = {
+      setDraining: vi.fn(),
+      hasRunningTurns: () => running,
+      hasBusySessions: () => running,
+      listSessions: () => [],
+    } as unknown as SessionService;
+
+    const svc = new DaemonService(kernel, {
+      supervisor,
+      sessions: mockSessions,
+      homeDir,
+      miraHome,
+      execPath: v1Bin,
+      binaryPath: v1Bin,
+      version: "0.1.12",
+      commit: "aaa",
+      mode: "launchd",
+      clock,
+      selfCheckRunner: async () => ({
+        ok: true,
+        version: "0.1.13",
+        commit: "bbb",
+      }),
+    });
+    await svc.install();
+    expect(svc.getInFlightUpgradeVersionId()).toBeNull();
+
+    const upgradePromise = svc.upgrade({ from: v2Bin, timeoutMs: 10_000 });
+    // Yield so selfCheck + rename finish and upgrade enters drain wait
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const inFlightId = svc.getInFlightUpgradeVersionId();
+    expect(inFlightId).toBe("0.1.13-bbb");
+
+    const duringDrain = selectPrunableVersions(miraHome, {
+      keepRecent: 0,
+      now: clock.now(),
+      pendingVersionIds: new Set([inFlightId!]),
+    });
+    expect(duringDrain.removable.map((e) => e.id)).toEqual([]);
+    expect(duringDrain.kept.find((e) => e.id === "0.1.13-bbb")?.reason).toBe(
+      "pending_upgrade",
+    );
+
+    // Finish drain -> cutover completes -> inFlightUpgradeVersionId clears while current/pending-upgrade protect it
+    running = false;
+    kernel.events.emit(SESSION_ACTIVITY_TOPIC, {});
+    await upgradePromise;
+
+    expect(svc.getInFlightUpgradeVersionId()).toBeNull();
+    const afterCutover = selectPrunableVersions(miraHome, {
+      keepRecent: 0,
+      now: clock.now(),
+    });
+    expect(afterCutover.kept.find((e) => e.id === "0.1.13-bbb")?.reason).toBe(
+      "current_version",
+    );
+    expect(afterCutover.kept.find((e) => e.id === "0.1.12-aaa")?.reason).toBe(
+      "previous_version",
+    );
+    svc.dispose();
   });
 });

@@ -9,6 +9,7 @@ import type {
   RuntimeService,
   SecretService,
   SessionService,
+  StorageArea,
   WorkspaceCapabilityService,
 } from "@mira/app";
 import type { Kernel, PluginsFileConfig } from "@mira/kernel";
@@ -156,6 +157,7 @@ export async function startCore(
     ModelService,
     RuntimeService,
     SessionService,
+    STORAGE_AREA_EXTENSION_POINT,
     WorkspaceCapabilityService,
   } = appMod;
   const {
@@ -218,6 +220,18 @@ export async function startCore(
     ...(pluginsConfig ? { pluginsConfig } : {}),
   });
 
+  const contributeRuntimeStorageArea = (rt: unknown, owner: string): void => {
+    if (
+      rt &&
+      typeof rt === "object" &&
+      "storageArea" in rt &&
+      typeof (rt as { storageArea?: unknown }).storageArea === "function"
+    ) {
+      const area = (rt as { storageArea: () => StorageArea }).storageArea();
+      kernel.contributions.add(STORAGE_AREA_EXTENSION_POINT, area, owner);
+    }
+  };
+
   // Adapter info records (e.g. prompt-cache warming results with token usage) go
   // to stderr: stdout carries the machine-readable ready line for the desktop shell.
   const runtime =
@@ -226,10 +240,12 @@ export async function startCore(
       logger: { info: (message) => process.stderr.write(`${message}\n`) },
     });
   kernel.contributions.add(RUNTIME_POINT, runtime, `runtime-${runtime.id}`);
+  contributeRuntimeStorageArea(runtime, `runtime-${runtime.id}`);
   kernel.services.register("runtime", runtime);
   if (!options.runtime && dimMod) {
     const dimRuntime = dimMod.createDimRuntime();
     kernel.contributions.add(RUNTIME_POINT, dimRuntime, `runtime-${dimRuntime.id}`);
+    contributeRuntimeStorageArea(dimRuntime, `runtime-${dimRuntime.id}`);
   }
   if (!options.runtime && agyMod) {
     const agyDataDir = options.configPath
@@ -240,6 +256,7 @@ export async function startCore(
       logger: { info: (message) => process.stderr.write(`${message}\n`) },
     });
     kernel.contributions.add(RUNTIME_POINT, agyRuntime, `runtime-${agyRuntime.id}`);
+    contributeRuntimeStorageArea(agyRuntime, `runtime-${agyRuntime.id}`);
   }
 
   let store: Store | undefined = options.store;
@@ -336,14 +353,13 @@ export async function startCore(
     router.update.start();
     sessions.triggerAutoResume();
     if (store?.pruneStaleData) {
-      const targetStore = store;
       pruneStartupTimer = setTimeout(() => {
         pruneStartupTimer = undefined;
-        targetStore.pruneStaleData?.();
+        router.storage.runScheduledPrune();
       }, 15_000);
       pruneStartupTimer.unref?.();
       prunePeriodicTimer = setInterval(() => {
-        targetStore.pruneStaleData?.();
+        router.storage.runScheduledPrune();
       }, 24 * 60 * 60 * 1_000);
       prunePeriodicTimer.unref?.();
     }

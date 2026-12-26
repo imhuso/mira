@@ -32,3 +32,8 @@ export {
   type ProcessEntry,
   type ProcessListProvider,
 } from "./process-monitor.ts";
+export {
+  AGY_STORAGE_AREA_ID,
+  createAgyStorageArea,
+  type AgyStorageAreaOptions,
+} from "./storage-area.ts";

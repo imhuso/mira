@@ -281,6 +281,8 @@ export class DaemonService {
   private pendingRestart = false;
   /** Set by `cutoverNow`: the running upgrade stops waiting for in-flight turns. */
   private skipDrainWait = false;
+  /** Version ID staged into `core/versions/<id>` while waiting to cut over. */
+  private inFlightUpgradeVersionId: string | null = null;
   private pendingHandoffUnsub?: () => void;
   private confirmTimer: ReturnType<typeof setTimeout> | null = null;
   private lifecycleStarted = false;
@@ -984,6 +986,11 @@ export class DaemonService {
     return this.selfCheckRunner(binaryPath, checkEnv);
   }
 
+  /** Version directory staged by an in-flight upgrade waiting to cut over. */
+  getInFlightUpgradeVersionId(): string | null {
+    return this.inFlightUpgradeVersionId;
+  }
+
   /** Makes a running `upgrade` switch without waiting for in-flight turns, as it does at its deadline. */
   cutoverNow(): void {
     this.skipDrainWait = true;
@@ -1085,65 +1092,75 @@ export class DaemonService {
       writeJsonAtomic(path.join(stagingDir, "version.json"), manifest);
 
       const finalDir = path.join(versionsRoot, targetVersionId);
+      this.inFlightUpgradeVersionId = targetVersionId;
       fs.rmSync(finalDir, { recursive: true, force: true });
       fs.renameSync(stagingDir, finalDir);
     } catch (err) {
+      if (this.inFlightUpgradeVersionId === targetVersionId) {
+        this.inFlightUpgradeVersionId = null;
+      }
       fs.rmSync(stagingDir, { recursive: true, force: true });
       throw err instanceof DaemonError
         ? err
         : new DaemonError(err instanceof Error ? err.message : String(err));
     }
 
-    // 3. Drain (unless `--no-wait-idle`): start no new turns, let in-flight turns
-    //    finish. Prompts/automations/teammates/inbox wait in persistent queues for the
-    //    new Core. At the deadline cut over anyway; interrupted turns auto-resume.
-    let waitedForIdle = false;
-    const sessions = this.getSessions();
-    if (!this.headless && options.waitIdle !== false && sessions) {
-      sessions.setDraining(true);
-      const mustWait = () => !this.skipDrainWait && sessions.hasRunningTurns();
-      if (mustWait()) {
-        waitedForIdle = true;
-        this.pendingRestart = true;
-        await this.emitChanged();
-        try {
-          await this.waitForIdle({
-            timeoutMs: options.timeoutMs ?? DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
-            isBusy: mustWait,
-          });
-        } catch (err) {
-          if (this.disposed) {
-            sessions.setDraining(false);
-            throw err;
-          }
-          if (!options.quiet) void this.getNotifications()
-            ?.notify({
-              source: "daemon",
-              tone: "warning",
-              title: "后台升级：部分会话被中断",
-              message: `等待当前回合结束超时，已切换至 v${targetVersion}；被中断的会话会自动继续。`,
-              code: "daemon.upgrade.drain_timeout",
-              params: { toVersion: targetVersion },
-            })
-            .catch(() => {});
-        }
-        this.pendingRestart = false;
-      }
-    }
-
-    // 4. Atomic cutover: `previous <- current`, `current <- new`, write `pending-upgrade.json`.
-    //    A failure from here on must lift the drain, or Core would hold all new work forever.
     try {
-      return await this.cutoverUpgrade(supervisor, {
-        targetVersionId,
-        targetVersion,
-        waitedForIdle,
-        confirmSeconds: options.confirmSeconds,
-        quiet: options.quiet === true,
-      });
-    } catch (err) {
-      sessions?.setDraining(false);
-      throw err;
+      // 3. Drain (unless `--no-wait-idle`): start no new turns, let in-flight turns
+      //    finish. Prompts/automations/teammates/inbox wait in persistent queues for the
+      //    new Core. At the deadline cut over anyway; interrupted turns auto-resume.
+      let waitedForIdle = false;
+      const sessions = this.getSessions();
+      if (!this.headless && options.waitIdle !== false && sessions) {
+        sessions.setDraining(true);
+        const mustWait = () => !this.skipDrainWait && sessions.hasRunningTurns();
+        if (mustWait()) {
+          waitedForIdle = true;
+          this.pendingRestart = true;
+          await this.emitChanged();
+          try {
+            await this.waitForIdle({
+              timeoutMs: options.timeoutMs ?? DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
+              isBusy: mustWait,
+            });
+          } catch (err) {
+            if (this.disposed) {
+              sessions.setDraining(false);
+              throw err;
+            }
+            if (!options.quiet) void this.getNotifications()
+              ?.notify({
+                source: "daemon",
+                tone: "warning",
+                title: "后台升级：部分会话被中断",
+                message: `等待当前回合结束超时，已切换至 v${targetVersion}；被中断的会话会自动继续。`,
+                code: "daemon.upgrade.drain_timeout",
+                params: { toVersion: targetVersion },
+              })
+              .catch(() => {});
+          }
+          this.pendingRestart = false;
+        }
+      }
+
+      // 4. Atomic cutover: `previous <- current`, `current <- new`, write `pending-upgrade.json`.
+      //    A failure from here on must lift the drain, or Core would hold all new work forever.
+      try {
+        return await this.cutoverUpgrade(supervisor, {
+          targetVersionId,
+          targetVersion,
+          waitedForIdle,
+          confirmSeconds: options.confirmSeconds,
+          quiet: options.quiet === true,
+        });
+      } catch (err) {
+        sessions?.setDraining(false);
+        throw err;
+      }
+    } finally {
+      if (this.inFlightUpgradeVersionId === targetVersionId) {
+        this.inFlightUpgradeVersionId = null;
+      }
     }
   }
 
@@ -1392,5 +1409,6 @@ export class DaemonService {
       this.pendingHandoffUnsub = undefined;
     }
     this.pendingRestart = false;
+    this.inFlightUpgradeVersionId = null;
   }
 }

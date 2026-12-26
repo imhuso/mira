@@ -1714,6 +1714,92 @@ export const privacyConfigSchema = z.object({
 });
 export type PrivacyConfig = z.infer<typeof privacyConfigSchema>;
 
+const storageRetentionRuleSchema = z.object({
+  enabled: z.boolean(),
+  days: z.number().int().min(1).max(3650),
+});
+
+export const storageRetentionConfigSchema = z.object({
+  subagentSessions: storageRetentionRuleSchema.default(() => ({
+    enabled: true,
+    days: 14,
+  })),
+  subagentTranscripts: storageRetentionRuleSchema.default(() => ({
+    enabled: true,
+    days: 2,
+  })),
+  archivedTranscripts: storageRetentionRuleSchema.default(() => ({
+    enabled: true,
+    days: 14,
+  })),
+});
+
+/** Global-only automatic storage cleanup retention policy. */
+export const storageConfigSchema = z.object({
+  retention: storageRetentionConfigSchema.default(() =>
+    storageRetentionConfigSchema.parse({}),
+  ),
+});
+export type StorageConfig = z.infer<typeof storageConfigSchema>;
+export type StorageRetentionConfig = z.infer<typeof storageRetentionConfigSchema>;
+
+/**
+ * Completes the stored `storage` mapping, falling back to safe defaults field by field.
+ */
+export function resolveStorageConfig(stored: unknown): StorageConfig {
+  const raw = isStoredMapping(stored) ? stored : {};
+  const rawRetention = isStoredMapping(raw.retention) ? raw.retention : {};
+  const defaults = storageRetentionConfigSchema.parse({});
+  const resolveRule = (
+    key: keyof StorageRetentionConfig,
+  ): { readonly enabled: boolean; readonly days: number } => {
+    const rawRule = isStoredMapping(rawRetention[key]) ? rawRetention[key] : {};
+    const def = defaults[key];
+    const enabled =
+      typeof rawRule.enabled === "boolean" ? rawRule.enabled : def.enabled;
+    const days =
+      typeof rawRule.days === "number" &&
+      Number.isInteger(rawRule.days) &&
+      rawRule.days >= 1 &&
+      rawRule.days <= 3650
+        ? rawRule.days
+        : def.days;
+    return { enabled, days };
+  };
+  return {
+    retention: {
+      subagentSessions: resolveRule("subagentSessions"),
+      subagentTranscripts: resolveRule("subagentTranscripts"),
+      archivedTranscripts: resolveRule("archivedTranscripts"),
+    },
+  };
+}
+
+/**
+ * True when moving from `current` to `next` would cause MORE session content to be deleted
+ * automatically (enabling a rule or shortening its retention days).
+ */
+export function isStorageRetentionPolicyLoosened(
+  current: StorageRetentionConfig,
+  next: StorageRetentionConfig,
+): boolean {
+  for (const key of [
+    "subagentSessions",
+    "subagentTranscripts",
+    "archivedTranscripts",
+  ] as const) {
+    const cur = current[key];
+    const nxt = next[key];
+    if (!cur.enabled && nxt.enabled) {
+      return true;
+    }
+    if (nxt.days < cur.days) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Completes the stored `privacy` mapping, which only holds the keys the user changed.
  * Missing or malformed entries take their defaults one by one, so a partial or hand-edited
@@ -1741,6 +1827,7 @@ function isStoredMapping(value: unknown): value is Record<string, unknown> {
 
 export const unifiedNamespacesSchema = z.object({
   privacy: privacyConfigSchema.default(() => privacyConfigSchema.parse({})),
+  storage: storageConfigSchema.default(() => storageConfigSchema.parse({})),
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),
   inbox: inboxConfigSchema.default(() => inboxConfigSchema.parse({})),
   agents: agentsConfigSchema.default(() => agentsConfigSchema.parse({})),
@@ -1913,6 +2000,7 @@ export const UNIFIED_NAMESPACE_ROOTS = [
   "remoteControl",
   "plan",
   "privacy",
+  "storage",
 ] as const;
 
 export type UnifiedNamespaceRoot = (typeof UNIFIED_NAMESPACE_ROOTS)[number];
@@ -2235,6 +2323,19 @@ export const CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
     keyDoc("privacy.modelId", G, "识别姓名和地址用的本机模型。", "The on-device model that finds names and addresses.", { values: [val("astrlink-guard", "体积小，误判较少", "Small, fewer mistakes"), val("privacy-filter", "约 1.6 GB，用显卡运行", "About 1.6 GB, runs on the GPU")], example: "astrlink-guard" }),
     keyDoc("privacy.kinds", G, "按类型指定处理方式：mask 脱敏、warn 仅提醒、block 拦截、off 不处理。", "Handling per type: mask, warn, block or off.", { example: '{"EMAIL":"block"}' }),
     keyDoc("privacy.providers", G, "按模型服务商指定是否脱敏：auto 自动（跳过本机服务）、on 开、off 关。", "Masking per model provider: auto (skips local services), on or off.", { example: '{"magpie":"on"}' }),
+
+    // storage (global-only: untrusted repo or child session config must not loosen retention)
+    keyDoc("storage", G, "自动清理保留策略（只能全局配置）。", "Automatic storage cleanup retention policy (global only).", { example: '{"retention":{"subagentSessions":{"enabled":true,"days":14}}}' }),
+    keyDoc("storage.retention", G, "自动清理会话内容的保留规则（只能全局配置）。", "Retention rules for automatic session content cleanup (global only).", { example: '{"subagentSessions":{"enabled":true,"days":14}}' }),
+    keyDoc("storage.retention.subagentSessions", G, "已结束子代理会话的自动清理规则。", "Automatic cleanup rule for finished subagent sessions.", { example: '{"enabled":true,"days":14}' }),
+    keyDoc("storage.retention.subagentSessions.enabled", G, "是否自动删除过期的已结束子代理会话。", "Automatically delete expired finished subagent sessions.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("storage.retention.subagentSessions.days", G, "已结束子代理会话保留天数（1-3650，默认 14）。", "Days to keep finished subagent sessions (1-3650, default 14).", { example: "14" }),
+    keyDoc("storage.retention.subagentTranscripts", G, "已归档子代理对话记录的自动清理规则。", "Automatic cleanup rule for archived subagent transcripts.", { example: '{"enabled":true,"days":2}' }),
+    keyDoc("storage.retention.subagentTranscripts.enabled", G, "是否自动清理过期的已归档子代理对话记录。", "Automatically trim expired archived subagent transcripts.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("storage.retention.subagentTranscripts.days", G, "已归档子代理对话记录保留天数（1-3650，默认 2）。", "Days to keep archived subagent transcripts (1-3650, default 2).", { example: "2" }),
+    keyDoc("storage.retention.archivedTranscripts", G, "已归档主会话对话记录与工具输出的自动精简规则。", "Automatic trimming rule for archived root session transcripts and tool payloads.", { example: '{"enabled":true,"days":14}' }),
+    keyDoc("storage.retention.archivedTranscripts.enabled", G, "是否自动精简过期的已归档主会话对话记录与工具输出。", "Automatically trim expired archived root session transcripts and tool payloads.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("storage.retention.archivedTranscripts.days", G, "已归档主会话对话记录完整保留天数（1-3650，默认 14）。", "Days to keep full archived root session transcripts (1-3650, default 14).", { example: "14" }),
 
     // remote (global-only: untrusted repo config must not widen remote access)
     keyDoc("remote.enabled", G, "允许其他设备远程连接本机 Mira。", "Allow other devices to connect to this Mira remotely.", { values: BOOL_VALUES, example: "false" }),

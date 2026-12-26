@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+  DEFAULT_STORAGE_RETENTION_POLICY,
   isAgentFailureReason,
   type AgentDirectFixState,
   type AgentFailureReason,
@@ -73,6 +74,7 @@ import {
   type SessionSearchStore,
   type StorageCompactResult,
   type StoragePruneResult,
+  type StorageRetentionPolicy,
   type Store,
   type StoredDeviceApnsEnv,
   type StoredDevicePlatform,
@@ -5348,7 +5350,10 @@ export class SqliteStore implements Store {
    *   resolved `unattended_ledger` entries
    * - Reclaims freelist pages in batches, checkpoints WAL, and runs `PRAGMA optimize`
    */
-  pruneStaleData(nowMs = Date.now()): StoragePruneResult {
+  pruneStaleData(
+    nowMs = Date.now(),
+    policy?: StorageRetentionPolicy,
+  ): StoragePruneResult {
     if (this.closed) {
       return {
         inboxDeleted: 0,
@@ -5358,13 +5363,20 @@ export class SqliteStore implements Store {
         archivedToolPayloadsTrimmed: 0,
         staleKvDeleted: 0,
         staleLogsDeleted: 0,
+        subagentSessionsDeleted: 0,
+        subagentTranscriptEventsDeleted: 0,
       };
     }
+    const effectivePolicy = policy ?? DEFAULT_STORAGE_RETENTION_POLICY;
+    const subagentSessionsRule = effectivePolicy.subagentSessions;
+    const subagentTranscriptsRule = effectivePolicy.subagentTranscripts;
+    const archivedTranscriptsRule = effectivePolicy.archivedTranscripts;
+
     const dayMs = 24 * 60 * 60 * 1000;
     const inboxCutoff = nowMs - 7 * dayMs;
-    const archivedChildEventCutoff = nowMs - 2 * dayMs;
-    const archivedRootTierCutoff = nowMs - 14 * dayMs;
-    const agentsCutoff = nowMs - 14 * dayMs;
+    const archivedChildEventCutoff = nowMs - subagentTranscriptsRule.days * dayMs;
+    const archivedRootTierCutoff = nowMs - archivedTranscriptsRule.days * dayMs;
+    const agentsCutoff = nowMs - subagentSessionsRule.days * dayMs;
     const orphanCutoff = nowMs - dayMs;
     const log30dCutoff = nowMs - 30 * dayMs;
     const seen90dCutoff = nowMs - 90 * dayMs;
@@ -5388,6 +5400,8 @@ export class SqliteStore implements Store {
     let archivedToolPayloadsTrimmed = 0;
     let staleKvDeleted = 0;
     let staleLogsDeleted = 0;
+    let subagentSessionsDeleted = 0;
+    let subagentTranscriptEventsDeleted = 0;
     let kvMutated = false;
     try {
       const r1 = this.db
@@ -5396,32 +5410,6 @@ export class SqliteStore implements Store {
         )
         .run(inboxCutoff);
       inboxDeleted = Number(r1.changes ?? 0);
-
-      // Collect child_session_id values of expired terminal agents before deleting them
-      // so their `session:<childId>` KV summary, usage snapshot, and FTS docs are
-      // cascade-cleaned (allowing their `event_log` stream to be reclaimed below).
-      const staleAgentChildren = this.db
-        .prepare(
-          `SELECT child_session_id
-           FROM agents
-           WHERE status IN ('expired', 'failed', 'killed', 'aborted', 'idle')
-             AND COALESCE(ended_at, last_activity_at, started_at) < ?
-             AND child_session_id IS NOT NULL`,
-        )
-        .all(agentsCutoff)
-        .map((row) =>
-          typeof row.child_session_id === "string" ? row.child_session_id.trim() : "",
-        )
-        .filter(Boolean);
-
-      const r2 = this.db
-        .prepare(
-          `DELETE FROM agents
-           WHERE status IN ('expired', 'failed', 'killed', 'aborted', 'idle')
-             AND COALESCE(ended_at, last_activity_at, started_at) < ?`,
-        )
-        .run(agentsCutoff);
-      agentsDeleted = Number(r2.changes ?? 0);
 
       const delKvStmt = this.db.prepare("DELETE FROM kv_entries WHERE key = ?");
       const deleteSessionAuxKv = (sid: string): void => {
@@ -5434,208 +5422,309 @@ export class SqliteStore implements Store {
         }
       };
 
-      if (staleAgentChildren.length > 0) {
-        for (const cid of staleAgentChildren) {
-          if (delKvStmt.run(`session:${cid}`).changes > 0) kvMutated = true;
-          deleteSessionAuxKv(cid);
-          void this.sessionSearch.remove(cid).catch(() => false);
+      if (subagentSessionsRule.enabled) {
+        // Collect child_session_id values of expired terminal agents before deleting them
+        // so their `session:<childId>` KV summary, usage snapshot, and FTS docs are
+        // cascade-cleaned (allowing their `event_log` stream to be reclaimed below).
+        const staleAgentChildren = this.db
+          .prepare(
+            `SELECT child_session_id
+             FROM agents
+             WHERE status IN ('expired', 'failed', 'killed', 'aborted', 'idle')
+               AND COALESCE(ended_at, last_activity_at, started_at) < ?
+               AND child_session_id IS NOT NULL`,
+          )
+          .all(agentsCutoff)
+          .map((row) =>
+            typeof row.child_session_id === "string"
+              ? row.child_session_id.trim()
+              : "",
+          )
+          .filter(Boolean);
+
+        const r2 = this.db
+          .prepare(
+            `DELETE FROM agents
+             WHERE status IN ('expired', 'failed', 'killed', 'aborted', 'idle')
+               AND COALESCE(ended_at, last_activity_at, started_at) < ?`,
+          )
+          .run(agentsCutoff);
+        agentsDeleted = Number(r2.changes ?? 0);
+
+        if (staleAgentChildren.length > 0) {
+          const isProtectedArchivedChildStmt = !subagentTranscriptsRule.enabled
+            ? this.db.prepare(
+                `SELECT 1
+                 FROM kv_entries
+                 WHERE key = ?
+                   AND json_extract(value_json, '$.archived') = 1
+                   AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM event_log e WHERE e.stream_id = ?)`,
+              )
+            : undefined;
+          for (const cid of staleAgentChildren) {
+            if (isProtectedArchivedChildStmt?.get(`session:${cid}`, cid)) {
+              // Preserve the archived child's KV summary while `subagentTranscripts`
+              // is disabled so its `event_log` stream is never swept as an orphan
+              // on this run or any subsequent prune pass.
+              continue;
+            }
+            if (delKvStmt.run(`session:${cid}`).changes > 0) {
+              kvMutated = true;
+              subagentSessionsDeleted += 1;
+            }
+            deleteSessionAuxKv(cid);
+            void this.sessionSearch.remove(cid).catch(() => false);
+          }
+        }
+
+        // Also clean up historical leaked subagent child KV summaries (>24h old) whose
+        // `agents` row was previously pruned or whose parent session no longer exists.
+        // When `subagentTranscripts` is disabled, skip archived child summaries that
+        // still own `event_log` rows so those transcripts are never swept as orphans.
+        const orphanChildSql = subagentTranscriptsRule.enabled
+          ? `SELECT substr(key, 9) AS sid
+             FROM kv_entries
+             WHERE key >= 'session:' AND key < 'session;'
+               AND updated_at < ?
+               AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+               AND (
+                 NOT EXISTS (
+                   SELECT 1 FROM kv_entries p
+                   WHERE p.key = 'session:' || json_extract(kv_entries.value_json, '$.parentSessionId')
+                 )
+                 OR NOT EXISTS (
+                   SELECT 1 FROM agents a
+                   WHERE a.child_session_id = substr(kv_entries.key, 9)
+                 )
+               )`
+          : `SELECT substr(key, 9) AS sid
+             FROM kv_entries
+             WHERE key >= 'session:' AND key < 'session;'
+               AND updated_at < ?
+               AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+               AND NOT (
+                 json_extract(value_json, '$.archived') = 1
+                 AND EXISTS (
+                   SELECT 1 FROM event_log e
+                   WHERE e.stream_id = substr(kv_entries.key, 9)
+                 )
+               )
+               AND (
+                 NOT EXISTS (
+                   SELECT 1 FROM kv_entries p
+                   WHERE p.key = 'session:' || json_extract(kv_entries.value_json, '$.parentSessionId')
+                 )
+                 OR NOT EXISTS (
+                   SELECT 1 FROM agents a
+                   WHERE a.child_session_id = substr(kv_entries.key, 9)
+                 )
+               )`;
+        const orphanChildRows = this.db
+          .prepare(orphanChildSql)
+          .all(orphanCutoff)
+          .map((row) => (typeof row.sid === "string" ? row.sid : ""))
+          .filter(Boolean);
+
+        if (orphanChildRows.length > 0) {
+          for (const cid of orphanChildRows) {
+            if (delKvStmt.run(`session:${cid}`).changes > 0) {
+              kvMutated = true;
+              subagentSessionsDeleted += 1;
+            }
+            deleteSessionAuxKv(cid);
+            void this.sessionSearch.remove(cid).catch(() => false);
+          }
         }
       }
 
-      // Also clean up historical leaked subagent child KV summaries (>24h old) whose
-      // `agents` row was previously pruned or whose parent session no longer exists.
-      const orphanChildRows = this.db
-        .prepare(
-          `SELECT substr(key, 9) AS sid
-           FROM kv_entries
-           WHERE key >= 'session:' AND key < 'session;'
-             AND updated_at < ?
-             AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
-             AND (
-               NOT EXISTS (
-                 SELECT 1 FROM kv_entries p
-                 WHERE p.key = 'session:' || json_extract(kv_entries.value_json, '$.parentSessionId')
-               )
-               OR NOT EXISTS (
+      if (subagentTranscriptsRule.enabled) {
+        // Reclaim heavy subagent `event_log` transcripts for archived child sessions
+        // whose archive age exceeds the configured retention period (default 48 hours).
+        const archivedOldChildRows = this.db
+          .prepare(
+            `SELECT substr(key, 9) AS sid
+             FROM kv_entries
+             WHERE key >= 'session:' AND key < 'session;'
+               AND json_extract(value_json, '$.archived') = 1
+               AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+               AND COALESCE(json_extract(value_json, '$.archivedAt'), updated_at) < ?
+               AND NOT EXISTS (
                  SELECT 1 FROM agents a
                  WHERE a.child_session_id = substr(kv_entries.key, 9)
-               )
-             )`,
-        )
-        .all(orphanCutoff)
-        .map((row) => (typeof row.sid === "string" ? row.sid : ""))
-        .filter(Boolean);
+                   AND a.status IN ('queued', 'running', 'waiting_approval')
+               )`,
+          )
+          .all(archivedChildEventCutoff)
+          .map((row) => (typeof row.sid === "string" ? row.sid : ""))
+          .filter(Boolean);
 
-      if (orphanChildRows.length > 0) {
-        for (const cid of orphanChildRows) {
-          if (delKvStmt.run(`session:${cid}`).changes > 0) kvMutated = true;
-          deleteSessionAuxKv(cid);
-          void this.sessionSearch.remove(cid).catch(() => false);
-        }
-      }
-
-      // Reclaim heavy subagent `event_log` transcripts for archived child sessions
-      // whose archive age exceeds 48 hours.
-      const archivedOldChildRows = this.db
-        .prepare(
-          `SELECT substr(key, 9) AS sid
-           FROM kv_entries
-           WHERE key >= 'session:' AND key < 'session;'
-             AND json_extract(value_json, '$.archived') = 1
-             AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
-             AND COALESCE(json_extract(value_json, '$.archivedAt'), updated_at) < ?
-             AND NOT EXISTS (
-               SELECT 1 FROM agents a
-               WHERE a.child_session_id = substr(kv_entries.key, 9)
-                 AND a.status IN ('queued', 'running', 'waiting_approval')
-             )`,
-        )
-        .all(archivedChildEventCutoff)
-        .map((row) => (typeof row.sid === "string" ? row.sid : ""))
-        .filter(Boolean);
-
-      if (archivedOldChildRows.length > 0) {
-        const delStreamStmt = this.db.prepare(
-          "DELETE FROM event_log WHERE stream_id = ?",
-        );
-        for (const cid of archivedOldChildRows) {
-          orphanEventsDeleted += Number(delStreamStmt.run(cid).changes ?? 0);
-        }
-      }
-
-      // Tiered pruning for root sessions archived >14 days:
-      // keep user prompts & assistant text turns intact; drop thinking/usage telemetry
-      // and compact >2.5 KB tool inputs/outputs down to a 1 KB summary.
-      const archivedOldRootIds = this.db
-        .prepare(
-          `SELECT substr(key, 9) AS sid
-           FROM kv_entries
-           WHERE key >= 'session:' AND key < 'session;'
-             AND json_extract(value_json, '$.archived') = 1
-             AND json_extract(value_json, '$.parentSessionId') IS NULL
-             AND COALESCE(json_extract(value_json, '$.archivedAt'), updated_at) < ?`,
-        )
-        .all(archivedRootTierCutoff)
-        .map((row) => (typeof row.sid === "string" ? row.sid : ""))
-        .filter(Boolean);
-
-      if (archivedOldRootIds.length > 0) {
-        const delTelemetryStmt = this.db.prepare(
-          `DELETE FROM event_log
-           WHERE stream_id = ?
-             AND type = 'session.event'
-             AND json_extract(payload_json, '$.event.type') IN (
-               'thinking.delta', 'usage', 'model.resolved', 'status.update'
-             )`,
-        );
-        const selectHeavyToolStmt = this.db.prepare(
-          `SELECT seq, payload_json
-           FROM event_log
-           WHERE stream_id = ?
-             AND type = 'session.event'
-             AND length(payload_json) > 2500
-             AND json_extract(payload_json, '$.event.type') IN ('tool.start', 'tool.end')`,
-        );
-        const updatePayloadStmt = this.db.prepare(
-          "UPDATE event_log SET payload_json = ? WHERE seq = ?",
-        );
-        const selectLongSearchDocStmt = this.db.prepare(
-          `SELECT rowid, session_id, title, recap, content, cwd, project_cwd, updated_at
-           FROM session_search_docs
-           WHERE session_id = ? AND length(content) > 4096`,
-        );
-        let searchDocsTrimmed = false;
-        const truncateArchivedText = (val: unknown, limit = 1024): unknown => {
-          if (typeof val === "string" && val.length > limit) {
-            return `${val.slice(0, limit)}\n… [archived summary truncated: ${val.length} chars]`;
+        if (archivedOldChildRows.length > 0) {
+          const delStreamStmt = this.db.prepare(
+            "DELETE FROM event_log WHERE stream_id = ?",
+          );
+          for (const cid of archivedOldChildRows) {
+            const deleted = Number(delStreamStmt.run(cid).changes ?? 0);
+            orphanEventsDeleted += deleted;
+            subagentTranscriptEventsDeleted += deleted;
           }
-          if (val && typeof val === "object") {
-            const raw = JSON.stringify(val);
-            if (raw.length > limit) {
-              return `${raw.slice(0, limit)}… [archived summary truncated: ${raw.length} chars]`;
+        }
+      }
+
+      if (archivedTranscriptsRule.enabled) {
+        // Tiered pruning for root sessions archived past the retention threshold (default 14 days):
+        // keep user prompts & assistant text turns intact; drop thinking/usage telemetry
+        // and compact >2.5 KB tool inputs/outputs down to a 1 KB summary.
+        const archivedOldRootIds = this.db
+          .prepare(
+            `SELECT substr(key, 9) AS sid
+             FROM kv_entries
+             WHERE key >= 'session:' AND key < 'session;'
+               AND json_extract(value_json, '$.archived') = 1
+               AND json_extract(value_json, '$.parentSessionId') IS NULL
+               AND COALESCE(json_extract(value_json, '$.archivedAt'), updated_at) < ?`,
+          )
+          .all(archivedRootTierCutoff)
+          .map((row) => (typeof row.sid === "string" ? row.sid : ""))
+          .filter(Boolean);
+
+        if (archivedOldRootIds.length > 0) {
+          const delTelemetryStmt = this.db.prepare(
+            `DELETE FROM event_log
+             WHERE stream_id = ?
+               AND type = 'session.event'
+               AND json_extract(payload_json, '$.event.type') IN (
+                 'thinking.delta', 'usage', 'model.resolved', 'status.update'
+               )`,
+          );
+          const selectHeavyToolStmt = this.db.prepare(
+            `SELECT seq, payload_json
+             FROM event_log
+             WHERE stream_id = ?
+               AND type = 'session.event'
+               AND length(payload_json) > 2500
+               AND json_extract(payload_json, '$.event.type') IN ('tool.start', 'tool.end')`,
+          );
+          const updatePayloadStmt = this.db.prepare(
+            "UPDATE event_log SET payload_json = ? WHERE seq = ?",
+          );
+          const selectLongSearchDocStmt = this.db.prepare(
+            `SELECT rowid, session_id, title, recap, content, cwd, project_cwd, updated_at
+             FROM session_search_docs
+             WHERE session_id = ? AND length(content) > 4096`,
+          );
+          let searchDocsTrimmed = false;
+          const truncateArchivedText = (val: unknown, limit = 1024): unknown => {
+            if (typeof val === "string" && val.length > limit) {
+              return `${val.slice(0, limit)}\n… [archived summary truncated: ${val.length} chars]`;
             }
-          }
-          return val;
-        };
-
-        this.db.exec("BEGIN");
-        try {
-          for (const rid of archivedOldRootIds) {
-            archivedRootEventsPruned += Number(
-              delTelemetryStmt.run(rid).changes ?? 0,
-            );
-            const heavyRows = selectHeavyToolStmt.all(rid);
-            for (const row of heavyRows) {
-              if (typeof row.payload_json !== "string") continue;
-              try {
-                const parsed = JSON.parse(row.payload_json) as {
-                  event?: Record<string, unknown>;
-                };
-                const ev = parsed?.event;
-                if (!ev) continue;
-                let changed = false;
-                if (ev.type === "tool.end" && "output" in ev) {
-                  const next = truncateArchivedText(ev.output, 1024);
-                  if (next !== ev.output) {
-                    ev.output = next;
-                    changed = true;
-                  }
-                } else if (ev.type === "tool.start" && "input" in ev) {
-                  const next = truncateArchivedText(ev.input, 1024);
-                  if (next !== ev.input) {
-                    ev.input = next;
-                    changed = true;
-                  }
-                }
-                if (changed) {
-                  updatePayloadStmt.run(JSON.stringify(parsed), Number(row.seq));
-                  archivedToolPayloadsTrimmed += 1;
-                }
-              } catch {
-                // Skip malformed historical payloads
+            if (val && typeof val === "object") {
+              const raw = JSON.stringify(val);
+              if (raw.length > limit) {
+                return `${raw.slice(0, limit)}… [archived summary truncated: ${raw.length} chars]`;
               }
             }
+            return val;
+          };
 
-            const longDoc = selectLongSearchDocStmt.get(rid);
-            if (longDoc && typeof longDoc.content === "string") {
-              const trimmedContent = longDoc.content.slice(0, 4096);
-              this.db
-                .prepare(
-                  "UPDATE session_search_docs SET content = ? WHERE session_id = ?",
-                )
-                .run(trimmedContent, rid);
-              searchDocsTrimmed = true;
-            }
-          }
-          if (searchDocsTrimmed) {
-            try {
-              this.db.exec("INSERT INTO session_fts(session_fts) VALUES('rebuild');");
-            } catch {
-              // ignore if FTS disabled
-            }
-          }
-          this.db.exec("COMMIT");
-        } catch {
+          this.db.exec("BEGIN");
           try {
-            this.db.exec("ROLLBACK");
+            for (const rid of archivedOldRootIds) {
+              archivedRootEventsPruned += Number(
+                delTelemetryStmt.run(rid).changes ?? 0,
+              );
+              const heavyRows = selectHeavyToolStmt.all(rid);
+              for (const row of heavyRows) {
+                if (typeof row.payload_json !== "string") continue;
+                try {
+                  const parsed = JSON.parse(row.payload_json) as {
+                    event?: Record<string, unknown>;
+                  };
+                  const ev = parsed?.event;
+                  if (!ev) continue;
+                  let changed = false;
+                  if (ev.type === "tool.end" && "output" in ev) {
+                    const next = truncateArchivedText(ev.output, 1024);
+                    if (next !== ev.output) {
+                      ev.output = next;
+                      changed = true;
+                    }
+                  } else if (ev.type === "tool.start" && "input" in ev) {
+                    const next = truncateArchivedText(ev.input, 1024);
+                    if (next !== ev.input) {
+                      ev.input = next;
+                      changed = true;
+                    }
+                  }
+                  if (changed) {
+                    updatePayloadStmt.run(JSON.stringify(parsed), Number(row.seq));
+                    archivedToolPayloadsTrimmed += 1;
+                  }
+                } catch {
+                  // Skip malformed historical payloads
+                }
+              }
+
+              const longDoc = selectLongSearchDocStmt.get(rid);
+              if (longDoc && typeof longDoc.content === "string") {
+                const trimmedContent = longDoc.content.slice(0, 4096);
+                this.db
+                  .prepare(
+                    "UPDATE session_search_docs SET content = ? WHERE session_id = ?",
+                  )
+                  .run(trimmedContent, rid);
+                searchDocsTrimmed = true;
+              }
+            }
+            if (searchDocsTrimmed) {
+              try {
+                this.db.exec("INSERT INTO session_fts(session_fts) VALUES('rebuild');");
+              } catch {
+                // ignore if FTS disabled
+              }
+            }
+            this.db.exec("COMMIT");
           } catch {
-            // ignore
+            try {
+              this.db.exec("ROLLBACK");
+            } catch {
+              // ignore
+            }
           }
         }
       }
 
-      // Strip legacy inline `$.systemPrompt` from all archived sessions (root + child).
-      const stripPromptRes = this.db
-        .prepare(
-          `UPDATE kv_entries
-           SET value_json = json_remove(value_json, '$.systemPrompt')
-           WHERE key >= 'session:' AND key < 'session;'
-             AND json_extract(value_json, '$.archived') = 1
-             AND json_type(value_json, '$.systemPrompt') IS NOT NULL`,
-        )
-        .run();
-      if (Number(stripPromptRes.changes ?? 0) > 0) {
-        kvMutated = true;
+      // Strip legacy inline `$.systemPrompt` from archived sessions only when the
+      // corresponding archived-transcript retention rule is enabled.
+      if (archivedTranscriptsRule.enabled) {
+        const stripRootPromptRes = this.db
+          .prepare(
+            `UPDATE kv_entries
+             SET value_json = json_remove(value_json, '$.systemPrompt')
+             WHERE key >= 'session:' AND key < 'session;'
+               AND json_extract(value_json, '$.archived') = 1
+               AND json_extract(value_json, '$.parentSessionId') IS NULL
+               AND json_type(value_json, '$.systemPrompt') IS NOT NULL`,
+          )
+          .run();
+        if (Number(stripRootPromptRes.changes ?? 0) > 0) {
+          kvMutated = true;
+        }
+      }
+      if (subagentTranscriptsRule.enabled) {
+        const stripChildPromptRes = this.db
+          .prepare(
+            `UPDATE kv_entries
+             SET value_json = json_remove(value_json, '$.systemPrompt')
+             WHERE key >= 'session:' AND key < 'session;'
+               AND json_extract(value_json, '$.archived') = 1
+               AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+               AND json_type(value_json, '$.systemPrompt') IS NOT NULL`,
+          )
+          .run();
+        if (Number(stripChildPromptRes.changes ?? 0) > 0) {
+          kvMutated = true;
+        }
       }
 
       // Collect existing session IDs once for both orphan stream cleanup and prompt_blob GC.
@@ -5658,6 +5747,25 @@ export class SqliteStore implements Store {
         }
       }
 
+      // When subagentSessions pruning is disabled, also protect any child_session_id
+      // referenced by an `agents` row from being swept as an orphan stream or aux KV.
+      const protectedChildIds = new Set<string>();
+      if (!subagentSessionsRule.enabled) {
+        const agentChildRows = this.db
+          .prepare(
+            "SELECT child_session_id FROM agents WHERE child_session_id IS NOT NULL",
+          )
+          .all();
+        for (const row of agentChildRows) {
+          if (typeof row.child_session_id === "string") {
+            const trimmed = row.child_session_id.trim();
+            if (trimmed) {
+              protectedChildIds.add(trimmed);
+            }
+          }
+        }
+      }
+
       // Orphan `event_log` cleanup via DISTINCT stream_id diff (O(sessions) instead of full scan).
       if (existingSessionIds.size > 0) {
         const distinctStreams = this.db
@@ -5670,7 +5778,9 @@ export class SqliteStore implements Store {
         );
         for (const row of distinctStreams) {
           const sid = typeof row.stream_id === "string" ? row.stream_id : "";
-          if (!sid || existingSessionIds.has(sid)) continue;
+          if (!sid || existingSessionIds.has(sid) || protectedChildIds.has(sid)) {
+            continue;
+          }
           orphanEventsDeleted += Number(
             delOrphanStreamStmt.run(sid, orphanCutoff).changes ?? 0,
           );
@@ -5712,7 +5822,9 @@ export class SqliteStore implements Store {
             const key = typeof row.key === "string" ? row.key : "";
             if (!key.startsWith(prefix)) continue;
             const sid = key.slice(prefix.length);
-            if (!sid || existingSessionIds.has(sid)) continue;
+            if (!sid || existingSessionIds.has(sid) || protectedChildIds.has(sid)) {
+              continue;
+            }
             const ch = Number(delKvStmt.run(key).changes ?? 0);
             if (ch > 0) {
               kvMutated = true;
@@ -5840,7 +5952,32 @@ export class SqliteStore implements Store {
       ...(archivedToolPayloadsTrimmed > 0 ? { archivedToolPayloadsTrimmed } : {}),
       ...(staleKvDeleted > 0 ? { staleKvDeleted } : {}),
       ...(staleLogsDeleted > 0 ? { staleLogsDeleted } : {}),
+      ...(subagentSessionsDeleted > 0 ? { subagentSessionsDeleted } : {}),
+      ...(subagentTranscriptEventsDeleted > 0
+        ? { subagentTranscriptEventsDeleted }
+        : {}),
     };
+  }
+
+  reclaimableBytes(): number {
+    if (this.closed) {
+      return 0;
+    }
+    try {
+      const freelistRow = this.db.prepare("PRAGMA freelist_count").get();
+      const pageSizeRow = this.db.prepare("PRAGMA page_size").get();
+      const freelistCount =
+        freelistRow && typeof freelistRow.freelist_count === "number"
+          ? freelistRow.freelist_count
+          : 0;
+      const pageSize =
+        pageSizeRow && typeof pageSizeRow.page_size === "number"
+          ? pageSizeRow.page_size
+          : 0;
+      return Math.max(0, freelistCount * pageSize);
+    } catch {
+      return 0;
+    }
   }
 
   private measureDbBytes(): number {
@@ -5861,6 +5998,8 @@ export class SqliteStore implements Store {
   compactStorage(options?: {
     readonly vacuum?: boolean;
     readonly nowMs?: number;
+    readonly prune?: boolean;
+    readonly policy?: StorageRetentionPolicy;
   }): StorageCompactResult {
     if (this.closed) {
       return {
@@ -5876,7 +6015,14 @@ export class SqliteStore implements Store {
       };
     }
     const beforeBytes = this.measureDbBytes();
-    const pruned = this.pruneStaleData(options?.nowMs ?? Date.now());
+    const shouldPrune = options?.prune ?? true;
+    const pruned: StoragePruneResult = shouldPrune
+      ? this.pruneStaleData(options?.nowMs ?? Date.now(), options?.policy)
+      : {
+          inboxDeleted: 0,
+          agentsDeleted: 0,
+          orphanEventsDeleted: 0,
+        };
     let vacuumed = false;
     try {
       if (options?.vacuum) {
