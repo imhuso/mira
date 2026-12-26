@@ -1456,7 +1456,7 @@
           "subagentSessions": "删除已结束的子代理会话",
           "subagentSessionsHint": "结束超过这个时间后，删除整个会话",
           "subagentTranscripts": "删除已归档子代理会话的对话记录",
-          "subagentTranscriptsHint": "移除已归档子代理会话的对话内容",
+          "subagentTranscriptsHint": "移除已归档子代理会话的对话内容。关闭后，仍有对话记录的已归档子代理会话会保留",
           "archivedTranscripts": "精简已归档会话的对话记录",
           "archivedTranscriptsHint": "缩短过长的工具输出并移除思考过程，保留你的消息和回复"
         },

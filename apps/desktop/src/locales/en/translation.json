@@ -1456,7 +1456,7 @@
           "subagentSessions": "Delete finished subagent sessions",
           "subagentSessionsHint": "Removes the whole session once it has been finished for this long",
           "subagentTranscripts": "Delete archived subagent transcripts",
-          "subagentTranscriptsHint": "Removes the conversation of archived subagent sessions",
+          "subagentTranscriptsHint": "Removes the conversation of archived subagent sessions. When off, archived subagent sessions that still have a conversation are kept",
           "archivedTranscripts": "Trim archived transcripts",
           "archivedTranscriptsHint": "Shortens long tool output and removes thinking; your messages and the replies stay"
         },

@@ -20875,13 +20875,29 @@ export class SessionService {
         branch: branch ?? inspected.branch,
         inspected,
         ...(defaultBranch ? { defaultBranch } : {}),
+        verifyCleanBeforeRemove: true,
+        recheck: () => {
+          const latestOthers = this.findReferencingSessions(wtPath, managed.id);
+          if (latestOthers.some((s) => this.isSessionBusyForCleanup(s))) {
+            return "running";
+          }
+          if (latestOthers.some((s) => !s.archived)) {
+            return "in_use";
+          }
+          return undefined;
+        },
       });
       if (!rmRes.removed) {
-        logIgnoredError(
-          `worktreeCleanup.${trigger}.remove`,
-          new Error(rmRes.error || "worktreeRemove failed"),
-        );
-        return retain("remove_failed");
+        const reason =
+          (rmRes.skippedReason as WorktreeRetainReason | undefined) ??
+          "remove_failed";
+        if (reason === "remove_failed") {
+          logIgnoredError(
+            `worktreeCleanup.${trigger}.remove`,
+            new Error(rmRes.error || "worktreeRemove failed"),
+          );
+        }
+        return retain(reason);
       }
       if (trigger === "archive" && projectCwdMatchesWt) {
         managed.projectCwd = repoRoot;
@@ -21338,6 +21354,7 @@ export class SessionService {
             branch: entry.branch ?? inspected.branch,
             inspected,
             ...(defaultBranch ? { defaultBranch } : {}),
+            verifyCleanBeforeRemove: true,
             recheck: () => {
               const latest = this.checkWorktreeLiveReferencesSync(
                 entry,
