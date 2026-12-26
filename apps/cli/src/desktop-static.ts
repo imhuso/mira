@@ -8,6 +8,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import * as path from "node:path";
+import { coreEntryPath } from "@mira/app";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -58,7 +59,7 @@ export function resolveDesktopDistDir(
   if (fromEnv) {
     return isDir(fromEnv) ? path.resolve(fromEnv) : null;
   }
-  const besideExe = path.join(path.dirname(execPath), "desktop-dist");
+  const besideExe = path.join(path.dirname(coreEntryPath(execPath)), "desktop-dist");
   if (isDir(besideExe)) return besideExe;
   const repoDist = path.resolve(import.meta.dirname, "..", "..", "desktop", "dist");
   if (existsSync(path.join(repoDist, "index.html"))) return repoDist;
