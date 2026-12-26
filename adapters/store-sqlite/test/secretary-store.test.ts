@@ -87,6 +87,27 @@ describe("SqliteSecretaryStore", () => {
         createdAt: 1200,
       });
 
+      const note = {
+        id: "snote_1",
+        secretaryId: "default",
+        kind: "requirement" as const,
+        cwd: "/tmp/mira",
+        projectName: "mira",
+        text: "Do not merge yet",
+        createdAt: 1400,
+        updatedAt: 1400,
+      };
+      await sec1.upsertNote(note);
+      await sec1.upsertNote({ ...note, text: "Do not merge before Friday", updatedAt: 1500 });
+      await sec1.upsertNote({
+        id: "snote_2",
+        secretaryId: "default",
+        kind: "task",
+        text: "Review the release notes",
+        createdAt: 1450,
+        updatedAt: 1450,
+      });
+
       await store1.close();
 
       // Re-open database to verify Core restart persistence
@@ -110,6 +131,29 @@ describe("SqliteSecretaryStore", () => {
 
       const grants = await sec2.listGrants("default");
       expect(grants.map((g) => g.sessionId)).toEqual(["existing_sess_9"]);
+
+      expect(await sec2.listNotes("default")).toEqual([
+        {
+          id: "snote_1",
+          secretaryId: "default",
+          kind: "requirement",
+          cwd: "/tmp/mira",
+          projectName: "mira",
+          text: "Do not merge before Friday",
+          createdAt: 1400,
+          updatedAt: 1500,
+        },
+        {
+          id: "snote_2",
+          secretaryId: "default",
+          kind: "task",
+          text: "Review the release notes",
+          createdAt: 1450,
+          updatedAt: 1450,
+        },
+      ]);
+      expect(await sec2.deleteNote("snote_1")).toBe(true);
+      expect((await sec2.listNotes("default")).map((n) => n.id)).toEqual(["snote_2"]);
 
       const audits = await sec2.listAudit({ since: 1000 });
       expect(audits.length).toBe(1);

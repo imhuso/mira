@@ -121,7 +121,7 @@ export class DispatchService {
     return store?.secretary ?? this.fallbackStore;
   }
 
-  private emitChanged(): void {
+  emitChanged(): void {
     this.deps.kernel.events.emit(SECRETARY_CHANGED_TOPIC, {
       timestamp: this.now(),
     });

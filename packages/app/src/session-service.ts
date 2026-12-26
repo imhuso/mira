@@ -4379,7 +4379,7 @@ export class SessionService {
    * compaction/rewind, or when values actually change) so already-sent message
    * prefixes stay byte-for-byte identical and prompt caches remain valid.
    */
-  private buildTurnContext(managed: ManagedSession): TurnContext {
+  private async buildTurnContext(managed: ManagedSession): Promise<TurnContext> {
     const away = this.isPresenceAway();
     const toolLess = isToolLessServedModel(managed.servedModel);
     const teamSvc = managed.parentSessionId
@@ -4404,11 +4404,13 @@ export class SessionService {
     const planTurnCtx = planSvc?.getTurnContext?.(managed.id) ?? {};
     const secretaryTurnCtx =
       managed.metadata?.role === "secretary"
-        ? (this.kernel.services
+        ? ((await this.kernel.services
             .tryGet<{
-              getTurnContext?(sessionId: string): Readonly<Record<string, string | undefined>>;
+              getTurnContext?(
+                sessionId: string,
+              ): Promise<Readonly<Record<string, string | undefined>>>;
             }>("secretary")
-            ?.getTurnContext?.(managed.id) ?? {})
+            ?.getTurnContext?.(managed.id)) ?? {})
         : {};
     return {
       presence: away ? "away" : "present",
@@ -15077,7 +15079,7 @@ export class SessionService {
         // persisted append-only by the runtime only when changed so cached prefixes never shift).
         runtimeInput = {
           ...runtimeInput,
-          turnContext: this.buildTurnContext(managed),
+          turnContext: await this.buildTurnContext(managed),
         };
         this.warnIfTurnContextUnsupported(managed.runtimeId);
 
