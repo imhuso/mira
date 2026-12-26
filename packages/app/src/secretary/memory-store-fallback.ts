@@ -2,6 +2,7 @@ import type {
   SecretaryAuditRecord,
   SecretaryDispatchRecord,
   SecretaryGrantRecord,
+  SecretaryNoteRecord,
   SecretaryProposalRecord,
   SecretaryStore,
   StoredSecretaryDispatchStatus,
@@ -12,6 +13,7 @@ export class InMemorySecretaryStore implements SecretaryStore {
   private readonly proposals = new Map<string, SecretaryProposalRecord>();
   private readonly dispatches = new Map<string, SecretaryDispatchRecord>();
   private readonly grants = new Map<string, SecretaryGrantRecord>();
+  private readonly notes = new Map<string, SecretaryNoteRecord>();
   private readonly audits: SecretaryAuditRecord[] = [];
 
   async insertProposal(record: SecretaryProposalRecord): Promise<void> {
@@ -112,6 +114,20 @@ export class InMemorySecretaryStore implements SecretaryStore {
 
   async deleteGrant(sessionId: string): Promise<boolean> {
     return this.grants.delete(sessionId);
+  }
+
+  async upsertNote(record: SecretaryNoteRecord): Promise<void> {
+    this.notes.set(record.id, record);
+  }
+
+  async listNotes(secretaryId: string): Promise<readonly SecretaryNoteRecord[]> {
+    return [...this.notes.values()]
+      .filter((n) => n.secretaryId === secretaryId)
+      .sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  async deleteNote(id: string): Promise<boolean> {
+    return this.notes.delete(id);
   }
 
   async insertAudit(record: SecretaryAuditRecord): Promise<void> {
