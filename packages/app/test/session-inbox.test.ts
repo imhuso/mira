@@ -868,7 +868,17 @@ describe("inbox & session lifecycle races", () => {
     const kernel = createKernel();
     const store = createTestStore();
     kernel.services.register("store", store);
-    const { runtime, prompts } = makeFakeRuntime();
+    // Resolves once the runtime has both prompts; they are recorded slightly earlier.
+    let markDelivered = () => {};
+    const bothDelivered = new Promise<void>((resolve) => {
+      markDelivered = resolve;
+    });
+    let delivered = 0;
+    const { runtime, prompts } = makeFakeRuntime({
+      onPrompt: () => {
+        if (++delivered === 2) markDelivered();
+      },
+    });
     kernel.services.register("runtime", runtime);
 
     const sessions = new SessionService(kernel);
@@ -900,17 +910,6 @@ describe("inbox & session lifecycle races", () => {
 
     await sessions.disposeSession(secOld.id);
     await sessions.disposeSession(deadChild.id);
-
-    const bothDelivered = new Promise<void>((resolve) => {
-      let seen = 0;
-      const unsub = kernel.events.on(SESSION_USER_PROMPT_TOPIC, (raw) => {
-        const p = raw as SessionUserPromptPayload;
-        if (p.source === "inbox" && ++seen >= 2) {
-          unsub();
-          resolve();
-        }
-      });
-    });
 
     // Late secretary dispatch finishing after old secretary session was disposed
     await inbox.enqueue({

@@ -65,6 +65,7 @@ import {
   type PromptHistoryStore,
   type SecretaryAuditRecord,
   type SecretaryDispatchRecord,
+  type SecretaryNoteRecord,
   type SecretaryGrantRecord,
   type SecretaryProposalRecord,
   type SecretaryStore,
@@ -3685,6 +3686,53 @@ class SqliteSecretaryStore implements SecretaryStore {
     return res.changes > 0;
   }
 
+  async upsertNote(record: SecretaryNoteRecord): Promise<void> {
+    this.db
+      .prepare(`
+        INSERT INTO secretary_notes (
+          id, secretary_id, kind, cwd, project_name, text, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          kind = excluded.kind,
+          cwd = excluded.cwd,
+          project_name = excluded.project_name,
+          text = excluded.text,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        record.id,
+        record.secretaryId,
+        record.kind,
+        record.cwd ?? null,
+        record.projectName ?? null,
+        record.text,
+        record.createdAt,
+        record.updatedAt,
+      );
+  }
+
+  async listNotes(secretaryId: string): Promise<readonly SecretaryNoteRecord[]> {
+    return this.db
+      .prepare(
+        "SELECT * FROM secretary_notes WHERE secretary_id = ? ORDER BY created_at, rowid",
+      )
+      .all(secretaryId)
+      .map((row) => ({
+        id: String(row.id),
+        secretaryId: String(row.secretary_id),
+        kind: row.kind === "task" ? "task" : "requirement",
+        ...(typeof row.cwd === "string" ? { cwd: row.cwd } : {}),
+        ...(typeof row.project_name === "string" ? { projectName: row.project_name } : {}),
+        text: String(row.text),
+        createdAt: Number(row.created_at),
+        updatedAt: Number(row.updated_at),
+      }));
+  }
+
+  async deleteNote(id: string): Promise<boolean> {
+    return this.db.prepare("DELETE FROM secretary_notes WHERE id = ?").run(id).changes > 0;
+  }
+
   async insertAudit(record: SecretaryAuditRecord): Promise<void> {
     this.insertAuditStmt.run(
       record.id,
@@ -4747,6 +4795,17 @@ export class SqliteStore implements Store {
         secretary_id TEXT NOT NULL DEFAULT 'default',
         granted_by TEXT NOT NULL,
         created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS secretary_notes (
+        id TEXT PRIMARY KEY,
+        secretary_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        cwd TEXT,
+        project_name TEXT,
+        text TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS secretary_audit (

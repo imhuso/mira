@@ -18,7 +18,13 @@ Mira has one secretary for all projects. Its conversation can be replaced; its w
 | Handoff from the previous conversation | The new conversation | Every turn |
 | Chat messages | The conversation, readable in history | Until compacted |
 
+Requirements and tasks are stored in Core as notes. The secretary records them with its tools; `mira secretary note list`, `note save` and `note remove` do the same from the command line. Only a turn started by the user can add, change or remove a requirement.
+
 Text taken from sessions or earlier messages is data, not a new instruction from the user.
+
+## Workbench
+
+The panel next to the conversation lists what waits for the user, the projects the secretary manages with their requirements, and other notes. Every note can be removed there. Several projects can be handed to the secretary at once: projects already on Autopilot only change their driver, the others start Autopilot.
 
 ## Attention order
 

@@ -4443,7 +4443,10 @@ export class SessionService {
    * compaction/rewind, or when values actually change) so already-sent message
    * prefixes stay byte-for-byte identical and prompt caches remain valid.
    */
-  private buildTurnContext(managed: ManagedSession): TurnContext {
+  private buildTurnContext(
+    managed: ManagedSession,
+    secretaryTurnCtx: Readonly<Record<string, string | undefined>> | undefined,
+  ): TurnContext {
     const away = this.isPresenceAway();
     const toolLess = isToolLessServedModel(managed.servedModel);
     const teamSvc = managed.parentSessionId
@@ -4466,14 +4469,6 @@ export class SessionService {
           getTurnContext?(sessionId: string): Readonly<Record<string, string | undefined>>;
         }>("planMode");
     const planTurnCtx = planSvc?.getTurnContext?.(managed.id) ?? {};
-    const secretaryTurnCtx =
-      managed.metadata?.role === "secretary"
-        ? (this.kernel.services
-            .tryGet<{
-              getTurnContext?(sessionId: string): Readonly<Record<string, string | undefined>>;
-            }>("secretary")
-            ?.getTurnContext?.(managed.id) ?? {})
-        : {};
     return {
       presence: away ? "away" : "present",
       // Read per turn so a Settings language change applies to an already-running session.
@@ -15870,9 +15865,20 @@ export class SessionService {
         // Presence / permission / team mode / hard gates travel
         // as structured runtime turnContext (kept out of UI chat events and system prompt;
         // persisted append-only by the runtime only when changed so cached prefixes never shift).
+        // Only secretary sessions wait here; every other session reaches its runtime without delay.
+        const secretaryTurnCtx =
+          managed.metadata?.role === "secretary"
+            ? await this.kernel.services
+                .tryGet<{
+                  getTurnContext?(
+                    sessionId: string,
+                  ): Promise<Readonly<Record<string, string | undefined>>>;
+                }>("secretary")
+                ?.getTurnContext?.(managed.id)
+            : undefined;
         runtimeInput = {
           ...runtimeInput,
-          turnContext: this.buildTurnContext(managed),
+          turnContext: this.buildTurnContext(managed, secretaryTurnCtx),
         };
         this.warnIfTurnContextUnsupported(managed.runtimeId);
 

@@ -2526,6 +2526,19 @@ export interface SecretaryScheduleView {
   readonly createdAt: number;
 }
 
+/** Something the secretary remembers regardless of its conversation. */
+export interface SecretaryNoteView {
+  readonly id: string;
+  /** `requirement`: a limit set by the user. `task`: work in progress and its next step. */
+  readonly kind: "requirement" | "task";
+  /** Absent when the note applies to every project. */
+  readonly cwd?: string;
+  readonly projectName?: string;
+  readonly text: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
 export interface SecretaryBoardSnapshot {
   readonly activeSecretarySessionId: string | null;
   readonly config: SecretaryConfigView;
@@ -2534,6 +2547,7 @@ export interface SecretaryBoardSnapshot {
   readonly proposals: readonly SecretaryProposalView[];
   readonly grants: readonly SecretaryGrantView[];
   readonly schedules: readonly SecretaryScheduleView[];
+  readonly notes: readonly SecretaryNoteView[];
 }
 
 export interface SecretaryHistoryItem {

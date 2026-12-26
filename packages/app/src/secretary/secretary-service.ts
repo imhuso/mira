@@ -7,7 +7,12 @@ import type {
   RuntimeSessionToolResult,
   ThinkingLevel,
 } from "@mira/runtime-api";
-import type { AutomationTrigger, Store } from "@mira/store-api";
+import type {
+  AutomationTrigger,
+  SecretaryNoteKind,
+  SecretaryNoteRecord,
+  Store,
+} from "@mira/store-api";
 import {
   SECRETARY_CHANGED_TOPIC,
   SECRETARY_CONTRIBUTION_POINT,
@@ -66,6 +71,7 @@ import {
   SECRETARY_DRIVING_TOOL_NAMES,
 } from "./driving-tools.ts";
 import { ReportBridge } from "./report-bridge.ts";
+import { SecretaryNotes } from "./secretary-notes.ts";
 import {
   extractMentionedSessionIds,
   extractSafeSessionMessages,
@@ -106,6 +112,8 @@ export const SECRETARY_ALLOWED_TOOL_NAMES: readonly string[] = [
   "schedule_remove",
   "session_remind",
   "secretary_profile_propose",
+  "note_save",
+  "note_remove",
   "memory_list",
   "memory_search",
   "memory_add",
@@ -132,6 +140,8 @@ const SECRETARY_SIDE_EFFECT_TOOLS: Readonly<Record<string, true>> = {
   session_remind: true,
   memory_add: true,
   memory_forget: true,
+  note_save: true,
+  note_remove: true,
   secretary_profile_propose: true,
   session_clean: true,
   ...Object.fromEntries(
@@ -236,7 +246,7 @@ export interface SecretarySessionResult {
 
 const HANDOFF_EVENT_LIMIT = 2_000;
 const HANDOFF_USER_MESSAGES = 8;
-const HANDOFF_DISPATCHES = 10;
+const CONTEXT_DISPATCHES = 10;
 const HANDOFF_MESSAGE_CHARS = 500;
 const HANDOFF_REPLY_CHARS = 1_500;
 
@@ -245,8 +255,21 @@ function clip(text: string, max: number): string {
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
 }
 
+const OPEN_DISPATCH_STATUSES: Readonly<Record<string, true>> = {
+  running: true,
+  "needs-user": true,
+  blocked: true,
+  stalled: true,
+};
+
+/** Text placed inside `<turn_context>` must not be able to close that block. */
+function stripTurnContextTags(text: string): string {
+  return text.replace(/<\/?turn_context>/gi, "");
+}
+
 export class SecretaryService {
   readonly dispatch: DispatchService;
+  readonly notes: SecretaryNotes;
   readonly reportBridge: ReportBridge;
   private readonly deps: SecretaryServiceDeps;
   private readonly miraHomeDir: string;
@@ -256,6 +279,8 @@ export class SecretaryService {
   private readonly now: () => number;
   private enabled: boolean;
   private hydrated = false;
+  /** Last fenced work summary; reused while unchanged because each fence has a new boundary. */
+  private fencedWork: { readonly body: string; readonly fenced: string } | undefined;
   /** Session creation in flight, shared so concurrent wakes never open two sessions. */
   private openingSession: Promise<SecretarySessionResult> | undefined;
   /** Switch requested while the secretary was busy; runs once `fromId` is idle. */
@@ -319,6 +344,8 @@ export class SecretaryService {
       },
       clock: this.now,
     });
+
+    this.notes = new SecretaryNotes(this.dispatch, this.now);
 
     this.reportBridge = new ReportBridge({
       kernel: deps.kernel,
@@ -957,10 +984,9 @@ export class SecretaryService {
    * conversation, so the turn context stays identical between turns.
    */
   private async buildHandoff(fromId: string): Promise<string | undefined> {
-    const [events, dispatches] = await Promise.all([
-      this.deps.sessions.getHistory(fromId, { tailLimit: HANDOFF_EVENT_LIMIT }),
-      this.dispatch.listDispatches({ limit: 100 }),
-    ]);
+    const events = await this.deps.sessions.getHistory(fromId, {
+      tailLimit: HANDOFF_EVENT_LIMIT,
+    });
     const userMessages: string[] = [];
     let reply = "";
     for (const row of events) {
@@ -990,38 +1016,81 @@ export class SecretaryService {
       const received = this.deps.sessions.getSession(fromId)?.metadata?.handoff;
       if (typeof received === "string") return received;
     }
-    const open = dispatches
-      .filter((d) => d.status !== "completed")
-      .slice(0, HANDOFF_DISPATCHES);
     const blocks = [
       recent.length > 0
         ? `Recent user messages:\n${recent.map((m) => `- ${m}`).join("\n")}`
         : "",
       reply.trim() ? `Last reply:\n${clip(reply, HANDOFF_REPLY_CHARS)}` : "",
+    ].filter(Boolean);
+    if (blocks.length === 0) return undefined;
+    return fenceUntrusted(stripTurnContextTags(blocks.join("\n\n")), {
+      source: "previous-conversation",
+    });
+  }
+
+  /** Managed projects, open dispatches and the secretary's own task notes. */
+  private async describeWork(tasks: readonly string[]): Promise<string | undefined> {
+    const [dispatches, autopilot] = await Promise.all([
+      this.dispatch.listDispatches({ limit: 100 }),
+      this.deps.autopilot?.status({}) ?? [],
+    ]);
+    const managed = (Array.isArray(autopilot) ? autopilot : [autopilot]).filter((s) => s.enabled);
+    const open = dispatches
+      .filter((d) => OPEN_DISPATCH_STATUSES[d.status])
+      .slice(0, CONTEXT_DISPATCHES);
+    const body = [
+      managed.length > 0
+        ? `Projects on Autopilot:\n${managed
+            .map((s) => `- ${path.basename(s.cwd)} (driver: ${s.driver.id})`)
+            .join("\n")}`
+        : "",
       open.length > 0
-        ? `Unfinished dispatches:\n${open
+        ? `Open dispatches:\n${open
             .map(
               (d) =>
                 `- [${d.status}] ${d.projectName ?? d.projectId ?? ""}: ${clip(d.goal, HANDOFF_MESSAGE_CHARS)}`,
             )
             .join("\n")}`
         : "",
-    ].filter(Boolean);
-    if (blocks.length === 0) return undefined;
-    // The text ends up inside `<turn_context>`; it must not be able to close that block.
-    return fenceUntrusted(blocks.join("\n\n").replace(/<\/?turn_context>/gi, ""), {
-      source: "previous-conversation",
-    });
+      tasks.length > 0 ? `Your notes:\n${tasks.join("\n")}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    if (!body) return undefined;
+    if (this.fencedWork?.body !== body) {
+      this.fencedWork = {
+        body,
+        fenced: fenceUntrusted(stripTurnContextTags(body), { source: "secretary-work" }),
+      };
+    }
+    return this.fencedWork.fenced;
   }
 
   /** Per-turn context of a secretary session, merged by SessionService. */
-  getTurnContext(sessionId: string): Readonly<Record<string, string | undefined>> {
+  async getTurnContext(
+    sessionId: string,
+  ): Promise<Readonly<Record<string, string | undefined>>> {
+    if (!this.isEnabled()) return {};
+    const requirements: string[] = [];
+    const tasks: string[] = [];
+    for (const note of await this.notes.list()) {
+      const line = `- [${note.id}] ${note.projectName ?? "all projects"}: ${note.text}`;
+      (note.kind === "requirement" ? requirements : tasks).push(line);
+    }
+    const work = await this.describeWork(tasks);
     const handoff = this.deps.sessions.getSession(sessionId)?.metadata?.handoff;
-    if (!this.isEnabled() || typeof handoff !== "string") return {};
     return {
-      previous_conversation_hint:
-        "Background from the conversation before this one. Keep honoring limits the user set there; do not resume its topics unless asked.",
-      previous_conversation: handoff,
+      ...(requirements.length > 0
+        ? { user_requirements: stripTurnContextTags(requirements.join("\n")) }
+        : {}),
+      ...(work ? { work_in_progress: work } : {}),
+      ...(typeof handoff === "string"
+        ? {
+            previous_conversation_hint:
+              "Background from the conversation before this one. Keep honoring limits the user set there; do not resume its topics unless asked.",
+            previous_conversation: handoff,
+          }
+        : {}),
     };
   }
 
@@ -1321,11 +1390,12 @@ export class SecretaryService {
 
   async getBoardSnapshot(): Promise<SecretaryBoardSnapshot> {
     this.assertEnabled();
-    const [runningCount, dispatches, proposals, grants] = await Promise.all([
+    const [runningCount, dispatches, proposals, grants, notes] = await Promise.all([
       this.dispatch.countRunningDispatches(),
       this.dispatch.listDispatches({ limit: 100 }),
       this.dispatch.listProposals({ limit: 100 }),
       this.dispatch.listGrants(),
+      this.notes.list(),
     ]);
     return {
       activeSecretarySessionId: this.findLatestSecretarySession()?.id ?? null,
@@ -1335,7 +1405,33 @@ export class SecretaryService {
       proposals,
       grants,
       schedules: this.listSecretarySchedules(),
+      notes: notes.map(({ secretaryId: _secretaryId, ...note }) => note),
     };
+  }
+
+  /** Requirements are the user's own limits: only a turn the user started may change them. */
+  private assertCanChangeNote(
+    kind: SecretaryNoteKind,
+    sessionId: string | undefined,
+  ): void {
+    if (kind === "task" || this.isUserInitiatedTurn(sessionId)) return;
+    throw new AppError(
+      "SECRETARY_NOTE_USER_ONLY",
+      -32010,
+      "Only the user can add, change or remove a requirement.",
+    );
+  }
+
+  private async runNoteTool(
+    run: () => Promise<SecretaryNoteRecord>,
+  ): Promise<RuntimeSessionToolResult> {
+    try {
+      const { id, kind, projectName, text } = await run();
+      // A null project means the note applies to every project.
+      return jsonToolResult({ id, kind, project: projectName ?? null, text });
+    } catch (err) {
+      return jsonToolResult({ error: err instanceof Error ? err.message : String(err) }, true);
+    }
   }
 
   async listAudit(options?: {
@@ -2756,6 +2852,65 @@ export class SecretaryService {
           });
           return jsonToolResult(res);
         },
+      },
+      {
+        name: "note_save",
+        label: "Remember for a Project",
+        description:
+          "Save a standing user requirement (kind `requirement`, e.g. \"do not merge yet\") or work you are following and its next step (kind `task`). Saved notes are given to you every turn, in every conversation. Pass `id` to update an existing note.",
+        readOnlyHint: true,
+        toolClass: "read-only",
+        inputSchema: {
+          type: "object",
+          required: ["kind", "text"],
+          properties: {
+            id: { type: "string", description: "Note ID to update; omit to add a note" },
+            kind: { type: "string", enum: ["requirement", "task"] },
+            projectId: {
+              type: "string",
+              description: "Project ID, name, or path; omit when it applies to every project",
+            },
+            text: { type: "string", description: "One short sentence, at most 500 characters" },
+          },
+          additionalProperties: false,
+        },
+        execute: async (call, ctx) =>
+          this.runNoteTool(async () => {
+            const { id, kind, projectId, text } = call.arguments;
+            const noteKind = kind === "task" ? "task" : "requirement";
+            const noteId = typeof id === "string" && id ? id : undefined;
+            this.assertCanChangeNote(
+              noteId ? (await this.notes.get(noteId)).kind : noteKind,
+              ctx?.sessionId,
+            );
+            return this.notes.save({
+              ...(noteId ? { id: noteId } : {}),
+              kind: noteKind,
+              ...(typeof projectId === "string" ? { project: projectId } : {}),
+              text: String(text ?? ""),
+              ...(ctx?.sessionId ? { originSessionId: ctx.sessionId } : {}),
+            });
+          }),
+      },
+      {
+        name: "note_remove",
+        label: "Forget a Project Note",
+        description:
+          "Remove a note once the user lifts the requirement or the task is finished.",
+        readOnlyHint: true,
+        toolClass: "read-only",
+        inputSchema: {
+          type: "object",
+          required: ["id"],
+          properties: { id: { type: "string", description: "Note ID" } },
+          additionalProperties: false,
+        },
+        execute: async (call, ctx) =>
+          this.runNoteTool(async () => {
+            const id = String(call.arguments.id ?? "");
+            this.assertCanChangeNote((await this.notes.get(id)).kind, ctx?.sessionId);
+            return this.notes.remove(id, ctx?.sessionId);
+          }),
       },
       {
         name: "memory_forget",

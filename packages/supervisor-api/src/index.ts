@@ -73,8 +73,10 @@ export interface SupervisorHandoffOptions {
    */
   readonly detached?: boolean;
   /**
-   * When `true`, forces a full service reload (`bootout` + `bootstrap` + `kickstart`)
-   * so updated manifest contents take effect cleanly.
+   * When `true`, registers the service again instead of only restarting its process, so
+   * nothing the OS remembers about the old manifest or executable applies to the new one.
+   * Use it whenever the executable was replaced. It resets the reported `runs` count.
+   * From inside the supervised process, combine with `detached`.
    */
   readonly reloadManifest?: boolean;
   /**
