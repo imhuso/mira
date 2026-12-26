@@ -133,7 +133,7 @@ export function registerDaemonRpcCommands(ctx: RpcContext): void {
         timeoutMs: {
           type: "integer",
           description:
-            "Maximum time in milliseconds to wait for running sessions to become idle (defaults to 1800000)",
+            "Maximum time in milliseconds to wait for running turns before switching anyway; interrupted turns resume afterwards (defaults to 10000)",
         },
         confirmSeconds: {
           type: "integer",

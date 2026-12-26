@@ -74,8 +74,11 @@ function copySiblingDesktopDist(binaryPath: string, stagingDir: string): void {
 export const DAEMON_SERVICE_NAME = "daemon";
 export const DAEMON_CHANGED_TOPIC = "daemon.changed";
 export const DEFAULT_DAEMON_IDLE_WAIT_TIMEOUT_MS = 30 * 60_000;
-/** Upgrade drain deadline: after it, cut over and let interrupted turns auto-resume. */
-export const DEFAULT_DAEMON_DRAIN_TIMEOUT_MS = 10 * 60_000;
+/**
+ * Upgrade drain deadline: after it, cut over and let interrupted turns auto-resume. Short, because
+ * new messages are held meanwhile; it only lets turns that are about to end finish cleanly.
+ */
+export const DEFAULT_DAEMON_DRAIN_TIMEOUT_MS = 10_000;
 export const DEFAULT_DAEMON_CONFIRM_SECONDS = 60;
 export const DEFAULT_DAEMON_KEEP_VERSIONS = 3;
 export const DEFAULT_MIRA_CORE_VERSION = "0.0.1";
@@ -1113,7 +1116,7 @@ export class DaemonService {
             sessions.setDraining(false);
             throw err;
           }
-          void this.getNotifications()
+          if (!options.quiet) void this.getNotifications()
             ?.notify({
               source: "daemon",
               tone: "warning",

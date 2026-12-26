@@ -18,7 +18,6 @@ const UPDATE_COMMANDS = [
   "update.status",
   "update.check",
   "update.install",
-  "update.switchNow",
   "update.channel",
   "update.autoCheck",
 ] as const;
@@ -61,12 +60,10 @@ export function UpdateSettingsSection() {
   const fetchUpdate = useUpdateStore((s) => s.fetchUpdate);
   const checkUpdate = useUpdateStore((s) => s.checkUpdate);
   const installUpdate = useUpdateStore((s) => s.installUpdate);
-  const switchUpdateNow = useUpdateStore((s) => s.switchUpdateNow);
   const setUpdateChannel = useUpdateStore((s) => s.setUpdateChannel);
   const setUpdateAutoCheck = useUpdateStore((s) => s.setUpdateAutoCheck);
   const reopenDesktopApp = useDaemonStore((s) => s.reopenDesktopApp);
   const [confirmDowngrade, setConfirmDowngrade] = useState(false);
-  const [confirmSwitch, setConfirmSwitch] = useState(false);
 
   useEffect(() => {
     if (connected && allowed) void fetchUpdate();
@@ -109,10 +106,6 @@ export function UpdateSettingsSection() {
             {phase === "restart-required" ? (
               <Button size="sm" variant="secondary" onClick={() => run(reopenDesktopApp)}>
                 {t("composer.banners.reopenApp")}
-              </Button>
-            ) : phase === "switching" ? (
-              <Button size="sm" variant="secondary" onClick={() => setConfirmSwitch(true)}>
-                {t("settings.general.updateSwitchNow")}
               </Button>
             ) : available && status.supported ? (
               <Button
@@ -196,18 +189,6 @@ export function UpdateSettingsSection() {
         onConfirm={() => {
           setConfirmDowngrade(false);
           run(() => installUpdate({ allowDowngrade: true }));
-        }}
-      />
-      <ConfirmDialog
-        open={confirmSwitch}
-        title={t("settings.general.updateSwitchNowTitle")}
-        description={t("settings.general.updateSwitchNowDescription")}
-        confirmLabel={t("settings.general.updateSwitchNow")}
-        cancelLabel={t("common.cancel")}
-        onCancel={() => setConfirmSwitch(false)}
-        onConfirm={() => {
-          setConfirmSwitch(false);
-          run(switchUpdateNow);
         }}
       />
     </section>
