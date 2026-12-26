@@ -1335,6 +1335,23 @@ export interface SecretaryStore {
   }): Promise<readonly SecretaryAuditRecord[]>;
 }
 
+export interface StorageRetentionRule {
+  readonly enabled: boolean;
+  readonly days: number;
+}
+
+export interface StorageRetentionPolicy {
+  readonly subagentSessions: StorageRetentionRule;
+  readonly subagentTranscripts: StorageRetentionRule;
+  readonly archivedTranscripts: StorageRetentionRule;
+}
+
+export const DEFAULT_STORAGE_RETENTION_POLICY: StorageRetentionPolicy = {
+  subagentSessions: { enabled: true, days: 14 },
+  subagentTranscripts: { enabled: true, days: 2 },
+  archivedTranscripts: { enabled: true, days: 14 },
+};
+
 export interface StoragePruneResult {
   readonly inboxDeleted: number;
   readonly agentsDeleted: number;
@@ -1343,6 +1360,8 @@ export interface StoragePruneResult {
   readonly archivedToolPayloadsTrimmed?: number;
   readonly staleKvDeleted?: number;
   readonly staleLogsDeleted?: number;
+  readonly subagentSessionsDeleted?: number;
+  readonly subagentTranscriptEventsDeleted?: number;
 }
 
 export interface StorageCompactResult {
@@ -1367,12 +1386,19 @@ export interface Store {
   readonly devices?: DeviceStore;
   readonly secretary?: SecretaryStore;
   /** Optional background storage hygiene hook for reclaiming expired inbox, terminal agent, and orphan event rows. */
-  pruneStaleData?(nowMs?: number): StoragePruneResult;
+  pruneStaleData?(
+    nowMs?: number,
+    policy?: StorageRetentionPolicy,
+  ): StoragePruneResult;
   /** Optional on-demand compaction hook (prune + incremental/full vacuum + WAL truncate). */
   compactStorage?(options?: {
     readonly vacuum?: boolean;
     readonly nowMs?: number;
+    readonly prune?: boolean;
+    readonly policy?: StorageRetentionPolicy;
   }): StorageCompactResult;
+  /** Optional read-only estimate of reclaimable bytes from SQLite freelist pages. */
+  reclaimableBytes?(): number;
   /** Optional hint for SQLite-backed stores to release non-essential page cache memory when idle. */
   shrinkMemory?(): void;
   close(): Promise<void>;

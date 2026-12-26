@@ -29,8 +29,13 @@ import {
   type UiFontPresetId,
 } from "@mira/ui-api";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { UNIFIED_NAMESPACE_ROOTS, type PrivacyConfig } from "./config/config-schema.ts";
+import {
+  UNIFIED_NAMESPACE_ROOTS,
+  type PrivacyConfig,
+  type StorageConfig,
+} from "./config/config-schema.ts";
 import { isSecretRef } from "./secret-store.ts";
+import { trimDashes } from "./trim-dashes.ts";
 
 export const VALID_THEME_MODES: readonly ThemeMode[] = [
   "system",
@@ -594,11 +599,8 @@ export function computeProjectStorageId(cwd: string): string {
   const canonical = resolveCanonicalProjectRoot(cwd);
   const rawBase = path.basename(canonical) || "project";
   const slug =
-    rawBase
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 32) || "project";
+    trimDashes(rawBase.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")).slice(0, 32) ||
+    "project";
   const digest = crypto
     .createHash("sha256")
     .update(canonical)
@@ -1615,6 +1617,8 @@ export interface MiraConfig {
   readonly inbox?: Readonly<Record<string, unknown>>;
   /** Outbound privacy masking. Global-only: repo config must not weaken it. */
   readonly privacy?: Partial<PrivacyConfig>;
+  /** Automatic storage cleanup retention policy. Global-only: repo/child config must not loosen it. */
+  readonly storage?: Partial<StorageConfig>;
   readonly agents?: Readonly<Record<string, unknown>>;
   readonly modelRoles?: Readonly<Record<string, unknown>>;
   readonly retry?: Readonly<Record<string, unknown>>;

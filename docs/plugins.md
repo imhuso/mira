@@ -92,6 +92,7 @@ Everything you register is removed when the plugin stops or fails. Plugins do no
 | `automation.source` | A source of items for automations |
 | `change.check` | An extra check in the change risk gate |
 | `privacy.detector` | A detector for outgoing sensitive data |
+| `storage.area` | A storage usage and safe cleanup area (reports size, preview items/kept reasons, and cleanup via guarded `StorageFs`) |
 | `channel` | A messaging channel |
 | `secretary` | Turns on the secretary |
 | `ui.page`, `ui.status`, `ui.composer.top`, `ui.content` | A declarative page, a status item, a banner above the session, and rendering of chat content |

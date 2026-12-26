@@ -287,6 +287,8 @@ export class SecretaryService {
   private pendingSwitch:
     | { readonly fromId: string; readonly resumeId?: string }
     | undefined;
+  /** Archived secretary session currently being resumed while handoff is built. */
+  private resumingSessionId: string | undefined;
   /**
    * Secretary sessions whose current turn came from an untrusted source (non-owner IM sender,
    * forwarded / quoted text). Side-effect tools refuse while set.
@@ -1150,20 +1152,29 @@ export class SecretaryService {
     const busy = others.find((s) => this.isSessionBusy(s.id));
     if (busy && !options?.interrupt) return this.deferSwitch(busy, target.id);
     this.pendingSwitch = undefined;
-    const handoff = others[0] ? await this.buildHandoff(others[0].id) : undefined;
-    const now = this.now();
-    const metadata = {
-      ...(target.metadata ?? {}),
-      ...(handoff ? { handoff } : {}),
-    };
-    await Promise.resolve(
-      this.deps.sessions.updateSession(target.id, {
-        archived: false,
-        lastActiveAt: now,
-        metadata,
-      }),
-    );
-    await this.retireSessions(others, target.id);
+    this.resumingSessionId = target.id;
+    let now: number;
+    let metadata: Record<string, unknown>;
+    try {
+      const handoff = others[0] ? await this.buildHandoff(others[0].id) : undefined;
+      now = this.now();
+      metadata = {
+        ...(target.metadata ?? {}),
+        ...(handoff ? { handoff } : {}),
+      };
+      await Promise.resolve(
+        this.deps.sessions.updateSession(target.id, {
+          archived: false,
+          lastActiveAt: now,
+          metadata,
+        }),
+      );
+      await this.retireSessions(others, target.id);
+    } finally {
+      if (this.resumingSessionId === target.id) {
+        this.resumingSessionId = undefined;
+      }
+    }
 
     const refreshed = this.deps.sessions.getSession(target.id) ?? {
       ...target,
@@ -3070,8 +3081,18 @@ export class SecretaryService {
       );
   }
 
+  /** True when `sessionId` is referenced by a deferred or in-flight secretary switch. */
+  hasPendingSwitchTarget(sessionId: string): boolean {
+    return (
+      this.pendingSwitch?.resumeId === sessionId ||
+      this.pendingSwitch?.fromId === sessionId ||
+      this.resumingSessionId === sessionId
+    );
+  }
+
   dispose(): void {
     this.pendingSwitch = undefined;
+    this.resumingSessionId = undefined;
     this.reportBridge.dispose();
     for (const unsub of this.unsubs) {
       unsub();

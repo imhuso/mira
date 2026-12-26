@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@mira/runtime-api": "workspace:*"
+    "@mira/runtime-api": "workspace:*",
+    "@mira/storage-api": "workspace:*"
   }
 }

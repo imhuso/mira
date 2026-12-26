@@ -243,6 +243,7 @@ const OPERATE_ALLOWED_PREFIXES: readonly string[] = [
   "agents.",
   "unattended.",
   "secretary.",
+  "storage.",
 ];
 
 export const RPC_REMOTE_SCOPE_DENIED = -32043;

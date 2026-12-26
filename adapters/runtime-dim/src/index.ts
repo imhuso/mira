@@ -42,3 +42,8 @@ export {
   parseDimVersion,
   type ParsedDimVersion,
 } from "./version.ts";
+export {
+  createDimStorageArea,
+  DIM_STORAGE_AREA_ID,
+  type DimStorageAreaOptions,
+} from "./storage-area.ts";

@@ -699,7 +699,8 @@ describe("Session worktree lifecycle cleanup", () => {
       expect(cleanRes.ok).toBe(true);
       expect(cleanRes.cleanedCount).toBe(5);
       expect(cleanRes.archivedSessionIds?.length).toBe(5);
-      expect(inspectSpy).toHaveBeenCalledTimes(5);
+      // 5 initial inspections + 5 pre-removal re-checks inside worktreeRemove.
+      expect(inspectSpy).toHaveBeenCalledTimes(10);
       for (const wtPath of wtPaths) {
         expect(fs.existsSync(wtPath)).toBe(false);
       }
@@ -749,6 +750,189 @@ describe("Session worktree lifecycle cleanup", () => {
           // Already unlocked or removed.
         }
       }
+      await git.drainPendingTrashDeletions();
+      await router.dispose();
+      await sessions.disposeAll();
+    }
+  });
+});
+
+describe("Worktree cleanup pre-removal re-check (P2-1)", () => {
+  const originalMiraHome = process.env.MIRA_HOME;
+
+  afterEach(() => {
+    if (originalMiraHome === undefined) {
+      delete process.env.MIRA_HOME;
+    } else {
+      process.env.MIRA_HOME = originalMiraHome;
+    }
+  });
+
+  function setupIsolatedHarness() {
+    process.env.MIRA_HOME = makeTempDir("mira-wt-recheck-home-");
+    const env = initRepoWithRemote();
+    const harness = setupHarness(env.configPath, env.managedBase);
+    return { ...env, ...harness };
+  }
+
+  for (const kind of ["untracked", "dirty", "unpushed"] as const) {
+    it(`cleanupSessionWorktree retains worktree and branch when ${kind} work is written after inspection`, async () => {
+      const { repoDir, git, sessions, router } = setupIsolatedHarness();
+      try {
+        const branch = `feat/recheck-dispose-${kind}`;
+        const wt = await git.worktreeCreate(repoDir, branch);
+        const created = await sessions.createSession({
+          cwd: wt.path,
+          model: { provider: "stub", id: "stub-model" },
+        });
+
+        const origInspect = git.worktreeInspect.bind(git);
+        vi.spyOn(git, "worktreeInspect").mockImplementationOnce(async (...args) => {
+          const res = await origInspect(...args);
+          if (kind === "untracked") {
+            fs.writeFileSync(path.join(wt.path, "late-untracked.txt"), "precious\n", "utf8");
+          } else if (kind === "dirty") {
+            fs.writeFileSync(path.join(wt.path, "README.md"), "# late edit\n", "utf8");
+          } else {
+            fs.writeFileSync(path.join(wt.path, "late-commit.txt"), "committed\n", "utf8");
+            runGitSync(wt.path, ["add", "late-commit.txt"]);
+            runGitSync(wt.path, ["commit", "-m", "late unpushed commit"]);
+          }
+          return res;
+        });
+
+        const disposeRes = (await router.dispatch("session.dispose", {
+          sessionId: created.id,
+        })) as SessionDisposeResult;
+
+        expect(disposeRes.ok).toBe(true);
+        expect(disposeRes.worktreeRemoved).toBeUndefined();
+        expect(disposeRes.worktreeBranchDeleted).toBeUndefined();
+        expect(disposeRes.worktreeRetained?.reason).toBe(kind);
+        expect(fs.existsSync(wt.path)).toBe(true);
+        expect(localBranchExists(repoDir, branch)).toBe(true);
+        if (kind === "untracked") {
+          expect(fs.readFileSync(path.join(wt.path, "late-untracked.txt"), "utf8")).toBe("precious\n");
+        } else if (kind === "dirty") {
+          expect(fs.readFileSync(path.join(wt.path, "README.md"), "utf8")).toBe("# late edit\n");
+        } else {
+          expect(fs.readFileSync(path.join(wt.path, "late-commit.txt"), "utf8")).toBe("committed\n");
+        }
+      } finally {
+        await git.drainPendingTrashDeletions();
+        await router.dispose();
+        await sessions.disposeAll();
+      }
+    });
+
+    it(`pruneWorktrees retains worktree and branch when ${kind} work is written after inspection`, async () => {
+      const { repoDir, git, sessions, router } = setupIsolatedHarness();
+      try {
+        const branch = `feat/recheck-prune-${kind}`;
+        const wt = await git.worktreeCreate(repoDir, branch);
+
+        const origInspect = git.worktreeInspect.bind(git);
+        vi.spyOn(git, "worktreeInspect").mockImplementationOnce(async (...args) => {
+          const res = await origInspect(...args);
+          if (kind === "untracked") {
+            fs.writeFileSync(path.join(wt.path, "late-untracked.txt"), "precious\n", "utf8");
+          } else if (kind === "dirty") {
+            fs.writeFileSync(path.join(wt.path, "README.md"), "# late edit\n", "utf8");
+          } else {
+            fs.writeFileSync(path.join(wt.path, "late-commit.txt"), "committed\n", "utf8");
+            runGitSync(wt.path, ["add", "late-commit.txt"]);
+            runGitSync(wt.path, ["commit", "-m", "late unpushed commit"]);
+          }
+          return res;
+        });
+
+        const pruneRes = await sessions.pruneWorktrees({
+          project: repoDir,
+        });
+
+        expect(pruneRes.removed).toBe(0);
+        expect(pruneRes.retained).toBe(1);
+        const item = pruneRes.items.find((i) => fs.realpathSync(i.path) === fs.realpathSync(wt.path));
+        expect(item?.action).toBe("retained");
+        expect(item?.retainReason).toBe(kind);
+        expect(fs.existsSync(wt.path)).toBe(true);
+        expect(localBranchExists(repoDir, branch)).toBe(true);
+        if (kind === "untracked") {
+          expect(fs.readFileSync(path.join(wt.path, "late-untracked.txt"), "utf8")).toBe("precious\n");
+        } else if (kind === "dirty") {
+          expect(fs.readFileSync(path.join(wt.path, "README.md"), "utf8")).toBe("# late edit\n");
+        } else {
+          expect(fs.readFileSync(path.join(wt.path, "late-commit.txt"), "utf8")).toBe("committed\n");
+        }
+      } finally {
+        await git.drainPendingTrashDeletions();
+        await router.dispose();
+        await sessions.disposeAll();
+      }
+    });
+  }
+
+  it("cleanupSessionWorktree retains worktree when another session starts using it after inspection", async () => {
+    const { repoDir, git, sessions, router } = setupIsolatedHarness();
+    try {
+      const branch = "feat/recheck-late-session";
+      const wt = await git.worktreeCreate(repoDir, branch);
+      const created = await sessions.createSession({
+        cwd: wt.path,
+        model: { provider: "stub", id: "stub-model" },
+      });
+
+      const origInspect = git.worktreeInspect.bind(git);
+      vi.spyOn(git, "worktreeInspect").mockImplementationOnce(async (...args) => {
+        const res = await origInspect(...args);
+        await sessions.createSession({
+          cwd: wt.path,
+          model: { provider: "stub", id: "stub-model" },
+        });
+        return res;
+      });
+
+      const disposeRes = (await router.dispatch("session.dispose", {
+        sessionId: created.id,
+      })) as SessionDisposeResult;
+
+      expect(disposeRes.ok).toBe(true);
+      expect(disposeRes.worktreeRemoved).toBeUndefined();
+      expect(disposeRes.worktreeRetained?.reason).toBe("in_use");
+      expect(fs.existsSync(wt.path)).toBe(true);
+      expect(localBranchExists(repoDir, branch)).toBe(true);
+    } finally {
+      await git.drainPendingTrashDeletions();
+      await router.dispose();
+      await sessions.disposeAll();
+    }
+  });
+
+  it("still removes an unchanged clean worktree in both cleanupSessionWorktree and pruneWorktrees", async () => {
+    const { repoDir, git, sessions, router } = setupIsolatedHarness();
+    try {
+      const wt1 = await git.worktreeCreate(repoDir, "feat/recheck-clean-dispose");
+      const s1 = await sessions.createSession({
+        cwd: wt1.path,
+        model: { provider: "stub", id: "stub-model" },
+      });
+      const disposeRes = (await router.dispatch("session.dispose", {
+        sessionId: s1.id,
+      })) as SessionDisposeResult;
+      expect(disposeRes.ok).toBe(true);
+      expect(disposeRes.worktreeRemoved).toBe(true);
+      expect(disposeRes.worktreeBranchDeleted).toBe(true);
+      expect(fs.existsSync(wt1.path)).toBe(false);
+      expect(localBranchExists(repoDir, "feat/recheck-clean-dispose")).toBe(false);
+
+      const wt2 = await git.worktreeCreate(repoDir, "feat/recheck-clean-prune");
+      const pruneRes = await sessions.pruneWorktrees({
+        project: repoDir,
+      });
+      expect(pruneRes.removed).toBe(1);
+      expect(fs.existsSync(wt2.path)).toBe(false);
+      expect(localBranchExists(repoDir, "feat/recheck-clean-prune")).toBe(false);
+    } finally {
       await git.drainPendingTrashDeletions();
       await router.dispose();
       await sessions.disposeAll();

@@ -85,6 +85,39 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     hintKey: "settings.privacy.lists.allowHint",
     keywords: ["allow", "whitelist", "放行", "白名单"],
   },
+  // ── Storage ───────────────────────────────────────────────────────────────
+  {
+    id: "storage.overview",
+    tab: "storage",
+    sectionKey: "settings.tabs.storage",
+    labelKey: "settings.storage.overview.title",
+    hintKey: "settings.storage.overview.hint",
+    keywords: ["disk", "space", "size", "usage", "磁盘", "空间", "占用", "容量"],
+  },
+  {
+    id: "storage.cleanup",
+    tab: "storage",
+    sectionKey: "settings.tabs.storage",
+    labelKey: "settings.storage.cleanup.title",
+    hintKey: "settings.storage.cleanup.hint",
+    keywords: ["clean", "delete", "free", "cache", "disk", "清理", "删除", "缓存", "释放空间"],
+  },
+  {
+    id: "storage.automatic",
+    tab: "storage",
+    sectionKey: "settings.tabs.storage",
+    labelKey: "settings.storage.automatic.title",
+    hintKey: "settings.storage.automatic.hint",
+    keywords: ["retention", "days", "prune", "subagent", "保留", "天数", "自动删除", "子代理"],
+  },
+  {
+    id: "storage.history",
+    tab: "storage",
+    sectionKey: "settings.tabs.storage",
+    labelKey: "settings.storage.history.title",
+    hintKey: "settings.storage.history.hint",
+    keywords: ["log", "removed", "记录", "已删除"],
+  },
   // ── Browser Testing & Multi-Profile ───────────────────────────────────────
   {
     id: "browser.profiles",

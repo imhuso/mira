@@ -92,6 +92,7 @@ bun build src/index.ts --target=bun --outfile dist/index.js
 | `automation.source` | 自动化的条目来源 |
 | `change.check` | 改动风险闸门的额外检查 |
 | `privacy.detector` | 出站敏感信息检测器 |
+| `storage.area` | 存储占用统计与安全清理区域（上报占用、预览可清理与保留原因，并通过受保护的 `StorageFs` 执行清理） |
 | `channel` | 消息通道 |
 | `secretary` | 启用秘书 |
 | `ui.page`、`ui.status`、`ui.composer.top`、`ui.content` | 声明式页面、状态项、会话上方横幅、聊天内容渲染 |

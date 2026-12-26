@@ -10,6 +10,7 @@
       "@mira/runtime-api": ["./packages/runtime-api/src/index.ts"],
       "@mira/tool-api": ["./packages/tool-api/src/index.ts"],
       "@mira/ui-api": ["./packages/ui-api/src/index.ts"],
+      "@mira/storage-api": ["./packages/storage-api/src/index.ts"],
       "@mira/store-api": ["./packages/store-api/src/index.ts"],
       "@mira/supervisor-api": ["./packages/supervisor-api/src/index.ts"],
       "@mira/kernel": ["./packages/kernel/src/index.ts"],
