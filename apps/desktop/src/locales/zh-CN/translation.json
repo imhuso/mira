@@ -6671,6 +6671,8 @@
     "teamStart": "团队开工",
     "smartStart": "智能开工",
     "smartStarted": "已启动智能开工",
+    "smartStartingHint": "正在检查需求并选择模型，完成后自动打开会话",
+    "starting": "正在开工…",
     "readyHint_one": "{{count}} 条待开工",
     "readyHint_other": "{{count}} 条待开工",
     "modelDefault": "默认模型",
