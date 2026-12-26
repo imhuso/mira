@@ -54,6 +54,7 @@ nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
+  include: apps/desktop/electron/installer.nsh
   artifactName: Mira-v${version}-windows-x64.${ext}
 linux:
   icon: apps/desktop/src-tauri/icons/icon.png

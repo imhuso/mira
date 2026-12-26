@@ -68,7 +68,7 @@ chmod +x Mira-vX.Y.Z-linux-x64.AppImage
 
 ### 从源码构建
 
-需要 [Bun](https://bun.sh) 1.4.4、Node.js 24、ripgrep 和 Rust 1.93.1。
+需要 [Bun](https://bun.sh) 1.4.4、Node.js 24 和 ripgrep。
 
 ```bash
 git clone https://github.com/imhuso/mira.git
@@ -76,28 +76,13 @@ cd mira
 bun install --frozen-lockfile
 ```
 
-在 Linux 上，先安装构建所需的软件包（Ubuntu 包名）：
+然后构建当前系统的安装包：
 
 ```bash
-sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf
+bun run build:electron
 ```
 
-然后按系统构建：
-
-```bash
-# macOS
-bun run build:desktop
-
-# Windows
-bun run build:sidecar
-bun run --cwd apps/desktop tauri build --bundles nsis
-
-# Linux
-bun run build:sidecar
-NO_STRIP=true bun run --cwd apps/desktop tauri build --bundles appimage,deb
-```
-
-构建结果位于 `apps/desktop/src-tauri/target/release/bundle/`：macOS 在 `macos/`，Windows 在 `nsis/`，Linux 在 `appimage/` 和 `deb/`。检查和测试方法见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+构建结果位于 `apps/desktop/dist/electron-release/`。检查和测试方法见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 上手
 
@@ -130,7 +115,7 @@ mira session prompt <session-id> "给登录表单补一个测试"
 
 ## 技术栈
 
-- 桌面外壳：Tauri 2 和 Rust，不是 Electron
+- 桌面外壳：Electron
 - 界面：TypeScript、React 19、Vite 和 Tailwind CSS 4
 - Core 与 `mira` 命令：运行在 Bun 上的 TypeScript，编译成单个可执行文件
 - 本地数据：SQLite

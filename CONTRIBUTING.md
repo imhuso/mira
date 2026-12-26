@@ -29,7 +29,7 @@ bun run check   # types, dependency rules, lint, design rules
 bun run test
 ```
 
-An Electron desktop shell currently lives alongside the Tauri shell; release packages still use Tauri. To develop or package the Electron shell locally:
+Release packages use the Electron desktop shell. The earlier Tauri shell is still in the repository but is no longer released. To develop or package the Electron shell locally:
 
 ```bash
 bun run electron:dev
