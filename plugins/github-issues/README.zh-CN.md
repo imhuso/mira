@@ -47,6 +47,15 @@
 - **statusLabelMap**：状态标签映射（默认 `ready=状态:待开工,in_progress=状态:开发中,review=状态:待审查,blocked=状态:阻塞`）。
 - **deliveryTarget**：按仓库覆盖默认交付终点（`auto` / `pr`）；未设置时沿用全局的 `defaultDeliveryTarget`。
 
+### 收到回复后在原分诊会话中继续
+
+自动化使用 `github.issues.triage` 来源（已配置 `retriggerMarker`）和 `github.triage` 动作时，默认每条回复都会新开会话。要在上次分诊该 Issue 的会话中继续，请在动作参数中加上 `"replyCommentId": "{{item.data.replyCommentId}}"`。Issue 的首次分诊不受影响。
+
+- 原会话正忙时不会打断，回复留到之后的运行再送达。
+- 原会话已归档时先恢复再继续。
+- 原会话已删除、无法恢复，或上下文已用到 75% 及以上时，改为新开会话，并在新会话上记录原因。
+- 提示词缓存过期后继续一个很长的会话，费用可能比新开会话更高。
+
 ### 自动交付（`auto`）与改动闸门
 
 交付终点为 `auto` 时，当前仓库生效的高风险规则会随会话上下文自动注入，也可以通过只读地址 `read("team://guard")` 查看（在命令行排查时仍可运行 `mira github merge-gate <PR 号>` 手动评估）。闸门只看三类确定性的高风险改动，其他 PR 不论大小和 CI 结果都直接放行：
