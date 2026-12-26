@@ -329,6 +329,7 @@ export interface PageControllerOptions {
   readonly connection: CdpConnection;
   readonly targetId: string;
   readonly mainSessionId: string;
+  readonly browserContextId?: string;
   readonly downloadsDir: string;
   readonly screenshotDir: string;
   readonly storageHydrationScript?: string;
@@ -496,6 +497,9 @@ export class BrowserPageController {
         behavior: "allow",
         downloadPath: this.options.downloadsDir,
         eventsEnabled: true,
+        ...(this.options.browserContextId
+          ? { browserContextId: this.options.browserContextId }
+          : {}),
       })
       .catch(() => {});
 

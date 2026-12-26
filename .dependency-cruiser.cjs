@@ -38,6 +38,42 @@ module.exports = {
       },
     },
     {
+      name: "electron-only-in-desktop-electron",
+      comment:
+        "Electron APIs must only be imported inside apps/desktop/electron.",
+      severity: "error",
+      from: {
+        pathNot: "^apps/desktop/electron/",
+      },
+      to: {
+        path: "(^electron$|node_modules/electron/)",
+      },
+    },
+    {
+      name: "no-import-electron-shell-from-outside",
+      comment:
+        "Modules outside apps/desktop/electron must not import Electron main/preload files directly.",
+      severity: "error",
+      from: {
+        pathNot: "^apps/desktop/electron/",
+      },
+      to: {
+        path: "^apps/desktop/electron/",
+      },
+    },
+    {
+      name: "electron-no-renderer-imports",
+      comment:
+        "Electron main/preload shell must not import renderer code under apps/desktop/src.",
+      severity: "error",
+      from: {
+        path: "^apps/desktop/electron/",
+      },
+      to: {
+        path: "^apps/desktop/src/",
+      },
+    },
+    {
       name: "runtime-pi-internals-private",
       comment:
         "Only adapters/runtime-pi may import internal modules of adapters/runtime-pi.",

@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "vite build && bun ../../scripts/third-party-notices.ts",
     "typecheck": "tsc --noEmit",
+    "electron:typecheck": "tsc --noEmit -p electron/tsconfig.json",
+    "electron:build": "bun build electron/main.ts --target=node --format=esm --external=electron --outfile=dist/electron/main.js && bun build electron/preload.ts --target=node --format=cjs --external=electron --outfile=dist/electron/preload.cjs",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -68,6 +70,8 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.1.5",
     "@vitejs/plugin-react": "^6.4.0",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
     "tailwindcss": "^4.1.8",
     "vite": "^8.4.5"
   }

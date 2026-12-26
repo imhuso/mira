@@ -23,7 +23,7 @@ import {
   type RulesSummaryView,
 } from "../../lib/capabilities-client.ts";
 import { cn } from "../../lib/cn.ts";
-import { isTauriEnvironment } from "../../lib/core-client.ts";
+import { isDesktopShell } from "../../lib/shell/index.ts";
 import { pickDirectoryPath } from "../../lib/worktree-client.ts";
 import { getCoreClient, useSessionStore } from "../../store/session-store.ts";
 import { useToastStore } from "../../store/toast-store.ts";
@@ -484,7 +484,7 @@ export function GlobalInstructionsSettingsTab() {
             <Plus className="size-3.5" strokeWidth={1.5} />
             <span>{t("projectSettings.rules.addDir")}</span>
           </Button>
-          {isTauriEnvironment() && (
+          {isDesktopShell() && (
             <Button
               type="button"
               variant="secondary"

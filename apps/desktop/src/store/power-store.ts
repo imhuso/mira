@@ -3,9 +3,8 @@ import type {
   PowerStatusSnapshot,
   UiClient,
 } from "@mira/ui-api";
-import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
-import { isTauriEnvironment } from "../lib/core-client.ts";
+import { invoke, isDesktopShell } from "../lib/shell/index.ts";
 
 let coreClientGetter: (() => UiClient) | null = null;
 
@@ -14,7 +13,7 @@ export function setPowerCoreClientGetter(getter: () => UiClient): void {
 }
 
 async function syncKeepRunningToShell(keepRunning: boolean): Promise<void> {
-  if (!isTauriEnvironment()) {
+  if (!isDesktopShell()) {
     return;
   }
   try {

@@ -5,9 +5,8 @@ import {
   type DaemonStatus,
   type UiClient,
 } from "@mira/ui-api";
-import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
-import { isTauriEnvironment } from "../lib/core-client.ts";
+import { invoke, isDesktopShell } from "../lib/shell/index.ts";
 
 declare const __MIRA_UI_VERSION__: string | undefined;
 
@@ -196,7 +195,7 @@ export const useDaemonStore = create<DaemonStoreState>((set, get) => ({
   },
 
   async reopenDesktopApp() {
-    if (isTauriEnvironment()) {
+    if (isDesktopShell()) {
       await invoke("reopen_app");
       return;
     }

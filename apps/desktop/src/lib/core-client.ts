@@ -18,6 +18,7 @@ import type {
   UiUnsubscribe,
 } from "@mira/ui-api";
 import { getNativeBootstrap } from "./native-bridge.ts";
+import { invoke, isDesktopShell } from "./shell/index.ts";
 
 export interface CoreBootstrapInfo {
   readonly wsUrl: string;
@@ -79,22 +80,17 @@ const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 const DEFAULT_INITIAL_RECONNECT_MS = 1_000;
 const DEFAULT_MAX_RECONNECT_MS = 15_000;
 
-export function isTauriEnvironment(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
 /**
- * `true` when the shared `<App/>` runs outside the Tauri desktop shell (iPhone /
+ * `true` when the shared `<App/>` runs outside a desktop shell (iPhone /
  * browser over `/app/*`). Hide affordances that act on the Mac's screen or that
  * the remote scope denies.
  */
 export function isRemoteShell(): boolean {
-  return !isTauriEnvironment();
+  return !isDesktopShell();
 }
 
 export async function discoverCoreBootstrap(): Promise<CoreBootstrapInfo> {
-  if (isTauriEnvironment()) {
-    const { invoke } = await import("@tauri-apps/api/core");
+  if (isDesktopShell()) {
     for (let attempt = 0; attempt < 50; attempt++) {
       const info = await invoke<{
         ws_url: string | null;
@@ -492,9 +488,8 @@ export class CoreWsClient implements UiClient {
         nextRetryAt: null,
       });
       void (async () => {
-        if (isTauriEnvironment()) {
+        if (isDesktopShell()) {
           try {
-            const { invoke } = await import("@tauri-apps/api/core");
             const info = await invoke<{
               ws_url: string | null;
               token: string | null;

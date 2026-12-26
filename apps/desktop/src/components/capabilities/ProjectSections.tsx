@@ -22,7 +22,7 @@ import {
   type RulesSummaryView,
 } from "../../lib/capabilities-client.ts";
 import { cn } from "../../lib/cn.ts";
-import { isTauriEnvironment } from "../../lib/core-client.ts";
+import { isDesktopShell } from "../../lib/shell/index.ts";
 import {
   FALLBACK_DEFAULT_WORKTREE_DIR,
   fetchProjectWorktreeConfig,
@@ -478,7 +478,7 @@ export function ProjectInstructionsSection({
             <Plus className="size-3.5" strokeWidth={1.5} />
             <span>{t("projectSettings.rules.addDir")}</span>
           </Button>
-          {isTauriEnvironment() && (
+          {isDesktopShell() && (
             <Button
               type="button"
               variant="secondary"

@@ -189,6 +189,7 @@ export interface RunningCoreServer {
 const DEFAULT_ORIGIN_PATTERNS: readonly RegExp[] = [
   /^tauri:\/\/[a-zA-Z0-9.-]+(?::\d+)?$/,
   /^https?:\/\/tauri\.localhost(?::\d+)?$/,
+  /^mira-app:\/\/localhost$/,
   /^https?:\/\/localhost(?::\d+)?$/,
   /^https?:\/\/127\.0\.0\.1(?::\d+)?$/,
   /^https?:\/\/\[::1\](?::\d+)?$/,
@@ -196,6 +197,11 @@ const DEFAULT_ORIGIN_PATTERNS: readonly RegExp[] = [
 
 export function buildRemoteSelfOrigin(host: string, port: number): string {
   return `http://${formatHostForUrl(host)}:${port}`;
+}
+
+export function isLoopbackRemoteAddress(addr: string | undefined): boolean {
+  if (!addr) return false;
+  return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
 }
 
 export function isAllowedOrigin(
@@ -1285,8 +1291,57 @@ export async function startCoreWsServer(
     }
     const pathname = parsedUrl.pathname;
 
-    if (pathname !== "/ws" && pathname !== "/browser-stream") {
+    if (pathname !== "/ws" && pathname !== "/browser-stream" && pathname !== "/browser-host") {
       rejectUpgrade(socket, 404, "Not Found");
+      return;
+    }
+
+    if (pathname === "/browser-host") {
+      if (!isLoopbackRemoteAddress(req.socket.remoteAddress)) {
+        rejectUpgrade(socket, 403, "Forbidden");
+        return;
+      }
+      if (req.headers.origin !== undefined) {
+        rejectUpgrade(socket, 403, "Forbidden Origin");
+        return;
+      }
+      if (parsedUrl.searchParams.has("token")) {
+        rejectUpgrade(socket, 400, "Token in URL is forbidden");
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        const sock = {
+          get readyState() {
+            return ws.readyState;
+          },
+          send(data: string) {
+            ws.send(data);
+          },
+          close(code?: number, reason?: string) {
+            ws.close(code, reason);
+          },
+        };
+        const session = router.browser.browserHost.attachSocket(sock, (rawToken) =>
+          verifyToken(rawToken, token),
+        );
+        ws.on("message", (raw) => {
+          const payload =
+            typeof raw === "string"
+              ? raw
+              : Array.isArray(raw)
+                ? Buffer.concat(raw)
+                : raw instanceof ArrayBuffer
+                  ? new Uint8Array(raw)
+                  : raw;
+          void session.onMessage(payload);
+        });
+        ws.on("close", () => {
+          session.onClose();
+        });
+        ws.on("error", () => {
+          session.onClose();
+        });
+      });
       return;
     }
 
@@ -1533,6 +1588,13 @@ export async function startCoreWsServer(
         client.close();
       }
       localClients.clear();
+      for (const client of wss.clients) {
+        try {
+          client.close();
+        } catch {
+          client.terminate();
+        }
+      }
       await new Promise<void>((resolve) => {
         wss.close(() => {
           httpServer.close(() => resolve());

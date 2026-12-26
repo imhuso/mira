@@ -1,7 +1,6 @@
-import { listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { isTauriEnvironment } from "../lib/core-client.ts";
+import { isDesktopShell, listen } from "../lib/shell/index.ts";
 import {
   HOLD_TO_QUIT_DURATION_MS,
   HoldToQuitController,
@@ -85,7 +84,7 @@ export function HoldToQuitOverlay() {
     let unlistenUp: (() => void) | null = null;
     let cancelled = false;
 
-    if (isTauriEnvironment()) {
+    if (isDesktopShell()) {
       void listen<{ repeat?: boolean }>("app:quit-key-down", (ev) => {
         if (cancelled) return;
         if (!ev.payload?.repeat) {

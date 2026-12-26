@@ -10,7 +10,13 @@ on:
       - .github/workflows/package.yml
       - .github/workflows/release.yml
       - apps/desktop/src-tauri/**
+      - apps/desktop/electron/**
+      - apps/desktop/electron-builder.yml
+      - apps/desktop/package.json
+      - package.json
+      - bun.lock
       - scripts/build-sidecar.ts
+      - scripts/build-electron.ts
       - scripts/third-party-notices.ts
       - scripts/licenses/**
       - scripts/verify-package.ts
@@ -126,6 +132,107 @@ jobs:
         with:
           name: package-${{ matrix.platform }}
           path: release/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  package-electron:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos-arm64, runner: macos-15, triple: aarch64-apple-darwin }
+          - { platform: windows-x64, runner: windows-2025, triple: x86_64-pc-windows-msvc }
+          # The oldest hosted Ubuntu: the glibc it links against is the minimum the packages need.
+          - { platform: linux-x64, runner: ubuntu-22.04, triple: x86_64-unknown-linux-gnu }
+    name: electron-${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - run: bun install --frozen-lockfile
+      - run: bun run build:electron
+        env:
+          TAURI_ENV_TARGET_TRIPLE: ${{ matrix.triple }}
+      - name: Collect Electron artifacts
+        run: |
+          mkdir -p release-electron
+          out=apps/desktop/dist/electron-release
+          case "$RUNNER_OS" in
+            macOS)
+              cp "$out"/Mira-v*-macos-arm64.zip release-electron/
+              ;;
+            Windows)
+              cp "$out"/Mira-v*-windows-x64.exe release-electron/
+              ;;
+            Linux)
+              cp "$out"/Mira-v*-linux-x64.AppImage release-electron/
+              cp "$out"/Mira-v*-linux-x64.deb release-electron/
+              ;;
+          esac
+          ls -l release-electron
+      - name: Verify the macOS Electron package
+        if: runner.os == 'macOS'
+        run: |
+          ditto -x -k release-electron/*.zip "$RUNNER_TEMP/zip-electron"
+          app="$RUNNER_TEMP/zip-electron/Mira.app"
+          codesign --verify --deep --strict "$app"
+          test -x "$app/Contents/MacOS/mira-desktop"
+          test -x "$app/Contents/MacOS/mira-core"
+          test -f "$app/Contents/MacOS/desktop-dist/index.html"
+          test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = "dev.mira.desktop"
+          test "$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")" = "mira-desktop"
+          test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw -o - "$app/Contents/Info.plist")" = "mira"
+          test "$(plutil -extract LSMinimumSystemVersion raw -o - "$app/Contents/Info.plist")" = "13.0"
+          bun scripts/verify-package.ts "$RUNNER_TEMP/zip-electron"
+      - name: Verify the Windows Electron installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = (Get-Item release-electron/*.exe).FullName
+          $target = Join-Path $env:RUNNER_TEMP 'installed-electron'
+          # NSIS requires /D to be last and unquoted.
+          $process = Start-Process -FilePath $installer -ArgumentList '/S', "/D=$target" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
+          bun scripts/verify-package.ts $target
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the Linux Electron packages
+        if: runner.os == 'Linux'
+        run: |
+          dpkg-deb --info release-electron/*.deb
+          # A clean container: the runner's build libraries would hide a missing dependency.
+          docker run --rm -e DEBIAN_FRONTEND=noninteractive \
+            -v "$PWD:/w:ro" -v "$(command -v bun):/usr/local/bin/bun:ro" -w /w \
+            ubuntu:22.04 bash -euo pipefail -c '
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends "./$1" >/tmp/apt.log || { cat /tmp/apt.log; exit 1; }
+              dpkg -s mira
+              command -v secret-tool
+              test -x /usr/bin/mira-desktop
+              test -x /opt/Mira/mira-desktop
+              test -x /opt/Mira/mira-core
+              if ldd /opt/Mira/mira-desktop /opt/Mira/mira-core | grep "not found"; then exit 1; fi
+              bun scripts/verify-package.ts /opt/Mira
+            ' _ release-electron/*.deb
+          appimage=$(realpath release-electron/*.AppImage)
+          chmod +x "$appimage"
+          mkdir "$RUNNER_TEMP/appimage-electron"
+          (cd "$RUNNER_TEMP/appimage-electron" && "$appimage" --appimage-extract >/dev/null)
+          bun scripts/verify-package.ts "$RUNNER_TEMP/appimage-electron/squashfs-root"
+      # Distinct artifact name so `release.yml`'s `pattern: package-*` keeps only Tauri release files.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: electron-package-${{ matrix.platform }}
+          path: release-electron/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

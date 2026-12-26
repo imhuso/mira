@@ -13,7 +13,7 @@ import type { TFunction } from "i18next";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
-import { isTauriEnvironment } from "../../lib/core-client.ts";
+import { getShellKind } from "../../lib/shell/index.ts";
 import { formatKeybindingDisplay } from "../../lib/keybindings.ts";
 import { openExternalUrl } from "../../lib/project-actions.ts";
 import { useDelayedLoading } from "../../lib/use-ui-motion.ts";
@@ -309,7 +309,13 @@ export function AboutSettingsTab() {
   }, [connectionState, copyingSnapshot, t]);
 
   const projectCwd = activeCwd && activeCwd !== "." ? activeCwd : undefined;
-  const tauriEnv = isTauriEnvironment();
+  const shellKind = getShellKind();
+  const shellLabel =
+    shellKind === "electron"
+      ? "Electron"
+      : shellKind === "tauri"
+        ? "Tauri"
+        : "Web";
 
   const [doctorResult, setDoctorResult] = useState<ConfigDoctorResult | null>(
     null,
@@ -579,7 +585,7 @@ export function AboutSettingsTab() {
               : `${doctorResult.issues.length} issue(s)`;
 
     const summary = [
-      `Mira Desktop: v${DESKTOP_VERSION} (${tauriEnv ? "Tauri" : "Web"})`,
+      `Mira Desktop: v${DESKTOP_VERSION} (${shellLabel})`,
       `Platform: ${detectPlatformLabel()}`,
       `Core: ${connectionState}${apiVersion ? ` (API ${apiVersion})` : ""}`,
       `Runtime: ${runtimeLabel}${runtimeVer}`,
@@ -595,7 +601,7 @@ export function AboutSettingsTab() {
     connectionState,
     doctorError,
     doctorResult,
-    tauriEnv,
+    shellLabel,
     apiVersion,
     colorTheme,
     theme,

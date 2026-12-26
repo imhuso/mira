@@ -37,6 +37,22 @@ export {
   matchBrowserRulePattern,
 } from "./egress-proxy.ts";
 export {
+  BROWSER_HOST_AUTH_CLOSE_CODE,
+  BROWSER_HOST_AUTH_TIMEOUT_MS,
+  BROWSER_HOST_BAD_REQUEST_CLOSE_CODE,
+  BROWSER_HOST_PROTOCOL_VERSION,
+  BROWSER_HOST_WS_PATH,
+  BrowserHostRegistry,
+  type BrowserHostRegistryOptions,
+  type BrowserHostSocketLike,
+  type BrowserHostSocketSession,
+  type BrowserHostStatus,
+  CdpBrowserHostConnection,
+  DEFAULT_BROWSER_HOST_CDP_TIMEOUT_MS,
+  isBrowserHostUrlTokenForbidden,
+  verifyBrowserHostToken,
+} from "./browser-host-bridge.ts";
+export {
   computeScreencastParams,
   FrameHub,
   type RemoteTakeoverAuditEntry,

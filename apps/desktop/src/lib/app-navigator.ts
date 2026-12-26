@@ -8,8 +8,7 @@ import {
   type UiNavigatePayload,
   type UiNavigateSource,
 } from "@mira/ui-api";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { invoke, isDesktopShell, listen } from "./shell/index.ts";
 import { i18n } from "../i18n/index.ts";
 import { usePluginAppsStore } from "../store/plugin-apps-store.ts";
 import { useProjectSettingsStore } from "../store/project-settings-store.ts";
@@ -38,7 +37,6 @@ import {
   requestComposerDraft,
   requestComposerFocus,
 } from "./composer-focus.ts";
-import { isTauriEnvironment } from "./core-client.ts";
 import { requestOpenDiff, requestOpenFile } from "./diff-parser.ts";
 import {
   enterProjectFolder,
@@ -145,7 +143,7 @@ export function onOpenInspectorTabRequest(
 }
 
 export function focusMainWindow(): void {
-  if (!isTauriEnvironment()) return;
+  if (!isDesktopShell()) return;
   void invoke("focus_main_window").catch(() => {});
 }
 
@@ -598,7 +596,7 @@ export function isDeepLinkLikeInput(raw: string): boolean {
 }
 
 export async function drainPendingShellDeepLinks(): Promise<void> {
-  if (!isTauriEnvironment()) return;
+  if (!isDesktopShell()) return;
   try {
     const pending = await invoke<string[]>("take_pending_deep_links");
     if (!Array.isArray(pending) || pending.length === 0) return;
@@ -627,7 +625,7 @@ export function subscribeDeepLinkEvents(
   );
 
   let shellActive = true;
-  const unlistenShellPromise = isTauriEnvironment()
+  const unlistenShellPromise = isDesktopShell()
     ? listen<string>("deeplink:open", (event) => {
         if (!shellActive || !event.payload) return;
         void dispatchDeepLinkUri(event.payload, "shell");

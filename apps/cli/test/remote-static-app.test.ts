@@ -126,6 +126,14 @@ describe("remote listener /app/* static hosting", () => {
     expect(isAllowedOrigin("http://[fd7a:115c:a1e0::9a01:64b]:9999", [v6Origin])).toBe(false);
   });
 
+  it("allows Electron packaged and dev origins only for contract hosts", () => {
+    expect(isAllowedOrigin("mira-app://localhost")).toBe(true);
+    expect(isAllowedOrigin("http://localhost:1520")).toBe(true);
+    expect(isAllowedOrigin("mira-app://evil.example")).toBe(false);
+    expect(isAllowedOrigin("mira-app://localhost:1234")).toBe(false);
+    expect(isAllowedOrigin("mira-app://localhost.evil")).toBe(false);
+  });
+
   it("serves index/assets without token, enforces CSP & realpath, and checks /ws Origin", async () => {
     const dir = await mkdtemp(join(tmpdir(), "mira-remote-app-"));
     const dist = join(dir, "dist");
@@ -140,7 +148,7 @@ describe("remote listener /app/* static hosting", () => {
         '<link rel="icon" type="image/svg+xml" href="./favicon.svg" />',
         '<link rel="stylesheet" crossorigin href="./assets/index-abc123.css" />',
         '<script type="module" crossorigin src="./assets/index-abc123.js"></script>',
-        "<title>Mira</title></head><body><div id=\"root\"></div></body></html>",
+        '<title>Mira</title></head><body><div id="root"></div></body></html>',
       ].join(""),
     );
     await writeFile(join(dist, "assets", "index-abc123.js"), "console.log(1)");

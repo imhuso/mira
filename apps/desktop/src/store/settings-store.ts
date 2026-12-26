@@ -23,6 +23,7 @@ import {
   resolveCodeFontStack,
   resolveUiFontStack,
 } from "../lib/fonts.ts";
+import { invoke, isDesktopShell } from "../lib/shell/index.ts";
 import { SETTINGS_STORAGE_KEY } from "../lib/settings-storage-key.ts";
 import {
   DEFAULT_COLOR_THEME,
@@ -310,15 +311,14 @@ export function resolveEffectiveTheme(theme: ThemeMode): "dark" | "light" {
 let lastSyncedNativeTheme: ThemeMode | null = null;
 
 function syncNativeWindowTheme(theme: ThemeMode): void {
-  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+  if (!isDesktopShell()) {
     return;
   }
   if (lastSyncedNativeTheme === theme) {
     return;
   }
   lastSyncedNativeTheme = theme;
-  void import("@tauri-apps/api/core")
-    .then(({ invoke }) => invoke("set_window_theme", { theme }))
+  void invoke("set_window_theme", { theme })
     .then(() => {
       // Re-evaluate `prefers-color-scheme` after restoring OS-managed appearance
       // so `system` does not stay pinned to the previously forced light/dark value.

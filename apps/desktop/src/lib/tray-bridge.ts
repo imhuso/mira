@@ -1,9 +1,7 @@
 import type { PowerStatusSnapshot } from "@mira/ui-api";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import type { TFunction } from "i18next";
 import type { ApprovalItem, SessionSummary } from "../store/session-store.ts";
-import { isTauriEnvironment } from "./core-client.ts";
+import { invoke, isDesktopShell, listen } from "./shell/index.ts";
 
 export interface TraySessionEntry {
   readonly id: string;
@@ -313,7 +311,7 @@ export function buildTraySyncPayload(params: {
 export async function syncKeepRunningToShell(
   keepRunning: boolean,
 ): Promise<void> {
-  if (!isTauriEnvironment()) {
+  if (!isDesktopShell()) {
     return;
   }
   try {
@@ -326,7 +324,7 @@ export async function syncKeepRunningToShell(
 export async function syncTrayMenuToShell(
   payload: TraySyncPayload,
 ): Promise<void> {
-  if (!isTauriEnvironment()) {
+  if (!isDesktopShell()) {
     return;
   }
   try {
@@ -339,7 +337,7 @@ export async function syncTrayMenuToShell(
 export function subscribeTrayActions(
   onAction: (action: TrayActionPayload) => void,
 ): () => void {
-  if (!isTauriEnvironment()) {
+  if (!isDesktopShell()) {
     return () => {};
   }
   let active = true;
@@ -377,7 +375,7 @@ export function resolveCloseWindowAction(input: {
 }
 
 export async function closeDesktopWindow(): Promise<void> {
-  if (isTauriEnvironment()) {
+  if (isDesktopShell()) {
     await invoke("close_main_window");
     return;
   }
@@ -385,7 +383,7 @@ export async function closeDesktopWindow(): Promise<void> {
 }
 
 export async function quitDesktopApp(): Promise<void> {
-  if (!isTauriEnvironment()) {
+  if (!isDesktopShell()) {
     return;
   }
   await invoke("quit_app");
@@ -393,7 +391,7 @@ export async function quitDesktopApp(): Promise<void> {
 
 /** Completes the hold-to-quit gesture; on macOS the exit waits for key release. */
 export async function holdQuitDesktopApp(): Promise<void> {
-  if (!isTauriEnvironment()) {
+  if (!isDesktopShell()) {
     return;
   }
   await invoke("hold_quit_app");

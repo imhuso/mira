@@ -26,8 +26,16 @@ export interface CdpEventMessage {
 }
 
 export interface CdpConnection {
-  readonly kind: "pipe" | "ws";
+  readonly kind: "pipe" | "ws" | "browser-host";
   readonly pid?: number;
+  /**
+   * Owned by an external browser host rather than launched by Core:
+   * Core never closes it when idle and migrates live tabs back to
+   * self-launched Chrome if it disconnects.
+   */
+  readonly managedExternally?: boolean;
+  /** The connected host can display its page targets natively in the UI. */
+  readonly supportsNativeView?: boolean;
   isConnected(): boolean;
   send<T = Record<string, unknown>>(
     method: string,

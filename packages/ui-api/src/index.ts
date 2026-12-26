@@ -2767,6 +2767,8 @@ export interface BrowserTabView {
   readonly externalCdp?: boolean;
   /** `browser.reveal` can show this tab in a real browser window. */
   readonly headed?: boolean;
+  /** Set while a connected browser host manages the page and can show it natively. */
+  readonly hostTargetId?: string;
   /** Site icon as a `data:` URL. */
   readonly icon?: string;
   readonly createdAt: number;

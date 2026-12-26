@@ -1,9 +1,8 @@
 import type { UserAttachment } from "@mira/runtime-api";
-import { invoke } from "@tauri-apps/api/core";
 import { i18n } from "../i18n/index.ts";
 import { getCoreClient } from "../store/session-store.ts";
 import { BoundedCache } from "./bounded-cache.ts";
-import { isTauriEnvironment } from "./core-client.ts";
+import { invoke, isDesktopShell } from "./shell/index.ts";
 
 export interface SavedImageAttachment {
   readonly path: string;
@@ -502,7 +501,7 @@ export async function resolveAttachmentPaths(
 }
 
 export async function readNativeClipboardFiles(): Promise<string[]> {
-  if (!isTauriEnvironment()) return [];
+  if (!isDesktopShell()) return [];
   try {
     return await invoke<string[]>("read_clipboard_files");
   } catch {
@@ -514,7 +513,7 @@ export async function classifyDroppedPaths(paths: readonly string[]): Promise<{
   readonly directories: readonly string[];
   readonly files: readonly string[];
 }> {
-  if (!isTauriEnvironment() || paths.length === 0) {
+  if (!isDesktopShell() || paths.length === 0) {
     return { directories: [], files: [] };
   }
   try {

@@ -1,0 +1,644 @@
+import type { BrowserWindow } from "electron";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+type Handler = (...args: unknown[]) => void;
+
+interface FakeSessionRecord {
+  readonly partition: string;
+  readonly proxyCalls: Array<Record<string, unknown>>;
+  readonly cookiesStore: Array<Record<string, unknown>>;
+  readonly clearStorageCalls: Array<Record<string, unknown>>;
+  readonly listeners: Map<string, Handler[]>;
+}
+
+const fakeSessions = new Map<string, FakeSessionRecord>();
+const createdWindows: FakeBaseWindow[] = [];
+const createdViews: FakeWebContentsView[] = [];
+const ipcHandlers = new Map<string, Handler>();
+let nextWinId = 10;
+let nextFrameId = 1;
+
+class FakeBaseWindow {
+  readonly id = nextWinId++;
+  readonly children: FakeWebContentsView[] = [];
+  readonly contentView = {
+    addChildView: (view: FakeWebContentsView) => {
+      if (!this.children.includes(view)) this.children.push(view);
+    },
+    removeChildView: (view: FakeWebContentsView) => {
+      const idx = this.children.indexOf(view);
+      if (idx >= 0) this.children.splice(idx, 1);
+    },
+  };
+  destroyed = false;
+  opacity = 1;
+  ignoreMouse = false;
+  shownInactive = false;
+  visible = false;
+  bounds = { x: 0, y: 0, width: 1280, height: 800 };
+
+  constructor(opts: Record<string, unknown> = {}) {
+    if (typeof opts.x === "number") this.bounds.x = opts.x;
+    if (typeof opts.y === "number") this.bounds.y = opts.y;
+    if (typeof opts.width === "number") this.bounds.width = opts.width;
+    if (typeof opts.height === "number") this.bounds.height = opts.height;
+    createdWindows.push(this);
+  }
+  setIgnoreMouseEvents(v: boolean) {
+    this.ignoreMouse = v;
+  }
+  setOpacity(v: number) {
+    this.opacity = v;
+  }
+  showInactive() {
+    this.shownInactive = true;
+    this.visible = true;
+  }
+  isVisible() {
+    return this.visible;
+  }
+  isDestroyed() {
+    return this.destroyed;
+  }
+  getBounds() {
+    return { ...this.bounds };
+  }
+  destroy() {
+    this.destroyed = true;
+  }
+}
+
+class FakeWebContentsView {
+  readonly frameId = `frame_${nextFrameId++}`;
+  readonly debuggerCalls: Array<{
+    method: string;
+    params: Record<string, unknown>;
+    sessionId?: string;
+  }> = [];
+  readonly dbgListeners = new Map<string, Handler[]>();
+  readonly wcListeners = new Map<string, Handler[]>();
+  windowOpenHandler: ((details: { url: string }) => { action: "deny" }) | null = null;
+  attached = false;
+  destroyed = false;
+  url = "about:blank";
+  title = "Test Page";
+  bounds = { x: 0, y: 0, width: 1280, height: 800 };
+  visible = false;
+  muted = false;
+  webrtcPolicy = "";
+
+  readonly webContents = {
+    debugger: {
+      attach: (_version: string) => {
+        this.attached = true;
+      },
+      detach: () => {
+        this.attached = false;
+      },
+      isAttached: () => this.attached,
+      on: (event: string, fn: Handler) => {
+        const list = this.dbgListeners.get(event) ?? [];
+        list.push(fn);
+        this.dbgListeners.set(event, list);
+      },
+      sendCommand: async (
+        method: string,
+        params: Record<string, unknown> = {},
+        sessionId?: string,
+      ) => {
+        this.debuggerCalls.push({ method, params, sessionId });
+        if (method === "Page.getFrameTree") {
+          return { frameTree: { frame: { id: this.frameId, url: this.url }, childFrames: [] } };
+        }
+        if (method === "Page.captureScreenshot") {
+          return { data: Buffer.from("png").toString("base64") };
+        }
+        return { ok: true };
+      },
+    },
+    on: (event: string, fn: Handler) => {
+      const list = this.wcListeners.get(event) ?? [];
+      list.push(fn);
+      this.wcListeners.set(event, list);
+    },
+    setWindowOpenHandler: (fn: (details: { url: string }) => { action: "deny" }) => {
+      this.windowOpenHandler = fn;
+    },
+    setAudioMuted: (muted: boolean) => {
+      this.muted = muted;
+    },
+    setWebRTCIPHandlingPolicy: (policy: string) => {
+      this.webrtcPolicy = policy;
+    },
+    loadURL: async (nextUrl: string) => {
+      this.url = nextUrl;
+    },
+    getURL: () => this.url,
+    getTitle: () => this.title,
+    isDestroyed: () => this.destroyed,
+    close: () => {
+      this.destroyed = true;
+    },
+  };
+
+  constructor(_opts?: Record<string, unknown>) {
+    createdViews.push(this);
+  }
+  setBounds(b: { x: number; y: number; width: number; height: number }) {
+    this.bounds = { ...b };
+  }
+  setVisible(v: boolean) {
+    this.visible = v;
+  }
+  getBounds() {
+    return { ...this.bounds };
+  }
+  emitDebugger(event: string, ...args: unknown[]) {
+    for (const fn of this.dbgListeners.get(event) ?? []) fn({}, ...args);
+  }
+  emitWc(event: string, ...args: unknown[]) {
+    for (const fn of this.wcListeners.get(event) ?? []) fn({}, ...args);
+  }
+}
+
+function getOrCreateFakeSession(partition: string): FakeSessionRecord {
+  let rec = fakeSessions.get(partition);
+  if (!rec) {
+    rec = {
+      partition,
+      proxyCalls: [],
+      cookiesStore: [],
+      clearStorageCalls: [],
+      listeners: new Map(),
+    };
+    fakeSessions.set(partition, rec);
+  }
+  return rec;
+}
+
+vi.mock("electron", () => ({
+  app: { isPackaged: false },
+  BaseWindow: FakeBaseWindow,
+  BrowserWindow: {
+    fromWebContents: (wc: unknown) =>
+      createdWindows.find((win) =>
+        win.children.some((v) => v.webContents === wc) ||
+        (win as unknown as { webContents?: unknown }).webContents === wc,
+      ) ?? null,
+  },
+  ipcMain: {
+    handle: (channel: string, fn: Handler) => {
+      ipcHandlers.set(channel, fn);
+    },
+    removeHandler: (channel: string) => {
+      ipcHandlers.delete(channel);
+    },
+  },
+  WebContentsView: FakeWebContentsView,
+  session: {
+    fromPartition: (partition: string) => {
+      const rec = getOrCreateFakeSession(partition);
+      return {
+        setProxy: async (cfg: Record<string, unknown>) => {
+          rec.proxyCalls.push(cfg);
+        },
+        cookies: {
+          get: async () => [...rec.cookiesStore],
+          set: async (cookie: Record<string, unknown>) => {
+            rec.cookiesStore.push(cookie);
+          },
+        },
+        clearStorageData: async (opts: Record<string, unknown> = {}) => {
+          rec.clearStorageCalls.push(opts);
+          if (!opts.storages || (opts.storages as string[]).includes("cookies")) {
+            rec.cookiesStore.length = 0;
+          }
+        },
+        on: (event: string, fn: Handler) => {
+          const list = rec.listeners.get(event) ?? [];
+          list.push(fn);
+          rec.listeners.set(event, list);
+        },
+      };
+    },
+  },
+}));
+
+const {
+  BROWSER_HOST_PROTOCOL_VERSION,
+  deriveBrowserHostWsUrl,
+  ElectronBrowserHostClient,
+  ElectronCdpBridge,
+  registerBrowserHost,
+} = await import("../browser/index.ts");
+const { BROWSER_VIEW_CHANNEL, DEV_ORIGIN } = await import("../contracts.ts");
+
+class FakeWebSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  static instances: FakeWebSocket[] = [];
+
+  readyState = FakeWebSocket.CONNECTING;
+  readonly sent: string[] = [];
+  readonly listeners = new Map<string, Array<(ev: unknown) => void>>();
+
+  constructor(readonly url: string) {
+    FakeWebSocket.instances.push(this);
+  }
+
+  addEventListener(type: string, fn: (ev: unknown) => void) {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+
+  send(data: string) {
+    this.sent.push(data);
+  }
+
+  close(code = 1000, reason = "") {
+    if (this.readyState === FakeWebSocket.CLOSED) return;
+    this.readyState = FakeWebSocket.CLOSED;
+    this.emit("close", { code, reason });
+  }
+
+  emitOpen() {
+    this.readyState = FakeWebSocket.OPEN;
+    this.emit("open", {});
+  }
+
+  emitMessage(payload: unknown) {
+    this.emit("message", { data: JSON.stringify(payload) });
+  }
+
+  emit(type: string, ev: unknown) {
+    for (const fn of this.listeners.get(type) ?? []) fn(ev);
+  }
+}
+
+describe("ElectronCdpBridge", () => {
+  const emitted: Array<{ method: string; params?: Record<string, unknown>; sessionId?: string }> =
+    [];
+  let mainWin: FakeBaseWindow;
+  let bridge: InstanceType<typeof ElectronCdpBridge>;
+
+  beforeEach(() => {
+    fakeSessions.clear();
+    createdWindows.length = 0;
+    createdViews.length = 0;
+    emitted.length = 0;
+    mainWin = new FakeBaseWindow();
+    bridge = new ElectronCdpBridge({
+      getMainWindow: () => mainWin as unknown as import("electron").BrowserWindow,
+      emitEvent: (ev) => emitted.push(ev),
+    });
+  });
+
+  afterEach(async () => {
+    await bridge.dispose();
+  });
+
+  it("shims context/target lifecycle, proxy config, warmup click, OOPIF routing, cookies, downloads, and safe Browser.close", async () => {
+    const { browserContextId } = (await bridge.handleCommand("Target.createBrowserContext", {
+      proxyServer: "http://127.0.0.1:8888",
+      proxyBypassList: "<-loopback>",
+    })) as { browserContextId: string };
+    const ctxRec = fakeSessions.get(`mira-ephemeral-${browserContextId}`)!;
+    expect(ctxRec.proxyCalls).toEqual([
+      { proxyRules: "http://127.0.0.1:8888", proxyBypassRules: "<-loopback>" },
+    ]);
+
+    const { targetId } = (await bridge.handleCommand("Target.createTarget", {
+      url: "about:blank",
+      browserContextId,
+    })) as { targetId: string };
+    const view = createdViews[0]!;
+    expect(view.muted).toBe(true);
+    expect(view.webrtcPolicy).toBe("disable_non_proxied_udp");
+    expect(view.attached).toBe(true);
+    expect(targetId).toBe(view.frameId);
+
+    const parked = createdWindows[1]!;
+    expect(parked.shownInactive).toBe(true);
+    expect(parked.opacity).toBe(0);
+    expect(parked.ignoreMouse).toBe(true);
+
+    const { sessionId } = (await bridge.handleCommand("Target.attachToTarget", {
+      targetId,
+    })) as { sessionId: string };
+    expect(sessionId).toMatch(/^sid_/);
+
+    const list = (await bridge.handleCommand("Target.getTargets")) as {
+      targetInfos: Array<{ targetId: string; type: string; attached: boolean }>;
+    };
+    expect(list.targetInfos).toHaveLength(1);
+    expect(list.targetInfos[0]).toMatchObject({ targetId, type: "page", attached: true });
+
+    // Mouse event on parked view triggers one-shot screenshot warmup before dispatching
+    await bridge.handleCommand(
+      "Input.dispatchMouseEvent",
+      { type: "mousePressed", x: 10, y: 10 },
+      sessionId,
+    );
+    const methods = view.debuggerCalls.map((c) => c.method);
+    expect(methods).toEqual(["Page.getFrameTree", "Page.captureScreenshot", "Input.dispatchMouseEvent"]);
+
+    // Subsequent mouse event skips warmup until next main-frame navigation
+    await bridge.handleCommand(
+      "Input.dispatchMouseEvent",
+      { type: "mouseReleased", x: 10, y: 10 },
+      sessionId,
+    );
+    expect(view.debuggerCalls.map((c) => c.method)).toEqual([
+      "Page.getFrameTree",
+      "Page.captureScreenshot",
+      "Input.dispatchMouseEvent",
+      "Input.dispatchMouseEvent",
+    ]);
+
+    // Mounting into main window switches hostWindow
+    expect(bridge.setMountedView(targetId, { x: 10, y: 20, width: 640, height: 480 })).toBe(true);
+    expect(mainWin.children).toEqual([view]);
+    expect(view.bounds).toEqual({ x: 10, y: 20, width: 640, height: 480 });
+    expect(bridge.setMountedView(null)).toBe(true);
+    expect(parked.children).toEqual([view]);
+
+    // OOPIF child session routing
+    view.emitDebugger(
+      "message",
+      "Target.attachedToTarget",
+      { sessionId: "child_1", targetInfo: { type: "iframe", url: "http://localhost:9999/f" } },
+      "",
+    );
+    expect(emitted.at(-1)).toMatchObject({
+      method: "Target.attachedToTarget",
+      sessionId,
+    });
+    await bridge.handleCommand("Runtime.evaluate", { expression: "1" }, "child_1");
+    expect(view.debuggerCalls.at(-1)).toMatchObject({
+      method: "Runtime.evaluate",
+      sessionId: "child_1",
+    });
+
+    // Window open handler denies native popup and emits Page.windowOpen
+    expect(view.windowOpenHandler?.({ url: "https://example.com/pop" })).toEqual({
+      action: "deny",
+    });
+    expect(emitted.at(-1)).toMatchObject({
+      method: "Page.windowOpen",
+      sessionId,
+      params: { url: "https://example.com/pop" },
+    });
+
+    // Cookie & storage shims
+    await bridge.handleCommand("Storage.setCookies", {
+      browserContextId,
+      cookies: [{ name: "a", value: "1", domain: ".example.com", path: "/", sameSite: "Lax" }],
+    });
+    const got = (await bridge.handleCommand("Storage.getCookies", { browserContextId })) as {
+      cookies: Array<Record<string, unknown>>;
+    };
+    expect(got.cookies).toEqual([
+      expect.objectContaining({ name: "a", value: "1", domain: ".example.com", sameSite: "Lax" }),
+    ]);
+    await bridge.handleCommand("Storage.clearDataForOrigin", {
+      browserContextId,
+      origin: "https://example.com",
+      storageTypes: "local_storage,indexeddb",
+    });
+    expect(ctxRec.clearStorageCalls.at(-1)).toEqual({
+      origin: "https://example.com",
+      storages: ["localstorage", "indexdb"],
+    });
+    await bridge.handleCommand("Storage.clearCookies", { browserContextId });
+    expect(ctxRec.cookiesStore).toEqual([]);
+
+    // Download shim emits Browser.downloadWillBegin & Browser.downloadProgress
+    await bridge.handleCommand("Browser.setDownloadBehavior", {
+      browserContextId,
+      behavior: "allow",
+      downloadPath: "/tmp/dl-unit",
+      eventsEnabled: true,
+    });
+    let doneHandler: Handler | undefined;
+    let savedTo = "";
+    const fakeItem = {
+      getFilename: () => "../../evil.txt",
+      getURL: () => "https://example.com/evil.txt",
+      setSavePath: (p: string) => {
+        savedTo = p;
+      },
+      getSavePath: () => savedTo,
+      getTotalBytes: () => 12,
+      getReceivedBytes: () => 12,
+      cancel: () => {},
+      on: (ev: string, fn: Handler) => {
+        if (ev === "done") doneHandler = fn;
+      },
+    };
+    for (const fn of ctxRec.listeners.get("will-download") ?? []) fn({}, fakeItem);
+    expect(savedTo).toBe("/tmp/dl-unit/evil.txt");
+    doneHandler?.({}, "completed");
+    expect(emitted.at(-1)).toMatchObject({
+      method: "Browser.downloadProgress",
+      params: { state: "completed", filePath: "/tmp/dl-unit/evil.txt" },
+    });
+
+    // Safe Browser.* shims: setWindowBounds is no-op, Browser.close closes only targets
+    expect(await bridge.handleCommand("Browser.setWindowBounds", { windowId: 1, bounds: {} })).toEqual({});
+    expect(await bridge.handleCommand("Browser.close")).toEqual({});
+    expect(view.destroyed).toBe(true);
+    expect(mainWin.destroyed).toBe(false);
+    expect(await bridge.handleCommand("Target.getTargets")).toEqual({ targetInfos: [] });
+  });
+
+  it("mounts one view per window and scales the emulated viewport to fit", async () => {
+    const popout = new FakeBaseWindow();
+    const asWindow = (win: FakeBaseWindow) => win as unknown as BrowserWindow;
+    const first = (await bridge.handleCommand("Target.createTarget", {
+      url: "about:blank",
+    })) as { targetId: string };
+    const view = createdViews.at(-1)!;
+    const { sessionId } = (await bridge.handleCommand("Target.attachToTarget", {
+      targetId: first.targetId,
+    })) as { sessionId: string };
+    await bridge.handleCommand(
+      "Emulation.setDeviceMetricsOverride",
+      { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false },
+      sessionId,
+    );
+    const scales = () =>
+      view.debuggerCalls
+        .filter((c) => c.method === "Emulation.setDeviceMetricsOverride")
+        .map((c) => c.params.scale ?? 1);
+
+    const half = { x: 0, y: 0, width: 640, height: 400 };
+    expect(bridge.setMountedView(first.targetId, half)).toBe(true);
+    expect(scales().at(-1)).toBe(0.5);
+
+    // Popping out moves the same view; hiding in the old window must not park it.
+    expect(bridge.setMountedView(first.targetId, half, asWindow(popout))).toBe(true);
+    bridge.setMountedView(null);
+    expect(popout.children).toEqual([view]);
+    expect(mainWin.children).toEqual([]);
+
+    bridge.setMountedView(null, undefined, asWindow(popout));
+    expect(popout.children).toEqual([]);
+    expect(scales().at(-1)).toBe(1);
+    expect(bridge.setMountedView("gone", half)).toBe(false);
+  });
+
+  it("rejects unknown session commands cleanly", async () => {
+    await expect(bridge.handleCommand("Runtime.evaluate", {}, "missing")).rejects.toThrow(
+      /Unsupported CDP command or unknown sessionId/,
+    );
+  });
+});
+
+describe("ElectronBrowserHostClient", () => {
+  const origWs = globalThis.WebSocket;
+
+  beforeEach(() => {
+    FakeWebSocket.instances.length = 0;
+    vi.useFakeTimers();
+    (globalThis as unknown as { WebSocket: typeof FakeWebSocket }).WebSocket = FakeWebSocket;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    (globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket = origWs;
+  });
+
+  it("derives /browser-host without query tokens", () => {
+    expect(deriveBrowserHostWsUrl("ws://127.0.0.1:43291/rpc?token=secret#frag")).toBe(
+      "ws://127.0.0.1:43291/browser-host",
+    );
+  });
+
+  it("sends first-frame auth and does not reconnect loop on 4401 even if error precedes close", () => {
+    let onReady: { cb: (() => void) | null } = { cb: null };
+    const client = new ElectronBrowserHostClient({
+      getMainWindow: () => null,
+      getCoreInfo: () => ({ wsUrl: "ws://127.0.0.1:43291/rpc", token: "bad-tok" }),
+      onCoreReady: (cb) => {
+        onReady = { cb };
+        return () => {
+          onReady = { cb: null };
+        };
+      },
+    });
+
+    const sock1 = FakeWebSocket.instances[0]!;
+    expect(sock1.url).toBe("ws://127.0.0.1:43291/browser-host");
+    sock1.emitOpen();
+    expect(JSON.parse(sock1.sent[0]!)).toEqual({
+      type: "auth",
+      token: "bad-tok",
+      protocolVersion: BROWSER_HOST_PROTOCOL_VERSION,
+    });
+
+    // Simulate `error` firing right before `close(4401)`
+    sock1.emit("error", {});
+    sock1.close(4401, "Unauthorized");
+    vi.advanceTimersByTime(10_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    // Next `onCoreReady` triggers a fresh connection attempt
+    onReady.cb?.();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    client.stop();
+  });
+
+  it("reconnects on unexpected 1006 disconnect and forwards CDP command results and errors", async () => {
+    const client = new ElectronBrowserHostClient({
+      getMainWindow: () => null,
+      getCoreInfo: () => ({ wsUrl: "ws://127.0.0.1:43291/rpc", token: "ok-tok" }),
+      onCoreReady: () => () => {},
+    });
+
+    const sock1 = FakeWebSocket.instances[0]!;
+    sock1.emitOpen();
+    sock1.emitMessage({ type: "auth_ok", protocolVersion: BROWSER_HOST_PROTOCOL_VERSION });
+    sock1.emitMessage({ id: 7, method: "Target.getTargets", params: {} });
+    sock1.emitMessage({ id: 8, method: "Runtime.evaluate", params: {}, sessionId: "nope" });
+
+    for (let i = 0; i < 10 && sock1.sent.length < 3; i++) {
+      await Promise.resolve();
+    }
+    expect(sock1.sent.length).toBe(3);
+    expect(JSON.parse(sock1.sent[1]!)).toEqual({ id: 7, result: { targetInfos: [] } });
+    expect(JSON.parse(sock1.sent[2]!)).toMatchObject({
+      id: 8,
+      error: { code: -32000 },
+    });
+
+    sock1.close(1006, "Abnormal");
+    vi.advanceTimersByTime(300);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    await client.stop();
+  });
+
+  it("replaces an active socket immediately when onCoreReady rotates Core token or port", async () => {
+    let info = { wsUrl: "ws://127.0.0.1:43291/ws", token: "tok-1" };
+    const readyHolder: { cb: (() => void) | null } = { cb: null };
+    const client = new ElectronBrowserHostClient({
+      getMainWindow: () => null,
+      getCoreInfo: () => info,
+      onCoreReady: (cb) => {
+        readyHolder.cb = cb;
+        return () => {
+          readyHolder.cb = null;
+        };
+      },
+    });
+
+    const sock1 = FakeWebSocket.instances[0]!;
+    sock1.emitOpen();
+    expect(JSON.parse(sock1.sent[0]!)).toMatchObject({ type: "auth", token: "tok-1" });
+
+    // Rotating token triggers immediate replacement even while sock1 is still OPEN.
+    info = { wsUrl: "ws://127.0.0.1:43292/ws", token: "tok-2" };
+    readyHolder.cb?.();
+    expect(sock1.readyState).toBe(FakeWebSocket.CLOSED);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    const sock2 = FakeWebSocket.instances[1]!;
+    expect(sock2.url).toBe("ws://127.0.0.1:43292/browser-host");
+    sock2.emitOpen();
+    expect(JSON.parse(sock2.sent[0]!)).toMatchObject({ type: "auth", token: "tok-2" });
+    await client.stop();
+  });
+
+  it("keeps the browser-view IPC handler registered across stop() until disposeIpc()", async () => {
+    ipcHandlers.clear();
+    createdWindows.length = 0;
+    const win = new FakeBaseWindow() as unknown as FakeBaseWindow & {
+      webContents: { mainFrame: { url: string }; on: () => void };
+      on: () => void;
+    };
+    const mainFrame = { url: `${DEV_ORIGIN}/index.html` };
+    win.webContents = { mainFrame, on: () => {} };
+    win.on = () => {};
+
+    const handle = registerBrowserHost({
+      getMainWindow: () => win as unknown as BrowserWindow,
+      getCoreInfo: () => null,
+      onCoreReady: () => () => {},
+    });
+
+    expect(ipcHandlers.has(BROWSER_VIEW_CHANNEL)).toBe(true);
+    await handle.stop();
+    expect(ipcHandlers.has(BROWSER_VIEW_CHANNEL)).toBe(true);
+
+    const handler = ipcHandlers.get(BROWSER_VIEW_CHANNEL)!;
+    const hideResult = await handler(
+      { sender: win.webContents, senderFrame: mainFrame },
+      { type: "hide" },
+    );
+    expect(hideResult).toBe(true);
+
+    handle.disposeIpc();
+    expect(ipcHandlers.has(BROWSER_VIEW_CHANNEL)).toBe(false);
+  });
+});
