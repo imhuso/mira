@@ -98,4 +98,7 @@ deb:
     - libuuid1
     - libsecret-1-0
     - libsecret-tools
+    - libgbm1
+    # Renamed in Ubuntu 24.04 and Debian 13.
+    - libasound2t64 | libasound2
   artifactName: Mira-v${version}-linux-x64.${ext}
