@@ -1494,18 +1494,48 @@ export function App() {
   }, [browserAutoFocusNonce, layoutMode, activeSessionId]);
 
 
-  const handleNewSecretarySession = useCallback(() => {
-    void openSecretarySession({ createNew: true })
-      .then((sid) => {
-        if (sid) {
+  const currentSecretaryId = secretaryBoard?.activeSecretarySessionId ?? null;
+  const switchPendingFrom = useSecretaryStore((s) => s.switchPendingFrom);
+  // The secretary finished and switched on its own: follow it if the user is still there.
+  useEffect(() => {
+    if (!switchPendingFrom || !currentSecretaryId) return;
+    if (currentSecretaryId === switchPendingFrom) return;
+    useSecretaryStore.getState().clearSwitchPending();
+    if (activeSessionId === switchPendingFrom) selectSession(currentSecretaryId);
+  }, [activeSessionId, currentSecretaryId, selectSession, switchPendingFrom]);
+
+  const notifySecretarySwitchPending = useCallback(
+    (switchNow: () => void) => {
+      toast.message(t("secretary.switchPending"), {
+        id: "secretary-switch-pending",
+        durationMs: 8000,
+        action: { label: t("secretary.switchNow"), onClick: switchNow },
+      });
+    },
+    [t],
+  );
+
+  const startSecretaryTopic = useCallback(
+    (interrupt: boolean) => {
+      void openSecretarySession({ createNew: true, interrupt })
+        .then((sid) => {
+          if (!sid) return;
           selectSession(sid);
           requestComposerFocus();
-        }
-      })
-      .catch((err: unknown) => {
-        toast.error(formatUserError(err, t));
-      });
-  }, [openSecretarySession, selectSession, t]);
+          if (useSecretaryStore.getState().switchPendingFrom) {
+            notifySecretarySwitchPending(() => startSecretaryTopic(true));
+          }
+        })
+        .catch((err: unknown) => {
+          toast.error(formatUserError(err, t));
+        });
+    },
+    [notifySecretarySwitchPending, openSecretarySession, selectSession, t],
+  );
+  const handleNewSecretarySession = useCallback(
+    () => startSecretaryTopic(false),
+    [startSecretaryTopic],
+  );
 
   const handleSelectSecretaryHistory = useCallback(
     (item: SecretaryHistoryItem) => {
@@ -1547,9 +1577,17 @@ export function App() {
   }, [openSecretarySession, selectSession, t]);
 
   const handleResumeSecretaryHistory = useCallback(
-    async (sessionId: string) => {
+    async (sessionId: string, interrupt = false) => {
       try {
-        const resumed = await resumeSecretarySession(sessionId);
+        const resumed = await resumeSecretarySession(sessionId, { interrupt });
+        const pendingFrom = useSecretaryStore.getState().switchPendingFrom;
+        if (pendingFrom) {
+          selectSession(pendingFrom);
+          notifySecretarySwitchPending(
+            () => void handleResumeSecretaryHistory(sessionId, true),
+          );
+          return;
+        }
         const store = useSessionStore.getState();
         for (const s of store.sessions) {
           if (
@@ -1575,7 +1613,7 @@ export function App() {
         toast.error(formatUserError(err, t));
       }
     },
-    [resumeSecretarySession, selectSession, t],
+    [notifySecretarySwitchPending, resumeSecretarySession, selectSession, t],
   );
 
   const effectiveShowComposer =

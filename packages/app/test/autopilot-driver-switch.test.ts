@@ -2843,8 +2843,6 @@ describe("Autopilot driver switch, epoch guard, multi-wait, maxTotalRunning, sta
 });
 
 describe("Secretary driver delivery", () => {
-  const DAY = 24 * 60 * 60_000;
-
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -2893,6 +2891,7 @@ describe("Secretary driver delivery", () => {
       steerSession: async () => ({ turn: Promise.resolve() }),
       isDraining: () => false,
       hasQueuedUserPrompts: () => false,
+      getHistory: async () => [],
       willAutoResume: () => false,
       isSteering: () => false,
       isUserTurnActive: () => false,
@@ -2982,13 +2981,12 @@ describe("Secretary driver delivery", () => {
     d.close();
   });
 
-  it("moves an unresolved notice to the next day's session, once", async () => {
+  it("moves an unresolved notice to the conversation that replaces a busy one, once", async () => {
     const d = delivery("rotated");
     const { sessionId } = await d.secretary.openSession();
     d.patch(sessionId, { status: "running" });
     await d.takeOver();
-    d.h.clock += DAY;
-    const next = await d.secretary.openSession();
+    const next = await d.secretary.openSession({ createNew: true, interrupt: true });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(next.sessionId).not.toBe(sessionId);
     expect(d.askNotices().map((p) => p.sessionId)).toEqual([next.sessionId]);
