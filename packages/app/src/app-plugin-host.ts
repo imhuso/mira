@@ -287,6 +287,15 @@ export class AppPluginHost {
     get(sessionId: string): SessionSummary | undefined;
     create(options: CreateSessionOptions): Promise<SessionSummary>;
     prompt(sessionId: string, text: string): Promise<void>;
+    /**
+     * Starts a turn in an existing session and resolves once it is accepted, without waiting
+     * for it to finish. Rejects when the session is busy or cannot take a prompt.
+     */
+    deliver(sessionId: string, text: string): Promise<void>;
+    /** Latest observed context occupancy; undefined when unknown. */
+    getContextUsage(
+      sessionId: string,
+    ): Promise<{ readonly usedTokens: number; readonly windowTokens: number } | undefined>;
     start(options: StartPluginSessionOptions): Promise<SessionSummary>;
     setModel(
       sessionId: string,
@@ -453,6 +462,18 @@ export class AppPluginHost {
         await this.sessionService.ensureSessionModel(sessionId);
         await this.sessionService.prompt(sessionId, { text });
       },
+      deliver: async (sessionId: string, text: string) => {
+        await this.sessionService.ensureSessionModel(sessionId);
+        const turn = this.sessionService.beginPrompt(
+          sessionId,
+          { text },
+          { programmatic: true },
+        );
+        void turn.catch(() => {
+          // Async runtime turn errors are already persisted and emitted on session.event.
+        });
+      },
+      getContextUsage: (sessionId: string) => this.sessionService.getContextUsage(sessionId),
       start: async (opts: StartPluginSessionOptions) => {
         const leadGoverned = opts.leadGoverned !== false;
         const shouldPreflightRoute = !opts.model && (leadGoverned || opts.teamMode !== false);

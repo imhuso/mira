@@ -17419,6 +17419,33 @@ export class SessionService {
     });
   }
 
+  /** Latest observed context occupancy; undefined when the session never reported usage. */
+  async getContextUsage(
+    sessionId: string,
+  ): Promise<{ readonly usedTokens: number; readonly windowTokens: number } | undefined> {
+    const managed = this.requireSession(sessionId);
+    let usedTokens = managed.lastObservedContextTokens;
+    if (usedTokens === undefined) {
+      // The in-memory value is lost on restart; the event log still has it.
+      const [latest] =
+        (await this.getStore()?.events.read<SessionRuntimeEventPayload>({
+          streamId: managed.id,
+          type: SESSION_EVENT_TOPIC,
+          eventKinds: ["usage", "compaction.end"],
+          order: "desc",
+          limit: 1,
+        })) ?? [];
+      const event = latest?.payload.event;
+      if (event?.type === "usage" && event.tokens) {
+        usedTokens = resolveContextTokens(event.tokens);
+      } else if (event?.type === "compaction.end") {
+        usedTokens = event.tokensAfter;
+      }
+    }
+    if (!usedTokens) return undefined;
+    return { usedTokens, windowTokens: await this.resolveSessionContextWindow(managed) };
+  }
+
   private async resolveSessionContextWindow(
     managed: ManagedSession,
   ): Promise<number> {

@@ -47,6 +47,15 @@ The plugin has built-in script-free mechanisms for task claim locks, path overla
 - **statusLabelMap**: Status label mapping (default `ready=状态:待开工,in_progress=状态:开发中,review=状态:待审查,blocked=状态:阻塞` — i.e. ready = status: ready to start, in progress = status: in development, review = status: in review, blocked = status: blocked).
 - **deliveryTarget**: Per-repository override for the default delivery target (`auto` / `pr`); inherits the global `defaultDeliveryTarget` when unset.
 
+### Continue the original triage session on a reply
+
+An automation that uses the `github.issues.triage` source with `retriggerMarker` and the `github.triage` action starts a new session for every reply by default. To continue the session that triaged the issue before, add `"replyCommentId": "{{item.data.replyCommentId}}"` to the action arguments. The first triage of an issue is not affected.
+
+- A busy session is not interrupted; the reply is delivered by a later run.
+- An archived session is restored first.
+- A new session is started when the original one was deleted, cannot be restored, or has used 75% or more of its context window. The reason is recorded on the new session.
+- Continuing a long session after its prompt cache has expired can cost more than starting a new one.
+
 ### Automatic delivery (`auto`) and the change gate
 
 When the delivery target is `auto`, the high-risk rules in effect for the current repository are automatically injected with the session context and can be viewed at the read-only address `read("team://guard")` (from the CLI and for troubleshooting you can still run `mira github merge-gate <prNumber>` to evaluate manually). The gate only looks at three categories of deterministic high-risk changes; all other PRs are allowed straight through regardless of size or CI:
