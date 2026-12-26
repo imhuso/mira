@@ -19,7 +19,7 @@ Mira is cross-platform. What is verified differs by system:
 | Windows x64 | In CI: a subset of platform tests, and building and installing the package and self-checking its Core. |
 | Linux x64 | In CI: a subset of platform tests, and building the AppImage and `.deb`, installing the `.deb` in a clean Ubuntu 22.04 container and self-checking the Core from both. |
 
-The platform tests are in [`platform.yml`](.github/workflows/platform.yml) and the package builds in [`package.yml`](.github/workflows/package.yml). Nobody has yet opened the desktop window from a Windows or Linux package or run a full agent session there.
+The platform tests are in [`pr.yml`](.github/workflows/pr.yml) and the package builds in [`package.yml`](.github/workflows/package.yml). Nobody has yet opened the desktop window from a Windows or Linux package or run a full agent session there.
 
 You need [Bun](https://bun.sh) 1.4.4, Node.js 24 and ripgrep.
 
