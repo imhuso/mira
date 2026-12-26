@@ -142,7 +142,7 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
   );
 
   // Autopilot (AP) persisted event feed: mirror non-notified milestones & actionable blockers.
-  // (`batch_started`, `batch_completed`, `autopilot_stopped` already call `notify()`;
+  // (`batch_started`, `batch_completed`, `autopilot_standby`, `autopilot_stopped` already call `notify()`;
   // `intake_paused`, `intake_resumed`, `dispatch_held` and `dispatch_resumed` are logged by the service.)
   unsubs.push(
     kernel.events.on<{
@@ -167,6 +167,7 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
         kind === "intake_resumed" ||
         kind === "dispatch_held" ||
         kind === "dispatch_resumed" ||
+        kind === "autopilot_standby" ||
         kind === "autopilot_stopped"
       ) {
         return;

@@ -744,7 +744,7 @@ describe("autopilot UI", () => {
     expect(input.disabled).toBe(true);
 
     fireEvent.click(screen.getByText("指定数量"));
-    expect(hint.textContent).toBe("目前只有 3 个可做，做完即停。");
+    expect(hint.textContent).toBe("目前只有 3 个可做，做完后等待新的。");
     fireEvent.change(input, { target: { value: "" } });
     expect(confirm.disabled).toBe(true);
     fireEvent.change(input, { target: { value: "2" } });

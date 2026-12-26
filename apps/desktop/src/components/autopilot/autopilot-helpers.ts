@@ -155,6 +155,9 @@ export function formatExcludedDetail(
       });
     }
   }
+  if (item.reason === "blocking_label" && typeof detail?.label === "string") {
+    return t("autopilot.panel.excluded.blockingLabelDetail", { label: detail.label });
+  }
   return item.message;
 }
 

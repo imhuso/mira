@@ -21,7 +21,7 @@ mira autopilot plan --cwd <repo> --json            # optional read-only preview
 mira autopilot start --cwd <repo> --driver external --driverLabel "<host name>" \\
   --async [--target 5] [--confirmBatches] [--ids github:12,github:15] [--batchSize 4] [--mode rolling|batch] --json
 \`\`\`
-- \`--target N\` stops the run once N issues are delivered; failed issues are replaced and do not count. Omit it to work until nothing is left.
+- \`--target N\` stops the run once N issues are delivered; failed issues are replaced and do not count. Omit it to keep going: once nothing is left the run stands by and picks up new issues as they become ready. Runs limited with \`--ids\` stop when those are done.
 - \`--ids\` limits the run to exactly those issues. While limited, the status has \`issueScope\` (\`outsideReady\` counts ready issues outside the limit), and free slots with nothing left inside it report \`scope_exhausted\`. \`mira autopilot clear-scope\` lifts the limit without interrupting running work.
 - \`--async\` returns the initial \`cursor\` immediately and dispatches in the background.
 - \`--confirmBatches\` pauses before each new batch with \`batch_approval_pending\`.
@@ -90,6 +90,7 @@ If a wait returns \`superseded\` (or any decision command fails with \`AUTOPILOT
 - \`intake_resumed\` — AP picks up new issues again; carry on as normal.
 - \`dispatch_held\` — AP held off starting new issues because the global teammate queue is long (\`payload.queued\`, \`payload.inUse\`, \`payload.limit\`, \`payload.resumeAt\`). Work already in flight keeps running; AP resumes automatically once the queue eases.
 - \`dispatch_resumed\` — the queue hold cleared (\`payload.reason\`: \`queue_eased\` when the queue dropped to \`resumeAt\` or below, \`nothing_to_start\` when no candidates or slots remain even if the queue is still long, or \`disabled\` when \`autopilot.queueHoldAt\` was set to \`0\`; also carries \`payload.queued\`, \`payload.inUse\`, \`payload.limit\`, \`payload.resumeAt\`). Stop and drain clear any active hold silently because \`autopilot_stopped\` / \`intake_paused\` already close it.
+- \`autopilot_standby\` — nothing is ready to start; \`payload.heldByLabel\` lists issues held back by a label. Report results so far, then keep waiting: AP picks up new issues by itself.
 - \`batch_completed\` / \`autopilot_stopped\` — report results and your decision log to the user in one message. Stop waiting after \`autopilot_stopped\`.
 - Settle a session manually only when its work is truly done without a PR: \`mira autopilot complete <sessionId>\`.
 

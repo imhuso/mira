@@ -349,7 +349,12 @@ function createControlledStubRuntime(options: ControlledPromptOptions = {}): Age
 
       return {
         ref: { runtimeId: "stub", sessionId: rtId },
-        async *prompt(): AsyncIterable<RuntimeEvent> {
+        async *prompt(input): AsyncIterable<RuntimeEvent> {
+          // The follow-up asking for a missing report is not the work being budgeted.
+          if (/没有汇报结果|without a reported result/.test(input.text)) {
+            yield { type: "turn.end", reason: "done" };
+            return;
+          }
           const queue: RuntimeEvent[] = [];
           let doneReason: "done" | "aborted" | "error" | undefined;
           let wake: (() => void) | undefined;

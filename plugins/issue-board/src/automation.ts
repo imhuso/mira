@@ -98,9 +98,11 @@ export function createIssueAutomationSource(
       const syncTargets = configured ? [configured] : await deps.source.detected(scope);
       // Best effort: an offline provider still serves its cached list.
       await Promise.all(syncTargets.map((provider) => provider.sync?.(scope).catch(() => undefined)));
-      const issues = (await deps.source.listIssues(scope, providerId, { status: "ready" })).sort(
-        compareIssueStartOrder,
-      );
+      const [ready, blocked] = await Promise.all([
+        deps.source.listIssues(scope, providerId, { status: "ready" }),
+        deps.source.listIssues(scope, providerId, { status: "blocked" }),
+      ]);
+      const issues = ready.sort(compareIssueStartOrder);
 
       // Cache provider-wide remote claims (including unreleased expired leases,
       // which block automatic `issue.start` without `--takeover`) so we only query once per provider.
@@ -482,6 +484,20 @@ export function createIssueAutomationSource(
         } else {
           excluded.push(entry.item);
         }
+      }
+      // Held by a label: never startable, but the reason must be visible.
+      for (const issue of blocked.sort(compareIssueStartOrder)) {
+        const { blockingLabel } = issue;
+        if (issue.status !== "blocked" || !blockingLabel) continue;
+        excluded.push(
+          buildExcluded(
+            issue,
+            issue.providerId ?? issue.ref.providerId,
+            "blocking_label",
+            `被标签「${blockingLabel}」拦下`,
+            { label: blockingLabel },
+          ),
+        );
       }
       return {
         items,

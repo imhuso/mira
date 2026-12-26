@@ -1028,11 +1028,23 @@ export async function startIssues(
     }
   }
   if (dedupedIds.length === 0) {
+    const held = (
+      await context.source
+        .listIssues(scope, input.provider, { status: "blocked" })
+        .catch(() => [])
+    ).filter((issue) => issue.blockingLabel);
+    const heldText = held
+      .slice(0, 5)
+      .map((issue) => `#${issue.ref.key.split("#").pop()}（${issue.blockingLabel}）`)
+      .join("、");
     return {
       ok: false,
       skipped: true,
       skipReason: "no_items",
-      message: "没有可开工的需求",
+      message:
+        held.length > 0
+          ? `没有可开工的需求，${held.length} 个被标签拦下：${heldText}${held.length > 5 ? " 等" : ""}`
+          : "没有可开工的需求",
       tone: "info",
       data: { mode: options.mode, started: [], skipped: [] },
     };

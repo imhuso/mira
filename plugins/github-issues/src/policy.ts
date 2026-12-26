@@ -99,7 +99,6 @@ export const DEFAULT_BLOCKING_LABELS_CSV = [
   "待确认",
   "待调研",
   "待人工验证",
-  "来源:巡检",
   "草稿",
 ].join(",");
 

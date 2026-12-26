@@ -1371,6 +1371,23 @@ function formatAutopilotStatusLines(
   if (rec.waitingForSession === true) {
     lines.push(`${indent}waiting: waiting for active session slot`);
   }
+  if (rec.standby === true) {
+    lines.push(`${indent}standby: nothing is ready to start, watching for new issues`);
+  }
+  const held = (
+    Array.isArray(rec.excludedCandidates)
+      ? (rec.excludedCandidates as readonly {
+          readonly issueId?: string;
+          readonly reason?: string;
+          readonly detail?: { readonly label?: string };
+        }[])
+      : []
+  ).filter((entry) => entry.reason === "blocking_label");
+  if (held.length > 0) {
+    lines.push(
+      `${indent}held by label (${held.length}): ${held.map((entry) => `${entry.issueId} [${entry.detail?.label ?? "?"}]`).join(", ")}`,
+    );
+  }
   if (
     rec.awaitingBatchApproval &&
     typeof rec.awaitingBatchApproval === "object" &&

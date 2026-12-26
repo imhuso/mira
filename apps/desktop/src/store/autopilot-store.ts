@@ -128,6 +128,7 @@ export type AutopilotExcludedReason =
   | "parent_issue"
   | "active_session"
   | "label_mismatch"
+  | "blocking_label"
   | "other";
 
 export interface AutopilotExcludedActionView {
@@ -201,6 +202,8 @@ export interface AutopilotStatusView {
   readonly queueHold?: AutopilotQueueHoldView;
   /** One entry per free slot, up to a preview limit. */
   readonly emptySlots?: readonly AutopilotEmptySlotView[];
+  /** Nothing is ready to start; new issues are picked up automatically. */
+  readonly standby?: boolean;
   readonly dispatching?: boolean;
   readonly confirmBatches?: boolean;
   readonly awaitingBatchApproval?: AutopilotPendingBatchApprovalView;

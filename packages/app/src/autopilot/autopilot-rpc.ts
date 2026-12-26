@@ -140,7 +140,7 @@ export function registerAutopilotRpcCommands(ctx: RpcContext): void {
         target: {
           type: "integer",
           description:
-            "Stop after this many issues are delivered (failed issues are replaced and do not count); omit to work until nothing is left",
+            "Stop after this many issues are delivered (failed issues are replaced and do not count); omit to keep picking up new issues",
         },
         batchSize: {
           type: "integer",
@@ -306,7 +306,7 @@ export function registerAutopilotRpcCommands(ctx: RpcContext): void {
         },
         all: {
           type: "boolean",
-          description: "Remove the target and work until nothing is left",
+          description: "Remove the target and keep picking up new issues",
         },
         driverEpoch: DRIVER_EPOCH_SCHEMA,
       },

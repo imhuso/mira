@@ -119,7 +119,11 @@ function makeHarness(options: {
     all: () => [provider],
     byId: (id: string) => (id === providerId ? provider : undefined),
     detected: async () => [provider],
-    listIssues: async () => [...options.issues],
+    listIssues: async (
+      _scope: IssueScope,
+      _pid: string | undefined,
+      filter?: { readonly status?: string },
+    ) => options.issues.filter((issue) => !filter?.status || issue.status === filter.status),
     getIssue: async (_scope: IssueScope, _pid: string | undefined, id: string) => {
       const detail = detailMap.get(id);
       if (!detail) throw new Error(`missing issue ${id}`);
@@ -238,6 +242,28 @@ describe("createIssueAutomationSource excluded candidates", () => {
       },
     });
     expect(byKey.get("github:4")?.message).toContain("#99");
+  });
+
+  it("lists issues held back by a label, naming the label, and never offers them", async () => {
+    const { source } = makeHarness({
+      issues: [
+        makeIssue("1", "Ready"),
+        makeIssue("2", "Held", { status: "blocked", blockingLabel: "待确认" }),
+        makeIssue("3", "Blocked for another reason", { status: "blocked" }),
+      ],
+    });
+    const result = await source.poll({
+      config: {},
+      cwd: "/tmp/repo-held-by-label",
+      signal: new AbortController().signal,
+    });
+    expect(result.items.map((item) => item.key)).toEqual(["github:1"]);
+    expect(result.excluded).toHaveLength(1);
+    expect(result.excluded![0]).toMatchObject({
+      key: "github:2",
+      reason: "blocking_label",
+      data: { issueId: "github:2", detail: { label: "待确认" } },
+    });
   });
 
   it("maps local expired unreleased claims with release_claim action", async () => {

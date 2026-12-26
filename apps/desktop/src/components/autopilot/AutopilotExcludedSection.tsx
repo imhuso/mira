@@ -26,6 +26,7 @@ const REASONS: readonly string[] = [
   "parent_issue",
   "active_session",
   "label_mismatch",
+  "blocking_label",
   "other",
 ] satisfies readonly AutopilotExcludedReason[];
 

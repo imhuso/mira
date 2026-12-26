@@ -120,6 +120,7 @@ class FakeClock implements AutomationClock {
 interface StubRuntimeOptions {
   readonly mode?: "ok" | "fail" | "hang";
   readonly onAbort?: () => void;
+  readonly onPrompt?: (text: string) => void;
 }
 
 function createStubRuntime(options: StubRuntimeOptions = {}): AgentRuntime {
@@ -161,7 +162,8 @@ function createStubRuntime(options: StubRuntimeOptions = {}): AgentRuntime {
       let isAborted = false;
       return {
         ref: { runtimeId: "stub", sessionId: id },
-        async *prompt(): AsyncIterable<RuntimeEvent> {
+        async *prompt(input): AsyncIterable<RuntimeEvent> {
+          options.onPrompt?.(input.text);
           if (options.mode === "fail") {
             throw new Error("Simulated model failure");
           }
@@ -1258,6 +1260,58 @@ describe("P1 AutomationService & AutomationStore", () => {
       await bad.sessions.disposeAll();
       await bad.kernel.dispose();
     } finally {
+      await store.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+  it("asks a finished session for its missing report without alerting the user or looking idle in between", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-outcome-reminder-"));
+    const store = createMemoryStore();
+    const kernel = createKernel();
+    const prompts: string[] = [];
+    let report = (): void => {};
+    const stub = createStubRuntime({
+      onPrompt: (text) => {
+        prompts.push(text);
+        if (text.includes("report_outcome")) report();
+      },
+    });
+    kernel.services.register("store", store);
+    kernel.contributions.add(RUNTIME_POINT, stub, "stub");
+    kernel.services.register("runtime", stub);
+    const notify = vi.fn(async () => {});
+    kernel.services.register(NOTIFICATION_SERVICE_NAME, { notify });
+    const sessions = new SessionService(kernel);
+    try {
+      const session = await sessions.createSession({
+        cwd: tmpDir,
+        metadata: { automationId: "auto_1" },
+      });
+      report = () =>
+        sessions.setSessionOutcome(session.id, {
+          state: "done",
+          summary: "shipped",
+          source: "reported",
+          updatedAt: Date.now(),
+        });
+      const idleOutcomes: unknown[] = [];
+      kernel.events.on(SESSION_UPDATED_TOPIC, () => {
+        const summary = sessions.getSession(session.id);
+        if (prompts.length > 0 && summary?.status === "idle") {
+          idleOutcomes.push(summary.outcome?.state);
+        }
+      });
+      await sessions.prompt(session.id, { text: "work" }, { programmatic: true });
+      await vi.waitFor(() => expect(sessions.getSession(session.id)?.status).toBe("idle"));
+
+      expect(prompts).toHaveLength(2);
+      expect(new Set(idleOutcomes)).toEqual(new Set(["done"]));
+      expect(notify).not.toHaveBeenCalledWith(
+        expect.objectContaining({ code: "session.missing_outcome" }),
+      );
+    } finally {
+      await sessions.disposeAll();
+      await kernel.dispose();
       await store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

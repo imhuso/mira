@@ -753,6 +753,7 @@ export type AutopilotEventKind =
   | "dispatch_held"
   | "dispatch_resumed"
   | "driver_changed"
+  | "autopilot_standby"
   | "autopilot_stopped";
 
 export interface AutopilotQueueHoldRecord {
@@ -807,7 +808,7 @@ export interface AutopilotRunRecord {
   readonly confirmBatches?: boolean;
   readonly pendingBatchApproval?: AutopilotPendingBatchApprovalRecord;
   readonly queuedIds?: readonly string[];
-  /** Issues to deliver before stopping; absent means "until nothing is left". */
+  /** Issues to deliver before stopping; absent means no limit. */
   readonly targetCount?: number;
   /** The run is limited to explicitly requested ids and never polls the board. */
   readonly idsOnly?: boolean;
