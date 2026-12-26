@@ -1,5 +1,6 @@
 import type { SecretaryNoteKind, SecretaryNoteRecord } from "@mira/store-api";
 import { AppError } from "../errors.ts";
+import { resolveCanonicalProjectRoot } from "../mira-config.ts";
 import { DEFAULT_SECRETARY_ID, type DispatchService } from "./dispatch-service.ts";
 
 const MAX_NOTE_CHARS = 500;
@@ -63,7 +64,8 @@ export class SecretaryNotes {
       ? await this.dispatch.resolveVisibleWorkspace(input.project)
       : undefined;
     const now = this.now();
-    const cwd = project?.path ?? existing?.cwd;
+    // Autopilot reports canonical roots, so notes use them too and match behind symlinks.
+    const cwd = project ? resolveCanonicalProjectRoot(project.path) : existing?.cwd;
     const projectName = project?.name ?? existing?.projectName;
     const note: SecretaryNoteRecord = {
       id: existing?.id ?? `snote_${crypto.randomUUID()}`,

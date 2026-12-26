@@ -1416,7 +1416,8 @@ export class SecretaryService {
   ): Promise<RuntimeSessionToolResult> {
     try {
       const { id, kind, projectName, text } = await run();
-      return jsonToolResult({ id, kind, project: projectName ?? "all projects", text });
+      // A null project means the note applies to every project.
+      return jsonToolResult({ id, kind, project: projectName ?? null, text });
     } catch (err) {
       return jsonToolResult({ error: err instanceof Error ? err.message : String(err) }, true);
     }

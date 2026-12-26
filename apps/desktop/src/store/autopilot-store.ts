@@ -232,8 +232,9 @@ export interface AutopilotSwitchDriverResult {
 }
 
 export type AutopilotSwitchDriverInput = { readonly driver: string } & (
-  | { readonly cwd: string; readonly all?: never }
-  | { readonly all: true; readonly cwd?: never }
+  | { readonly cwd: string; readonly cwds?: never; readonly all?: never }
+  | { readonly cwds: readonly string[]; readonly cwd?: never; readonly all?: never }
+  | { readonly all: true; readonly cwd?: never; readonly cwds?: never }
 );
 
 
@@ -476,7 +477,7 @@ export const useAutopilotStore = create<AutopilotStoreState>((set, get) => {
         ? Object.values(get().byCwd)
             .filter((status) => status.enabled)
             .map((status) => autopilotKey(status.cwd))
-        : [autopilotKey(input.cwd)];
+        : (input.cwds ?? [input.cwd]).map(autopilotKey);
       for (const key of keys) setBusy(key, true);
       try {
         const result = await getCoreClient().dispatch<

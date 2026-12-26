@@ -23,6 +23,10 @@ import { useSecretaryStore } from "../store/secretary-store.ts";
 import { useSessionStore } from "../store/session-store.ts";
 import { useSettingsStore } from "../store/settings-store.ts";
 import { toast } from "../store/toast-store.ts";
+import {
+  SecretaryManagedSection,
+  useSecretaryManagedProjects,
+} from "./secretary/SecretaryManagedSection.tsx";
 import { formatRelativeTimestamp } from "./unattended/unattended-helpers.ts";
 import { PanelResizeHandle } from "./PanelResizeHandle.tsx";
 import { Button } from "./ui/button.tsx";
@@ -149,6 +153,21 @@ export const SecretaryWorkbenchPanel = memo(function SecretaryWorkbenchPanel({
     });
     return { needsYou: needs, running: run, settled: done };
   }, [board?.dispatches]);
+
+  const managed = useSecretaryManagedProjects();
+  // Questions and approvals in managed projects that the secretary may not answer itself.
+  const waits = useMemo(
+    () =>
+      managed
+        .flatMap((status) =>
+          status.items.flatMap((item) =>
+            item.userWait ? [{ cwd: status.cwd, item, wait: item.userWait }] : [],
+          ),
+        )
+        .sort((a, b) => a.wait.since - b.wait.since),
+    [managed],
+  );
+  const needsYouCount = pendingProposals.length + needsYou.length + waits.length;
 
   const trustedSet = useMemo(
     () => new Set(board?.config.trustedProjects ?? []),
@@ -338,9 +357,7 @@ export const SecretaryWorkbenchPanel = memo(function SecretaryWorkbenchPanel({
               {
                 value: "board",
                 label: t("secretary.tabBoard"),
-                ...(pendingProposals.length + needsYou.length > 0
-                  ? { count: pendingProposals.length + needsYou.length }
-                  : {}),
+                ...(needsYouCount > 0 ? { count: needsYouCount } : {}),
               },
               {
                 value: "trust",
@@ -357,14 +374,9 @@ export const SecretaryWorkbenchPanel = memo(function SecretaryWorkbenchPanel({
                 })}
               </span>
               <span
-                className={cn(
-                  pendingProposals.length + needsYou.length > 0 &&
-                    "text-[var(--warning)]",
-                )}
+                className={cn(needsYouCount > 0 && "text-[var(--warning)]")}
               >
-                {t("secretary.summaryNeedsYou", {
-                  count: pendingProposals.length + needsYou.length,
-                })}
+                {t("secretary.summaryNeedsYou", { count: needsYouCount })}
               </span>
             </div>
           )}
@@ -373,13 +385,37 @@ export const SecretaryWorkbenchPanel = memo(function SecretaryWorkbenchPanel({
         <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
           {tab === "board" ? (
             <div className="space-y-4">
-              {(pendingProposals.length > 0 || needsYou.length > 0) && (
+              {needsYouCount > 0 && (
                 <section className="space-y-1.5">
                   <SectionHeading
                     label={t("secretary.needsYouHeading")}
-                    count={pendingProposals.length + needsYou.length}
+                    count={needsYouCount}
                   />
                   <div className="space-y-1.5">
+                    {waits.map(({ cwd, item, wait }) => (
+                      <button
+                        key={wait.requestId}
+                        type="button"
+                        onClick={() => onSelectDispatchedSession(wait.sessionId, cwd)}
+                        className="flex w-full cursor-pointer items-start gap-2 rounded-[7.5px] px-2 py-1.5 text-left transition-colors duration-[120ms] hover:bg-[var(--hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]"
+                      >
+                        <span className="mt-[5px] shrink-0">
+                          <StatusDot tone="waiting" size="sm" />
+                        </span>
+                        <span className="min-w-0 flex-1 space-y-0.5">
+                          <span className="block truncate text-[12.5px] font-medium text-[var(--fg)]">
+                            {wait.title ?? item.title}
+                          </span>
+                          <span className="block truncate text-[11.5px] text-[var(--fg-muted)]">
+                            {t(`autopilot.wait.${wait.reason}`)}
+                            {" · "}
+                            {item.title}
+                            {" · "}
+                            {ago(wait.since)}
+                          </span>
+                        </span>
+                      </button>
+                    ))}
                     {pendingProposals.map((proposal) => {
                       const busy = busyProposalId === proposal.id;
                       return (
@@ -435,6 +471,8 @@ export const SecretaryWorkbenchPanel = memo(function SecretaryWorkbenchPanel({
                   </div>
                 </section>
               )}
+
+              <SecretaryManagedSection />
 
               <section className="space-y-1.5">
                 <SectionHeading
