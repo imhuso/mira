@@ -34,7 +34,12 @@ function HomeMark({ children }: { children: React.ReactNode }) {
  * Empty-thread home: renders the canvas above the bottom-docked
  * Composer when a project is active, or full-height onboarding / auto-reconnect states otherwise.
  */
-export const EmptyHome = memo(function EmptyHome() {
+export const EmptyHome = memo(function EmptyHome({
+  secretary = false,
+}: {
+  /** The secretary works across projects, so it needs no open folder. */
+  readonly secretary?: boolean;
+}) {
   const { t } = useTranslation();
   const keybindings = useKeybindingsStore((s) => s.bindings);
   const coarsePointer = useIsCoarsePointer();
@@ -215,6 +220,18 @@ export const EmptyHome = memo(function EmptyHome() {
             {t("home.openFolder")}
           </Button>
         </div>
+      </div>
+    );
+  } else if (secretary) {
+    body = (
+      <div className="mx-auto flex w-full max-w-[440px] flex-col items-center px-6 text-center select-none">
+        <MiraLogo className="mb-3 size-8 shrink-0" />
+        <h1 className="text-[19px] font-medium leading-7 tracking-[-0.02em] text-[var(--fg)]">
+          {t("secretary.emptyTitle")}
+        </h1>
+        <p className="mt-1.5 text-[13px] leading-5 text-[var(--fg-muted)]">
+          {t("secretary.emptyHint")}
+        </p>
       </div>
     );
   } else if (!hasActiveProject) {

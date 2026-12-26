@@ -6514,6 +6514,8 @@
     "newConversation": "New Topic",
     "switchPending": "The secretary is busy. The chat will switch once it finishes.",
     "switchNow": "Switch Now",
+    "emptyTitle": "What should the secretary do?",
+    "emptyHint": "A new topic does not affect managed projects or open tasks.",
     "historyButton": "History",
     "historyHeading": "Past Chats",
     "historyEmpty": "No past chats yet",

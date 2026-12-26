@@ -285,6 +285,8 @@ import {
 } from "./store/session/stream-reducers.ts";
 import { useSettingsStore } from "./store/settings-store.ts";
 
+const SECRETARY_SWITCH_TOAST_ID = "secretary-switch-pending";
+
 function handleCloseWindowOrSession(): void {
   const state = useSessionStore.getState();
   const activeId = state.activeSessionId;
@@ -1501,13 +1503,14 @@ export function App() {
     if (!switchPendingFrom || !currentSecretaryId) return;
     if (currentSecretaryId === switchPendingFrom) return;
     useSecretaryStore.getState().clearSwitchPending();
+    toast.dismiss(SECRETARY_SWITCH_TOAST_ID);
     if (activeSessionId === switchPendingFrom) selectSession(currentSecretaryId);
   }, [activeSessionId, currentSecretaryId, selectSession, switchPendingFrom]);
 
   const notifySecretarySwitchPending = useCallback(
     (switchNow: () => void) => {
       toast.message(t("secretary.switchPending"), {
-        id: "secretary-switch-pending",
+        id: SECRETARY_SWITCH_TOAST_ID,
         durationMs: 8000,
         action: { label: t("secretary.switchNow"), onClick: switchNow },
       });
@@ -1659,7 +1662,7 @@ export function App() {
           )}
         </div>
       ) : isEmpty ? (
-        <EmptyHome />
+        <EmptyHome secretary={isSecretarySession} />
       ) : (
         <Suspense fallback={null}>
           <MessageStream />
