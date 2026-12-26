@@ -3,6 +3,7 @@ import {
   CircleDot,
   ExternalLink,
   ListTodo,
+  Loader2,
   Maximize2,
   MessageSquare,
   MoreHorizontal,
@@ -69,6 +70,12 @@ export interface IssueBoardViewProps {
   readonly onOpenSession?: (sessionId: string) => void;
 }
 
+/** The start request in flight, so only the control that launched it shows progress. */
+interface PendingStart {
+  readonly action: "single" | "smart" | IssueBatchMode;
+  readonly ids: readonly string[];
+}
+
 const COUNT_TABS: readonly Exclude<IssueTab, "all">[] = [
   "ready",
   "in_progress",
@@ -132,7 +139,9 @@ export function IssueBoardView({
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [model, setModel] = useState<ModelRef | null>(null);
   const [effort, setEffort] = useState<ThinkingLevel | null>(null);
-  const [starting, setStarting] = useState(false);
+  const [pendingStart, setPendingStart] = useState<PendingStart | null>(null);
+  const starting = pendingStart !== null;
+  const smartStarting = pendingStart?.action === "smart";
 
   const loadSeq = useRef(0);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -333,7 +342,10 @@ export function IssueBoardView({
     ) => {
       if (!cwd) return;
       if (startMode !== "smart" && ids.length === 0) return;
-      setStarting(true);
+      setPendingStart({
+        action: startMode === "batch" ? (batchMode ?? "per-issue") : startMode,
+        ids,
+      });
       try {
         const scope = activeProvider ? { cwd, provider: activeProvider.id } : { cwd };
         const result = await issueClient.start(scope, {
@@ -362,7 +374,7 @@ export function IssueBoardView({
       } catch (err) {
         toast.error(formatUserError(err, t));
       } finally {
-        setStarting(false);
+        setPendingStart(null);
       }
     },
     [activeProvider, cwd, effort, model, onOpenSession, reload, t],
@@ -701,12 +713,19 @@ export function IssueBoardView({
                         variant="primary"
                         className="touch-target flex-1"
                         disabled={starting}
+                        aria-busy={pendingStart?.action === "per-issue"}
                         onClick={() =>
                           void handleStart(selectedForStart, "batch", "per-issue")
                         }
                       >
-                        <Play className="size-3.5" strokeWidth={1.5} />
-                        {t("issues.startSelected", { count: selectedForStart.length })}
+                        {pendingStart?.action === "per-issue" ? (
+                          <Loader2 className="size-3.5 status-arc-spin" strokeWidth={1.75} />
+                        ) : (
+                          <Play className="size-3.5" strokeWidth={1.5} />
+                        )}
+                        {pendingStart?.action === "per-issue"
+                          ? t("issues.starting")
+                          : t("issues.startSelected", { count: selectedForStart.length })}
                       </Button>
                       {selectedForStart.length > 1 && (
                         <Button
@@ -714,12 +733,19 @@ export function IssueBoardView({
                           variant="secondary"
                           className="touch-target"
                           disabled={starting}
+                          aria-busy={pendingStart?.action === "team-session"}
                           onClick={() =>
                             void handleStart(selectedForStart, "batch", "team-session")
                           }
                         >
-                          <Users className="size-3.5" strokeWidth={1.5} />
-                          {t("issues.teamStart")}
+                          {pendingStart?.action === "team-session" ? (
+                            <Loader2 className="size-3.5 status-arc-spin" strokeWidth={1.75} />
+                          ) : (
+                            <Users className="size-3.5" strokeWidth={1.5} />
+                          )}
+                          {pendingStart?.action === "team-session"
+                            ? t("issues.starting")
+                            : t("issues.teamStart")}
                         </Button>
                       )}
                       <Button
@@ -727,26 +753,43 @@ export function IssueBoardView({
                         variant="ghost"
                         className="touch-target"
                         disabled={starting}
+                        aria-busy={smartStarting}
                         onClick={() => void handleStart(readyList, "smart")}
                       >
-                        <Sparkles className="size-3.5" strokeWidth={1.5} />
-                        {t("issues.smartStart")}
+                        {smartStarting ? (
+                          <Loader2 className="size-3.5 status-arc-spin" strokeWidth={1.75} />
+                        ) : (
+                          <Sparkles className="size-3.5" strokeWidth={1.5} />
+                        )}
+                        {smartStarting ? t("issues.starting") : t("issues.smartStart")}
                       </Button>
                     </div>
+                    {smartStarting && (
+                      <span role="status" className="text-[12px] text-[var(--fg-muted)]">
+                        {t("issues.smartStartingHint")}
+                      </span>
+                    )}
                   </>
                 ) : (
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[12px] text-[var(--fg-muted)]">
-                      {t("issues.readyHint", { count: readyList.length })}
+                    <span role="status" className="min-w-0 text-[12px] text-[var(--fg-muted)]">
+                      {smartStarting
+                        ? t("issues.smartStartingHint")
+                        : t("issues.readyHint", { count: readyList.length })}
                     </span>
                     <Button
                       size="sm"
                       variant="secondary"
                       disabled={starting}
+                      aria-busy={smartStarting}
                       onClick={() => void handleStart(readyList, "smart")}
                     >
-                      <Sparkles className="size-3" strokeWidth={1.5} />
-                      {t("issues.smartStart")}
+                      {smartStarting ? (
+                        <Loader2 className="size-3 status-arc-spin" strokeWidth={1.75} />
+                      ) : (
+                        <Sparkles className="size-3" strokeWidth={1.5} />
+                      )}
+                      {smartStarting ? t("issues.starting") : t("issues.smartStart")}
                     </Button>
                   </div>
                 )}
@@ -766,6 +809,9 @@ export function IssueBoardView({
               allIssues={issues}
               narrow={isSingleColumn}
               starting={starting}
+              startingThis={
+                pendingStart?.action === "single" && pendingStart.ids.includes(selectedId)
+              }
               onBack={isSingleColumn ? () => selectIssue(null) : undefined}
               onStart={(id) => void handleStart([id], "single")}
               onChanged={() => void reload(true)}

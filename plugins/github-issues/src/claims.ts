@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
 const GITHUB_API_CONCURRENCY = 5;
+/** Issues per aliased GraphQL query when checking for tracking parents. */
+const SUB_ISSUES_BATCH_SIZE = 50;
 const OBJECT_MESSAGE_CACHE_MAX = 1000;
 
 async function mapWithConcurrency<T, R>(
@@ -1358,19 +1360,71 @@ export class GithubClaimEngine {
     }
   }
 
+  /** One aliased query for many issues; an empty map when it fails (fail-open). */
+  private async fetchSubIssuesSummaries(
+    repo: ParsedRepo,
+    issueNumbers: readonly number[],
+  ): Promise<Map<number, SubIssuesSummary>> {
+    const out = new Map<number, SubIssuesSummary>();
+    const fields = issueNumbers
+      .map((n) => `i${n}: issue(number: ${n}) { subIssuesSummary { total completed } }`)
+      .join("\n");
+    const query = `query($owner: String!, $repo: String!) {
+      repository(owner: $owner, name: $repo) {
+        ${fields}
+      }
+    }`;
+    try {
+      const res = await this.fetchFn(`${normalizeBaseUrl(this.getApiBaseUrl())}/graphql`, {
+        method: "POST",
+        headers: { ...this.buildHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ query, variables: { owner: repo.owner, repo: repo.repo } }),
+      });
+      if (!res.ok) return out;
+      const payload = (await res.json()) as {
+        readonly data?: {
+          readonly repository?: Readonly<
+            Record<
+              string,
+              {
+                readonly subIssuesSummary?: {
+                  readonly total?: number;
+                  readonly completed?: number;
+                } | null;
+              } | null
+            >
+          > | null;
+        } | null;
+      };
+      for (const n of issueNumbers) {
+        const summary = payload.data?.repository?.[`i${n}`]?.subIssuesSummary;
+        if (typeof summary?.total === "number" && typeof summary.completed === "number") {
+          out.set(n, { total: summary.total, completed: summary.completed });
+        }
+      }
+    } catch {
+      // Same fail-open handling as fetchSubIssuesSummary.
+    }
+    return out;
+  }
+
   /** Issue numbers among `issueNumbers` that still have open native sub-issues. */
   async findParentIssues(
     repo: ParsedRepo,
     issueNumbers: readonly number[],
   ): Promise<Map<number, SubIssuesSummary>> {
-    const summaries = await mapWithConcurrency(
-      issueNumbers,
-      GITHUB_API_CONCURRENCY,
-      async (n) => [n, await this.fetchSubIssuesSummary(repo, n)] as const,
+    const batches: number[][] = [];
+    for (let i = 0; i < issueNumbers.length; i += SUB_ISSUES_BATCH_SIZE) {
+      batches.push(issueNumbers.slice(i, i + SUB_ISSUES_BATCH_SIZE));
+    }
+    const results = await mapWithConcurrency(batches, GITHUB_API_CONCURRENCY, (batch) =>
+      this.fetchSubIssuesSummaries(repo, batch),
     );
     const out = new Map<number, SubIssuesSummary>();
-    for (const [n, summary] of summaries) {
-      if (summary && openSubIssueCount(summary) > 0) out.set(n, summary);
+    for (const summaries of results) {
+      for (const [n, summary] of summaries) {
+        if (openSubIssueCount(summary) > 0) out.set(n, summary);
+      }
     }
     return out;
   }

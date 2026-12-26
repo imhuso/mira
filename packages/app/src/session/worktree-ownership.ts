@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -151,14 +152,46 @@ export function extractGitWorktreeAddPaths(command: string, cwd: string): string
   return out;
 }
 
-/** The shell command text of a bash `tool.start` input (`command` for PI/OMP, `cmd` for others). */
+/** Absolute paths written anywhere in a command, including variable assignments and script options. */
+export function extractNamedPaths(command: string): string[] {
+  const home = os.homedir();
+  const out = new Set<string>();
+  const re = /(?<![\w./~}-])(~|\$HOME|\$\{HOME\})?(\/(?!\/)[^\s'"`;|&()<>=:,$*?]+)/g;
+  for (const match of command.matchAll(re)) {
+    out.add(path.resolve(`${match[1] ? home : ""}${match[2]!}`));
+  }
+  return [...out];
+}
+
+/** Whether `dir` is the top of a linked worktree: git writes a `.git` file there, not a directory. */
+export function isLinkedWorktreeDir(dir: string): boolean {
+  return fs.statSync(path.join(dir, ".git"), { throwIfNoEntry: false })?.isFile() ?? false;
+}
+
+const COMMAND_FIELDS = ["command", "cmd", "CommandLine", "Command"] as const;
+const CWD_FIELDS = ["cwd", "Cwd"] as const;
+
+/**
+ * The shell command text of a `tool.start` input. Runtimes name their shell tool and its
+ * fields differently, so a tool counts as a shell when its input carries command text.
+ */
 export function bashCommandOf(input: unknown): { readonly command: string; readonly cwd?: string } | undefined {
   if (!input || typeof input !== "object") return undefined;
   const rec = input as Record<string, unknown>;
-  const command =
-    typeof rec.command === "string" ? rec.command : typeof rec.cmd === "string" ? rec.cmd : undefined;
+  let command: string | undefined;
+  for (const field of COMMAND_FIELDS) {
+    const value = rec[field];
+    if (typeof value === "string" && value) {
+      command = value;
+      break;
+    }
+  }
   if (!command) return undefined;
-  return typeof rec.cwd === "string" && rec.cwd.length > 0 ? { command, cwd: rec.cwd } : { command };
+  for (const field of CWD_FIELDS) {
+    const cwd = rec[field];
+    if (typeof cwd === "string" && cwd) return { command, cwd };
+  }
+  return { command };
 }
 
 /**

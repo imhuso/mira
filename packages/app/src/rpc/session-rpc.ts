@@ -1,4 +1,4 @@
-
+import path from "node:path";
 import type {
   ApprovalRequestId,
   ModelRef,
@@ -2537,6 +2537,32 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
         throw new RpcParamError('Parameter "enabled" must be a boolean');
       }
       return ctx.sessions.setWorktreeMode(sessionId, enabled);
+    },
+  });
+
+  ctx.commands.register({
+    id: "session.bindWorktree",
+    domain: "session",
+    action: "bindWorktree",
+    kind: "command",
+    description:
+      "Bind a session to an existing git worktree of its repository, so its directory, branch and delivery state follow that worktree",
+    positionalArgs: ["sessionId", "path"],
+    inputSchema: {
+      type: "object",
+      required: ["sessionId", "path"],
+      properties: {
+        sessionId: { type: "string", description: "Target session ID" },
+        path: { type: "string", description: "Absolute path of the worktree" },
+      },
+    },
+    handler: async (p) => {
+      const sessionId = requireString(p, "sessionId");
+      const worktreePath = requireString(p, "path");
+      if (!path.isAbsolute(worktreePath)) {
+        throw new RpcParamError('Parameter "path" must be an absolute path');
+      }
+      return ctx.sessions.bindSessionWorktree(sessionId, worktreePath);
     },
   });
 

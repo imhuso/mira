@@ -152,12 +152,10 @@ export const DEFAULT_TITLE_SYSTEM_PROMPT = [
 ].join("\n");
 
 /**
- * Note: when `suggestedBranch` is set, SessionService only binds a worktree whose branch
- * equals it exactly (see `detectAgentCreatedWorktree`); a differently named branch is
- * left unbound rather than guessed. Without it, the session binds only a worktree it can
- * prove it created — the path of its own `git worktree add` command, or a directory /
- * branch naming one of its Issue numbers — so the example command below must keep
- * the literal target path in the `git worktree add` invocation.
+ * Note: SessionService binds a worktree matching `suggestedBranch`, or one it can prove the
+ * session created (see `detectAgentCreatedWorktree`): it appeared at a path named in the
+ * session's own command, or its directory / branch names one of its Issue numbers. The
+ * example command below must therefore keep the literal target path.
  */
 export function buildAgentWorktreeInstruction(worktree: {
   readonly repoRoot: string;

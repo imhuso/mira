@@ -1523,8 +1523,8 @@ export const Sidebar = memo(function Sidebar({
             type="button"
             onClick={() => {
               closePluginPage();
-              // Switch to the known secretary session instantly; Core may still rotate it
-              // (calendar day), in which case we follow the returned id.
+              // Switch to the known secretary session instantly, then follow the id Core
+              // returns in case another device replaced it.
               const known =
                 useSecretaryStore.getState().board?.activeSecretarySessionId ?? null;
               if (known) {

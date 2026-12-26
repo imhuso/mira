@@ -676,6 +676,7 @@ export interface ScopedIssueApp {
       },
     ): Promise<void>;
     archive?(sessionId: string): Promise<unknown>;
+    reportWorktree?(sessionId: string, worktreePath: string): Promise<void>;
   };
   uiLanguage?(): UiLanguage;
   readonly views: {

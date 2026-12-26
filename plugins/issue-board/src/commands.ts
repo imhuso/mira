@@ -932,6 +932,10 @@ export function createIssueCommands(
           () => undefined,
         );
       }
+      const worktree = optionalString(input.worktree);
+      if (worktree && optionalString(input.kind) !== "triage") {
+        await deps.app.sessions.reportWorktree?.(sessionId, worktree).catch(() => undefined);
+      }
       deps.app.views.invalidate(ISSUE_BOARD_PAGE_ID);
       return { ok: true, message: result.message };
     },

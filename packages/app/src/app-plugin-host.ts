@@ -310,6 +310,8 @@ export class AppPluginHost {
       sessionId: string,
       enabled: boolean,
     ): Promise<SessionSummary>;
+    /** Report a worktree the session works in; Core binds it when that is unambiguous. */
+    reportWorktree(sessionId: string, worktreePath: string): Promise<void>;
     abort(
       sessionId: string,
       options?: {
@@ -555,6 +557,8 @@ export class AppPluginHost {
       },
       setWorktree: (sessionId, enabled) =>
         this.sessionService.setWorktreeMode(sessionId, enabled),
+      reportWorktree: (sessionId, worktreePath) =>
+        this.sessionService.reportSessionWorktree(sessionId, worktreePath),
       abort: async (sessionId, options) => {
         if (options) {
           await this.sessionService.abort(sessionId, options);

@@ -100,6 +100,7 @@ export interface IssueBoardServiceDeps {
   readonly claims: ClaimEngine;
   readonly holderName: () => string;
   readonly resolveSessionId?: (sessionId: string) => string;
+  readonly reportWorktree?: (sessionId: string, worktreePath: string) => Promise<void>;
   readonly start: (input: IssueStartInput) => Promise<IssueStartResult>;
   readonly triage: (input: IssueTriageInput) => Promise<IssueStartResult>;
 }
@@ -222,6 +223,9 @@ export function createIssueBoardService(
         await provider
           .update?.(scope, detail.ref.key, { assignee: deps.holderName() })
           .catch(() => undefined);
+      }
+      if (result.ok && input.worktree && input.kind !== "triage") {
+        await deps.reportWorktree?.(sessionId, input.worktree).catch(() => undefined);
       }
       return {
         ...result,

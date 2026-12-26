@@ -366,6 +366,15 @@ export class BrowserService {
             acc.userDeclined.add(scrubSensitiveUrl(ev.url));
           }
         }
+        for (const t of this.tabs.values()) {
+          if (t.acquired.contextKey === ev.contextId) {
+            t.controller.recordEgressBlock({
+              url: ev.url,
+              reason: ev.reason,
+              category: ev.category,
+            });
+          }
+        }
         this.publishWatchEvent({
           kind: "blocked",
           category: ev.category,
