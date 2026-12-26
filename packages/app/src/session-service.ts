@@ -162,6 +162,8 @@ import { buildDeliveryContinuePrompt } from "./session/delivery-prompt.ts";
 import {
   bashCommandOf,
   extractGitWorktreeAddPaths,
+  extractNamedPaths,
+  isLinkedWorktreeDir,
   worktreeMatchesIssue,
 } from "./session/worktree-ownership.ts";
 import {
@@ -1853,10 +1855,14 @@ interface ManagedSession {
   /** Baseline worktree paths snapshotted before the root/child turn began. */
   worktreeBaseline?: ReadonlySet<string>;
   /**
-   * Absolute paths this session (or its child agents) passed to `git worktree add` in bash,
-   * the command-level ownership evidence for lazy worktree binding. Cleared on bind.
+   * Worktrees that appeared at a path named by this session's own bash commands (or, in
+   * worktree mode, its child agents'): ownership evidence for binding. Cleared on bind.
    */
   ownedWorktreeAddPaths?: Set<string>;
+  /** Paths named by a running bash command that were not worktrees when it started, by tool call. */
+  pendingWorktreePaths?: Map<string, readonly string[]>;
+  /** Worktrees reported for this session, e.g. by an issue claim. Cleared on bind. */
+  reportedWorktreePaths?: Set<string>;
   allowedWriteRoots?: Set<string>;
   /** Set by context handoff: next runtime start creates a fresh runtime session (summary only, no resumed history). */
   freshRuntimeOnNextStart?: boolean;
@@ -3963,21 +3969,23 @@ export class SessionService {
   }
 
   /**
-   * Bind the session to the worktree the agent created during this turn.
+   * Bind the session to the worktree it works in.
    *
    * Adoption rules (conservative — a wrong binding is worse than none, since the
    * bound path/branch is propagated to external claim locks via `session.updated`):
-   * - Only worktrees absent from `baselinePaths` (snapshot taken at turn start) count.
-   * - Only candidates located inside `projectWorktreeDir` are eligible; worktrees
-   *   elsewhere (other sessions / other issues on the same machine) are never adopted.
+   * - Worktrees reported for the session (`reportedWorktreePaths`) are eligible anywhere in
+   *   the repository. All others must be inside `projectWorktreeDir`.
+   * - Without ownership evidence, only worktrees absent from `baselinePaths` (snapshot
+   *   taken at turn start) count.
+   * - With worktree mode off, only ownership evidence or a report binds, and never when the
+   *   session already runs inside a linked worktree.
    * - Candidates already referenced by another active session (via `worktree.path` or `cwd`)
    *   are excluded so concurrent turns cannot adopt another session's worktree.
-   * - With `suggestedBranch`, the candidate's branch must match it exactly (trimmed);
-   *   no match → no binding.
-   * - Without `suggestedBranch`, a candidate is adopted only with ownership evidence:
-   *   its path was passed to `git worktree add` by this session's own bash commands
-   *   (`ownedWorktreeAddPaths`), or its directory / branch names one of the session's
-   *   `metadata.issueNumbers`. Being the only new worktree is not evidence — a sibling
+   * - A candidate matching `suggestedBranch` wins.
+   * - Otherwise a candidate is adopted only with evidence: it appeared at a path named by
+   *   this session's own bash commands (`ownedWorktreeAddPaths`), it was reported, or its
+   *   directory / branch names one of the session's `metadata.issueNumbers`.
+   *   Being the only new worktree is not evidence — a sibling
    *   session starting at the same time may have created it. More than one owned
    *   candidate is ambiguous → no binding.
    * - Binding is one-shot: once `worktree.path` is set it is immutable here; later turns
@@ -3988,12 +3996,22 @@ export class SessionService {
     managed: ManagedSession,
     baselinePaths: ReadonlySet<string>,
   ): Promise<void> {
-    const wt = managed.worktree;
+    const initial = managed.worktree;
     // One-shot binding guard: an already bound worktree must never be rewritten.
-    if (!wt?.enabled || wt.path) {
+    if (initial?.path) {
+      return;
+    }
+    const hasEvidence = Boolean(
+      managed.ownedWorktreeAddPaths?.size || managed.reportedWorktreePaths?.size,
+    );
+    if (
+      !initial?.enabled &&
+      (!hasEvidence || resolveLinkedWorktreeMainRepoRoot(managed.cwd) !== undefined)
+    ) {
       return;
     }
     try {
+      const wt = initial ?? (await this.resolveWorktreeState(managed.cwd));
       // Fast zero-subprocess guard when `wt.repoRoot` is a real main git checkout
       // (`.git` is a directory): if `.git/worktrees` has the exact same set of
       // linked worktree entries as our last check, no `git worktree add` occurred.
@@ -4005,7 +4023,7 @@ export class SessionService {
           observedSig = fs.existsSync(wtRegistryDir)
             ? fs.readdirSync(wtRegistryDir).sort().join("\0")
             : "";
-          if (this.checkedGitWorktreesSig.get(wt) === observedSig) {
+          if (!hasEvidence && this.checkedGitWorktreesSig.get(wt) === observedSig) {
             return;
           }
         }
@@ -4019,7 +4037,7 @@ export class SessionService {
       }
       // Re-check after the await: a concurrent detection (bash tool.end vs turn end)
       // may have bound already, or the worktree state may have been replaced.
-      if (managed.worktree !== wt || managed.worktree.path) {
+      if (managed.worktree !== initial) {
         return;
       }
       // Compare real paths so symlinked bases (e.g. macOS /var → /private/var) still match.
@@ -4028,17 +4046,29 @@ export class SessionService {
         const rel = path.relative(targetDir, this.safeRealpath(entryPath));
         return Boolean(rel && !rel.startsWith("..") && !path.isAbsolute(rel));
       };
-      // Only a worktree that did not exist before this turn, lives inside the
-      // project worktree dir, and is not already referenced by another active
-      // session can be the agent's.
-      const candidates = list.worktrees.filter(
+      const realSet = (paths: Iterable<string> | undefined): ReadonlySet<string> =>
+        new Set([...(paths ?? [])].map((p) => this.safeRealpath(p)));
+      const ownedReal = realSet(managed.ownedWorktreeAddPaths);
+      const reportedReal = realSet(managed.reportedWorktreePaths);
+      const available = list.worktrees.filter(
         (entry) =>
           !entry.isMain &&
           !entry.branch?.trim().startsWith("mira/agent-") &&
-          !baselinePaths.has(path.resolve(entry.path)) &&
-          isInsideTargetDir(entry.path) &&
-          this.findReferencingSessions(entry.path, managed.id).length === 0,
+          !this.isWorktreeUsedByOthers(entry.path, managed),
       );
+      const ownedEntries = available.filter((entry) => {
+        const entryReal = this.safeRealpath(entry.path);
+        return (
+          reportedReal.has(entryReal) ||
+          (ownedReal.has(entryReal) && isInsideTargetDir(entry.path))
+        );
+      });
+      const candidates = initial?.enabled
+        ? available.filter(
+            (entry) =>
+              !baselinePaths.has(path.resolve(entry.path)) && isInsideTargetDir(entry.path),
+          )
+        : [];
       const suggested = wt.suggestedBranch?.trim();
       const issueMatch = suggested
         ? /(?:^|\/)issue-(\d+)$/i.exec(suggested)
@@ -4085,76 +4115,247 @@ export class SessionService {
                 !entry.branch?.trim().startsWith("mira/agent-") &&
                 isInsideTargetDir(entry.path) &&
                 path.basename(entry.path) === `issue-${issueNum}` &&
-                this.findReferencingSessions(entry.path, managed.id).length === 0,
+                !this.isWorktreeUsedByOthers(entry.path, managed),
             );
             if (existingMatches.length === 1) {
               created = existingMatches[0];
             }
           }
         }
-      } else {
-        const addedReal = new Set(
-          [...(managed.ownedWorktreeAddPaths ?? [])].map((p) => this.safeRealpath(p)),
-        );
+      }
+      if (!created) {
         const issues = readMetadataIssueNumbers(managed.metadata);
-        const owned = candidates.filter(
-          (entry) =>
-            addedReal.has(this.safeRealpath(entry.path)) ||
-            issues.some((n) =>
-              worktreeMatchesIssue(
-                path.basename(entry.path),
-                entry.branch?.trim() ?? "",
-                n,
-              ),
-            ),
-        );
-        created = owned.length === 1 ? owned[0] : undefined;
+        const matches = new Set(ownedEntries);
+        if (!suggested) {
+          for (const entry of candidates) {
+            const dirBase = path.basename(entry.path);
+            const branch = entry.branch?.trim() ?? "";
+            if (issues.some((n) => worktreeMatchesIssue(dirBase, branch, n))) {
+              matches.add(entry);
+            }
+          }
+        }
+        created = matches.size === 1 ? [...matches][0] : undefined;
       }
       if (!created) {
         return;
       }
-      managed.worktree = {
-        ...wt,
-        path: created.path,
-        ...(created.branch ? { branch: created.branch } : {}),
-      };
-      managed.worktreeBaseline = undefined;
-      managed.ownedWorktreeAddPaths = undefined;
-      managed.cwd = created.path;
-      this.registerWriteRoot(managed.id, created.path);
-      this.persistSessionSummary(managed);
-      this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(managed));
+      await this.applyWorktreeBinding(managed, wt, created);
     } catch (err: unknown) {
       logIgnoredError("git-worktree-inspect", err);
     }
   }
 
+  /** Whether a session outside `managed`'s own agent tree works in this worktree. */
+  private isWorktreeUsedByOthers(worktreePath: string, managed: ManagedSession): boolean {
+    const root = this.resolveRootManagedSession(managed);
+    return this.findReferencingSessions(worktreePath, managed.id).some(
+      (s) => this.resolveRootManagedSession(s) !== root,
+    );
+  }
+
+  /** The single place that moves a session into a worktree; everything else follows its state. */
+  private async applyWorktreeBinding(
+    managed: ManagedSession,
+    state: SessionWorktreeState,
+    entry: { readonly path: string; readonly branch?: string },
+  ): Promise<void> {
+    const { path: _path, branch: _branch, ...base } = state;
+    managed.worktree = {
+      ...base,
+      enabled: true,
+      path: entry.path,
+      ...(entry.branch ? { branch: entry.branch } : {}),
+    };
+    managed.worktreeBaseline = undefined;
+    managed.ownedWorktreeAddPaths = undefined;
+    managed.pendingWorktreePaths = undefined;
+    managed.reportedWorktreePaths = undefined;
+    managed.cwd = entry.path;
+    this.registerWriteRoot(managed.id, entry.path);
+    this.persistSessionSummary(managed);
+    this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(managed));
+    // An inspection already in flight still looks at the previous directory.
+    void Promise.resolve(managed.deliveryRefresh).then(() => {
+      if (managed.status !== "disposed") this.refreshSessionDeliveryInBackground(managed);
+    });
+    await managed.runtimeSession
+      ?.setAllowedWriteRoots?.([state.projectWorktreeDir, entry.path])
+      .catch(ignoreError("worktree.bind.setAllowedWriteRoots"));
+  }
+
+  /** Run binding detection for the session a turn belongs to: itself, or its root for a child agent. */
+  private async detectWorktreeForTurn(
+    managed: ManagedSession,
+    root: ManagedSession | undefined,
+    baseline: ReadonlySet<string>,
+    turnEnded: boolean,
+  ): Promise<void> {
+    if (managed.worktree?.enabled && !managed.worktree.path) {
+      await this.detectAgentCreatedWorktree(managed, baseline);
+    } else if (root && root !== managed) {
+      if (root.worktree?.enabled && !root.worktree.path && root.worktreeBaseline) {
+        await this.detectAgentCreatedWorktree(root, root.worktreeBaseline);
+      }
+    } else if (turnEnded && !managed.worktree) {
+      // With the mode off, wait for the turn to end: a lead that prepares one worktree
+      // per agent must stay unbound instead of adopting the first one.
+      await this.detectAgentCreatedWorktree(managed, baseline);
+    }
+  }
+
   /**
-   * Remember `git worktree add <path>` targets from a bash command as ownership evidence for
-   * the session awaiting lazy worktree binding: the session itself, or — for a child agent —
-   * the root session that detection will bind.
+   * Record that a session works in an existing worktree, e.g. the one named in its issue
+   * claim. Binds when that is unambiguous: right away, or at the end of the running turn.
+   */
+  async reportSessionWorktree(sessionId: string, worktreePath: string): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session || !path.isAbsolute(worktreePath) || !isLinkedWorktreeDir(worktreePath)) {
+      return;
+    }
+    const managed = this.resolveRootManagedSession(session);
+    if (managed.status === "disposed" || managed.worktree?.path) return;
+    // The directory the session was opened in says nothing about where it isolates its work.
+    if (this.sameDirectoryPath(managed.cwd, worktreePath)) return;
+    (managed.reportedWorktreePaths ??= new Set()).add(path.resolve(worktreePath));
+    if (managed.status !== "running") {
+      await this.detectAgentCreatedWorktree(managed, managed.worktreeBaseline ?? new Set());
+    }
+  }
+
+  /** Bind a session to an existing worktree of its repository on explicit request. */
+  async bindSessionWorktree(sessionId: string, worktreePath: string): Promise<SessionSummary> {
+    const managed = this.requireSession(sessionId);
+    if (managed.status === "disposed") {
+      throw new AppError("SESSION_DISPOSED", -32003, `Session "${sessionId}" is disposed`, {
+        sessionId,
+      });
+    }
+    if (managed.parentSessionId) {
+      throw new AppError(
+        "SESSION_NOT_ROOT",
+        -32004,
+        "Agent sessions follow the worktree of their lead session",
+        { sessionId },
+      );
+    }
+    const state = await this.resolveWorktreeState(managed.cwd);
+    const targetReal = this.safeRealpath(worktreePath);
+    const { worktrees } = await this.getGitService().worktreeList(state.repoRoot);
+    const entry = worktrees.find(
+      (w) => !w.isMain && !w.prunable && this.safeRealpath(w.path) === targetReal,
+    );
+    if (!entry) {
+      throw new AppError(
+        "GIT_WORKTREE_FAILED",
+        -32004,
+        `"${worktreePath}" is not a linked worktree of ${state.repoRoot}`,
+        { sessionId, path: worktreePath },
+      );
+    }
+    const current = managed.worktree?.path;
+    if (current && this.safeRealpath(current) === targetReal) {
+      return this.toSummary(managed);
+    }
+    // The agent may bind its first worktree mid-turn; moving to another one must not
+    // pull the directory away from running work.
+    if (current) this.assertWorktreeSwitchable(managed);
+    if (this.isWorktreeUsedByOthers(entry.path, managed)) {
+      throw new AppError(
+        "WORKTREE_IN_USE",
+        -32002,
+        `Worktree "${entry.path}" is used by another session`,
+        { sessionId, path: entry.path },
+      );
+    }
+    await this.applyWorktreeBinding(managed, state, entry);
+    return this.toSummary(managed);
+  }
+
+  /** Refuse worktree changes while the session's turn or any of its agents is running. */
+  private assertWorktreeSwitchable(managed: ManagedSession): void {
+    if (managed.status === "running") {
+      throw new AppError(
+        "SESSION_BUSY",
+        -32002,
+        `Session "${managed.id}" already has an active turn`,
+        { sessionId: managed.id },
+      );
+    }
+    const activeAgents = this.countActiveSubagents(managed.id);
+    if (activeAgents > 0) {
+      throw new AppError(
+        "SESSION_BUSY",
+        -32002,
+        `Session "${managed.id}" still has ${activeAgents} running agent(s)`,
+        { sessionId: managed.id, activeAgents },
+      );
+    }
+  }
+
+  /**
+   * The session that bash commands of `managed` provide worktree evidence for: itself, or for
+   * a child agent the root session, which only counts its agents' commands in worktree mode.
+   */
+  private worktreeEvidenceTarget(
+    managed: ManagedSession,
+    root: ManagedSession | undefined,
+  ): ManagedSession | undefined {
+    if (managed.worktree?.enabled && !managed.worktree.path) return managed;
+    if (root && root !== managed) {
+      return root.worktree?.enabled && !root.worktree.path ? root : undefined;
+    }
+    return managed.worktree ? undefined : managed;
+  }
+
+  /**
+   * Remember paths a starting bash command names that are not worktrees yet. An explicit
+   * `git worktree add` target also counts when it only appeared during this turn, because a
+   * runtime may report the command after it already ran.
    */
   private recordWorktreeAddEvidence(
     managed: ManagedSession,
     root: ManagedSession | undefined,
+    toolId: string,
     input: unknown,
   ): void {
-    const target =
-      managed.worktree?.enabled && !managed.worktree.path
-        ? managed
-        : root &&
-            root !== managed &&
-            root.worktree?.enabled &&
-            !root.worktree.path
-          ? root
-          : undefined;
+    const target = this.worktreeEvidenceTarget(managed, root);
     if (!target) return;
     const bash = bashCommandOf(input);
     if (!bash) return;
     const cwd = bash.cwd ? path.resolve(managed.cwd, bash.cwd) : managed.cwd;
-    for (const added of extractGitWorktreeAddPaths(bash.command, cwd)) {
-      (target.ownedWorktreeAddPaths ??= new Set()).add(added);
+    const added = new Set(extractGitWorktreeAddPaths(bash.command, cwd));
+    const baseline = target.worktreeBaseline;
+    const fresh = [...new Set([...added, ...extractNamedPaths(bash.command)])].filter(
+      (p) =>
+        !isLinkedWorktreeDir(p) ||
+        (added.has(p) && baseline !== undefined && !baseline.has(this.safeRealpath(p))),
+    );
+    (managed.pendingWorktreePaths ??= new Map()).set(toolId, fresh);
+  }
+
+  /**
+   * Turn paths that became worktrees while their command ran into ownership evidence, whether
+   * the command was `git worktree add` or a script. Without `toolId`, settles all of them.
+   * Returns whether a shell command was settled.
+   */
+  private settleWorktreeAddEvidence(
+    managed: ManagedSession,
+    root: ManagedSession | undefined,
+    toolId?: string,
+  ): boolean {
+    const pending = managed.pendingWorktreePaths;
+    if (!pending || (toolId !== undefined && !pending.has(toolId))) return false;
+    const paths = toolId === undefined ? [...pending.values()].flat() : (pending.get(toolId) ?? []);
+    if (toolId === undefined) managed.pendingWorktreePaths = undefined;
+    else pending.delete(toolId);
+    const target = this.worktreeEvidenceTarget(managed, root);
+    if (target) {
+      for (const p of paths) {
+        if (isLinkedWorktreeDir(p)) (target.ownedWorktreeAddPaths ??= new Set()).add(p);
+      }
     }
+    return true;
   }
 
   private resolveRootManagedSession(managed: ManagedSession): ManagedSession {
@@ -4178,7 +4379,10 @@ export class SessionService {
    * compaction/rewind, or when values actually change) so already-sent message
    * prefixes stay byte-for-byte identical and prompt caches remain valid.
    */
-  private buildTurnContext(managed: ManagedSession): TurnContext {
+  private buildTurnContext(
+    managed: ManagedSession,
+    secretaryTurnCtx: Readonly<Record<string, string | undefined>> | undefined,
+  ): TurnContext {
     const away = this.isPresenceAway();
     const toolLess = isToolLessServedModel(managed.servedModel);
     const teamSvc = managed.parentSessionId
@@ -4224,6 +4428,7 @@ export class SessionService {
         : {}),
       ...(teamOn && !toolLess ? (teamSvc?.getTurnContext?.(managed.id, managed.cwd) ?? {}) : {}),
       ...planTurnCtx,
+      ...secretaryTurnCtx,
       ...(toolLess
         ? {
             model_capability:
@@ -14865,9 +15070,20 @@ export class SessionService {
         // Presence / permission / team mode / hard gates travel
         // as structured runtime turnContext (kept out of UI chat events and system prompt;
         // persisted append-only by the runtime only when changed so cached prefixes never shift).
+        // Only secretary sessions wait here; every other session reaches its runtime without delay.
+        const secretaryTurnCtx =
+          managed.metadata?.role === "secretary"
+            ? await this.kernel.services
+                .tryGet<{
+                  getTurnContext?(
+                    sessionId: string,
+                  ): Promise<Readonly<Record<string, string | undefined>>>;
+                }>("secretary")
+                ?.getTurnContext?.(managed.id)
+            : undefined;
         runtimeInput = {
           ...runtimeInput,
-          turnContext: this.buildTurnContext(managed),
+          turnContext: this.buildTurnContext(managed, secretaryTurnCtx),
         };
         this.warnIfTurnContextUnsupported(managed.runtimeId);
 
@@ -15072,9 +15288,7 @@ export class SessionService {
           } else if (event.type === "tool.start") {
             commitPendingPrefixNotice();
             managed.runningToolName = event.name;
-            if (event.name === "bash") {
-              this.recordWorktreeAddEvidence(managed, rootForWorktree, event.input);
-            }
+            this.recordWorktreeAddEvidence(managed, rootForWorktree, event.id, event.input);
             if (isWorkspaceWriteEvent(event)) {
               this.markSessionWrote(managed);
               this.recordLiveWriteEvent(managed, event);
@@ -15090,11 +15304,9 @@ export class SessionService {
               this.refreshActivity(managed, eventNow, true);
             }
           }
-          let finishedToolName: string | undefined;
           let effectiveApprovalDetail: unknown;
           if (event.type === "tool.end") {
             this.scheduleFinishOpaqueWriteSnapshot(managed, event.id);
-            finishedToolName = managed.runningToolName;
             if (managed.runningToolName) {
               managed.runningToolName = undefined;
             }
@@ -15225,23 +15437,10 @@ export class SessionService {
 
           if (
             event.type === "tool.end" &&
-            finishedToolName === "bash" &&
+            this.settleWorktreeAddEvidence(managed, rootForWorktree, event.id) &&
             !event.error
           ) {
-            if (managed.worktree?.enabled && !managed.worktree.path) {
-              void this.detectAgentCreatedWorktree(managed, baselineWorktrees);
-            } else if (
-              rootForWorktree &&
-              rootForWorktree !== managed &&
-              rootForWorktree.worktree?.enabled &&
-              !rootForWorktree.worktree.path &&
-              rootForWorktree.worktreeBaseline
-            ) {
-              void this.detectAgentCreatedWorktree(
-                rootForWorktree,
-                rootForWorktree.worktreeBaseline,
-              );
-            }
+            void this.detectWorktreeForTurn(managed, rootForWorktree, baselineWorktrees, false);
           }
 
           if (store) {
@@ -15356,20 +15555,8 @@ export class SessionService {
         }
         await flushDeltaBuffers();
         await this.settlePendingOpaqueWriteFinishes(managed);
-        if (managed.worktree?.enabled && !managed.worktree.path) {
-          await this.detectAgentCreatedWorktree(managed, baselineWorktrees);
-        } else if (
-          rootForWorktree &&
-          rootForWorktree !== managed &&
-          rootForWorktree.worktree?.enabled &&
-          !rootForWorktree.worktree.path &&
-          rootForWorktree.worktreeBaseline
-        ) {
-          await this.detectAgentCreatedWorktree(
-            rootForWorktree,
-            rootForWorktree.worktreeBaseline,
-          );
-        }
+        this.settleWorktreeAddEvidence(managed, rootForWorktree);
+        await this.detectWorktreeForTurn(managed, rootForWorktree, baselineWorktrees, true);
         if (managed.status !== "disposed") {
           managed.runningToolName = undefined;
           managed.isStalled = false;
@@ -15563,20 +15750,8 @@ export class SessionService {
           (err instanceof Error ? err.message : String(err)) || "Turn failed";
         await flushDeltaBuffers();
         await this.settlePendingOpaqueWriteFinishes(managed);
-        if (managed.worktree?.enabled && !managed.worktree.path) {
-          await this.detectAgentCreatedWorktree(managed, baselineWorktrees);
-        } else if (
-          rootForWorktree &&
-          rootForWorktree !== managed &&
-          rootForWorktree.worktree?.enabled &&
-          !rootForWorktree.worktree.path &&
-          rootForWorktree.worktreeBaseline
-        ) {
-          await this.detectAgentCreatedWorktree(
-            rootForWorktree,
-            rootForWorktree.worktreeBaseline,
-          );
-        }
+        this.settleWorktreeAddEvidence(managed, rootForWorktree);
+        await this.detectWorktreeForTurn(managed, rootForWorktree, baselineWorktrees, true);
         if (managed.status !== "disposed") {
           if (!preRecordedHardCooldown && !managed.manualAbort) {
             const earlyClassified = classifyModelError(message);
@@ -18834,12 +19009,13 @@ export class SessionService {
         managed.status = "idle";
       }
     }
-    if (managed.status === "running") {
+    this.assertWorktreeSwitchable(managed);
+    if (!enabled && managed.worktree?.path) {
       throw new AppError(
-        "SESSION_BUSY",
+        "WORKTREE_IN_USE",
         -32002,
-        `Session "${sessionId}" already has an active turn`,
-        { sessionId },
+        `Session "${sessionId}" already works in worktree "${managed.worktree.path}"`,
+        { sessionId, path: managed.worktree.path },
       );
     }
     if (enabled) {
@@ -18852,8 +19028,11 @@ export class SessionService {
       await managed.runtimeSession?.setAllowedWriteRoots?.([
         state.projectWorktreeDir,
       ]);
-    } else if (!managed.worktree?.path) {
+    } else {
       managed.worktree = undefined;
+      managed.worktreeBaseline = undefined;
+      managed.ownedWorktreeAddPaths = undefined;
+      managed.reportedWorktreePaths = undefined;
       managed.worktreeInstructionSent = false;
       await managed.runtimeSession?.setAllowedWriteRoots?.([]);
     }

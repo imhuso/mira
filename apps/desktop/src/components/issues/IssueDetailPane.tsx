@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ExternalLink,
   Hand,
+  Loader2,
   MessageSquare,
   MoreHorizontal,
   Pencil,
@@ -68,7 +69,10 @@ export interface IssueDetailPaneProps {
   readonly allIssues: readonly IssueSummary[];
   /** Narrow layout (inspector single-column or compact viewport). */
   readonly narrow: boolean;
+  /** Any start request is in flight; start controls are disabled. */
   readonly starting: boolean;
+  /** The in-flight start request is for this issue. */
+  readonly startingThis: boolean;
   readonly onBack?: () => void;
   readonly onStart: (id: string) => void;
   readonly onChanged: () => void;
@@ -82,6 +86,7 @@ export function IssueDetailPane({
   allIssues,
   narrow,
   starting,
+  startingThis,
   onBack,
   onStart,
   onChanged,
@@ -300,10 +305,15 @@ export function IssueDetailPane({
             size="sm"
             variant="primary"
             disabled={starting || busy}
+            aria-busy={startingThis}
             onClick={() => onStart(detail.id)}
           >
-            <Play className="size-3.5" strokeWidth={1.5} />
-            {t("issues.startOne")}
+            {startingThis ? (
+              <Loader2 className="size-3.5 status-arc-spin" strokeWidth={1.75} />
+            ) : (
+              <Play className="size-3.5" strokeWidth={1.5} />
+            )}
+            {startingThis ? t("issues.starting") : t("issues.startOne")}
           </Button>
         )}
         {canTriage && detail.status !== "done" && (
@@ -581,10 +591,15 @@ export function IssueDetailPane({
               size="sm"
               variant="primary"
               disabled={starting || busy}
+              aria-busy={startingThis}
               onClick={() => onStart(detail.id)}
             >
-              <Play className="size-3.5" strokeWidth={1.5} />
-              <span>{t("issues.startOne")}</span>
+              {startingThis ? (
+                <Loader2 className="size-3.5 status-arc-spin" strokeWidth={1.75} />
+              ) : (
+                <Play className="size-3.5" strokeWidth={1.5} />
+              )}
+              <span>{startingThis ? t("issues.starting") : t("issues.startOne")}</span>
             </Button>
           )}
           {!narrow && canSync && (

@@ -35,6 +35,7 @@ import {
   consumeRollbackNotice,
   coreCurrentBinaryPath,
   coreCurrentLinkPath,
+  coreEntryPath,
   corePreviousBinaryPath,
   corePreviousLinkPath,
   coreVersionsDir,
@@ -45,6 +46,7 @@ import {
   resolveUpgradeSourceBinary,
   resolveVersionSymlinkId,
   sanitizeVersionToken,
+  stageCoreBinary,
   toPublicPendingUpgradeInfo,
   upgradeAttemptsFilePath,
   writeJsonAtomic,
@@ -72,8 +74,11 @@ function copySiblingDesktopDist(binaryPath: string, stagingDir: string): void {
 export const DAEMON_SERVICE_NAME = "daemon";
 export const DAEMON_CHANGED_TOPIC = "daemon.changed";
 export const DEFAULT_DAEMON_IDLE_WAIT_TIMEOUT_MS = 30 * 60_000;
-/** Upgrade drain deadline: after it, cut over and let interrupted turns auto-resume. */
-export const DEFAULT_DAEMON_DRAIN_TIMEOUT_MS = 10 * 60_000;
+/**
+ * Upgrade drain deadline: after it, cut over and let interrupted turns auto-resume. Short, because
+ * new messages are held meanwhile; it only lets turns that are about to end finish cleanly.
+ */
+export const DEFAULT_DAEMON_DRAIN_TIMEOUT_MS = 10_000;
 export const DEFAULT_DAEMON_CONFIRM_SECONDS = 60;
 export const DEFAULT_DAEMON_KEEP_VERSIONS = 3;
 export const DEFAULT_MIRA_CORE_VERSION = "0.0.1";
@@ -287,7 +292,7 @@ export class DaemonService {
     this.explicitSessions = options.sessions;
     this.explicitPower = options.power;
     this.explicitNotifications = options.notifications;
-    this.execPath = options.execPath ?? process.execPath;
+    this.execPath = coreEntryPath(options.execPath ?? process.execPath);
     this.explicitBinaryPath = options.binaryPath;
     this.homeDir = options.homeDir ?? os.homedir();
     this.miraHome =
@@ -718,9 +723,7 @@ export class DaemonService {
         `.staging-${process.pid}-${Date.now()}`,
       );
       fs.mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
-      const stagedBin = path.join(stagingDir, CORE_BINARY_FILENAME);
-      fs.copyFileSync(resolvedBin, stagedBin);
-      fs.chmodSync(stagedBin, 0o755);
+      stageCoreBinary(resolvedBin, stagingDir);
       copySiblingDesktopDist(resolvedBin, stagingDir);
       const manifest: StoredVersionManifest = {
         id: versionId,
@@ -1043,15 +1046,13 @@ export class DaemonService {
       `.staging-${process.pid}-${Date.now()}`,
     );
     fs.mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
-    const stagedBin = path.join(stagingDir, CORE_BINARY_FILENAME);
 
     let targetVersionId = "";
     let targetVersion = "";
 
     try {
       // 1. Stage candidate binary and verify executable permissions.
-      fs.copyFileSync(sourceBinary, stagedBin);
-      fs.chmodSync(stagedBin, 0o755);
+      const stagedBin = stageCoreBinary(sourceBinary, stagingDir);
       copySiblingDesktopDist(sourceBinary, stagingDir);
 
       // 2. Run `<staged>/mira-core serve --self-check` (config, plugins, SQLite dry-run).
@@ -1115,7 +1116,7 @@ export class DaemonService {
             sessions.setDraining(false);
             throw err;
           }
-          void this.getNotifications()
+          if (!options.quiet) void this.getNotifications()
             ?.notify({
               source: "daemon",
               tone: "warning",
@@ -1247,11 +1248,8 @@ export class DaemonService {
     pruneVersionDirectories(this.miraHome, DEFAULT_DAEMON_KEEP_VERSIONS);
     await this.emitChanged();
 
+    await this.restartIntoCurrent(supervisor);
     if (this.headless) {
-      await supervisor.restart({
-        reloadManifest: needReloadManifest,
-        forceRestart: true,
-      });
       const refreshed = await supervisor.status();
       return {
         upgrading: true,
@@ -1263,24 +1261,6 @@ export class DaemonService {
       };
     }
 
-    if (this.mode === "launchd" && !needReloadManifest) {
-      this.clock.setTimeout(() => {
-        if (!this.disposed) {
-          void supervisor.restart({ forceRestart: true }).catch(() => {
-            this.requestSelfShutdown?.();
-          });
-        }
-      }, 60);
-    } else {
-      await supervisor.restart({
-        detached: true,
-        waitForPidExit: this.pid,
-        reloadManifest: true,
-        forceRestart: true,
-      });
-      this.scheduleSelfShutdown();
-    }
-
     return {
       upgrading: true,
       from: fromId,
@@ -1288,6 +1268,37 @@ export class DaemonService {
       toVersion: targetVersion,
       waitedForIdle,
     };
+  }
+
+  /**
+   * Starts the version `current` now points to. The executable changed, so the service is
+   * registered again: the OS may refuse a new executable under the old registration.
+   */
+  private async restartIntoCurrent(supervisor: ServiceSupervisor): Promise<void> {
+    if (this.headless) {
+      await supervisor.restart({ reloadManifest: true, forceRestart: true });
+      return;
+    }
+    if (this.mode === "launchd") {
+      // Registering again stops this process, so a detached helper has to do it.
+      this.clock.setTimeout(() => {
+        if (!this.disposed) {
+          void supervisor
+            .restart({ detached: true, reloadManifest: true, forceRestart: true })
+            .catch(() => {
+              this.requestSelfShutdown?.();
+            });
+        }
+      }, 60);
+      return;
+    }
+    await supervisor.restart({
+      detached: true,
+      waitForPidExit: this.pid,
+      reloadManifest: true,
+      forceRestart: true,
+    });
+    this.scheduleSelfShutdown();
   }
 
   /**
@@ -1350,11 +1361,8 @@ export class DaemonService {
       );
     }
 
+    await this.restartIntoCurrent(supervisor);
     if (this.headless) {
-      await supervisor.restart({
-        reloadManifest: needReloadManifest,
-        forceRestart: true,
-      });
       const refreshed = await supervisor.status();
       return {
         rollingBack: true,
@@ -1363,24 +1371,6 @@ export class DaemonService {
         toVersion,
         pid: refreshed.pid,
       };
-    }
-
-    if (this.mode === "launchd" && !needReloadManifest) {
-      this.clock.setTimeout(() => {
-        if (!this.disposed) {
-          void supervisor.restart({ forceRestart: true }).catch(() => {
-            this.requestSelfShutdown?.();
-          });
-        }
-      }, 60);
-    } else {
-      await supervisor.restart({
-        detached: true,
-        waitForPidExit: this.pid,
-        reloadManifest: true,
-        forceRestart: true,
-      });
-      this.scheduleSelfShutdown();
     }
 
     return {

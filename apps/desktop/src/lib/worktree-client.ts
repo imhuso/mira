@@ -99,6 +99,14 @@ export function sanitizeProjectSlug(name: string): string {
   );
 }
 
+/** Continue a session in an existing worktree; the store follows through `session.updated`. */
+export async function bindSessionWorktree(sessionId: string, path: string): Promise<void> {
+  await getCoreClient().dispatch<{ sessionId: string; path: string }, unknown>({
+    name: "session.bindWorktree",
+    payload: { sessionId, path },
+  });
+}
+
 export async function fetchGlobalWorktreeDir(): Promise<GlobalWorktreeConfigResult> {
   if (isFixtureMode()) {
     return {

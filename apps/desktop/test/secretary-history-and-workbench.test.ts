@@ -51,6 +51,7 @@ function makeFakeBoard(activeSecretarySessionId: string | null): SecretaryBoardS
     proposals: [],
     grants: [],
     schedules: [],
+    notes: [],
   };
 }
 
@@ -227,6 +228,29 @@ describe("Secretary workbench responsive open behavior & history selection", () 
       active: true,
       archived: false,
     });
+  });
+
+  it("keeps the current conversation while a switch waits for the busy secretary", async () => {
+    const payloads: unknown[] = [];
+    let busy = true;
+    const fakeClient: UiClient = {
+      dispatch: async <_P, R>(cmd: { readonly payload: unknown }) => {
+        payloads.push(cmd.payload);
+        return (busy ? { sessionId: "sec-1", switchPending: true } : { sessionId: "sec-2" }) as R;
+      },
+      query: async <_P, R>() => makeFakeBoard("sec-1") as R,
+      subscribe: () => () => {},
+    };
+    setSecretaryCoreClientGetter(() => fakeClient);
+    resetSecretaryStore({ isOverlay: false });
+
+    const store = useSecretaryStore.getState();
+    expect(await store.openSecretarySession({ createNew: true })).toBe("sec-1");
+    expect(useSecretaryStore.getState().switchPendingFrom).toBe("sec-1");
+    busy = false;
+    expect(await store.openSecretarySession({ createNew: true, interrupt: true })).toBe("sec-2");
+    expect(useSecretaryStore.getState().switchPendingFrom).toBeNull();
+    expect(payloads).toEqual([{ new: true }, { new: true, interrupt: true }]);
   });
 
   it("never disposes an idle secretary session when switching to another thread or starting a new thread", () => {

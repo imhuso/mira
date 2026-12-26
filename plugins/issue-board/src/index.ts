@@ -140,6 +140,7 @@ export function createIssueBoardPlugin(
       };
       const resolveSessionId = (sessionId: string) =>
         resolveClaimSessionId(app, sessionId);
+      const reportWorktree = app.sessions.reportWorktree?.bind(app.sessions);
       ctx.provide(
         ISSUE_BOARD_SERVICE,
         createIssueBoardService({
@@ -147,6 +148,7 @@ export function createIssueBoardPlugin(
           claims,
           holderName,
           resolveSessionId,
+          ...(reportWorktree ? { reportWorktree } : {}),
           start: (input) => startIssues(deps, input),
           triage: (input) => triageIssue(deps, input),
         }),
@@ -158,6 +160,7 @@ export function createIssueBoardPlugin(
           claims,
           holderName,
           resolveSessionId,
+          ...(reportWorktree ? { reportWorktree } : {}),
         }),
       );
       ctx.onContributionsChange((point) => {

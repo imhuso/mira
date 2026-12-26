@@ -84,6 +84,7 @@ import { useStreamDisclosureItem } from "./stream-disclosure-context.tsx";
 import { InterruptedCard } from "./InterruptedCard.tsx";
 import { MessageImageGallery } from "./MessageImageGallery.tsx";
 import type { TurnModelInfo } from "../../lib/turn-metrics.ts";
+import { readSavedRequirement, SecretaryNoteReceipt } from "../secretary/SecretaryNoteReceipt.tsx";
 import { ThinkingBlock } from "./ThinkingBlock.tsx";
 import { ToolGroup, type WorkTraceEntry } from "./ToolGroup.tsx";
 import { TurnMetricsBar } from "./TurnMetricsBar.tsx";
@@ -1231,6 +1232,11 @@ export function MessageBody({
             />
           </div>
         );
+      })}
+
+      {message.toolCalls.map((tool) => {
+        const saved = readSavedRequirement(tool);
+        return saved && <SecretaryNoteReceipt key={tool.id} saved={saved} />;
       })}
 
       {inlinePendingApprovals.length > 0 && onDecideApproval && (

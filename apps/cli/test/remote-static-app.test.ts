@@ -107,6 +107,10 @@ describe("remote listener /app/* static hosting", () => {
       expect(resolveDesktopDistDir({}, join(dir, "v1", "mira-core"))).toBe(
         join(dir, "v1", "desktop-dist"),
       );
+      if (process.platform !== "win32") {
+        const helperCore = join(dir, "v1", "Mira Core.app", "Contents", "MacOS", "mira-core");
+        expect(resolveDesktopDistDir({}, helperCore)).toBe(join(dir, "v1", "desktop-dist"));
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

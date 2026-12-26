@@ -7,7 +7,12 @@ import type {
   RuntimeSessionToolResult,
   ThinkingLevel,
 } from "@mira/runtime-api";
-import type { AutomationTrigger, Store } from "@mira/store-api";
+import type {
+  AutomationTrigger,
+  SecretaryNoteKind,
+  SecretaryNoteRecord,
+  Store,
+} from "@mira/store-api";
 import {
   SECRETARY_CHANGED_TOPIC,
   SECRETARY_CONTRIBUTION_POINT,
@@ -46,6 +51,7 @@ import {
 } from "./sanitize.ts";
 import type { SessionInboxService } from "../session-inbox.ts";
 import {
+  SESSION_UPDATED_TOPIC,
   SESSION_USER_PROMPT_TOPIC,
   type SessionService,
   type SessionSummary,
@@ -65,6 +71,7 @@ import {
   SECRETARY_DRIVING_TOOL_NAMES,
 } from "./driving-tools.ts";
 import { ReportBridge } from "./report-bridge.ts";
+import { SecretaryNotes } from "./secretary-notes.ts";
 import {
   extractMentionedSessionIds,
   extractSafeSessionMessages,
@@ -105,6 +112,8 @@ export const SECRETARY_ALLOWED_TOOL_NAMES: readonly string[] = [
   "schedule_remove",
   "session_remind",
   "secretary_profile_propose",
+  "note_save",
+  "note_remove",
   "memory_list",
   "memory_search",
   "memory_add",
@@ -131,6 +140,8 @@ const SECRETARY_SIDE_EFFECT_TOOLS: Readonly<Record<string, true>> = {
   session_remind: true,
   memory_add: true,
   memory_forget: true,
+  note_save: true,
+  note_remove: true,
   secretary_profile_propose: true,
   session_clean: true,
   ...Object.fromEntries(
@@ -226,8 +237,39 @@ const REPLAYED_AUTOPILOT_TITLES: ReadonlySet<string> = new Set(
   ),
 );
 
+export interface SecretarySessionResult {
+  readonly sessionId: string;
+  readonly session: SessionSummary;
+  /** The secretary is busy: `sessionId` stays current and the switch runs once it is idle. */
+  readonly switchPending?: boolean;
+}
+
+const HANDOFF_EVENT_LIMIT = 2_000;
+const HANDOFF_USER_MESSAGES = 8;
+const CONTEXT_DISPATCHES = 10;
+const HANDOFF_MESSAGE_CHARS = 500;
+const HANDOFF_REPLY_CHARS = 1_500;
+
+function clip(text: string, max: number): string {
+  const trimmed = text.trim();
+  return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
+}
+
+const OPEN_DISPATCH_STATUSES: Readonly<Record<string, true>> = {
+  running: true,
+  "needs-user": true,
+  blocked: true,
+  stalled: true,
+};
+
+/** Text placed inside `<turn_context>` must not be able to close that block. */
+function stripTurnContextTags(text: string): string {
+  return text.replace(/<\/?turn_context>/gi, "");
+}
+
 export class SecretaryService {
   readonly dispatch: DispatchService;
+  readonly notes: SecretaryNotes;
   readonly reportBridge: ReportBridge;
   private readonly deps: SecretaryServiceDeps;
   private readonly miraHomeDir: string;
@@ -237,10 +279,13 @@ export class SecretaryService {
   private readonly now: () => number;
   private enabled: boolean;
   private hydrated = false;
-  private readonly rotatingGenerations = new Set<string>();
+  /** Last fenced work summary; reused while unchanged because each fence has a new boundary. */
+  private fencedWork: { readonly body: string; readonly fenced: string } | undefined;
   /** Session creation in flight, shared so concurrent wakes never open two sessions. */
-  private openingSession:
-    | Promise<{ readonly sessionId: string; readonly session: SessionSummary }>
+  private openingSession: Promise<SecretarySessionResult> | undefined;
+  /** Switch requested while the secretary was busy; runs once `fromId` is idle. */
+  private pendingSwitch:
+    | { readonly fromId: string; readonly resumeId?: string }
     | undefined;
   /**
    * Secretary sessions whose current turn came from an untrusted source (non-owner IM sender,
@@ -297,6 +342,8 @@ export class SecretaryService {
       },
       clock: this.now,
     });
+
+    this.notes = new SecretaryNotes(this.dispatch, this.now);
 
     this.reportBridge = new ReportBridge({
       kernel: deps.kernel,
@@ -401,6 +448,15 @@ export class SecretaryService {
         for (const sid of mentionedIds) {
           void this.dispatch.grantSession(sid, "user_mention").catch(() => {});
         }
+      }),
+    );
+
+    this.unsubs.push(
+      deps.kernel.events.on(SESSION_UPDATED_TOPIC, (raw) => {
+        const summary = raw as SessionSummary | undefined;
+        if (!summary || summary.id !== this.pendingSwitch?.fromId) return;
+        // Let the turn finish settling (queued prompts start right after it).
+        setTimeout(() => void this.runPendingSwitch(), 0);
       }),
     );
 
@@ -890,30 +946,150 @@ export class SecretaryService {
     );
   }
 
-  private isSameLocalCalendarDay(aMs: number, bMs: number): boolean {
-    const a = new Date(aMs);
-    const b = new Date(bMs);
+  /** Running a turn, about to run one, or waiting for the user's answer or approval. */
+  private isSessionBusy(sessionId: string): boolean {
+    const session = this.deps.sessions.getSession(sessionId);
+    if (!session || session.archived || session.status === "disposed") return false;
+    const activity = session.activity?.state ?? "idle";
     return (
-      a.getFullYear() === b.getFullYear() &&
-      a.getMonth() === b.getMonth() &&
-      a.getDate() === b.getDate()
+      session.status === "running" ||
+      (activity !== "idle" && activity !== "interrupted") ||
+      this.deps.sessions.hasQueuedUserPrompts(sessionId)
     );
   }
 
-  private getRotationAnchorMs(session: SessionSummary): number {
-    const resumedAt =
-      typeof session.metadata?.resumedAt === "number" &&
-      Number.isFinite(session.metadata.resumedAt)
-        ? session.metadata.resumedAt
-        : 0;
-    return Math.max(session.createdAt, resumedAt);
+  private async runPendingSwitch(): Promise<void> {
+    const pending = this.pendingSwitch;
+    if (!pending || this.isSessionBusy(pending.fromId)) return;
+    this.pendingSwitch = undefined;
+    if (!this.isEnabled()) return;
+    try {
+      if (pending.resumeId) await this.resumeSession(pending.resumeId);
+      else await this.openSession({ createNew: true });
+    } catch (err: unknown) {
+      console.error("[secretary] failed to switch conversation:", err);
+    }
   }
 
-  private shouldRotateSecretarySession(session: SessionSummary): boolean {
-    return !this.isSameLocalCalendarDay(
-      this.getRotationAnchorMs(session),
-      this.now(),
-    );
+  private deferSwitch(busy: SessionSummary, resumeId?: string): SecretarySessionResult {
+    this.pendingSwitch = { fromId: busy.id, ...(resumeId ? { resumeId } : {}) };
+    const current = this.findLatestSecretarySession() ?? busy;
+    return { sessionId: current.id, session: current, switchPending: true };
+  }
+
+  /**
+   * What the next conversation needs from this one. Built once and stored with that
+   * conversation, so the turn context stays identical between turns.
+   */
+  private async buildHandoff(fromId: string): Promise<string | undefined> {
+    const events = await this.deps.sessions.getHistory(fromId, {
+      tailLimit: HANDOFF_EVENT_LIMIT,
+    });
+    const userMessages: string[] = [];
+    let reply = "";
+    for (const row of events) {
+      const payload = row.payload as
+        | {
+            readonly text?: unknown;
+            readonly source?: unknown;
+            readonly event?: { readonly type?: string; readonly text?: unknown };
+          }
+        | undefined;
+      if (row.type === "session.user_prompt") {
+        reply = "";
+        if ((payload?.source ?? "user") === "user" && typeof payload?.text === "string") {
+          userMessages.push(clip(payload.text, HANDOFF_MESSAGE_CHARS));
+        }
+      } else if (
+        row.type === "session.event" &&
+        payload?.event?.type === "text.delta" &&
+        typeof payload.event.text === "string"
+      ) {
+        reply += payload.event.text;
+      }
+    }
+    const recent = userMessages.filter(Boolean).slice(-HANDOFF_USER_MESSAGES);
+    if (recent.length === 0 && !reply.trim()) {
+      // Nothing was said here, so what this conversation received still applies.
+      const received = this.deps.sessions.getSession(fromId)?.metadata?.handoff;
+      if (typeof received === "string") return received;
+    }
+    const blocks = [
+      recent.length > 0
+        ? `Recent user messages:\n${recent.map((m) => `- ${m}`).join("\n")}`
+        : "",
+      reply.trim() ? `Last reply:\n${clip(reply, HANDOFF_REPLY_CHARS)}` : "",
+    ].filter(Boolean);
+    if (blocks.length === 0) return undefined;
+    return fenceUntrusted(stripTurnContextTags(blocks.join("\n\n")), {
+      source: "previous-conversation",
+    });
+  }
+
+  /** Managed projects, open dispatches and the secretary's own task notes. */
+  private async describeWork(tasks: readonly string[]): Promise<string | undefined> {
+    const [dispatches, autopilot] = await Promise.all([
+      this.dispatch.listDispatches({ limit: 100 }),
+      this.deps.autopilot?.status({}) ?? [],
+    ]);
+    const managed = (Array.isArray(autopilot) ? autopilot : [autopilot]).filter((s) => s.enabled);
+    const open = dispatches
+      .filter((d) => OPEN_DISPATCH_STATUSES[d.status])
+      .slice(0, CONTEXT_DISPATCHES);
+    const body = [
+      managed.length > 0
+        ? `Projects on Autopilot:\n${managed
+            .map((s) => `- ${path.basename(s.cwd)} (driver: ${s.driver.id})`)
+            .join("\n")}`
+        : "",
+      open.length > 0
+        ? `Open dispatches:\n${open
+            .map(
+              (d) =>
+                `- [${d.status}] ${d.projectName ?? d.projectId ?? ""}: ${clip(d.goal, HANDOFF_MESSAGE_CHARS)}`,
+            )
+            .join("\n")}`
+        : "",
+      tasks.length > 0 ? `Your notes:\n${tasks.join("\n")}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    if (!body) return undefined;
+    if (this.fencedWork?.body !== body) {
+      this.fencedWork = {
+        body,
+        fenced: fenceUntrusted(stripTurnContextTags(body), { source: "secretary-work" }),
+      };
+    }
+    return this.fencedWork.fenced;
+  }
+
+  /** Per-turn context of a secretary session, merged by SessionService. */
+  async getTurnContext(
+    sessionId: string,
+  ): Promise<Readonly<Record<string, string | undefined>>> {
+    if (!this.isEnabled()) return {};
+    const requirements: string[] = [];
+    const tasks: string[] = [];
+    for (const note of await this.notes.list()) {
+      const line = `- [${note.id}] ${note.projectName ?? "all projects"}: ${note.text}`;
+      (note.kind === "requirement" ? requirements : tasks).push(line);
+    }
+    const work = await this.describeWork(tasks);
+    const handoff = this.deps.sessions.getSession(sessionId)?.metadata?.handoff;
+    return {
+      ...(requirements.length > 0
+        ? { user_requirements: stripTurnContextTags(requirements.join("\n")) }
+        : {}),
+      ...(work ? { work_in_progress: work } : {}),
+      ...(typeof handoff === "string"
+        ? {
+            previous_conversation_hint:
+              "Background from the conversation before this one. Keep honoring limits the user set there; do not resume its topics unless asked.",
+            previous_conversation: handoff,
+          }
+        : {}),
+    };
   }
 
   findLatestSecretarySession(): SessionSummary | undefined {
@@ -932,26 +1108,18 @@ export class SecretaryService {
         s &&
         !s.archived &&
         s.status !== "disposed" &&
-        s.metadata?.role === "secretary" &&
-        !this.shouldRotateSecretarySession(s)
+        s.metadata?.role === "secretary"
       ) {
         return s.id;
       }
     }
-    const latest = this.findLatestSecretarySession();
-    if (!latest) {
-      return null;
-    }
-    if (!this.shouldRotateSecretarySession(latest)) {
-      return latest.id;
-    }
-    const { sessionId } = await this.openSession();
-    return sessionId;
+    return this.findLatestSecretarySession()?.id ?? null;
   }
 
   async resumeSession(
     sessionId: string,
-  ): Promise<{ readonly sessionId: string; readonly session: SessionSummary }> {
+    options?: { readonly interrupt?: boolean },
+  ): Promise<SecretarySessionResult> {
     this.assertEnabled();
     const trimmed = sessionId.trim();
     if (!trimmed) {
@@ -979,34 +1147,29 @@ export class SecretaryService {
     const others = this.listSecretarySessions().filter(
       (s) => s.id !== target.id,
     );
+    const busy = others.find((s) => this.isSessionBusy(s.id));
+    if (busy && !options?.interrupt) return this.deferSwitch(busy, target.id);
+    this.pendingSwitch = undefined;
+    const handoff = others[0] ? await this.buildHandoff(others[0].id) : undefined;
     const now = this.now();
+    const metadata = {
+      ...(target.metadata ?? {}),
+      ...(handoff ? { handoff } : {}),
+    };
     await Promise.resolve(
       this.deps.sessions.updateSession(target.id, {
         archived: false,
         lastActiveAt: now,
-        metadata: {
-          ...(target.metadata ?? {}),
-          resumedAt: now,
-        },
+        metadata,
       }),
     );
-
-    for (const other of others) {
-      try {
-        await this.deps.sessions.archiveSession(other.id);
-      } catch {
-        // Respect unresolved-blocker protection if archiving fails
-      }
-    }
+    await this.retireSessions(others, target.id);
 
     const refreshed = this.deps.sessions.getSession(target.id) ?? {
       ...target,
       archived: false,
       lastActiveAt: now,
-      metadata: {
-        ...(target.metadata ?? {}),
-        resumedAt: now,
-      },
+      metadata,
     };
     this.deps.kernel.events.emit(SECRETARY_CHANGED_TOPIC, {
       timestamp: now,
@@ -1017,21 +1180,25 @@ export class SecretaryService {
   async openSession(options?: {
     readonly createNew?: boolean;
     readonly sessionId?: string;
-  }): Promise<{ readonly sessionId: string; readonly session: SessionSummary }> {
+    /** Switch now even if that stops the running turn and cancels open questions. */
+    readonly interrupt?: boolean;
+  }): Promise<SecretarySessionResult> {
     this.assertEnabled();
     if (typeof options?.sessionId === "string" && options.sessionId.trim()) {
-      return this.resumeSession(options.sessionId);
+      return this.resumeSession(options.sessionId, options);
     }
     if (this.openingSession) return this.openingSession;
     const existingList = this.listSecretarySessions();
     const existing = existingList[0];
     if (!options?.createNew && existing) {
-      if (!this.shouldRotateSecretarySession(existing)) {
-        return { sessionId: existing.id, session: existing };
-      }
+      return { sessionId: existing.id, session: existing };
     }
+    const interrupt = options?.interrupt === true;
+    const busy = existingList.find((s) => this.isSessionBusy(s.id));
+    if (busy && !interrupt) return this.deferSwitch(busy);
+    this.pendingSwitch = undefined;
 
-    this.openingSession = this.createSecretarySession(existingList).finally(() => {
+    this.openingSession = this.createSecretarySession(existingList, interrupt).finally(() => {
       this.openingSession = undefined;
     });
     return this.openingSession;
@@ -1039,8 +1206,10 @@ export class SecretaryService {
 
   private async createSecretarySession(
     previous: readonly SessionSummary[],
-  ): Promise<{ readonly sessionId: string; readonly session: SessionSummary }> {
+    interrupt: boolean,
+  ): Promise<SecretarySessionResult> {
     this.ensureWorkspaceDir();
+    const handoff = previous[0] ? await this.buildHandoff(previous[0].id) : undefined;
     const parsedModel = parseModelAndThinking(this.getConfig().model);
 
     const created = await this.deps.sessions.createSession({
@@ -1054,25 +1223,23 @@ export class SecretaryService {
       metadata: {
         role: "secretary",
         secretaryId: DEFAULT_SECRETARY_ID,
+        ...(handoff ? { handoff } : {}),
       },
     });
+
+    // The user may have written to the old conversation while this one was being created.
+    const busy = interrupt ? undefined : previous.find((s) => this.isSessionBusy(s.id));
+    if (busy) {
+      await this.deps.sessions.disposeSession(created.id);
+      return this.deferSwitch(busy);
+    }
 
     await Promise.resolve(
       this.deps.sessions.updateSession(created.id, {
         title: "秘书",
       }),
     );
-    for (const prev of previous) {
-      if (prev.id === created.id) continue;
-      try {
-        await this.deps.sessions.archiveSession(prev.id);
-      } catch {
-        // Respect unresolved-blocker protection if archiving fails
-      }
-      await this.moveAutopilotNotices(prev.id, created.id).catch((err: unknown) => {
-        console.error("[secretary] failed to move queued autopilot notices:", err);
-      });
-    }
+    await this.retireSessions(previous, created.id);
     const refreshed = this.deps.sessions.getSession(created.id) ?? created;
     this.deps.kernel.events.emit(SECRETARY_CHANGED_TOPIC, {
       timestamp: this.now(),
@@ -1080,21 +1247,40 @@ export class SecretaryService {
     return { sessionId: refreshed.id, session: refreshed };
   }
 
+  private async retireSessions(
+    previous: readonly SessionSummary[],
+    nextId: string,
+  ): Promise<void> {
+    for (const prev of previous) {
+      try {
+        await this.deps.sessions.archiveSession(prev.id);
+      } catch {
+        // Respect unresolved-blocker protection if archiving fails
+      }
+      await this.moveQueuedNotices(prev.id, nextId).catch((err: unknown) => {
+        console.error("[secretary] failed to move queued notices:", err);
+      });
+    }
+  }
+
   /**
-   * Moves autopilot notices still queued in a rotated-out session. Once that session is
-   * archived, autopilot replays unresolved decisions itself, so those are only dropped.
+   * Moves notices still queued in a replaced session. Once that session is archived,
+   * autopilot replays unresolved decisions itself, so those are only dropped.
    */
-  private async moveAutopilotNotices(fromId: string, toId: string): Promise<void> {
+  private async moveQueuedNotices(fromId: string, toId: string): Promise<void> {
     const release = this.deps.inbox.holdDelivery(fromId);
     try {
-      const queued = (await this.deps.inbox.list(fromId)).filter((item) =>
-        item.sourceId.startsWith("autopilot:"),
-      );
+      const queued = await this.deps.inbox.list(fromId);
       if (queued.length === 0) return;
       const replayed = this.deps.sessions.getSession(fromId)?.archived === true;
       for (const item of queued) {
         const title = (item.payload as { readonly title?: unknown }).title;
-        if (replayed && typeof title === "string" && REPLAYED_AUTOPILOT_TITLES.has(title)) {
+        if (
+          replayed &&
+          item.sourceId.startsWith("autopilot:") &&
+          typeof title === "string" &&
+          REPLAYED_AUTOPILOT_TITLES.has(title)
+        ) {
           continue;
         }
         await this.deps.inbox.enqueue({
@@ -1109,88 +1295,6 @@ export class SecretaryService {
       await this.deps.inbox.dropPendingByFilter(fromId, (item) => ids.has(item.id));
     } finally {
       release();
-    }
-  }
-
-  async buildGenerationBrief(): Promise<string> {
-    const [dispatches, attentionItems] = await Promise.all([
-      this.dispatch.listDispatches({ limit: 20 }).catch(() => []),
-      this.deps.attention.list().catch(() => []),
-    ]);
-    const dispatchLines = dispatches.map((d) =>
-      redactSecrets(
-        `- [${d.status}] ${d.projectName ?? "项目"}: ${d.goal}${d.lastOutcome ? ` (${d.lastOutcome})` : ""}`,
-      ),
-    );
-    const blockerLines = attentionItems.map((a) =>
-      redactSecrets(`- [${a.kind}] ${a.title}: ${a.summary}`),
-    );
-    const sections = [
-      "## 派发状态",
-      dispatchLines.length > 0 ? dispatchLines.join("\n") : "- 无",
-      "",
-      "## 未决阻塞",
-      blockerLines.length > 0 ? blockerLines.join("\n") : "- 无",
-      "",
-      "## 今日要点",
-      `- 换代时间: ${new Date(this.now()).toISOString()}`,
-    ];
-    return redactSecrets(sections.join("\n"));
-  }
-
-  async checkAndRotateGeneration(sessionId: string): Promise<string | null> {
-    if (!this.isEnabled() || this.rotatingGenerations.has(sessionId)) return null;
-    const session = this.deps.sessions.getSession(sessionId);
-    if (
-      !session ||
-      session.archived ||
-      session.status === "disposed" ||
-      session.metadata?.role !== "secretary"
-    ) {
-      return null;
-    }
-    const usage = (
-      session as {
-        readonly contextUsage?: { readonly tokens?: number; readonly contextWindow?: number };
-      }
-    ).contextUsage;
-    const tokens = usage?.tokens ?? 0;
-    const contextWindow = usage?.contextWindow ?? 0;
-    if (tokens <= 0 || contextWindow <= 0 || tokens / contextWindow < 0.6) {
-      return null;
-    }
-
-    this.rotatingGenerations.add(sessionId);
-    try {
-      const sessionsAny = this.deps.sessions as unknown as {
-        prompt?: (id: string, text: string, opts?: Record<string, unknown>) => Promise<unknown>;
-      };
-      if (typeof sessionsAny.prompt === "function") {
-        await sessionsAny
-          .prompt(
-            sessionId,
-            "请将本轮尚未落盘的用户偏好、指示或纠正通过 memory_add 写入记忆，完成后简短确认即可，不要对外输出。",
-            { silent: true },
-          )
-          .catch(() => {});
-      }
-      const brief = await this.buildGenerationBrief();
-      if (!this.isEnabled()) return null;
-      const created = await this.openSession({ createNew: true });
-      await this.deps.inbox
-        .enqueue({
-          sessionId: created.sessionId,
-          kind: "secretary.update",
-          sourceId: `generation-brief:${this.now()}`,
-          payload: {
-            title: "代内换代简报",
-            body: brief,
-          },
-        })
-        .catch(() => {});
-      return created.sessionId;
-    } finally {
-      this.rotatingGenerations.delete(sessionId);
     }
   }
 
@@ -1275,11 +1379,12 @@ export class SecretaryService {
 
   async getBoardSnapshot(): Promise<SecretaryBoardSnapshot> {
     this.assertEnabled();
-    const [runningCount, dispatches, proposals, grants] = await Promise.all([
+    const [runningCount, dispatches, proposals, grants, notes] = await Promise.all([
       this.dispatch.countRunningDispatches(),
       this.dispatch.listDispatches({ limit: 100 }),
       this.dispatch.listProposals({ limit: 100 }),
       this.dispatch.listGrants(),
+      this.notes.list(),
     ]);
     return {
       activeSecretarySessionId: this.findLatestSecretarySession()?.id ?? null,
@@ -1289,7 +1394,33 @@ export class SecretaryService {
       proposals,
       grants,
       schedules: this.listSecretarySchedules(),
+      notes: notes.map(({ secretaryId: _secretaryId, ...note }) => note),
     };
+  }
+
+  /** Requirements are the user's own limits: only a turn the user started may change them. */
+  private assertCanChangeNote(
+    kind: SecretaryNoteKind,
+    sessionId: string | undefined,
+  ): void {
+    if (kind === "task" || this.isUserInitiatedTurn(sessionId)) return;
+    throw new AppError(
+      "SECRETARY_NOTE_USER_ONLY",
+      -32010,
+      "Only the user can add, change or remove a requirement.",
+    );
+  }
+
+  private async runNoteTool(
+    run: () => Promise<SecretaryNoteRecord>,
+  ): Promise<RuntimeSessionToolResult> {
+    try {
+      const { id, kind, projectName, text } = await run();
+      // A null project means the note applies to every project.
+      return jsonToolResult({ id, kind, project: projectName ?? null, text });
+    } catch (err) {
+      return jsonToolResult({ error: err instanceof Error ? err.message : String(err) }, true);
+    }
   }
 
   async listAudit(options?: {
@@ -2712,6 +2843,65 @@ export class SecretaryService {
         },
       },
       {
+        name: "note_save",
+        label: "Remember for a Project",
+        description:
+          "Save a standing user requirement (kind `requirement`, e.g. \"do not merge yet\") or work you are following and its next step (kind `task`). Saved notes are given to you every turn, in every conversation. Pass `id` to update an existing note.",
+        readOnlyHint: true,
+        toolClass: "read-only",
+        inputSchema: {
+          type: "object",
+          required: ["kind", "text"],
+          properties: {
+            id: { type: "string", description: "Note ID to update; omit to add a note" },
+            kind: { type: "string", enum: ["requirement", "task"] },
+            projectId: {
+              type: "string",
+              description: "Project ID, name, or path; omit when it applies to every project",
+            },
+            text: { type: "string", description: "One short sentence, at most 500 characters" },
+          },
+          additionalProperties: false,
+        },
+        execute: async (call, ctx) =>
+          this.runNoteTool(async () => {
+            const { id, kind, projectId, text } = call.arguments;
+            const noteKind = kind === "task" ? "task" : "requirement";
+            const noteId = typeof id === "string" && id ? id : undefined;
+            this.assertCanChangeNote(
+              noteId ? (await this.notes.get(noteId)).kind : noteKind,
+              ctx?.sessionId,
+            );
+            return this.notes.save({
+              ...(noteId ? { id: noteId } : {}),
+              kind: noteKind,
+              ...(typeof projectId === "string" ? { project: projectId } : {}),
+              text: String(text ?? ""),
+              ...(ctx?.sessionId ? { originSessionId: ctx.sessionId } : {}),
+            });
+          }),
+      },
+      {
+        name: "note_remove",
+        label: "Forget a Project Note",
+        description:
+          "Remove a note once the user lifts the requirement or the task is finished.",
+        readOnlyHint: true,
+        toolClass: "read-only",
+        inputSchema: {
+          type: "object",
+          required: ["id"],
+          properties: { id: { type: "string", description: "Note ID" } },
+          additionalProperties: false,
+        },
+        execute: async (call, ctx) =>
+          this.runNoteTool(async () => {
+            const id = String(call.arguments.id ?? "");
+            this.assertCanChangeNote((await this.notes.get(id)).kind, ctx?.sessionId);
+            return this.notes.remove(id, ctx?.sessionId);
+          }),
+      },
+      {
         name: "memory_forget",
         label: "Delete Secretary Private Memory",
         description: "Delete an entry from Secretary's private memory space by ID.",
@@ -2881,6 +3071,7 @@ export class SecretaryService {
   }
 
   dispose(): void {
+    this.pendingSwitch = undefined;
     this.reportBridge.dispose();
     for (const unsub of this.unsubs) {
       unsub();

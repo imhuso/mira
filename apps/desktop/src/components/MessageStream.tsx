@@ -242,7 +242,7 @@ function findReadingAnchor(scroller: HTMLElement): ReadingAnchor | null {
 }
 
 export const MessageStream = memo(function MessageStream() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   // Fine-grained subscription: only re-render when the active session's messages or approvals change.
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
@@ -1443,6 +1443,13 @@ export const MessageStream = memo(function MessageStream() {
                       }
                     }
                   }
+                  // The secretary conversation spans days; mark where a new one starts.
+                  const previousMsg = messages[virtualRow.index - 1];
+                  const startsNewDay =
+                    activeSession?.metadata?.role === "secretary" &&
+                    previousMsg !== undefined &&
+                    new Date(previousMsg.timestamp).toDateString() !==
+                      new Date(msg.timestamp).toDateString();
                   const nextMsg = messages[virtualRow.index + 1];
                   const isUserToAssistant = msg.role === "user" && nextMsg?.role === "assistant";
                   const yOffset = Math.round(virtualRow.start);
@@ -1461,6 +1468,18 @@ export const MessageStream = memo(function MessageStream() {
                         contain: "layout style",
                       }}
                     >
+                      {startsNewDay && (
+                        <div
+                          role="separator"
+                          className="flex items-center gap-3 pb-6 text-[11px] text-[var(--fg-subtle)] before:h-px before:flex-1 before:bg-[var(--border)] after:h-px after:flex-1 after:bg-[var(--border)]"
+                        >
+                          {new Intl.DateTimeFormat(i18n.language, {
+                            month: "long",
+                            day: "numeric",
+                            weekday: "short",
+                          }).format(msg.timestamp)}
+                        </div>
+                      )}
                       <MessageRow
                         message={msg}
                         textSizeClass={textSizeClass}

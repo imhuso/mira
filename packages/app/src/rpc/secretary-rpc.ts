@@ -149,7 +149,14 @@ export function registerSecretaryRpcCommands(ctx: RpcContext): void {
       properties: {
         new: {
           type: "boolean",
-          description: "Force creating a fresh Secretary session",
+          description:
+            "Start a fresh Secretary session. While the secretary is busy this waits until it is idle (`switchPending: true`)",
+          default: false,
+        },
+        interrupt: {
+          type: "boolean",
+          description:
+            "Switch immediately even if the secretary is busy; stops its running turn and cancels open questions",
           default: false,
         },
         sessionId: {
@@ -165,6 +172,7 @@ export function registerSecretaryRpcCommands(ctx: RpcContext): void {
       const sessionId = optionalString(p, "sessionId");
       return ctx.secretary.openSession({
         createNew: p.new === true,
+        interrupt: p.interrupt === true,
         ...(sessionId ? { sessionId } : {}),
       });
     },
@@ -223,13 +231,19 @@ export function registerSecretaryRpcCommands(ctx: RpcContext): void {
           type: "string",
           description: "Target Secretary session ID to resume",
         },
+        interrupt: {
+          type: "boolean",
+          description:
+            "Switch immediately even if the secretary is busy; stops its running turn and cancels open questions",
+          default: false,
+        },
       },
     },
     outputSchema: { type: "object" },
     handler: async (p) => {
       requireEnabled();
       const sessionId = requireString(p, "sessionId");
-      return ctx.secretary.resumeSession(sessionId);
+      return ctx.secretary.resumeSession(sessionId, { interrupt: p.interrupt === true });
     },
   });
 
@@ -271,6 +285,81 @@ export function registerSecretaryRpcCommands(ctx: RpcContext): void {
       requireEnabled();
       const prompt = requireString(p, "prompt");
       return ctx.secretary.wake(prompt);
+    },
+  });
+
+  ctx.commands.register({
+    id: "secretary.note.list",
+    domain: "secretary",
+    action: "note.list",
+    kind: "query",
+    description: "List requirements and tasks the secretary remembers",
+    inputSchema: { type: "object", properties: {} },
+    outputSchema: { type: "array" },
+    handler: async () => {
+      requireEnabled();
+      return ctx.secretary.notes.list();
+    },
+  });
+
+  ctx.commands.register({
+    id: "secretary.note.save",
+    domain: "secretary",
+    action: "note.save",
+    kind: "command",
+    description: "Add or update a requirement or task the secretary remembers",
+    positionalArgs: ["text"],
+    inputSchema: {
+      type: "object",
+      required: ["text"],
+      properties: {
+        text: { type: "string", description: "Note text (at most 500 characters)" },
+        project: {
+          type: "string",
+          description: "Project ID, name or path (default: every project)",
+        },
+        kind: {
+          type: "string",
+          enum: ["requirement", "task"],
+          description: "Note kind (default requirement)",
+        },
+        id: { type: "string", description: "Note ID to update instead of adding" },
+      },
+    },
+    outputSchema: { type: "object" },
+    handler: async (p) => {
+      requireEnabled();
+      const kind = optionalString(p, "kind");
+      if (kind !== undefined && kind !== "requirement" && kind !== "task") {
+        throw new RpcParamError('Parameter "kind" must be "requirement" or "task"');
+      }
+      const id = optionalString(p, "id");
+      const project = optionalString(p, "project");
+      return ctx.secretary.notes.save({
+        text: requireString(p, "text"),
+        ...(kind ? { kind } : {}),
+        ...(id ? { id } : {}),
+        ...(project ? { project } : {}),
+      });
+    },
+  });
+
+  ctx.commands.register({
+    id: "secretary.note.remove",
+    domain: "secretary",
+    action: "note.remove",
+    kind: "command",
+    description: "Remove a requirement or task the secretary remembers",
+    positionalArgs: ["id"],
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "string", description: "Note ID" } },
+    },
+    outputSchema: { type: "object" },
+    handler: async (p) => {
+      requireEnabled();
+      return ctx.secretary.notes.remove(requireString(p, "id"));
     },
   });
 

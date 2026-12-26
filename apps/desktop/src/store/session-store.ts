@@ -156,7 +156,8 @@ export {
   type ValidateProviderResult,
 };
 
-const client = new CoreWsClient();
+// Core runs on this computer, so trying often is cheap and a restart is noticed right away.
+const client = new CoreWsClient(isDesktopShell() ? { maxReconnectDelayMs: 2_000 } : {});
 
 export function getCoreClient(): CoreWsClient {
   return client;

@@ -96,11 +96,17 @@ export interface SecretaryStoreState {
   fetchBoard: () => Promise<SecretaryBoardSnapshot | null>;
   fetchHistory: (limit?: number) => Promise<readonly SecretaryHistoryItem[]>;
   handleSecretaryChanged: () => void;
+  /** Conversation that stays open until the busy secretary can switch; null when none waits. */
+  readonly switchPendingFrom: string | null;
+  clearSwitchPending: () => void;
   openSecretarySession: (options?: {
     readonly createNew?: boolean;
+    readonly interrupt?: boolean;
   }) => Promise<string | null>;
+  /** Returns the current conversation instead while `switchPendingFrom` is set. */
   resumeSecretarySession: (
     sessionId: string,
+    options?: { readonly interrupt?: boolean },
   ) => Promise<SessionSummary | null>;
   acceptProposal: (id: string) => Promise<void>;
   rejectProposal: (id: string) => Promise<void>;
@@ -110,6 +116,8 @@ export interface SecretaryStoreState {
     readonly driverModel?: string;
   }) => Promise<SecretaryConfigView | null>;
   revokeGrant: (sessionId: string) => Promise<void>;
+  /** Makes the secretary forget a requirement or task. */
+  removeNote: (id: string) => Promise<void>;
 }
 
 function createInitialWorkbenchState() {
@@ -294,15 +302,26 @@ export const useSecretaryStore = create<SecretaryStoreState>((set, get) => ({
       });
   },
 
+  switchPendingFrom: null,
+
+  clearSwitchPending() {
+    set({ switchPendingFrom: null });
+  },
+
   async openSecretarySession(options) {
     if (!coreClientGetter) return null;
     const res = await coreClientGetter().dispatch<
-      { new?: boolean },
-      { sessionId: string }
+      { new?: boolean; interrupt?: boolean },
+      { sessionId: string; switchPending?: boolean }
     >({
       name: "secretary.open",
-      payload: options?.createNew ? { new: true } : {},
+      payload: options?.createNew
+        ? { new: true, ...(options.interrupt ? { interrupt: true } : {}) }
+        : {},
     });
+    if (options?.createNew) {
+      set({ switchPendingFrom: res.switchPending ? res.sessionId : null });
+    }
     void get().fetchBoard();
     if (get().historyLoaded) {
       void get()
@@ -322,17 +341,19 @@ export const useSecretaryStore = create<SecretaryStoreState>((set, get) => ({
     return res.sessionId;
   },
 
-  async resumeSecretarySession(sessionId) {
+  async resumeSecretarySession(sessionId, options) {
     if (!coreClientGetter) return null;
     set({ resumingSessionId: sessionId });
     try {
       const res = await coreClientGetter().dispatch<
-        { sessionId: string },
-        { sessionId: string; session?: SessionSummary }
+        { sessionId: string; interrupt?: boolean },
+        { sessionId: string; session?: SessionSummary; switchPending?: boolean }
       >({
         name: "secretary.resume",
-        payload: { sessionId },
+        payload: { sessionId, ...(options?.interrupt ? { interrupt: true } : {}) },
       });
+      set({ switchPendingFrom: res.switchPending ? res.sessionId : null });
+      if (res.switchPending) return res.session ?? null;
       set((s) => ({
         history:
           s.history.length > 0
@@ -438,6 +459,15 @@ export const useSecretaryStore = create<SecretaryStoreState>((set, get) => ({
     await coreClientGetter().dispatch<{ sessionId: string }, unknown>({
       name: "secretary.revoke",
       payload: { sessionId },
+    });
+    await get().fetchBoard();
+  },
+
+  async removeNote(id) {
+    if (!coreClientGetter) return;
+    await coreClientGetter().dispatch<{ id: string }, unknown>({
+      name: "secretary.note.remove",
+      payload: { id },
     });
     await get().fetchBoard();
   },
