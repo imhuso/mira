@@ -17,11 +17,9 @@ export type BumpKind = "patch" | "minor" | "major";
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const DESKTOP_PACKAGE = "apps/desktop/package.json";
 const JSON_MANIFESTS = [DESKTOP_PACKAGE, "apps/cli/package.json"];
-const CARGO_TOML = "apps/desktop/src-tauri/Cargo.toml";
-const CARGO_LOCK = "apps/desktop/src-tauri/Cargo.lock";
 const BUN_LOCK = "bun.lock";
 /** Everything a version commit may change. `.github/workflows/release.yml` checks the same list. */
-export const VERSION_FILES: readonly string[] = [...JSON_MANIFESTS, CARGO_TOML, CARGO_LOCK, BUN_LOCK];
+export const VERSION_FILES: readonly string[] = [...JSON_MANIFESTS, BUN_LOCK];
 /** Workspace packages whose version `bun.lock` mirrors; a stale entry dirties `bun install`. */
 const bunLockWorkspaces = ["@mira/cli", "@mira/desktop"];
 
@@ -54,12 +52,6 @@ function writeVersion(next: string): void {
   for (const file of JSON_MANIFESTS) {
     replaceOnce(file, /"version": "[^"]+"/, `"version": "${next}"`);
   }
-  replaceOnce(CARGO_TOML, /^version = "[^"]+"/m, `version = "${next}"`);
-  replaceOnce(
-    CARGO_LOCK,
-    /(name = "mira-desktop"\nversion = )"[^"]+"/,
-    `$1"${next}"`,
-  );
   for (const name of bunLockWorkspaces) {
     replaceOnce(BUN_LOCK, new RegExp(`("name": "${name}",\\n\\s*"version": )"[^"]+"`), `$1"${next}"`);
   }

@@ -206,11 +206,7 @@ if (!fs.existsSync(sidecarSrc)) {
 // Build frontend into a clean dist directory, then copy it BEFORE any electron artifacts land in dist/.
 const viteDist = path.join(DESKTOP_DIR, "dist");
 run("bun", ["run", "--cwd", DESKTOP_DIR, "vite", "build"], REPO_ROOT);
-run(
-  "bun",
-  [path.join(REPO_ROOT, "scripts", "third-party-notices.ts"), "--shell=electron"],
-  REPO_ROOT,
-);
+run("bun", [path.join(REPO_ROOT, "scripts", "third-party-notices.ts")], REPO_ROOT);
 
 const stageRoot = path.join(viteDist, ".electron-stage");
 fs.rmSync(stageRoot, { recursive: true, force: true });

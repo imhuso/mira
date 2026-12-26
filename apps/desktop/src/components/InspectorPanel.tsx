@@ -1491,7 +1491,7 @@ export const InspectorPanel = memo(function InspectorPanel({
         >
           {/* Top 44px Header with Review/Activity + Open File Tabs (aligned with left Sidebar) */}
           <div
-            data-tauri-drag-region
+            data-window-drag-region
             className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-sidebar)] px-3"
           >
             <Tabs

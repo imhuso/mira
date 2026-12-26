@@ -543,7 +543,7 @@ export function toUserImageAttachment(item: {
 
 /**
  * Copies a rendered image (`blob:` or `data:`) to the system clipboard as `image/png`
- * so WebKit (macOS Tauri) and Chromium both accept `ClipboardItem`.
+ * so WebKit (remote browsers) and Chromium both accept `ClipboardItem`.
  */
 export async function copyImageSrcToClipboard(src: string): Promise<boolean> {
   if (

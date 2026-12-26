@@ -1471,7 +1471,7 @@ export const Sidebar = memo(function Sidebar({
       >
         {/* 76px clearance for macOS traffic lights; compact is a nav-stack root with safe-area top */}
         <div
-          data-tauri-drag-region={compact ? undefined : true}
+          data-window-drag-region={compact ? undefined : true}
           style={compact ? { paddingTop: "var(--safe-top)" } : undefined}
           className={cn(
             "flex shrink-0 items-center justify-end gap-0.5 pr-2.5",

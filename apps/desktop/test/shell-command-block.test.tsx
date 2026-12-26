@@ -22,7 +22,7 @@ import { getCoreClient, useSessionStore } from "../src/store/session-store.ts";
 
 describe("ShellCommandBlock & global clickable command blocks", () => {
   beforeEach(() => {
-    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    Object.assign(window, { miraShell: { kind: "electron", invoke: async () => undefined, listen: () => () => {} } });
     useSessionStore.setState({
       connectionState: "connected",
       activeSessionId: "sess-test-1",
@@ -56,7 +56,7 @@ describe("ShellCommandBlock & global clickable command blocks", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
-    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    Reflect.deleteProperty(window, "miraShell");
     useSessionStore.setState({
       activeSessionId: null,
       sessions: [],
@@ -348,7 +348,7 @@ describe("ShellCommandBlock & global clickable command blocks", () => {
   });
 
   it("hides host shell run actions in remote shell while keeping the command copyable", () => {
-    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    Reflect.deleteProperty(window, "miraShell");
 
     render(<ShellCommandBlock command="brew install rtk" variant="compact" />);
 

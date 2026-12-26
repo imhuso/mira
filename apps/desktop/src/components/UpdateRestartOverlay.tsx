@@ -129,7 +129,7 @@ export function UpdateRestartOverlay() {
       tabIndex={-1}
       role="status"
       aria-live="polite"
-      data-tauri-drag-region
+      data-window-drag-region
       data-testid="update-restart-overlay"
       className="fixed inset-0 z-[110] flex flex-col items-center justify-center bg-[var(--bg)] px-6 text-center outline-none select-none"
     >

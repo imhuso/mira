@@ -1,4 +1,4 @@
-export type ShellKind = "electron" | "tauri" | "web";
+export type ShellKind = "electron" | "web";
 
 export type UnlistenFn = () => void;
 
@@ -65,6 +65,5 @@ export interface MiraElectronShell {
 declare global {
   interface Window {
     miraShell?: MiraElectronShell;
-    __TAURI_INTERNALS__?: unknown;
   }
 }

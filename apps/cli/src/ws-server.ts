@@ -187,6 +187,7 @@ export interface RunningCoreServer {
 }
 
 const DEFAULT_ORIGIN_PATTERNS: readonly RegExp[] = [
+  // Desktop windows of releases up to v0.1.8 stay connected while they update to this Core.
   /^tauri:\/\/[a-zA-Z0-9.-]+(?::\d+)?$/,
   /^https?:\/\/tauri\.localhost(?::\d+)?$/,
   /^mira-app:\/\/localhost$/,

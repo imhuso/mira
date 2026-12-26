@@ -36,7 +36,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  Object.assign(window, { __TAURI_INTERNALS__: {}, innerWidth: 390, innerHeight: 844 });
+  Object.assign(window, { miraShell: { kind: "electron", invoke: async () => undefined, listen: () => () => {} }, innerWidth: 390, innerHeight: 844 });
   useSessionStore.setState({ connectionState: "connected" });
   vi.spyOn(getCoreClient(), "subscribe").mockReturnValue(() => {});
   vi.spyOn(getCoreClient(), "query").mockResolvedValue([] as never);
@@ -46,7 +46,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
-  Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+  Reflect.deleteProperty(window, "miraShell");
   useSessionStore.setState(initialSession, true);
   useSecretaryStore.setState(initialSecretary, true);
   useUnattendedStore.setState(initialUnattended, true);

@@ -313,7 +313,7 @@ export async function navigateBackSession(): Promise<boolean> {
 }
 
 /**
- * Unified desktop navigation executor for Core `ui.navigate` events, Tauri
+ * Unified desktop navigation executor for Core `ui.navigate` events,
  * OS deep links, notification actions, Command Palette links, and plugin actions.
  */
 export async function navigateToTarget(
@@ -604,7 +604,7 @@ export async function drainPendingShellDeepLinks(): Promise<void> {
       await dispatchDeepLinkUri(uri, "shell");
     }
   } catch {
-    // Ignore when running outside full Tauri shell
+    // Ignore when running outside the desktop shell
   }
 }
 

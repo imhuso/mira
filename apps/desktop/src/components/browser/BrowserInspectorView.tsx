@@ -90,7 +90,7 @@ const BROWSER_CONTROL_COMMANDS = [
   "browser.close",
 ] as const;
 
-const TAURI_SHELL_SHORTCUT_KEYS = new Set(["w", "q", ",", "h", "m"]);
+const DESKTOP_SHELL_SHORTCUT_KEYS = new Set(["w", "q", ",", "h", "m"]);
 const CURSOR_EFFECT_HOLD_MS = 1900;
 const FRAME_HEADER_DECODER = new TextDecoder();
 const CONTEXT_KIND_LABEL_KEY: Record<BrowserTabView["contextKind"], string> = {
@@ -146,7 +146,7 @@ export function BrowserInspectorView({
 }: BrowserInspectorViewProps) {
   const { t } = useTranslation();
   const remoteShell = isRemoteShell();
-  const tauriDesktop = isDesktopShell();
+  const desktopShell = isDesktopShell();
   const canControl = useCommandsAllowed(BROWSER_CONTROL_COMMANDS);
 
   const tabs = useBrowserStore((s) => s.tabs);
@@ -237,9 +237,9 @@ export function BrowserInspectorView({
     };
   }, [setInspectorVisible]);
 
-  // Synchronize detached native OS pop-out window state with Tauri shell
+  // Synchronize detached native OS pop-out window state with the desktop shell
   useEffect(() => {
-    if (!tauriDesktop || standaloneWindow) return;
+    if (!desktopShell || standaloneWindow) return;
     let disposed = false;
     void invoke<boolean>("is_browser_popout_open")
       .then((open) => {
@@ -258,7 +258,7 @@ export function BrowserInspectorView({
       disposed = true;
       void unlistenPromise.then((fn) => fn());
     };
-  }, [tauriDesktop, standaloneWindow]);
+  }, [desktopShell, standaloneWindow]);
 
   useEffect(() => {
     if (streamActive) {
@@ -690,7 +690,7 @@ export function BrowserInspectorView({
     setBusyAction("shot");
     try {
       const shot = await captureScreenshot(activeTab.id);
-      if (standaloneWindow && tauriDesktop) {
+      if (standaloneWindow && desktopShell) {
         await invoke("forward_browser_screenshot_to_main", {
           path: shot.path,
         });
@@ -836,7 +836,7 @@ export function BrowserInspectorView({
             .map((line) => `> ${line}`)
             .join("\n")}\n\n${url}`
         : `[${title}](${url})`;
-      if (standaloneWindow && tauriDesktop) {
+      if (standaloneWindow && desktopShell) {
         await copyText(snippet);
         toast.success(t("browser.quoteCopiedToast"));
         return;
@@ -886,7 +886,7 @@ export function BrowserInspectorView({
   };
 
   const handleToggleWindowExpand = (currentlyExpandedSurface: boolean) => {
-    if (tauriDesktop) {
+    if (desktopShell) {
       if (currentlyExpandedSurface || standaloneWindow || nativePopoutOpen) {
         void handleDockFromNativePopout();
       } else {
@@ -1526,7 +1526,7 @@ export function BrowserInspectorView({
                   onKeyDown={(e) => {
                 if (composingRef.current || e.nativeEvent.isComposing) return;
                 const low = e.key.toLowerCase();
-                if (e.metaKey && !e.altKey && TAURI_SHELL_SHORTCUT_KEYS.has(low)) {
+                if (e.metaKey && !e.altKey && DESKTOP_SHELL_SHORTCUT_KEYS.has(low)) {
                   return;
                 }
                 if ((e.metaKey || e.ctrlKey) && low === "v") {

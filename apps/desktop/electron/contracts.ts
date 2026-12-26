@@ -16,7 +16,7 @@ export const IPC_INVOKE_CHANNEL = "mira-shell:invoke";
 export const IPC_EVENT_CHANNEL = "mira-shell:event";
 
 /**
- * Exact 26-command allowlist matching `generate_handler!` in `apps/desktop/src-tauri/src/lib.rs`.
+ * Commands the renderer may invoke.
  */
 export const SHELL_COMMANDS = [
   "get_core_info",
@@ -56,7 +56,7 @@ export function isAllowedCommand(command: unknown): command is ShellCommandName 
 }
 
 /**
- * Exact event allowlist matching all `.emit(...)` calls in `apps/desktop/src-tauri/src/*.rs`.
+ * Events the renderer may subscribe to.
  */
 export const SHELL_EVENTS = [
   "core:ready",

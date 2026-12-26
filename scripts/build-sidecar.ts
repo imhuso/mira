@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Compiles `@mira/cli` (`apps/cli/src/index.ts`) into the standalone Core
- * executable (`apps/desktop/binaries/mira-core`, plus a copy named after the target triple),
+ * executable (`apps/desktop/binaries/mira-core`),
  * embedding build version and short Git commit SHA for self-upgrade tracking.
  */
 import { execFileSync } from "node:child_process";
@@ -61,31 +61,6 @@ const entry = path.join(repoRoot, "apps", "cli", "src", "index.ts");
 const outDir = path.join(repoRoot, "apps", "desktop", "binaries");
 const desktopPackagePath = path.join(repoRoot, "apps", "desktop", "package.json");
 
-function detectRustTargetTriple(): string {
-  try {
-    const rustcOut = execFileSync("rustc", ["-vV"], { encoding: "utf8" });
-    const match = /^host:\s+(\S+)/m.exec(rustcOut);
-    if (match?.[1]) {
-      return match[1];
-    }
-  } catch {
-    // Fall back to Node platform/arch mapping when Rust is not installed.
-  }
-  const host = `${process.platform}-${process.arch}`;
-  const fallback: Readonly<Record<string, string>> = {
-    "darwin-arm64": "aarch64-apple-darwin",
-    "darwin-x64": "x86_64-apple-darwin",
-    "linux-x64": "x86_64-unknown-linux-gnu",
-    "linux-arm64": "aarch64-unknown-linux-gnu",
-    "win32-x64": "x86_64-pc-windows-msvc",
-  };
-  const triple = fallback[host];
-  if (!triple) {
-    throw new Error(`Could not determine target triple for ${host}`);
-  }
-  return triple;
-}
-
 function resolveBuildVersion(): string {
   const fromEnv = process.env.MIRA_BUILD_VERSION?.trim();
   if (fromEnv) {
@@ -122,17 +97,15 @@ function resolveBuildCommit(): string {
 
 assertSinglePiAiInstance();
 
-const triple = process.env.TAURI_ENV_TARGET_TRIPLE || detectRustTargetTriple();
 const buildVersion = resolveBuildVersion();
 const buildCommit = resolveBuildCommit();
 const ext = process.platform === "win32" ? ".exe" : "";
 fs.mkdirSync(outDir, { recursive: true });
 
-const tripleOutfile = path.join(outDir, `mira-core-${triple}${ext}`);
-const plainOutfile = path.join(outDir, `mira-core${ext}`);
+const outfile = path.join(outDir, `mira-core${ext}`);
 
 console.log(
-  `[build:sidecar] Compiling ${entry} (v${buildVersion}, ${buildCommit}) -> ${tripleOutfile}`,
+  `[build:sidecar] Compiling ${entry} (v${buildVersion}, ${buildCommit}) -> ${outfile}`,
 );
 
 // Deduplicate `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core` across
@@ -185,7 +158,7 @@ const embedPhotonWasmPlugin: BunPlugin = {
 const buildResult = await Bun.build({
   entrypoints: [entry],
   compile: {
-    outfile: tripleOutfile,
+    outfile,
   },
   define: {
     __MIRA_BUILD_VERSION__: JSON.stringify(buildVersion),
@@ -205,7 +178,7 @@ if (!photonEmbedded) {
 }
 
 // Guard against duplicate `@earendil-works/pi-ai` OAuth loader instances (`bundledLoaders2`)
-const compiledBytes = fs.readFileSync(tripleOutfile);
+const compiledBytes = fs.readFileSync(outfile);
 if (compiledBytes.includes(Buffer.from("bundledLoaders2"))) {
   throw new Error(
     "[build:sidecar] Duplicate @earendil-works/pi-ai OAuth loader detected in compiled binary (bundledLoaders2). OAuth token refresh would fail inside $bunfs.",
@@ -219,10 +192,9 @@ if (process.platform === "darwin") {
   const identity = process.env.MIRA_CODESIGN_IDENTITY?.trim() || "-";
   execFileSync(
     "/usr/bin/codesign",
-    ["--force", "--identifier", "dev.mira.core", "--sign", identity, tripleOutfile],
+    ["--force", "--identifier", "dev.mira.core", "--sign", identity, outfile],
     { stdio: "inherit" },
   );
 }
 
-fs.copyFileSync(tripleOutfile, plainOutfile);
-console.log(`[build:sidecar] Ready: ${tripleOutfile}`);
+console.log(`[build:sidecar] Ready: ${outfile}`);

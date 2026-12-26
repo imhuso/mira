@@ -138,7 +138,7 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
 };
 
 // Configure isolated dev environment before `app.whenReady()` so userData,
-// MIRA_HOME, Core port, and app identifier stay completely separate from prod/Tauri.
+// MIRA_HOME, Core port, and app identifier stay completely separate from prod.
 if (!IS_PACKAGED) {
   const userHome = resolveUserHomeDir();
   if (!process.env.MIRA_HOME?.trim() && userHome) {
@@ -236,7 +236,7 @@ let legacySeedActive = false;
 function resolveDesktopDistDir(): string {
   const candidates: string[] = [];
   if (IS_PACKAGED) {
-    // Matches Tauri layout: Mira.app/Contents/MacOS/desktop-dist and Windows/Linux sibling dir.
+    // Next to the executable: Mira.app/Contents/MacOS/desktop-dist and Windows/Linux sibling dir.
     candidates.push(path.join(path.dirname(process.execPath), "desktop-dist"));
     if (process.resourcesPath) {
       candidates.push(path.join(process.resourcesPath, "desktop-dist"));
