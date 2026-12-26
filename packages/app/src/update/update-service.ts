@@ -468,12 +468,16 @@ export class UpdateService {
     if (resident) {
       this.setPhase("switching");
       try {
-        await this.daemon.upgrade({ from: destApp });
+        await this.daemon.upgrade({ from: destApp, quiet: true });
       } catch (err) {
         restoreAppBundle(destApp);
         fs.rmSync(this.pendingFile, { force: true });
         throw err;
       }
+    } else {
+      // The app restarts by itself next, and this Core stops with it.
+      this.setPhase("switching");
+      await this.daemon.waitForRunningTurns();
     }
     this.setPhase("restart-required");
   }

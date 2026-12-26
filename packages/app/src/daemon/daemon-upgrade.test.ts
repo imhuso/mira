@@ -266,6 +266,37 @@ describe("DaemonService self-upgrade & auto-rollback", () => {
     newSvc.dispose();
   });
 
+  it("lets running turns finish before the app restarts and then accepts work again", async () => {
+    const { homeDir, miraHome } = makeEnv();
+    const clock = new FakeClock();
+    const drainCalls: boolean[] = [];
+    let running = true;
+    const svc = new DaemonService(createKernel(), {
+      supervisor: new MockUpgradeSupervisor(),
+      sessions: {
+        hasRunningTurns: () => running,
+        setDraining: (v: boolean) => drainCalls.push(v),
+      } as unknown as SessionService,
+      homeDir,
+      miraHome,
+      version: "0.1.0",
+      mode: "sidecar",
+      clock,
+    });
+    let done = false;
+    const wait = svc.waitForRunningTurns().then(() => {
+      done = true;
+    });
+    clock.advance(1_000);
+    await new Promise((r) => setImmediate(r));
+    expect(done).toBe(false);
+    expect(drainCalls).toEqual([true]);
+    running = false;
+    clock.advance(500);
+    await wait;
+    expect(drainCalls).toEqual([true, false]);
+  });
+
   it("aborts upgrade and keeps current untouched when --self-check fails", async () => {
     const { homeDir, miraHome, makeFakeBin } = makeEnv();
     const v1Bin = makeFakeBin(

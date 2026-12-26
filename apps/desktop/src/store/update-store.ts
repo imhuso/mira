@@ -14,7 +14,8 @@ function client(): UiClient {
 
 export interface UpdateStoreState {
   readonly status: UpdateStatus | null;
-  fetchUpdate: () => Promise<void>;
+  /** Resolves to whether Core answered. */
+  fetchUpdate: () => Promise<boolean>;
   checkUpdate: () => Promise<void>;
   installUpdate: (options: { readonly allowDowngrade: boolean }) => Promise<void>;
   switchUpdateNow: () => Promise<void>;
@@ -37,8 +38,10 @@ export const useUpdateStore = create<UpdateStoreState>((set) => {
             params: {},
           }),
         });
+        return true;
       } catch {
         // Ignore transient disconnect errors while Core is restarting.
+        return false;
       }
     },
     checkUpdate: () => dispatch("update.check", {}),

@@ -76,6 +76,9 @@ function harness(options: HarnessOptions = {}) {
       if (options.upgradeError) throw new Error(options.upgradeError);
       if (options.busy) await vi.waitUntil(() => cutovers > 0);
     },
+    waitForRunningTurns: async () => {
+      if (options.busy) await vi.waitUntil(() => cutovers > 0);
+    },
     cutoverNow: () => void cutovers++,
   } as unknown as DaemonService;
 
@@ -204,8 +207,8 @@ describe("UpdateService", () => {
     expect(h.service.getStatus().phase).toBe("idle");
   });
 
-  it("switches on request only while an update is waiting", async () => {
-    const h = harness({ busy: true });
+  it.each([true, false])("switches on request only while an update is waiting (resident: %s)", async (resident) => {
+    const h = harness({ busy: true, resident });
     h.service.switchNow();
     expect(h.cutovers()).toBe(0);
 

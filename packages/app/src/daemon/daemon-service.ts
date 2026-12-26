@@ -472,7 +472,7 @@ export class DaemonService {
       }
       clearPendingUpgradeFiles(this.miraHome);
       pruneVersionDirectories(this.miraHome, DEFAULT_DAEMON_KEEP_VERSIONS);
-      void this.getNotifications()
+      if (!latest.quiet) void this.getNotifications()
         ?.notify({
           source: "daemon",
           tone: "success",
@@ -987,6 +987,28 @@ export class DaemonService {
   }
 
   /**
+   * Lets in-flight turns finish before the desktop app that hosts this Core restarts. Ends early
+   * on `cutoverNow` or at the upgrade drain deadline.
+   */
+  async waitForRunningTurns(): Promise<void> {
+    const sessions = this.getSessions();
+    if (this.headless || !sessions) return;
+    this.skipDrainWait = false;
+    sessions.setDraining(true);
+    try {
+      await this.waitForIdle({
+        timeoutMs: DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
+        isBusy: () => !this.skipDrainWait && sessions.hasRunningTurns(),
+      });
+    } catch (err) {
+      if (this.disposed) throw err;
+      // Deadline reached: interrupted turns resume after the restart.
+    } finally {
+      sessions.setDraining(false);
+    }
+  }
+
+  /**
    * Stages, self-checks, drains (no new turns; waits for in-flight turns up to a
    * deadline), atomically switches `previous`/`current`, launches the
    * rollback watchdog, and restarts into the upgraded Core binary.
@@ -996,6 +1018,8 @@ export class DaemonService {
     readonly waitIdle?: boolean;
     readonly timeoutMs?: number;
     readonly confirmSeconds?: number;
+    /** Do not notify once the upgrade is confirmed: the caller reports the outcome itself. */
+    readonly quiet?: boolean;
   }): Promise<DaemonUpgradeResult> {
     const supervisor = this.getSupervisor();
     if (!supervisor?.supported || !this.isDefaultMiraHome()) {
@@ -1114,6 +1138,7 @@ export class DaemonService {
         targetVersion,
         waitedForIdle,
         confirmSeconds: options.confirmSeconds,
+        quiet: options.quiet === true,
       });
     } catch (err) {
       sessions?.setDraining(false);
@@ -1128,6 +1153,7 @@ export class DaemonService {
       readonly targetVersion: string;
       readonly waitedForIdle: boolean;
       readonly confirmSeconds: number | undefined;
+      readonly quiet: boolean;
     },
   ): Promise<DaemonUpgradeResult> {
     const { targetVersionId, targetVersion, waitedForIdle } = params;
@@ -1195,6 +1221,7 @@ export class DaemonService {
           : {}),
         maxCrashes: 2,
         logPath: this.stderrLogPath,
+        ...(params.quiet ? { quiet: true } : {}),
       };
       writeJsonAtomic(pendingUpgradeFilePath(this.miraHome), pendingRecord);
       writeJsonAtomic(upgradeAttemptsFilePath(this.miraHome), {
