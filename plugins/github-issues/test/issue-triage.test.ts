@@ -1277,12 +1277,15 @@ describe("github.triage continuing the original session", () => {
   );
 
   it("delivers nothing while another session holds the claim", async () => {
-    const { harness, triage } = await setup();
+    const { harness, triage, claim } = await setup();
+    // `force` passes the hold label that the feedback issue carries.
     await harness.getCmd("github.claim.acquire").handler({
       number: 61,
       cwd: harness.defaultCwd,
       session: "other",
+      force: true,
     });
+    expect(await claim()).toMatchObject({ sessionId: "other" });
     expect(await triage()).toMatchObject({ ok: false, skipReason: "already_claimed" });
     expect(harness.delivered).toHaveLength(0);
     expect(harness.startedSessions).toHaveLength(0);
