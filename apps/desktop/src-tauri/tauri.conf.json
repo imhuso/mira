@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Mira",
-  "version": "0.1.9",
+  "version": "../package.json",
   "identifier": "dev.mira.desktop",
   "build": {
     "beforeDevCommand": "bun run dev",
@@ -36,7 +36,7 @@
     "shortDescription": "Cross-platform desktop workspace for coding agents",
     "longDescription": "Mira is a cross-platform desktop workspace for coding agents. They write, review and test your code, and you decide how much they may do on their own.",
     "externalBin": [
-      "binaries/mira-core"
+      "../binaries/mira-core"
     ],
     "resources": {
       "../dist/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
@@ -45,11 +45,11 @@
       "minimumSystemVersion": "13.0"
     },
     "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.icns",
-      "icons/icon.ico"
+      "../icons/32x32.png",
+      "../icons/128x128.png",
+      "../icons/128x128@2x.png",
+      "../icons/icon.icns",
+      "../icons/icon.ico"
     ]
   }
 }

@@ -11,6 +11,7 @@ on:
       - .github/workflows/release.yml
       - apps/desktop/src-tauri/**
       - apps/desktop/electron/**
+      - apps/desktop/icons/**
       - apps/desktop/electron-builder.yml
       - apps/desktop/package.json
       - package.json
@@ -67,7 +68,7 @@ jobs:
           NO_STRIP: "true"
       - name: Package
         run: |
-          version="v$(jq -r .version apps/desktop/src-tauri/tauri.conf.json | tr -d '\r')"
+          version="v$(jq -r .version apps/desktop/package.json | tr -d '\r')"
           name="Mira-$version-${{ matrix.platform }}"
           bundle=apps/desktop/src-tauri/target/release/bundle
           mkdir release

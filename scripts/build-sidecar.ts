@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
- * Compiles `@mira/cli` (`apps/cli/src/index.ts`) into a standalone Tauri sidecar
- * executable (`apps/desktop/src-tauri/binaries/mira-core-<target-triple>`),
+ * Compiles `@mira/cli` (`apps/cli/src/index.ts`) into the standalone Core
+ * executable (`apps/desktop/binaries/mira-core`, plus a copy named after the target triple),
  * embedding build version and short Git commit SHA for self-upgrade tracking.
  */
 import { execFileSync } from "node:child_process";
@@ -58,14 +58,8 @@ function assertSinglePiAiInstance(): void {
   }
 }
 const entry = path.join(repoRoot, "apps", "cli", "src", "index.ts");
-const outDir = path.join(repoRoot, "apps", "desktop", "src-tauri", "binaries");
-const tauriConfPath = path.join(
-  repoRoot,
-  "apps",
-  "desktop",
-  "src-tauri",
-  "tauri.conf.json",
-);
+const outDir = path.join(repoRoot, "apps", "desktop", "binaries");
+const desktopPackagePath = path.join(repoRoot, "apps", "desktop", "package.json");
 
 function detectRustTargetTriple(): string {
   try {
@@ -98,7 +92,7 @@ function resolveBuildVersion(): string {
     return fromEnv;
   }
   try {
-    const conf = JSON.parse(fs.readFileSync(tauriConfPath, "utf8")) as {
+    const conf = JSON.parse(fs.readFileSync(desktopPackagePath, "utf8")) as {
       version?: unknown;
     };
     if (typeof conf.version === "string" && conf.version.trim().length > 0) {

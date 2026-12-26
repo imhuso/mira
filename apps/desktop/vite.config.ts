@@ -4,27 +4,19 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-const tauriVersion = (() => {
-  try {
-    const raw = fs.readFileSync(
-      path.resolve(import.meta.dirname, "src-tauri/tauri.conf.json"),
-      "utf8",
-    );
-    const parsed = JSON.parse(raw) as { version?: unknown };
-    return typeof parsed.version === "string" ? parsed.version : "0.0.1";
-  } catch {
-    return "0.0.1";
-  }
-})();
+const { version } = JSON.parse(
+  fs.readFileSync(path.resolve(import.meta.dirname, "package.json"), "utf8"),
+) as { version: string };
 
 export default defineConfig({
-  // Relative base keeps assets working both under Tauri's root origin and Core's `/app/*` static mount.
+  // Relative base keeps assets working both under the desktop shell's root origin and Core's `/app/*` static mount.
   base: "./",
   plugins: [react(), tailwindcss()],
   define: {
-    __MIRA_UI_VERSION__: JSON.stringify(tauriVersion),
+    __MIRA_UI_VERSION__: JSON.stringify(version),
   },
   clearScreen: false,
+  cacheDir: process.env.MIRA_VITE_CACHE_DIR || "node_modules/.vite",
   build: {
     target: "esnext",
     rollupOptions: {

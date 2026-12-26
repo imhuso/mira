@@ -47,8 +47,7 @@
     "version": "bun scripts/version.ts show",
     "gen:ios": "bun scripts/gen-ios-protocol.ts",
     "test:watch": "vitest",
-    "desktop:dev": "bun run --filter @mira/desktop tauri dev",
-    "electron:dev": "bun scripts/electron-dev.ts"
+    "desktop:dev": "bun scripts/electron-dev.ts"
   },
   "overrides": {
     "katex": "^0.19.1",

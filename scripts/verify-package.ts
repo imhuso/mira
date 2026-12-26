@@ -25,7 +25,7 @@ const index = path.join(path.dirname(corePath), "desktop-dist", "index.html");
 if (!fs.existsSync(index)) throw new Error(`[verify-package] ${index} is missing`);
 
 const conf = JSON.parse(
-  fs.readFileSync(path.resolve(import.meta.dirname, "../apps/desktop/src-tauri/tauri.conf.json"), "utf8"),
+  fs.readFileSync(path.resolve(import.meta.dirname, "../apps/desktop/package.json"), "utf8"),
 ) as { version: string };
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "mira-package-"));
 const output = execFileSync(corePath, ["serve", "--self-check"], {

@@ -5,7 +5,7 @@
  *   bun run version                    # print current version
  *   bun scripts/version.ts set 0.0.2   # used by `bun run release`
  *
- * `apps/desktop/src-tauri/tauri.conf.json` is the single source of truth; `set`
+ * `apps/desktop/package.json` is the single source of truth; `set`
  * rewrites every manifest that mirrors it so builds, Core and UI agree.
  */
 import * as fs from "node:fs";
@@ -15,8 +15,8 @@ import { parseReleaseVersion } from "../packages/ui-api/src/release-version.ts";
 export type BumpKind = "patch" | "minor" | "major";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
-const TAURI_CONF = "apps/desktop/src-tauri/tauri.conf.json";
-const JSON_MANIFESTS = [TAURI_CONF, "apps/desktop/package.json", "apps/cli/package.json"];
+const DESKTOP_PACKAGE = "apps/desktop/package.json";
+const JSON_MANIFESTS = [DESKTOP_PACKAGE, "apps/cli/package.json"];
 const CARGO_TOML = "apps/desktop/src-tauri/Cargo.toml";
 const CARGO_LOCK = "apps/desktop/src-tauri/Cargo.lock";
 const BUN_LOCK = "bun.lock";
@@ -35,10 +35,10 @@ export function nextVersion(version: string, kind: BumpKind): string {
 }
 
 function readVersion(): string {
-  const conf: unknown = JSON.parse(fs.readFileSync(path.join(repoRoot, TAURI_CONF), "utf8"));
-  const version = conf && typeof conf === "object" && "version" in conf ? conf.version : undefined;
+  const pkg: unknown = JSON.parse(fs.readFileSync(path.join(repoRoot, DESKTOP_PACKAGE), "utf8"));
+  const version = pkg && typeof pkg === "object" && "version" in pkg ? pkg.version : undefined;
   if (typeof version !== "string" || !parseReleaseVersion(version)) {
-    throw new Error(`Invalid version in ${TAURI_CONF}`);
+    throw new Error(`Invalid version in ${DESKTOP_PACKAGE}`);
   }
   return version;
 }

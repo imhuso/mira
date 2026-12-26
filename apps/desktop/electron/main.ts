@@ -256,7 +256,7 @@ function resolveAppIconPath(): string | null {
   const candidates = [
     ...(process.resourcesPath ? [path.join(process.resourcesPath, "icon.png")] : []),
     path.join(resolveDesktopDistDir(), "icon.png"),
-    path.resolve(ELECTRON_DIST_DIR, "..", "..", "src-tauri", "icons", "icon.png"),
+    path.resolve(ELECTRON_DIST_DIR, "..", "..", "icons", "icon.png"),
     path.resolve(ELECTRON_DIST_DIR, "..", "..", "public", "icon.png"),
   ];
   for (const candidate of candidates) {

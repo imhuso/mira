@@ -12,7 +12,7 @@ export interface MiraLogoProps {
 
 /**
  * Official Mira brand icon — single source of truth for desktop UI surfaces,
- * matching `apps/desktop/src-tauri/icons/icon.svg`.
+ * matching `apps/desktop/icons/icon.svg`.
  */
 export function MiraLogo({ variant = "app", className }: MiraLogoProps) {
   const uid = useId().replace(/:/g, "");

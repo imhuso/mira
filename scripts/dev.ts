@@ -4,11 +4,11 @@
  *
  * Supports both manual developer startup (`nr dev` / `bun run dev` in foreground)
  * and autonomous coding-agent management in the background:
- *   - `bun scripts/dev.ts`            Foreground `tauri dev` (auto-stops background daemon first)
- *   - `bun scripts/dev.ts ensure`     Ensure `desktop:dev` + Core are running in background
+ *   - `bun scripts/dev.ts`            Foreground Electron shell (auto-stops background daemon first)
+ *   - `bun scripts/dev.ts ensure`     Ensure the desktop shell + Core are running in background
  *   - `bun scripts/dev.ts reload`     Zero-window-restart Core sidecar reload (idle-safe)
- *   - `bun scripts/dev.ts restart`    Full background `desktop:dev` restart (idle-safe)
- *   - `bun scripts/dev.ts stop`       Stop background `desktop:dev` daemon
+ *   - `bun scripts/dev.ts restart`    Full background restart (idle-safe)
+ *   - `bun scripts/dev.ts stop`       Stop the background daemon
  *   - `bun scripts/dev.ts status`     Show running status (`--json` supported)
  */
 import { execFileSync, spawn } from "node:child_process";
@@ -17,12 +17,12 @@ import * as fsp from "node:fs/promises";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ensureSidecarFresh } from "./dev-sidecar.ts";
 import { seedDevHome } from "./dev-seed.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const CLI_ENTRY = path.join(REPO_ROOT, "apps", "cli", "src", "index.ts");
-const TAURI_DEV_CONFIG_REL = "src-tauri/tauri.dev.conf.json";
+const ELECTRON_DEV_SCRIPT = path.join(REPO_ROOT, "scripts", "electron-dev.ts");
+const ELECTRON_MAIN = path.join(REPO_ROOT, "apps", "desktop", "dist", "electron", "main.js");
 const DEV_MIRA_HOME =
   process.env.MIRA_HOME?.trim() || path.join(os.homedir(), ".mira-dev");
 const DEV_CORE_PORT = process.env.MIRA_CORE_PORT?.trim() || "43191";
@@ -32,12 +32,16 @@ const CORE_RUN_FILE =
 const DAEMON_STATE_FILE = path.join(MIRA_RUN_DIR, "dev-daemon.json");
 const DAEMON_LOG_FILE = path.join(MIRA_RUN_DIR, "desktop-dev.log");
 const VITE_DEV_PORT = 1420;
+/** Marks this instance in the process list; `desktop:dev` runs the same files with another home. */
+const HOME_MARKER = `--mira-dev-home=${DEV_MIRA_HOME}`;
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
 
 const DEV_ENV: NodeJS.ProcessEnv = {
   ...process.env,
   MIRA_HOME: DEV_MIRA_HOME,
   MIRA_CORE_PORT: DEV_CORE_PORT,
+  MIRA_ELECTRON_VITE_PORT: String(VITE_DEV_PORT),
+  MIRA_ELECTRON_APP_ID: "dev.mira.desktop.dev",
   ...(path.basename(DEV_MIRA_HOME) === ".mira-dev"
     ? { MIRA_DEEPLINK_SCHEME: "mira-dev" }
     : {}),
@@ -159,7 +163,14 @@ function findRepoDesktopShellPid(): number | null {
       if (!match) continue;
       const pid = Number(match[1]);
       const cmd = match[2]!;
-      if (pid !== process.pid && cmd.includes("target/debug/mira-desktop")) {
+      // The launcher script and the `electron` CLI wrapper carry the same arguments.
+      if (
+        pid !== process.pid &&
+        cmd.includes(`${ELECTRON_MAIN} ${HOME_MARKER}`) &&
+        !cmd.includes("/.bin/electron ") &&
+        !cmd.includes("/electron/cli.js ") &&
+        !cmd.includes(" --type=")
+      ) {
         return pid;
       }
     }
@@ -187,6 +198,7 @@ function findRepoOrphanVitePids(): number[] {
       if (
         pid !== process.pid &&
         cmd.includes(desktopDir) &&
+        cmd.includes(`--port ${VITE_DEV_PORT}`) &&
         (cmd.includes("/.bin/vite") || cmd.includes("/vite/bin/vite.js"))
       ) {
         pids.push(pid);
@@ -198,21 +210,13 @@ function findRepoOrphanVitePids(): number[] {
   return pids;
 }
 
-function findRepoTauriDevRootPids(): number[] {
+function findRepoDevLauncherPids(): number[] {
   if (process.platform === "win32") return [];
   const pids: number[] = [];
   try {
     const out = execFileSync("ps", ["-Ao", "pid=,command="], {
       encoding: "utf8",
     });
-    const desktopTauriBin = path.join(
-      REPO_ROOT,
-      "apps",
-      "desktop",
-      "node_modules",
-      ".bin",
-      "tauri",
-    );
     for (const rawLine of out.split("\n")) {
       const line = rawLine.trim();
       if (!line) continue;
@@ -220,11 +224,7 @@ function findRepoTauriDevRootPids(): number[] {
       if (!match) continue;
       const pid = Number(match[1]);
       const cmd = match[2]!;
-      if (
-        pid !== process.pid &&
-        (cmd.includes(`${desktopTauriBin} dev`) ||
-          cmd.includes("bun run --filter @mira/desktop tauri dev"))
-      ) {
+      if (pid !== process.pid && cmd.includes(`${ELECTRON_DEV_SCRIPT} ${HOME_MARKER}`)) {
         pids.push(pid);
       }
     }
@@ -319,7 +319,7 @@ async function stopDaemon(options: { includeManual?: boolean } = {}): Promise<vo
     targetPids.add(daemon.pid);
   }
   if (options.includeManual || hadDaemon) {
-    for (const pid of findRepoTauriDevRootPids()) {
+    for (const pid of findRepoDevLauncherPids()) {
       targetPids.add(pid);
     }
     const shellPid = findRepoDesktopShellPid();
@@ -441,7 +441,7 @@ function escapeAppleScriptString(value: string): string {
  * Registers a lightweight background-only (`LSUIElement`) macOS URL-scheme
  * handler bundle under `<MIRA_HOME>/run/MiraDevURLHandler.app` so `mira-dev://`
  * links work natively across macOS even when `Mira Dev` runs as an unbundled
- * `tauri dev` debug binary.
+ * development build.
  */
 async function ensureMacosDevUrlHandler(): Promise<void> {
   if (process.platform !== "darwin") return;
@@ -527,13 +527,12 @@ async function ensureDaemonRunning(options: { json?: boolean } = {}): Promise<De
     return initial;
   }
 
-  // Clean up any half-dead daemon or stale tauri dev/Vite holding port 1420 before starting.
+  // Clean up any half-dead daemon or stale launcher/Vite holding port 1420 before starting.
   if (initial.daemonPid !== null || initial.viteListening) {
     await stopDaemon({ includeManual: true });
   }
   await cleanupOrphanViteIfAny();
   await ensureSeededOnFirstRun({ json: options.json });
-  ensureSidecarFresh(REPO_ROOT, { json: options.json, env: DEV_ENV });
 
   const logFd = await prepareDaemonLogFd();
   fs.writeSync(
@@ -543,15 +542,7 @@ async function ensureDaemonRunning(options: { json?: boolean } = {}): Promise<De
 
   const child = spawn(
     "bun",
-    [
-      "run",
-      "--filter",
-      "@mira/desktop",
-      "tauri",
-      "dev",
-      "--config",
-      TAURI_DEV_CONFIG_REL,
-    ],
+    [ELECTRON_DEV_SCRIPT, HOME_MARKER],
     {
       cwd: REPO_ROOT,
       detached: true,
@@ -562,7 +553,7 @@ async function ensureDaemonRunning(options: { json?: boolean } = {}): Promise<De
   fs.closeSync(logFd);
 
   if (!child.pid) {
-    throw new Error("Failed to spawn background `tauri dev` process");
+    throw new Error("Failed to spawn the background desktop shell");
   }
   child.unref();
 
@@ -579,7 +570,7 @@ async function ensureDaemonRunning(options: { json?: boolean } = {}): Promise<De
 
   if (!options.json) {
     console.log(
-      `[dev] Spawned background Mira dev (PID ${child.pid}); waiting for Core & WebView...`,
+      `[dev] Spawned background Mira dev (PID ${child.pid}); waiting for Core & window...`,
     );
   }
 
@@ -588,7 +579,7 @@ async function ensureDaemonRunning(options: { json?: boolean } = {}): Promise<De
     if (!isPidAlive(child.pid)) {
       const tail = await readLogTail(40);
       throw new Error(
-        `Background \`tauri dev\` exited prematurely.\n--- ${DAEMON_LOG_FILE} ---\n${tail}`,
+        `The background desktop shell exited prematurely.\n--- ${DAEMON_LOG_FILE} ---\n${tail}`,
       );
     }
     const snap = await getStatus();
@@ -693,7 +684,6 @@ async function runForeground(options: { restart?: boolean } = {}): Promise<numbe
 
   await ensureSeededOnFirstRun();
   await ensureMacosDevUrlHandler();
-  ensureSidecarFresh(REPO_ROOT, { env: DEV_ENV });
   console.log(
     `[dev] Starting Mira Dev (MIRA_HOME=${formatDisplayHome(DEV_MIRA_HOME)}, preferred port ${DEV_CORE_PORT})`,
   );
@@ -702,15 +692,7 @@ async function runForeground(options: { restart?: boolean } = {}): Promise<numbe
   return new Promise<number>((resolve) => {
     const child = spawn(
       "bun",
-      [
-        "run",
-        "--filter",
-        "@mira/desktop",
-        "tauri",
-        "dev",
-        "--config",
-        TAURI_DEV_CONFIG_REL,
-      ],
+      [ELECTRON_DEV_SCRIPT, HOME_MARKER],
       {
         cwd: REPO_ROOT,
         stdio: "inherit",
@@ -744,11 +726,11 @@ function printHelp(): void {
   console.log(`Usage: bun scripts/dev.ts [command] [options]
 
 Commands:
-  (default)   Run \`tauri dev\` interactively in foreground (auto-takes over from background daemon)
-  ensure      Start \`tauri dev\` in background if not already running, and wait until healthy
+  (default)   Run the desktop shell in foreground (auto-takes over from background daemon)
+  ensure      Start the desktop shell in background if not already running, and wait until healthy
   reload      Gracefully reload only the Mira Core sidecar (preserves window, focus, and Vite)
-  restart     Full background restart of \`tauri dev\`
-  stop        Stop background \`tauri dev\` daemon
+  restart     Full background restart
+  stop        Stop the background daemon
   status      Print current dev instance & Core health status
 
 Options:

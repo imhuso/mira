@@ -721,7 +721,7 @@ fn build_macos_template_icon() -> Image<'static> {
     const SAMPLES: usize = 4;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
 
-    // Normalized coordinates [0, 1] aligned with `apps/desktop/src-tauri/icons/icon.svg`
+    // Normalized coordinates [0, 1] aligned with `apps/desktop/icons/icon.svg`
     // (content bounds [100..924]):
     // - Four-point concave star centered at (0.62, 0.39), radius 0.32
     // - Companion dot centered at (0.26, 0.75), radius 0.082

@@ -80,16 +80,16 @@ export const DEFAULT_MIRA_CORE_VERSION = "0.0.1";
 
 const BUNDLED_CORE_PATTERN = /\.app\/Contents\/MacOS\/mira-core$/i;
 
-/** Source runs (dev/CLI/tests) read the release version from the Tauri config. */
-const TAURI_CONF_SOURCE_URL = new URL(
-  "../../../../apps/desktop/src-tauri/tauri.conf.json",
+/** Source runs (dev/CLI/tests) read the release version from the desktop package. */
+const DESKTOP_PACKAGE_SOURCE_URL = new URL(
+  "../../../../apps/desktop/package.json",
   import.meta.url,
 );
 
 function readSourceVersion(): string | undefined {
   try {
     const conf = JSON.parse(
-      fs.readFileSync(TAURI_CONF_SOURCE_URL, "utf8"),
+      fs.readFileSync(DESKTOP_PACKAGE_SOURCE_URL, "utf8"),
     ) as { version?: unknown };
     if (typeof conf.version === "string" && conf.version.trim().length > 0) {
       return conf.version.trim();
