@@ -6671,6 +6671,8 @@
     "teamStart": "Team start",
     "smartStart": "Smart start",
     "smartStarted": "Smart start launched",
+    "smartStartingHint": "Checking issues and choosing a model. The session opens when ready.",
+    "starting": "Starting…",
     "readyHint_one": "{{count}} ready",
     "readyHint_other": "{{count}} ready",
     "modelDefault": "Default model",

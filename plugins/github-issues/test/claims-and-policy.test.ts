@@ -1887,6 +1887,15 @@ describe("shared claim leases, start gating, and collision pause", () => {
             data: { repository: { issue: { blockedBy: { nodes: [] } } } },
           });
         }
+        if (b.query.includes("subIssuesSummary") && b.variables.number === undefined) {
+          const repository = Object.fromEntries(
+            [...b.query.matchAll(/(i\d+): issue\(number: (\d+)\)/g)].map(([, alias, n]) => [
+              alias,
+              { subIssuesSummary: opts.subIssues?.[Number(n)] ?? { total: 0, completed: 0 } },
+            ]),
+          );
+          return Response.json({ data: { repository } });
+        }
         if (b.query.includes("subIssuesSummary")) {
           const summary = opts.subIssues?.[Number(b.variables.number)] ?? { total: 0, completed: 0 };
           return Response.json({
