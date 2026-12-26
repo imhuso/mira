@@ -5,6 +5,7 @@ import "../src/i18n/index.ts";
 import { ProviderDetail } from "../src/components/models/ProviderDetail.tsx";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 import { useSessionStore } from "../src/store/session-store.ts";
+import type { EnrichedModelEntry } from "../src/components/models/model-display.ts";
 import type { DesktopProviderView } from "../src/store/session/types.ts";
 
 vi.mock("@tanstack/react-virtual", () => ({
@@ -52,25 +53,28 @@ const refreshResult = {
   modelIdsChanged: false,
 } as const;
 
+const defaultModels: EnrichedModelEntry[] = [
+  {
+    provider: "antigravity",
+    id: "gemini-pro-orchestrator",
+    ref: "antigravity/gemini-pro-orchestrator",
+    name: "Orchestrator (Carbon)",
+    source: "runtime",
+    available: true,
+    providerLabel: "Antigravity",
+  },
+];
+
 function renderDetail(
   onToggleModelEnabled: (ref: string, enabled: boolean) => Promise<void>,
   shown: DesktopProviderView = provider,
+  models: EnrichedModelEntry[] = defaultModels,
 ) {
   return render(
     <TooltipProvider>
       <ProviderDetail
         provider={shown}
-        models={[
-          {
-            provider: "antigravity",
-            id: "gemini-pro-orchestrator",
-            ref: "antigravity/gemini-pro-orchestrator",
-            name: "Orchestrator (Carbon)",
-            source: "runtime",
-            available: true,
-            providerLabel: "Antigravity",
-          },
-        ]}
+        models={models}
         tiers={[]}
         apiOptions={[]}
         selectedModel={null}
@@ -123,6 +127,39 @@ describe("ProviderDetail model enable/disable toggle", () => {
       apiKeyNotPersisted: true,
     });
     expect(screen.getByText(notice)).toBeTruthy();
+  });
+
+  it("starts with several groups collapsed, and expands them on click or search", () => {
+    const grouped = ["Alpha", "Beta"].map((group) => ({
+      ...defaultModels[0]!,
+      id: `model-${group}`,
+      ref: `antigravity/model-${group}`,
+      name: `Model ${group}`,
+      group,
+    }));
+    const { container } = renderDetail(vi.fn(async () => {}), provider, grouped);
+    const header = (group: string) =>
+      container.querySelector(`[data-provider-group-header="${group}"]`)!;
+
+    expect(header("Alpha").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Model Alpha")).toBeNull();
+    expect(screen.queryByText("Model Beta")).toBeNull();
+
+    fireEvent.click(header("Alpha"));
+    expect(screen.getByText("Model Alpha")).toBeTruthy();
+    expect(screen.queryByText("Model Beta")).toBeNull();
+
+    fireEvent.change(screen.getByPlaceholderText(/搜索|Search/), {
+      target: { value: "model-beta" },
+    });
+    expect(screen.getByText("Model Beta")).toBeTruthy();
+  });
+
+  it("keeps a single group expanded", () => {
+    renderDetail(vi.fn(async () => {}), provider, [
+      { ...defaultModels[0]!, group: "Alpha" },
+    ]);
+    expect(screen.getByText("Orchestrator (Carbon)")).toBeTruthy();
   });
 
   it("disables an enabled model from the row menu (passes enabled=false)", async () => {
