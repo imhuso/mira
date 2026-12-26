@@ -1450,7 +1450,7 @@ export class RemoteControlService {
       await this.sendTextToBinding(binding, SECRETARY_DISABLED_CLEAR_REPLY);
       return;
     }
-    await this.deps.secretary.openSession({ createNew: true });
+    const { switchPending } = await this.deps.secretary.openSession({ createNew: true });
     binding.activeTarget = { kind: "secretary" };
     await this.persistBindings();
     const cleared = await this.deps.channels.clearConversation(
@@ -1458,11 +1458,14 @@ export class RemoteControlService {
       binding.peerId,
     );
     this.emitChanged();
+    const state = switchPending
+      ? "秘书正忙，处理完手头的事后会自动开始新对话"
+      : "秘书已开始新对话";
     await this.sendTextToBinding(
       binding,
       cleared.ok
-        ? "已清空：秘书已开始新对话。"
-        : `秘书已开始新对话；聊天记录未能全部删除：${cleared.error ?? "未知错误"}`,
+        ? `已清空：${state}。`
+        : `${state}；聊天记录未能全部删除：${cleared.error ?? "未知错误"}`,
     );
   }
 

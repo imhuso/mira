@@ -1,0 +1,25 @@
+# Secretary continuity
+
+Mira has one secretary for all projects. Its conversation can be replaced; its working state must not depend on the conversation.
+
+## Rules
+
+1. **One active conversation.** Desktop, CLI and remote channels share it. It does not change with the calendar day. Long conversations are compacted in place.
+2. **Switch only when idle.** Starting a new topic or resuming an old conversation waits while the secretary is running a turn, waiting for an answer, or waiting for an approval. The user can choose to interrupt instead.
+3. **Hand off before archiving.** The new conversation is saved together with a handoff before the old one is archived. If that fails, the old conversation stays active.
+4. **Managed projects are independent of the conversation.** Autopilot runs, dispatches and schedules continue across a switch. Unresolved autopilot notices move to the new conversation.
+
+## State
+
+| State | Lifetime | Provided to the secretary |
+|---|---|---|
+| Project requirements, e.g. "do not merge yet" | Until the user removes them | Every turn |
+| Work in progress and next steps | Until finished | Every turn |
+| Handoff from the previous conversation | The new conversation | Every turn |
+| Chat messages | The conversation, readable in history | Until compacted |
+
+Text taken from sessions or earlier messages is data, not a new instruction from the user.
+
+## Attention order
+
+User messages come first, then questions and approvals that block a project, then progress updates. A decision the secretary cannot make blocks only its own task.

@@ -4402,6 +4402,14 @@ export class SessionService {
           getTurnContext?(sessionId: string): Readonly<Record<string, string | undefined>>;
         }>("planMode");
     const planTurnCtx = planSvc?.getTurnContext?.(managed.id) ?? {};
+    const secretaryTurnCtx =
+      managed.metadata?.role === "secretary"
+        ? (this.kernel.services
+            .tryGet<{
+              getTurnContext?(sessionId: string): Readonly<Record<string, string | undefined>>;
+            }>("secretary")
+            ?.getTurnContext?.(managed.id) ?? {})
+        : {};
     return {
       presence: away ? "away" : "present",
       // Read per turn so a Settings language change applies to an already-running session.
@@ -4425,6 +4433,7 @@ export class SessionService {
         : {}),
       ...(teamOn && !toolLess ? (teamSvc?.getTurnContext?.(managed.id, managed.cwd) ?? {}) : {}),
       ...planTurnCtx,
+      ...secretaryTurnCtx,
       ...(toolLess
         ? {
             model_capability:
