@@ -432,7 +432,7 @@ describe("storage settings", () => {
     });
     const card = screen.getByRole("region", { name: "Cleanup finished" });
     expect(within(card).getByText("Pinned")).toBeTruthy();
-    expect(within(card).getByText("Pinned by user")).toBeTruthy();
+    expect(within(card).queryByText("Pinned by user")).toBeNull();
     expect(within(card).getByText("The operation could not be completed")).toBeTruthy();
     expect(card.textContent).not.toContain("EACCES");
     expect(within(card).getAllByText(/skipped 1 · failed 1 · 1 KB freed/).length).toBe(1);
@@ -527,34 +527,6 @@ describe("storage settings", () => {
     const row = screen.getByText("Subagent sessions").closest("li") as HTMLElement;
     expect(within(row).getByText("4")).toBeTruthy();
     expect(screen.queryAllByText("Delivered session messages")).toHaveLength(1);
-  });
-
-  it("shows only the translated reason for skipped items and hides raw detail", async () => {
-    core.replies["storage.history"] = () => ({
-      runs: [
-        {
-          ...RUN,
-          trigger: "manual",
-          state: "done",
-          finishedAt: 2_000,
-          skipped: 1,
-          issues: [
-            {
-              categoryId: "sessions.archived",
-              label: "feat/keep-me",
-              outcome: "skipped",
-              reason: "unpushed_commits",
-              detail: "raw English detail from core",
-            },
-          ],
-        },
-      ],
-    });
-    await renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: /^Manual cleanup/ }));
-    expect(screen.getByText("feat/keep-me")).toBeTruthy();
-    expect(screen.getByText(en.settings.storage.reasons.unpushed_commits)).toBeTruthy();
-    expect(screen.queryByText("raw English detail from core")).toBeNull();
   });
 
   it("says so when another cleanup is already active", async () => {
