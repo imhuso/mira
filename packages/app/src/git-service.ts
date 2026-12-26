@@ -16,6 +16,7 @@ import {
   type StoredProjectConfig,
 } from "./mira-config.ts";
 import { AppError } from "./errors.ts";
+import { trimDashes } from "./trim-dashes.ts";
 
 export interface GitStatusResult {
   readonly isRepo: boolean;
@@ -549,10 +550,7 @@ export interface GitDirtyFilesSnapshot {
 }
 
 function sanitizeWorktreeDirSlug(branch: string): string {
-  return branch
-    .trim()
-    .replace(/[^a-zA-Z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "worktree";
+  return trimDashes(branch.trim().replace(/[^a-zA-Z0-9._-]+/g, "-")) || "worktree";
 }
 
 function resolveConfiguredBaseDir(raw: string, relativeAnchor: string): string {

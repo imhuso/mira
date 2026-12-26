@@ -103,9 +103,9 @@ const PROTECTED_BROWSER_SEGMENTS: ReadonlySet<string> = new Set([
  * Defense-in-depth S1 deny list check for a path strictly inside real MIRA_HOME.
  */
 export function isProtectedStorageRelPath(relFromMiraHome: string): boolean {
-  const rel = toPosixLower(relFromMiraHome).replace(/^\/+|\/+$/g, "");
-  if (!rel) return true;
-  const segments = rel.split("/");
+  const segments = toPosixLower(relFromMiraHome).split("/").filter(Boolean);
+  if (segments.length === 0) return true;
+  const rel = segments.join("/");
 
   for (const protectedPath of PROTECTED_EXACT_OR_SUBTREE) {
     // Deny removing the protected path itself, anything inside it, or any ancestor containing it.

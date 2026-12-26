@@ -35,6 +35,7 @@ import {
   type StorageConfig,
 } from "./config/config-schema.ts";
 import { isSecretRef } from "./secret-store.ts";
+import { trimDashes } from "./trim-dashes.ts";
 
 export const VALID_THEME_MODES: readonly ThemeMode[] = [
   "system",
@@ -598,11 +599,8 @@ export function computeProjectStorageId(cwd: string): string {
   const canonical = resolveCanonicalProjectRoot(cwd);
   const rawBase = path.basename(canonical) || "project";
   const slug =
-    rawBase
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 32) || "project";
+    trimDashes(rawBase.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")).slice(0, 32) ||
+    "project";
   const digest = crypto
     .createHash("sha256")
     .update(canonical)
