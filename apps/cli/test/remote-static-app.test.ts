@@ -206,6 +206,13 @@ describe("remote listener /app/* static hosting", () => {
         expect(assetRes.status).toBe(200);
       }
 
+      const frame = await fetch(`${base}/artifact-frame`);
+      expect(frame.status).toBe(200);
+      const frameCsp = frame.headers.get("content-security-policy") ?? "";
+      expect(frameCsp).toContain("sandbox allow-scripts;");
+      expect(frameCsp).toContain("default-src 'none'");
+      expect(frameCsp).not.toContain("allow-same-origin");
+
       const js = await fetch(`${base}/app/assets/index-abc123.js`);
       expect(js.status).toBe(200);
       expect(js.headers.get("content-type")).toMatch(/^text\/javascript/);

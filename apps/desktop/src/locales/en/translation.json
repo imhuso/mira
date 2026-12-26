@@ -1298,6 +1298,14 @@
       "code": "Code",
       "viewSwitchAria": "Switch between SVG preview and source code"
     },
+    "html": {
+      "preview": "Preview",
+      "code": "Code",
+      "viewSwitchAria": "Switch between page preview and source code",
+      "copy": "Copy HTML",
+      "frameTitle": "Page preview",
+      "unavailable": "Connect to Mira Core to preview this page"
+    },
     "visual": {
       "expand": "Expand view"
     },
@@ -4344,6 +4352,7 @@
     "overviewDuration": "Duration",
     "overviewFiles": "Files",
     "overviewFilterAll": "All",
+    "overviewFilterArtifacts": "Artifacts",
     "overviewFilterModified": "Edited",
     "overviewFilterRead": "Read",
     "overviewFilterErrors": "Errors",

@@ -19,10 +19,11 @@ import {
   getLocalizedRoleLabel,
   stripRedundantRolePrefix,
 } from "../../lib/role-display.ts";
-import type {
-  OverviewToolEntry,
-  OverviewTouchedFile,
-  SessionOverviewModel,
+import {
+  isArtifactFile,
+  type OverviewToolEntry,
+  type OverviewTouchedFile,
+  type SessionOverviewModel,
 } from "../../lib/session-overview.ts";
 import type { TaskUsage } from "../../lib/task-usage.ts";
 import { formatDuration, type ToolKind } from "../../lib/tool-display.ts";
@@ -47,7 +48,7 @@ import {
   TurnActivityChart,
 } from "./SessionOverviewCharts.tsx";
 
-type FileFilter = "all" | "modified" | "read";
+type FileFilter = "all" | "artifact" | "modified" | "read";
 type ToolFilter = "all" | "error";
 
 export interface SessionOverviewProps {
@@ -129,7 +130,15 @@ export function SessionOverview({
     window.setTimeout(() => setCopiedId(false), 1500);
   };
 
+  const hasArtifacts = useMemo(
+    () => overview.touchedFiles.some(isArtifactFile),
+    [overview.touchedFiles],
+  );
+
   const filteredFiles = useMemo(() => {
+    if (fileFilter === "artifact") {
+      return overview.touchedFiles.filter(isArtifactFile);
+    }
     if (fileFilter === "modified") {
       return overview.touchedFiles.filter((f) => f.modified);
     }
@@ -190,7 +199,9 @@ export function SessionOverview({
   const isEmpty = !overview.hasActivity && !hasRecap;
 
   const handleFileClick = (file: OverviewTouchedFile) => {
-    if (file.modified) {
+    if (fileFilter === "artifact") {
+      onOpenFile({ path: file.path });
+    } else if (file.modified) {
       onJumpToDiffFile(file.path);
     } else {
       onOpenFile({
@@ -363,8 +374,9 @@ export function SessionOverview({
                       onToggle={() => setFilesExpanded((v) => !v)}
                     />
                   )}
-                  {overview.modifiedFileCount > 0 &&
-                    overview.readOnlyFileCount > 0 && (
+                  {(hasArtifacts ||
+                    (overview.modifiedFileCount > 0 &&
+                      overview.readOnlyFileCount > 0)) && (
                       <SegmentedControl<FileFilter>
                         size="sm"
                         ariaLabel={t("inspector.overviewFiles")}
@@ -375,6 +387,14 @@ export function SessionOverview({
                             value: "all",
                             label: t("inspector.overviewFilterAll"),
                           },
+                          ...(hasArtifacts
+                            ? [
+                                {
+                                  value: "artifact" as const,
+                                  label: t("inspector.overviewFilterArtifacts"),
+                                },
+                              ]
+                            : []),
                           {
                             value: "modified",
                             label: t("inspector.overviewFilterModified"),
