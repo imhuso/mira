@@ -1248,11 +1248,8 @@ export class DaemonService {
     pruneVersionDirectories(this.miraHome, DEFAULT_DAEMON_KEEP_VERSIONS);
     await this.emitChanged();
 
+    await this.restartIntoCurrent(supervisor);
     if (this.headless) {
-      await supervisor.restart({
-        reloadManifest: needReloadManifest,
-        forceRestart: true,
-      });
       const refreshed = await supervisor.status();
       return {
         upgrading: true,
@@ -1264,24 +1261,6 @@ export class DaemonService {
       };
     }
 
-    if (this.mode === "launchd" && !needReloadManifest) {
-      this.clock.setTimeout(() => {
-        if (!this.disposed) {
-          void supervisor.restart({ forceRestart: true }).catch(() => {
-            this.requestSelfShutdown?.();
-          });
-        }
-      }, 60);
-    } else {
-      await supervisor.restart({
-        detached: true,
-        waitForPidExit: this.pid,
-        reloadManifest: true,
-        forceRestart: true,
-      });
-      this.scheduleSelfShutdown();
-    }
-
     return {
       upgrading: true,
       from: fromId,
@@ -1289,6 +1268,37 @@ export class DaemonService {
       toVersion: targetVersion,
       waitedForIdle,
     };
+  }
+
+  /**
+   * Starts the version `current` now points to. The executable changed, so the service is
+   * registered again: the OS may refuse a new executable under the old registration.
+   */
+  private async restartIntoCurrent(supervisor: ServiceSupervisor): Promise<void> {
+    if (this.headless) {
+      await supervisor.restart({ reloadManifest: true, forceRestart: true });
+      return;
+    }
+    if (this.mode === "launchd") {
+      // Registering again stops this process, so a detached helper has to do it.
+      this.clock.setTimeout(() => {
+        if (!this.disposed) {
+          void supervisor
+            .restart({ detached: true, reloadManifest: true, forceRestart: true })
+            .catch(() => {
+              this.requestSelfShutdown?.();
+            });
+        }
+      }, 60);
+      return;
+    }
+    await supervisor.restart({
+      detached: true,
+      waitForPidExit: this.pid,
+      reloadManifest: true,
+      forceRestart: true,
+    });
+    this.scheduleSelfShutdown();
   }
 
   /**
@@ -1351,11 +1361,8 @@ export class DaemonService {
       );
     }
 
+    await this.restartIntoCurrent(supervisor);
     if (this.headless) {
-      await supervisor.restart({
-        reloadManifest: needReloadManifest,
-        forceRestart: true,
-      });
       const refreshed = await supervisor.status();
       return {
         rollingBack: true,
@@ -1364,24 +1371,6 @@ export class DaemonService {
         toVersion,
         pid: refreshed.pid,
       };
-    }
-
-    if (this.mode === "launchd" && !needReloadManifest) {
-      this.clock.setTimeout(() => {
-        if (!this.disposed) {
-          void supervisor.restart({ forceRestart: true }).catch(() => {
-            this.requestSelfShutdown?.();
-          });
-        }
-      }, 60);
-    } else {
-      await supervisor.restart({
-        detached: true,
-        waitForPidExit: this.pid,
-        reloadManifest: true,
-        forceRestart: true,
-      });
-      this.scheduleSelfShutdown();
     }
 
     return {

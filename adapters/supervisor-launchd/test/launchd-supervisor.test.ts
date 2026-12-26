@@ -196,6 +196,84 @@ gui/501/app.mira.core = {
     });
   });
 
+  it("retries registration while the old process is still exiting and does not restart the new one", async () => {
+    const calls: string[] = [];
+    let refusals = 2;
+    const supervisor = createLaunchdSupervisor({
+      platform: "darwin",
+      homeDir: makeTempDir(),
+      uid: 501,
+      runLaunchctl: async (args) => {
+        calls.push(args[0] ?? "");
+        const refused = args[0] === "bootstrap" && refusals-- > 0;
+        return { code: refused ? 5 : 0, stdout: "", stderr: "" };
+      },
+    });
+    await supervisor.restart({ reloadManifest: true, forceRestart: true });
+    expect(calls).toEqual(["bootout", "bootstrap", "bootstrap", "bootstrap"]);
+  });
+
+  it.runIf(process.platform === "darwin")(
+    "lets a slow-exiting launchd job register itself again",
+    async () => {
+      const dir = makeTempDir();
+      const label = `app.mira.core.test.${process.pid}.${Date.now()}`;
+      const plistPath = path.join(dir, `${label}.plist`);
+      const startsFile = path.join(dir, "starts");
+      const common = { label, plistPath, homeDir: dir, resolvedPath: "/usr/bin:/bin" };
+      let script = "";
+      await createLaunchdSupervisor({
+        ...common,
+        runDetachedShell: (s) => {
+          script = s;
+        },
+      }).restart({ detached: true, reloadManifest: true, forceRestart: true });
+
+      // The first run hands over from inside the job, then takes a second to exit.
+      const job = `
+        const fs = require("node:fs");
+        const first = !fs.existsSync(${JSON.stringify(startsFile)});
+        fs.appendFileSync(${JSON.stringify(startsFile)}, process.pid + "\\n");
+        process.on("SIGTERM", () => setTimeout(() => process.exit(0), 1000));
+        setInterval(() => {}, 1000);
+        if (first) require("node:child_process").spawn("/bin/sh", ["-c", ${JSON.stringify(script)}], { detached: true, stdio: "ignore" }).unref();
+      `;
+      const supervisor = createLaunchdSupervisor(common);
+      const starts = () =>
+        fs.existsSync(startsFile)
+          ? fs.readFileSync(startsFile, "utf8").trim().split("\n").map(Number)
+          : [];
+      try {
+        await supervisor.install(
+          {
+            binaryPath: process.execPath,
+            args: ["-e", job],
+            stdoutPath: path.join(dir, "logs", "out.log"),
+            stderrPath: path.join(dir, "logs", "err.log"),
+          },
+          { start: false },
+        );
+        await supervisor.restart({ reloadManifest: true });
+        // Real launchd runs on the platform clock, so fake timers cannot drive this.
+        const deadline = Date.now() + 9_000;
+        while (starts().length < 2 && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        // Long enough for a stray second restart to show up.
+        await new Promise((r) => setTimeout(r, 1_500));
+        expect(starts()).toHaveLength(2);
+        expect(await supervisor.status()).toMatchObject({
+          running: true,
+          pid: starts()[1],
+          runs: 1,
+        });
+      } finally {
+        await supervisor.uninstall();
+      }
+    },
+    20_000,
+  );
+
   it.runIf(process.platform === "darwin")(
     "integrates with real macOS launchd and respawns within 10s after SIGKILL",
     async () => {
