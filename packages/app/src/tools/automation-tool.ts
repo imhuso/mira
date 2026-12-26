@@ -480,6 +480,39 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               ],
             };
           }
+          const rawSourceConfig = call.arguments.sourceConfig;
+          if (
+            rawSourceConfig !== undefined &&
+            (rawSourceConfig === null ||
+              typeof rawSourceConfig !== "object" ||
+              Array.isArray(rawSourceConfig))
+          ) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: '"sourceConfig" must be an object' }],
+            };
+          }
+          const nextSourceId = requestedSourceId || existing.source?.id;
+          if (rawSourceConfig !== undefined && !nextSourceId) {
+            return {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: '"sourceConfig" requires "sourceId" because this automation has no source',
+                },
+              ],
+            };
+          }
+          const source =
+            nextSourceId && (requestedSourceId || rawSourceConfig !== undefined)
+              ? {
+                  id: nextSourceId,
+                  config:
+                    (rawSourceConfig as Record<string, unknown> | undefined) ??
+                    (existing.source?.id === nextSourceId ? existing.source.config : {}),
+                }
+              : undefined;
           const trigger = buildTriggerFromArgs(call.arguments);
           const action = buildActionFromArgs(call.arguments);
           const effectiveTrigger = trigger ?? existing.trigger;
@@ -495,6 +528,9 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
                   ? call.arguments.name
                   : existing.name,
               trigger: formatTriggerSummary(effectiveTrigger),
+              ...(source
+                ? { source: source.id, sourceConfig: JSON.stringify(source.config) }
+                : {}),
               action: actInfo.summary,
               permissionMode: actInfo.permissionMode,
             },
@@ -523,6 +559,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               ? { enabled: call.arguments.enabled }
               : {}),
             ...(trigger ? { trigger } : {}),
+            ...(source ? { source } : {}),
             ...(action ? { action } : {}),
             ...(call.arguments.policy &&
             typeof call.arguments.policy === "object" &&
