@@ -603,7 +603,7 @@ export class BrowserToolManager {
             "Failed Network Requests:",
             ...res.diagnostics.failedRequests.map(
               (r) =>
-                `  [${r.method}] ${r.url} -> ${r.status ?? r.errorText ?? r.blockedReason ?? "failed"}`,
+                `  [${r.method}] ${r.url} -> ${r.blockedReason ?? r.status ?? r.errorText ?? "failed"}`,
             ),
           );
         }
