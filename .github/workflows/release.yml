@@ -39,6 +39,11 @@ jobs:
   package:
     needs: check
     uses: ./.github/workflows/package.yml
+    with:
+      signed: true
+    secrets:
+      MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+      MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
 
   # Runs only when every platform was built and verified.
   attest:

@@ -97,7 +97,7 @@ App 默认申请 Issues、Pull requests、Contents 的读写权限，以及 Meta
 
 插件自动向会话提供以下结构化工具，智能体无需外部脚本就能完成认领和冲突预检：
 
-- `issue_claim`：查询单个或全部进行中的认领（`status`）、原子认领（`acquire`，支持用 `paths` 做重叠预检）、原子交接（`handover`）和释放（`release`）。安装了通用的需求看板插件 `issue-board` 时由它提供；未安装时，本插件提供参数和操作相同的兼容工具 `github_issue_claim`，智能开工提示词和认领守卫提示也按实际可用的工具使用对应名称。
+- `issue_claim`：查询单个或全部进行中的认领（`status`）、原子认领（`acquire`，支持用 `paths` 做重叠预检）、原子交接（`handover`）和释放（`release`）。安装了通用的需求看板插件 `issue-board` 时由它提供；未安装时，本插件提供参数和操作相同的兼容工具 `github_issue_claim`，智能开工提示词和认领守卫提示也按实际可用的工具使用对应名称。认领时填写了已有的工作树，会话会绑定到该工作树。
 - `github_issue_overlap`：把候选改动路径前缀与远程打开的 PR、本地活跃的 Git Worktree 对比，找出重叠修改。
 
 ## 命令行

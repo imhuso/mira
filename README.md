@@ -41,7 +41,7 @@ Download the package for your system from [GitHub Releases](https://github.com/i
 
 Unzip the download, move `Mira.app` to Applications and open it.
 
-The app is signed ad hoc and is **not notarized by Apple**, so macOS blocks it the first time and says it cannot verify the app. If you trust the download, open **System Settings → Privacy & Security** and choose **Open Anyway**.
+The app is signed with a self-signed certificate and is **not notarized by Apple**, so macOS blocks it the first time and says it cannot verify the app. If you trust the download, open **System Settings → Privacy & Security** and choose **Open Anyway**.
 
 ### Windows
 

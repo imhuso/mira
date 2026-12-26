@@ -19,10 +19,16 @@ const find = (name: string): string => {
   return found;
 };
 
-const corePath = path.resolve(find(core));
+find(core);
 find("THIRD_PARTY_NOTICES.txt");
-const index = path.join(path.dirname(corePath), "desktop-dist", "index.html");
-if (!fs.existsSync(index)) throw new Error(`[verify-package] ${index} is missing`);
+// macOS also has the real executable inside the helper app; `desktop-dist` is next to the link to it.
+const entry = files.find(
+  (file) =>
+    path.basename(file) === core &&
+    fs.existsSync(path.join(path.dirname(file), "desktop-dist", "index.html")),
+);
+if (!entry) throw new Error(`[verify-package] desktop-dist is missing next to ${core} in ${root}`);
+const corePath = path.resolve(entry);
 
 const conf = JSON.parse(
   fs.readFileSync(path.resolve(import.meta.dirname, "../apps/desktop/package.json"), "utf8"),

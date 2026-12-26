@@ -125,6 +125,15 @@ describe("humanize-error", () => {
     );
   });
 
+  it("worktree in use is explained without the raw path", () => {
+    const err = Object.assign(new Error('Worktree "/tmp/wt/order-edit" is used by another session'), {
+      code: -32002,
+      data: { code: "WORKTREE_IN_USE" },
+    });
+    expect(formatUserError(err, zh)).toBe("这个 Worktree 正在使用中");
+    expect(formatUserError(err, en)).toBe("This worktree is already in use");
+  });
+
   it("lead governance error codes map to dedicated categories", () => {
     // LEAD_MODEL_NOT_ALLOWED as structured code on the error object
     const errObj = Object.assign(new Error("主控模型 \"x\" 不在启用的主控候选列表中"), {

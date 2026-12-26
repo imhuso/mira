@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { coreEntryPath } from "./daemon/version-layout.ts";
 import type { MiraConfigStore } from "./mira-config.ts";
 
 /**
@@ -51,7 +52,7 @@ export class CliShimService {
 
   constructor(options: CliShimServiceOptions) {
     this.configStore = options.configStore;
-    this.execPath = options.execPath ?? process.execPath;
+    this.execPath = coreEntryPath(options.execPath ?? process.execPath);
     this.homeDir = options.homeDir ?? os.homedir();
     this.envPath = options.envPath ?? process.env.PATH ?? "";
     this.platform = options.platform ?? process.platform;

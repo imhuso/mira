@@ -505,14 +505,8 @@ export const Composer = memo(function Composer() {
   const worktreeMode = useWorktreeMode(activeProject?.path ?? cwd);
   const toggleWorktreeRef = useRef<() => void>(() => {});
   toggleWorktreeRef.current = () => {
-    if (worktreeMode.locked) {
-      toast.message(
-        t(
-          worktreeMode.createdPath
-            ? "branchChip.worktreeIsolatedHint"
-            : "branchChip.worktreeRunningHint",
-        ),
-      );
+    if (worktreeMode.lockedHint) {
+      toast.message(t(worktreeMode.lockedHint));
       return;
     }
     void worktreeMode.setEnabled(!worktreeMode.enabled).catch((err: unknown) => {

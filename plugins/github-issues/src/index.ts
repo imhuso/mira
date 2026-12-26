@@ -782,6 +782,7 @@ interface ScopedAppLike {
     ): Promise<unknown>;
     setTeamMode?(sessionId: string, enabled: boolean): Promise<unknown>;
     setWorktree?(sessionId: string, enabled: boolean): Promise<unknown>;
+    reportWorktree?(sessionId: string, worktreePath: string): Promise<void>;
     abort?(
       sessionId: string,
       options?: {
@@ -3071,6 +3072,9 @@ export function createGithubIssuesPlugin(
         });
 
         await syncSessionMetadataForSession(rootSessionId, repo.slug);
+        if (claim?.worktree && claim.kind !== "triage") {
+          await app.sessions.reportWorktree?.(rootSessionId, claim.worktree).catch(() => {});
+        }
 
         // Auto-start sessions open before the agent has picked an issue; once the first
         // issue is claimed, title the session after it like a direct issue start.
@@ -6694,7 +6698,10 @@ export function createGithubIssuesPlugin(
                     defaultTeamMode: effectiveTeamMode,
                     defaultWorktree: effectiveWorktree,
                     worktreeLocked: Boolean(
-                      liveSession?.worktree?.path || liveSession?.status === "running",
+                      liveSession?.worktree?.path ||
+                        liveSession?.status === "running" ||
+                        liveSession?.activity?.state === "waiting_agents" ||
+                        liveSession?.waitingAgentNames?.length,
                     ),
                     ...(liveSession?.worktree?.branch
                       ? { activeWorktreeBranch: liveSession.worktree.branch }

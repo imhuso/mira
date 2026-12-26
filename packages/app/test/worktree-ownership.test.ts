@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createKernel } from "@mira/kernel";
 import type { AgentRuntime, RuntimeEvent } from "@mira/runtime-api";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CoreRpcRouter,
   GitService,
@@ -12,7 +12,7 @@ import {
   SessionService,
   type SessionSummary,
 } from "../src/index.ts";
-import { extractGitWorktreeAddPaths } from "../src/session/worktree-ownership.ts";
+import { extractGitWorktreeAddPaths, extractNamedPaths } from "../src/session/worktree-ownership.ts";
 
 const tempDirs: string[] = [];
 
@@ -64,6 +64,8 @@ function addCmd(repoDir: string, target: string, branch: string): string {
 
 interface Step {
   readonly command: string;
+  /** Reports the command the way a runtime with its own shell tool does. */
+  readonly tool?: { readonly name: string; readonly field: string };
   readonly run?: () => void | Promise<void>;
 }
 
@@ -106,7 +108,12 @@ function createRuntime(script: Record<string, Step[]>): AgentRuntime {
         const steps = key ? script[key]! : [];
         for (const [i, step] of steps.entries()) {
           const id = `${key}-${i}`;
-          yield { type: "tool.start", id, name: "bash", input: { command: step.command } };
+          yield {
+            type: "tool.start",
+            id,
+            name: step.tool?.name ?? "bash",
+            input: { [step.tool?.field ?? "command"]: step.command },
+          };
           await step.run?.();
           yield { type: "tool.end", id, output: "ok" };
         }
@@ -126,8 +133,10 @@ function setup(fx: Fixture, script: Record<string, Step[]>) {
   kernel.services.register("git", gitSvc, "test");
   const sessions = new SessionService(kernel);
   const router = new CoreRpcRouter(kernel, sessions, undefined, gitSvc);
-  return { sessions, router };
+  return { kernel, sessions, router };
 }
+
+const MODEL = { provider: "stub", id: "stub-model" };
 
 async function prompt(router: CoreRpcRouter, sessionId: string, text: string): Promise<SessionSummary> {
   await router.dispatch("session.prompt", { sessionId, text, wait: true });
@@ -248,6 +257,182 @@ describe("worktree ownership on lazy binding", () => {
       await router.dispose();
       await sessions.disposeAll();
     }
+  });
+});
+
+describe("worktree state across agent, lead and user actions", () => {
+  for (const mode of [true, undefined]) {
+    it(`binds a worktree created by a script with worktree mode ${mode ? "on" : "off"}`, async () => {
+      const fx = initRepo();
+      const target = path.join(fx.projectWorktreeDir, "order-items-edit");
+      const { sessions, router } = setup(fx, {
+        "task-A": [
+          {
+            command: `W=${target}\nscripts/wt.sh feature/order-items-edit --dir "$W" --print`,
+            run: () => addWorktree(fx.repoDir, target, "feature/order-items-edit"),
+          },
+        ],
+      });
+      try {
+        const a = await sessions.createSession({
+          cwd: fx.repoDir,
+          model: MODEL,
+          ...(mode ? { worktree: true } : {}),
+        });
+        const after = await prompt(router, a.id, "task-A");
+        expect(after.worktree?.enabled).toBe(true);
+        expect(real(after.worktree?.path)).toBe(real(target));
+        expect(after.worktree?.branch).toBe("feature/order-items-edit");
+        expect(real(after.cwd)).toBe(real(target));
+        await expect(sessions.setWorktreeMode(a.id, false)).rejects.toMatchObject({
+          code: "WORKTREE_IN_USE",
+        });
+      } finally {
+        await router.dispose();
+        await sessions.disposeAll();
+      }
+    });
+  }
+
+  it("binds for a runtime whose shell tool uses other names", async () => {
+    const fx = initRepo();
+    const target = path.join(fx.projectWorktreeDir, "order-items-edit");
+    const { sessions, router } = setup(fx, {
+      "task-A": [
+        {
+          command: `./wt.sh feature/order-items-edit --dir ${target}`,
+          tool: { name: "run_command", field: "CommandLine" },
+          run: () => addWorktree(fx.repoDir, target, "feature/order-items-edit"),
+        },
+      ],
+    });
+    try {
+      const a = await sessions.createSession({ cwd: fx.repoDir, model: MODEL });
+      const after = await prompt(router, a.id, "task-A");
+      expect(real(after.worktree?.path)).toBe(real(target));
+    } finally {
+      await router.dispose();
+      await sessions.disposeAll();
+    }
+  });
+
+  it("does not adopt an existing worktree a command only mentions", async () => {
+    const fx = initRepo();
+    const target = path.join(fx.projectWorktreeDir, "someone-else");
+    addWorktree(fx.repoDir, target, "fix/someone-else");
+    const { sessions, router } = setup(fx, {
+      "task-A": [{ command: `git -C ${target} status` }],
+    });
+    try {
+      const a = await sessions.createSession({ cwd: fx.repoDir, model: MODEL });
+      const after = await prompt(router, a.id, "task-A");
+      expect(after.worktree).toBeUndefined();
+      expect(after.cwd).toBe(a.cwd);
+    } finally {
+      await router.dispose();
+      await sessions.disposeAll();
+    }
+  });
+
+  it("stays unbound when a lead prepares one worktree per agent with the mode off", async () => {
+    const fx = initRepo();
+    const one = path.join(fx.projectWorktreeDir, "one");
+    const two = path.join(fx.projectWorktreeDir, "two");
+    const { sessions, router } = setup(fx, {
+      "task-A": [
+        { command: addCmd(fx.repoDir, one, "fix/one"), run: () => addWorktree(fx.repoDir, one, "fix/one") },
+        { command: addCmd(fx.repoDir, two, "fix/two"), run: () => addWorktree(fx.repoDir, two, "fix/two") },
+      ],
+    });
+    try {
+      const a = await sessions.createSession({ cwd: fx.repoDir, model: MODEL });
+      const after = await prompt(router, a.id, "task-A");
+      expect(after.worktree).toBeUndefined();
+    } finally {
+      await router.dispose();
+      await sessions.disposeAll();
+    }
+  });
+
+  it("binds a reported worktree, but never one another session uses", async () => {
+    const fx = initRepo();
+    const target = path.join(path.dirname(fx.repoDir), "elsewhere", "claimed");
+    addWorktree(fx.repoDir, target, "fix/claimed");
+    const { sessions, router } = setup(fx, {});
+    try {
+      const a = await sessions.createSession({ cwd: fx.repoDir, model: MODEL });
+      const b = await sessions.createSession({ cwd: fx.repoDir, model: MODEL });
+      await sessions.reportSessionWorktree(a.id, target);
+      expect(real(sessions.getSession(a.id)?.worktree?.path)).toBe(real(target));
+      await sessions.reportSessionWorktree(b.id, target);
+      expect(sessions.getSession(b.id)?.worktree).toBeUndefined();
+      await expect(
+        router.dispatch("session.bindWorktree", { sessionId: b.id, path: target }),
+      ).rejects.toMatchObject({ code: "WORKTREE_IN_USE" });
+      // Reporting the main checkout, as a claim without a worktree does, changes nothing.
+      await sessions.reportSessionWorktree(b.id, fx.repoDir);
+      expect(sessions.getSession(b.id)?.worktree).toBeUndefined();
+    } finally {
+      await router.dispose();
+      await sessions.disposeAll();
+    }
+  });
+
+  it("binds explicitly through the command and rejects paths outside the repository", async () => {
+    const fx = initRepo();
+    const other = initRepo();
+    const target = path.join(fx.projectWorktreeDir, "mine");
+    const foreign = path.join(other.projectWorktreeDir, "foreign");
+    addWorktree(fx.repoDir, target, "fix/mine");
+    addWorktree(other.repoDir, foreign, "fix/foreign");
+    const { sessions, router } = setup(fx, {});
+    try {
+      const a = await sessions.createSession({ cwd: fx.repoDir, model: MODEL });
+      for (const bad of [foreign, fx.repoDir]) {
+        await expect(
+          router.dispatch("session.bindWorktree", { sessionId: a.id, path: bad }),
+        ).rejects.toMatchObject({ code: "GIT_WORKTREE_FAILED" });
+      }
+      const bound = (await router.dispatch("session.bindWorktree", {
+        sessionId: a.id,
+        path: target,
+      })) as SessionSummary;
+      expect(real(bound.cwd)).toBe(real(target));
+      expect(bound.worktree?.branch).toBe("fix/mine");
+      expect(real(bound.projectCwd)).toBe(real(fx.repoDir));
+    } finally {
+      await router.dispose();
+      await sessions.disposeAll();
+    }
+  });
+
+  it("refuses to switch while agents of an idle lead are running", async () => {
+    const fx = initRepo();
+    const { kernel, sessions, router } = setup(fx, {});
+    let active = 1;
+    const agents = kernel.services.get<{ countActiveSubagents(sessionId: string): number }>("agents");
+    vi.spyOn(agents, "countActiveSubagents").mockImplementation(() => active);
+    try {
+      const a = await sessions.createSession({ cwd: fx.repoDir, model: MODEL, worktree: true });
+      for (const enabled of [true, false]) {
+        await expect(sessions.setWorktreeMode(a.id, enabled)).rejects.toMatchObject({
+          code: "SESSION_BUSY",
+        });
+      }
+      active = 0;
+      expect((await sessions.setWorktreeMode(a.id, false)).worktree).toBeUndefined();
+    } finally {
+      await router.dispose();
+      await sessions.disposeAll();
+    }
+  });
+});
+
+describe("extractNamedPaths", () => {
+  it("finds absolute paths in assignments, options and quotes, but not relative ones or URLs", () => {
+    expect(
+      extractNamedPaths(`W=/w/a; ./x.sh --dir="$HOME/b" '~/c' src/d https://example.com/e "$W/f"`),
+    ).toEqual(["/w/a", path.join(os.homedir(), "b"), path.join(os.homedir(), "c")]);
   });
 });
 

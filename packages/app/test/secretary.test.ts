@@ -819,7 +819,7 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
         wait: true,
       });
 
-      // Simulate yesterday's creation & activity timestamps so today's secretary.open triggers daily rotation
+      // Simulate a conversation from yesterday
       const yesterdayMs = Date.now() - 24 * 60 * 60 * 1000 - 60_000;
       const internalManaged = (
         core1.sessions as unknown as {
@@ -832,8 +832,11 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
       managed1.lastActiveAt = yesterdayMs + 1_000;
       internalManaged.persistSessionSummary(managed1);
 
-      // 2. Today: secretary.open rotates -> creates second session and archives first
-      const second = (await core1.router.dispatch("secretary.open", {})) as {
+      // 2. Today: the conversation continues until the user starts a new topic
+      expect(await core1.router.dispatch("secretary.open", {})).toMatchObject({
+        sessionId: first.sessionId,
+      });
+      const second = (await core1.router.dispatch("secretary.open", { new: true })) as {
         sessionId: string;
       };
       expect(second.sessionId).not.toBe(first.sessionId);
@@ -902,7 +905,7 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
       ).toBe(false);
       expect(core2.sessions.getSession(second.sessionId)?.archived).toBe(true);
 
-      // Re-opening on the same day does NOT immediately rotate away from the resumed session
+      // Re-opening stays on the resumed session
       const reopenedSameDay = (await core2.router.dispatch(
         "secretary.open",
         {},

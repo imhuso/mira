@@ -192,6 +192,7 @@ export {
   consumeRollbackNotice,
   coreCurrentBinaryPath,
   coreCurrentLinkPath,
+  coreEntryPath,
   corePreviousBinaryPath,
   corePreviousLinkPath,
   coreRootDir,

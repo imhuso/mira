@@ -19,6 +19,7 @@ import { cn } from "../lib/cn.ts";
 import { requestComposerFocus } from "../lib/composer-focus.ts";
 import { checkoutGitBranch, requestOpenHistory } from "../lib/diff-parser.ts";
 import {
+  bindSessionWorktree,
   fetchProjectWorktreeConfig,
   fetchProjectWorktrees,
   WORKTREE_CONFIG_CHANGED_EVENT,
@@ -151,9 +152,7 @@ export function BranchPickerPopoverContent({
     activeProject?.name ??
     (projectPath.split("/").filter(Boolean).pop() || projectPath);
 
-  const createdWorktreePath = activeSession?.worktree?.path;
-  const isRunning = activeSession?.status === "running";
-  const branchLocked = Boolean(createdWorktreePath || isRunning);
+  const { locked: branchLocked, lockedHint: branchLockedHint } = useWorktreeMode(cwdPath);
 
   useEffect(() => {
     if (!open) {
@@ -410,11 +409,9 @@ export function BranchPickerPopoverContent({
         </button>
       </div>
 
-      {branchLocked && (
+      {branchLockedHint && (
         <div className="border-t border-[var(--border)] px-2.5 py-2 text-[11px] leading-4 text-[var(--fg-subtle)]">
-          {createdWorktreePath
-            ? t("branchChip.worktreeIsolatedHint")
-            : t("branchChip.worktreeRunningHint")}
+          {t(branchLockedHint)}
         </div>
       )}
     </PopoverContent>
@@ -439,8 +436,10 @@ export function WorktreePopoverContent({
     projectPath,
     isNewChat,
     createdPath: createdWorktreePath,
+    createdBranch: createdWorktreeBranch,
     enabled: worktreeEnabled,
     locked: worktreeLocked,
+    lockedHint,
     toggling,
     setEnabled,
   } = useWorktreeMode(cwdPath);
@@ -461,8 +460,6 @@ export function WorktreePopoverContent({
   const projectName =
     activeProject?.name ??
     (projectPath.split("/").filter(Boolean).pop() || projectPath);
-
-  const createdWorktreeBranch = activeSession?.worktree?.branch;
 
   const displayWorktreePath =
     createdWorktreePath ??
@@ -506,6 +503,16 @@ export function WorktreePopoverContent({
     } catch (err: unknown) {
       const msg = formatUserError(err, t);
       setInlineError(msg || t("branchChip.worktreeError"));
+    }
+  };
+
+  const handleUseWorktree = async (path: string) => {
+    if (!activeSession) return;
+    setInlineError(null);
+    try {
+      await bindSessionWorktree(activeSession.id, path);
+    } catch (err: unknown) {
+      setInlineError(formatUserError(err, t) || t("branchChip.worktreeBindError"));
     }
   };
 
@@ -612,11 +619,7 @@ export function WorktreePopoverContent({
                 : t("branchChip.newWorktree")}
             </div>
             <div className="mt-0.5 text-[11px] leading-4 text-[var(--fg-subtle)]">
-              {worktreeLocked
-                ? createdWorktreePath
-                  ? t("branchChip.worktreeIsolatedHint")
-                  : t("branchChip.worktreeRunningHint")
-                : t("branchChip.agentWorktreeDesc")}
+              {t(lockedHint ?? "branchChip.agentWorktreeDesc")}
             </div>
             {isNewChat && (
               <div className="text-[11px] leading-4 text-[var(--fg-subtle)]">
@@ -751,6 +754,17 @@ export function WorktreePopoverContent({
                         </span>
                       </div>
                     </Tooltip>
+                    {!isNewChat && !worktreeLocked && (
+                      <Tooltip content={t("branchChip.useWorktreeHint")} side="top">
+                        <button
+                          type="button"
+                          onClick={() => void handleUseWorktree(wt.path)}
+                          className="shrink-0 cursor-pointer rounded-[5px] px-1.5 py-0.5 text-[11px] text-[var(--fg-muted)] transition-colors duration-[120ms] hover:bg-[var(--control-bg)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]"
+                        >
+                          {t("branchChip.useWorktree")}
+                        </button>
+                      </Tooltip>
+                    )}
                     <OpenInControl
                       targetPath={wt.path}
                       targetKind="worktree"
@@ -783,7 +797,7 @@ export interface WorktreeControlProps {
 export function WorktreeControl({ cwdPath, variant }: WorktreeControlProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const { isNewChat, createdPath, enabled, locked, toggling, setEnabled } =
+  const { isNewChat, createdPath, createdBranch, enabled, locked, lockedHint, toggling, setEnabled } =
     useWorktreeMode(cwdPath);
   const tray = variant === "tray";
 
@@ -794,9 +808,9 @@ export function WorktreeControl({ cwdPath, variant }: WorktreeControlProps) {
     enabled ? "branchChip.worktreeTurnOff" : "branchChip.worktreeTurnOn",
   );
   const tooltip = createdPath
-    ? `${t("branchChip.worktreeActiveTitle")} · ${createdPath}`
-    : locked
-      ? t("branchChip.worktreeRunningHint")
+    ? [t("branchChip.worktreeActiveTitle"), createdBranch, createdPath].filter(Boolean).join(" · ")
+    : lockedHint
+      ? t(lockedHint)
       : isNewChat
         ? `${toggleHint} · ${t("branchChip.worktreeRememberHint")}`
         : toggleHint;

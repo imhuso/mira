@@ -97,7 +97,7 @@ By default the App requests read/write access to Issues, Pull requests, and Cont
 
 The plugin automatically provides the following structured tools to sessions, so agents can complete claiming and conflict pre-checks without relying on external scripts:
 
-- `issue_claim`: query a single or all active claims (`status`), atomically claim (`acquire`, supports `paths` for overlap pre-check), atomically hand over (`handover`), and release (`release`). It is provided by the generic Issue Board plugin `issue-board` when installed; when not installed, this plugin still exposes a compatible tool `github_issue_claim` with the same parameters and operations, and Smart start prompts and claim guard messages also use the corresponding tool name based on which tool is available.
+- `issue_claim`: query a single or all active claims (`status`), atomically claim (`acquire`, supports `paths` for overlap pre-check), atomically hand over (`handover`), and release (`release`). It is provided by the generic Issue Board plugin `issue-board` when installed; when not installed, this plugin still exposes a compatible tool `github_issue_claim` with the same parameters and operations, and Smart start prompts and claim guard messages also use the corresponding tool name based on which tool is available. When a claim names an existing worktree, the session is bound to it.
 - `github_issue_overlap`: compare candidate change path prefixes against remote open PRs and local active Git worktrees for overlapping file modifications.
 
 ## CLI commands

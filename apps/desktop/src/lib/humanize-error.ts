@@ -28,6 +28,7 @@ export type ErrorCategory =
   | "storagePlanExpired"
   | "storageRunActive"
   | "storageRunNotWaiting"
+  | "worktreeInUse"
   | PluginErrorCategory
   | "unknown";
 
@@ -263,10 +264,11 @@ const NO_LEAD_CANDIDATE_RE = /NO_LEAD_CANDIDATE_AVAILABLE|没有可用的主控�
 const PRIVACY_BLOCK_RE = /PRIVACY_(?:BLOCKED|NO_DETECTOR|DETECT_FAILED)|Request held back:/;
 const SOURCE_UNAVAILABLE_RE = /This trigger source is not available on this system/;
 
-const AUTOPILOT_CODE_CATEGORIES: Readonly<Record<string, ErrorCategory>> = {
+const BUSINESS_CODE_CATEGORIES: Readonly<Record<string, ErrorCategory>> = {
   AUTOPILOT_NOT_RUNNING: "autopilotNotRunning",
   AUTOPILOT_DRIVER_SWITCH_FAILED: "autopilotSwitchFailed",
   AUTOPILOT_UNKNOWN_DRIVER: "autopilotUnknownDriver",
+  WORKTREE_IN_USE: "worktreeInUse",
 };
 
 const STORAGE_CODE_CATEGORIES: Readonly<Record<string, ErrorCategory>> = {
@@ -309,7 +311,7 @@ export function classifyError(input: unknown, now: number = Date.now()): ErrorCl
   const dataCode = (input as { data?: { code?: unknown } } | null | undefined)?.data?.code;
   const businessCode = codeText || String(dataCode ?? "");
   const mappedCategory =
-    AUTOPILOT_CODE_CATEGORIES[businessCode] ??
+    BUSINESS_CODE_CATEGORIES[businessCode] ??
     STORAGE_CODE_CATEGORIES[businessCode] ??
     pluginCategory(businessCode, raw);
 
@@ -438,6 +440,7 @@ export function humanizeError(
     case "autopilotNotRunning":
     case "autopilotSwitchFailed":
     case "autopilotUnknownDriver":
+    case "worktreeInUse":
       title = t(`humanError.${c.category}`);
       break;
     case "pluginEntryNotFound": {

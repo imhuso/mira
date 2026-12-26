@@ -149,7 +149,14 @@ export function registerSecretaryRpcCommands(ctx: RpcContext): void {
       properties: {
         new: {
           type: "boolean",
-          description: "Force creating a fresh Secretary session",
+          description:
+            "Start a fresh Secretary session. While the secretary is busy this waits until it is idle (`switchPending: true`)",
+          default: false,
+        },
+        interrupt: {
+          type: "boolean",
+          description:
+            "Switch immediately even if the secretary is busy; stops its running turn and cancels open questions",
           default: false,
         },
         sessionId: {
@@ -165,6 +172,7 @@ export function registerSecretaryRpcCommands(ctx: RpcContext): void {
       const sessionId = optionalString(p, "sessionId");
       return ctx.secretary.openSession({
         createNew: p.new === true,
+        interrupt: p.interrupt === true,
         ...(sessionId ? { sessionId } : {}),
       });
     },
@@ -223,13 +231,19 @@ export function registerSecretaryRpcCommands(ctx: RpcContext): void {
           type: "string",
           description: "Target Secretary session ID to resume",
         },
+        interrupt: {
+          type: "boolean",
+          description:
+            "Switch immediately even if the secretary is busy; stops its running turn and cancels open questions",
+          default: false,
+        },
       },
     },
     outputSchema: { type: "object" },
     handler: async (p) => {
       requireEnabled();
       const sessionId = requireString(p, "sessionId");
-      return ctx.secretary.resumeSession(sessionId);
+      return ctx.secretary.resumeSession(sessionId, { interrupt: p.interrupt === true });
     },
   });
 

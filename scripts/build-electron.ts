@@ -128,6 +128,56 @@ function buildElectronEntries(stageAppDir: string): void {
   );
 }
 
+/**
+ * Moves Core into a helper app, so system settings show a name and icon for it, and leaves a link
+ * at `Contents/MacOS/mira-core`, the path that updates, the CLI and older versions use.
+ */
+function wrapMacCore(appPath: string, version: string): string {
+  const contents = path.join(appPath, "Contents");
+  const coreBin = path.join(contents, "MacOS", "mira-core");
+  const helper = path.join(contents, "Helpers", "Mira Core.app");
+  const helperContents = path.join(helper, "Contents");
+  const resources = path.join(helperContents, "Resources");
+  fs.mkdirSync(path.join(helperContents, "MacOS"), { recursive: true });
+  fs.renameSync(coreBin, path.join(helperContents, "MacOS", "mira-core"));
+  fs.symlinkSync("../Helpers/Mira Core.app/Contents/MacOS/mira-core", coreBin);
+  for (const [locale, name] of [
+    ["en", "Mira Background Service"],
+    ["zh-Hans", "Mira 后台服务"],
+  ] as const) {
+    const dir = path.join(resources, `${locale}.lproj`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "InfoPlist.strings"),
+      `CFBundleDisplayName = "${name}";\nCFBundleName = "${name}";\n`,
+    );
+  }
+  fs.copyFileSync(path.join(DESKTOP_DIR, "icons", "icon.icns"), path.join(resources, "icon.icns"));
+  fs.writeFileSync(
+    path.join(helperContents, "Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>dev.mira.core</string>
+  <key>CFBundleExecutable</key><string>mira-core</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleName</key><string>Mira Background Service</string>
+  <key>CFBundleDisplayName</key><string>Mira Background Service</string>
+  <key>LSHasLocalizedDisplayName</key><true/>
+  <key>CFBundleIconFile</key><string>icon</string>
+  <key>CFBundleShortVersionString</key><string>${version}</string>
+  <key>CFBundleVersion</key><string>${version}</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>
+`,
+  );
+  return helper;
+}
+
 function finalizeMacPackage(outDir: string, version: string): void {
   const macOutDir = path.join(outDir, "mac-arm64");
   const appPath = path.join(macOutDir, "Mira.app");
@@ -152,8 +202,11 @@ function finalizeMacPackage(outDir: string, version: string): void {
   fs.chmodSync(coreBin, 0o755);
   fs.chmodSync(desktopBin, 0o755);
 
+  const helper = wrapMacCore(appPath, version);
   const identity = process.env.MIRA_CODESIGN_IDENTITY?.trim() || "-";
-  console.log(`[build:electron] Signing ${appPath} (identity=${identity === "-" ? "ad-hoc" : identity})`);
+  // The identity can carry a personal name, so it stays out of the log.
+  console.log(`[build:electron] Signing ${appPath} (${identity === "-" ? "ad-hoc" : "certificate"})`);
+  run("/usr/bin/codesign", ["--force", "--sign", identity, helper], REPO_ROOT);
   run(
     "/usr/bin/codesign",
     ["--force", "--deep", "--preserve-metadata=identifier", "--sign", identity, appPath],

@@ -35,6 +35,7 @@ import {
   consumeRollbackNotice,
   coreCurrentBinaryPath,
   coreCurrentLinkPath,
+  coreEntryPath,
   corePreviousBinaryPath,
   corePreviousLinkPath,
   coreVersionsDir,
@@ -45,6 +46,7 @@ import {
   resolveUpgradeSourceBinary,
   resolveVersionSymlinkId,
   sanitizeVersionToken,
+  stageCoreBinary,
   toPublicPendingUpgradeInfo,
   upgradeAttemptsFilePath,
   writeJsonAtomic,
@@ -287,7 +289,7 @@ export class DaemonService {
     this.explicitSessions = options.sessions;
     this.explicitPower = options.power;
     this.explicitNotifications = options.notifications;
-    this.execPath = options.execPath ?? process.execPath;
+    this.execPath = coreEntryPath(options.execPath ?? process.execPath);
     this.explicitBinaryPath = options.binaryPath;
     this.homeDir = options.homeDir ?? os.homedir();
     this.miraHome =
@@ -718,9 +720,7 @@ export class DaemonService {
         `.staging-${process.pid}-${Date.now()}`,
       );
       fs.mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
-      const stagedBin = path.join(stagingDir, CORE_BINARY_FILENAME);
-      fs.copyFileSync(resolvedBin, stagedBin);
-      fs.chmodSync(stagedBin, 0o755);
+      stageCoreBinary(resolvedBin, stagingDir);
       copySiblingDesktopDist(resolvedBin, stagingDir);
       const manifest: StoredVersionManifest = {
         id: versionId,
@@ -1043,15 +1043,13 @@ export class DaemonService {
       `.staging-${process.pid}-${Date.now()}`,
     );
     fs.mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
-    const stagedBin = path.join(stagingDir, CORE_BINARY_FILENAME);
 
     let targetVersionId = "";
     let targetVersion = "";
 
     try {
       // 1. Stage candidate binary and verify executable permissions.
-      fs.copyFileSync(sourceBinary, stagedBin);
-      fs.chmodSync(stagedBin, 0o755);
+      const stagedBin = stageCoreBinary(sourceBinary, stagingDir);
       copySiblingDesktopDist(sourceBinary, stagingDir);
 
       // 2. Run `<staged>/mira-core serve --self-check` (config, plugins, SQLite dry-run).
