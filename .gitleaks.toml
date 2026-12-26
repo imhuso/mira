@@ -1,0 +1,9 @@
+[extend]
+useDefault = true
+
+# Redaction and permission tests need strings that look like credentials.
+# Only generic patterns are allowed there; provider-specific key formats are still reported.
+[[allowlists]]
+description = "Made-up credentials in tests"
+targetRules = ["generic-api-key", "jwt", "curl-auth-header"]
+paths = ['''(^|/)(adapters|packages|plugins)/[^/]+/test/''', '''(^|/)scripts/smoke\.ts$''']

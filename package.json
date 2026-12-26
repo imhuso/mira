@@ -1,0 +1,67 @@
+{
+  "name": "mira",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/imhuso/mira.git"
+  },
+  "homepage": "https://github.com/imhuso/mira",
+  "bugs": {
+    "url": "https://github.com/imhuso/mira/issues"
+  },
+  "engines": {
+    "bun": "^1.4.4",
+    "node": "^24"
+  },
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "adapters/*",
+    "plugins/*"
+  ],
+  "scripts": {
+    "dev": "bun scripts/dev.ts",
+    "dev:seed": "bun scripts/dev-seed.ts",
+    "dev:ensure": "bun scripts/dev.ts ensure",
+    "dev:reload": "bun scripts/dev.ts reload",
+    "dev:restart": "bun scripts/dev.ts restart",
+    "dev:stop": "bun scripts/dev.ts stop",
+    "dev:status": "bun scripts/dev.ts status",
+    "typecheck": "bun scripts/typecheck.ts",
+    "typecheck:workspaces": "bun run --workspaces typecheck",
+    "depcheck": "depcruise apps packages adapters plugins --config .dependency-cruiser.cjs",
+    "lint": "biome lint",
+    "check:design": "bun scripts/check-design-system.ts",
+    "format:check": "biome format",
+    "check": "bun scripts/check.ts",
+    "test": "vitest run",
+    "test:visual": "bun scripts/test-visual.ts",
+    "smoke": "bun scripts/smoke.ts",
+    "team:metrics": "bun scripts/team-metrics.ts",
+    "build:sidecar": "bun scripts/build-sidecar.ts",
+    "build:electron": "bun scripts/build-electron.ts",
+    "release": "bun scripts/release.ts",
+    "version": "bun scripts/version.ts show",
+    "gen:ios": "bun scripts/gen-ios-protocol.ts",
+    "test:watch": "vitest",
+    "desktop:dev": "bun scripts/electron-dev.ts"
+  },
+  "overrides": {
+    "katex": "^0.19.1",
+    "@radix-ui/react-dialog": "1.3.2",
+    "@radix-ui/react-dismissable-layer": "1.2.2",
+    "undici": "^8.14.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@playwright/test": "^1.66.1",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^22.20.7",
+    "dependency-cruiser": "^18.9.1",
+    "jsdom": "^31.3.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

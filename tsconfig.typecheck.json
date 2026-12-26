@@ -1,0 +1,24 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/backend.tsbuildinfo"
+  },
+  "include": [
+    "apps/cli/src/**/*.ts",
+    "apps/cli/test/**/*.ts",
+    "packages/*/src/**/*.ts",
+    "packages/app/test/**/*.ts",
+    "packages/kernel/test/**/*.ts",
+    "adapters/*/src/**/*.ts",
+    "adapters/*/test/**/*.ts",
+    "plugins/*/src/**/*.ts",
+    "plugins/github-issues/test/**/*.ts",
+    "plugins/issue-board/test/**/*.ts",
+    "plugins/issue-local/test/**/*.ts",
+    "plugins/memory-file/test/**/*.ts",
+    "plugins/privacy-rules/test/**/*.ts",
+    "plugins/web-search/test/**/*.ts"
+  ],
+  "exclude": ["**/node_modules/**", "**/dist/**", "**/target/**"]
+}

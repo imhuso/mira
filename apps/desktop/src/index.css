@@ -1,0 +1,1882 @@
+@import "tailwindcss";
+@import "./styles/tokens.css";
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+@layer base {
+  button:focus-visible,
+  a:focus-visible {
+    outline: 1.5px solid var(--accent-ring);
+    outline-offset: 1px;
+  }
+
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: none;
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 20px;
+  letter-spacing: -0.003em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/*
+ * Responsive tiers & touch. Safe-area insets are
+ * consumed by layout containers only (NavStack pages, sheets, drawers, composer).
+ */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}
+
+@media (pointer: coarse) {
+  html,
+  body {
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* ≥ 16px stops iOS from zooming the page when an input gains focus. */
+  input,
+  textarea,
+  select,
+  [contenteditable="true"] {
+    font-size: max(16px, 1em);
+  }
+}
+
+/*
+ * Hover-only affordances (`opacity-0 group-hover:opacity-100`, `invisible`) stay
+ * visible on touch screens; `touch-conceal` hides the idle element they swap with
+ * on hover, so the two never overlap. Unlayered so it wins over Tailwind utilities;
+ * only opacity/visibility change, never display, so there is no layout shift.
+ */
+@media (hover: none) {
+  .touch-reveal {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+  .touch-conceal {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+@layer components {
+  /*
+   * ≥ 44px hit area on coarse pointers without changing the visual size or layout:
+   * an invisible centered ::after extends the target. Layered so positioning
+   * utilities (`absolute`, …) on the element still win over `relative`.
+   */
+  @media (pointer: coarse) {
+    .touch-target {
+      position: relative;
+    }
+    .touch-target::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: max(100%, 44px);
+      height: max(100%, 44px);
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+
+.font-sans {
+  font-family: var(--font-sans);
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}
+
+.mira-prose {
+  font-size: inherit;
+  line-height: 1.72;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.mira-prose p {
+  margin: 10px 0;
+}
+
+.mira-prose p:first-child {
+  margin-top: 0;
+}
+
+.mira-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.mira-prose h1,
+.mira-prose h2,
+.mira-prose h3,
+.mira-prose h4,
+.mira-prose h5,
+.mira-prose h6 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--fg);
+}
+
+.mira-prose h1 {
+  font-size: 16px;
+  line-height: 24px;
+  margin: 22px 0 8px;
+}
+
+.mira-prose h2 {
+  font-size: 15px;
+  line-height: 23px;
+  margin: 20px 0 8px;
+}
+
+.mira-prose h3 {
+  font-size: 14.5px;
+  line-height: 22px;
+  margin: 18px 0 6px;
+}
+
+.mira-prose h4,
+.mira-prose h5,
+.mira-prose h6 {
+  font-size: 13.5px;
+  line-height: 20px;
+  margin: 14px 0 4px;
+  color: var(--fg-muted);
+}
+
+.mira-prose ul,
+.mira-prose ol {
+  margin: 8px 0 12px;
+  padding-left: 20px;
+}
+
+.mira-prose ul ul,
+.mira-prose ul ol,
+.mira-prose ol ul,
+.mira-prose ol ol {
+  margin: 4px 0;
+}
+
+.mira-prose ul {
+  list-style-type: disc;
+}
+
+.mira-prose ul ul {
+  list-style-type: circle;
+}
+
+.mira-prose ul ul ul {
+  list-style-type: square;
+}
+
+.mira-prose ol {
+  list-style-type: decimal;
+}
+
+.mira-prose li {
+  margin: 5px 0;
+  line-height: 1.68;
+}
+
+.mira-prose li > p {
+  margin: 4px 0;
+}
+
+.mira-prose li.task-list-item {
+  list-style-type: none;
+  margin-left: -20px;
+  padding-left: 0;
+}
+
+.mira-prose blockquote {
+  margin: 12px 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  padding: 8px 14px;
+  color: var(--fg-muted);
+}
+
+.mira-prose .mira-callout-body > *:first-child {
+  margin-top: 0;
+}
+
+.mira-prose .mira-callout-body > *:last-child {
+  margin-bottom: 0;
+}
+
+.mira-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mira-prose th,
+.mira-prose td {
+  border-bottom: 1px solid var(--border);
+  padding: 7px 11px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.mira-auto-chart {
+  --muted: var(--fg-muted);
+  --accent: var(--brand);
+  --error: var(--danger);
+  --c1: var(--info);
+  --c2: var(--tone-search);
+  --c3: var(--success);
+  --c4: var(--warning);
+  --c5: var(--danger);
+  --c6: var(--tone-web);
+}
+
+.mira-auto-chart svg {
+  display: block;
+  width: 100%;
+  max-width: 760px;
+  height: auto;
+}
+
+.mira-mermaid-chart svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+.mira-math-display .katex-display {
+  margin: 0;
+}
+
+.mira-math-inline .katex,
+.mira-math-display .katex {
+  color: var(--fg);
+}
+
+.mira-prose tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.mira-prose tbody tr {
+  transition: background-color 120ms var(--ease);
+}
+
+.mira-prose tbody tr:hover {
+  background: var(--hover);
+}
+
+/* Streaming entry motion: runs only when a node first mounts (components are
+   stable, so existing blocks never replay). Opacity/transform only — no layout shift. */
+.mira-prose[data-streaming="true"] > *,
+.mira-prose[data-streaming="true"] tbody > tr,
+.mira-prose[data-streaming="true"] li {
+  animation: mira-stream-in 180ms var(--ease) both;
+}
+@keyframes mira-stream-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mira-prose[data-streaming="true"] > *,
+  .mira-prose[data-streaming="true"] tbody > tr,
+  .mira-prose[data-streaming="true"] li {
+    animation: none;
+  }
+}
+
+.mira-prose th {
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+  color: var(--fg-muted);
+  font-weight: 500;
+}
+
+.mira-prose a {
+  color: var(--brand);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--brand) 36%, transparent);
+  transition: text-decoration-color 120ms var(--ease);
+}
+
+.mira-prose a:hover {
+  text-decoration-color: var(--brand);
+}
+
+.mira-prose code:not(pre code) {
+  font-size: 0.86em;
+  line-height: 1.3;
+  padding: 1.5px 5px;
+  border-radius: 5px;
+  background: var(--code-inline-bg);
+  color: var(--code-inline-fg);
+  vertical-align: baseline;
+  word-break: break-word;
+}
+
+.mira-prose-muted h1,
+.mira-prose-muted h2,
+.mira-prose-muted h3,
+.mira-prose-muted h4,
+.mira-prose-muted h5,
+.mira-prose-muted h6,
+.mira-prose-muted strong {
+  color: var(--fg-muted);
+  font-weight: 500;
+}
+
+.mira-prose-muted code:not(pre code) {
+  color: var(--fg-muted);
+}
+
+.mira-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3.5px;
+  margin: 0 1px;
+  padding: 0.5px 4px;
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: 0.94em;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--file-link-fg);
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+
+.mira-file-chip:hover {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.mira-agent-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3.5px;
+  margin: 0 1px;
+  padding: 0.5px 5.5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--tone-agent) 9%, transparent);
+  font-family: inherit;
+  font-size: 0.92em;
+  font-weight: 500;
+  line-height: 1.38;
+  color: var(--fg);
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+
+.mira-agent-chip:hover {
+  background: color-mix(in srgb, var(--tone-agent) 15%, transparent);
+  color: var(--tone-agent);
+}
+
+.mira-session-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3.5px;
+  margin: 0 1px;
+  padding: 0.5px 5.5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--brand) 8.5%, transparent);
+  font-family: inherit;
+  font-size: 0.92em;
+  font-weight: 500;
+  line-height: 1.38;
+  color: var(--fg);
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+
+.mira-session-chip:hover {
+  background: color-mix(in srgb, var(--brand) 14.5%, transparent);
+  color: var(--brand);
+}
+
+.mira-internal-chip,
+.mira-prose a.mira-internal-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3.5px;
+  margin: 0 1px;
+  padding: 0.5px 5.5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--brand) 8.5%, transparent);
+  font-family: inherit;
+  font-size: 0.92em;
+  font-weight: 500;
+  line-height: 1.38;
+  color: var(--brand);
+  text-decoration: none;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+
+.mira-internal-chip:hover,
+.mira-prose a.mira-internal-chip:hover {
+  background: color-mix(in srgb, var(--brand) 14.5%, transparent);
+  color: var(--brand);
+  text-decoration: none;
+}
+
+.mira-entity-chip,
+.mira-prose a.mira-entity-chip {
+  --entity-bg: var(--code-inline-bg);
+  --entity-bg-hover: var(--selected);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3.5px;
+  margin: 0 1px;
+  padding: 0.5px 5.5px;
+  border-radius: 5px;
+  background: var(--entity-bg);
+  font-family: inherit;
+  font-size: 0.92em;
+  font-weight: 500;
+  line-height: 1.38;
+  color: var(--fg);
+  text-decoration: none;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+
+.mira-entity-chip:hover,
+.mira-prose a.mira-entity-chip:hover {
+  background: var(--entity-bg-hover);
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.mira-prose kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--fg-muted);
+}
+
+/* Avoid synthetic oblique slanting on Chinese glyphs */
+.mira-prose em {
+  font-synthesis-style: none;
+}
+
+.mira-prose strong {
+  font-weight: 600;
+}
+
+.mira-prose del {
+  color: var(--fg-subtle);
+}
+
+.mira-prose li::marker {
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.mira-prose > *:first-child {
+  margin-top: 0;
+}
+
+.mira-prose > *:last-child {
+  margin-bottom: 0;
+}
+
+/* Dual-theme Shiki syntax highlighting via CSS variables */
+.shiki-token {
+  color: var(--shiki-dark, var(--fg));
+}
+
+html.light .shiki-token {
+  color: var(--shiki-light, var(--fg));
+}
+
+/* Dual-theme Lezer / CodeMirror 6 syntax classes */
+.lz-kw { color: var(--cm-keyword); }
+.lz-fn { color: var(--cm-fn); }
+.lz-str { color: var(--cm-string); }
+.lz-ty { color: var(--cm-type); }
+.lz-cst { color: var(--cm-constant); }
+.lz-prp { color: var(--cm-property); }
+.lz-cmt { color: var(--cm-comment); font-style: italic; }
+.lz-tag { color: var(--cm-tag); }
+.lz-op { color: var(--cm-operator); }
+.lz-punc { color: var(--cm-punctuation); }
+.lz-hd { color: var(--cm-constant); font-weight: 600; }
+.lz-em { font-style: italic; }
+.lz-st { font-weight: 600; }
+
+/* CodeMirror target line highlight */
+.cm-mira-target-line {
+  background-color: color-mix(in srgb, var(--brand) 14%, transparent) !important;
+}
+
+/* Diff line tint classes (avoids per-row inline style allocations) */
+.diff-row-add {
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+}
+.diff-row-del {
+  background: color-mix(in srgb, var(--danger) 9.5%, transparent);
+}
+
+/* Inline breathing dot at the end of streaming prose (zero layout width impact) */
+.mira-prose[data-streaming="true"] > p:last-child::after,
+.mira-prose[data-streaming="true"] > ul:last-child > li:last-child::after,
+.mira-prose[data-streaming="true"] > ol:last-child > li:last-child::after,
+.mira-prose[data-streaming="true"] > h1:last-child::after,
+.mira-prose[data-streaming="true"] > h2:last-child::after,
+.mira-prose[data-streaming="true"] > h3:last-child::after,
+.mira-prose[data-streaming="true"] > blockquote:last-child > p:last-child::after {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 4px;
+  margin-right: -11px;
+  vertical-align: middle;
+  border-radius: 9999px;
+  background: var(--fg);
+  will-change: opacity;
+  animation: mira-breathe 1.6s var(--ease) infinite;
+}
+
+/* interactive primitives */
+.ui-row {
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+.ui-row:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.ui-icon-btn {
+  display: inline-flex;
+  height: 28px;
+  width: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--fg-subtle);
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+.ui-icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg);
+}
+.ui-icon-btn:disabled {
+  opacity: 0.35;
+}
+
+@layer components {
+  .ui-input {
+    height: 30px;
+    border-radius: 7.5px;
+    border: 1px solid var(--border);
+    background: var(--control-bg);
+    box-shadow: var(--shadow-field);
+    padding: 0 10px;
+    font-size: 12.5px;
+    letter-spacing: -0.005em;
+    color: var(--fg);
+    transition:
+      border-color 120ms var(--ease),
+      background-color 120ms var(--ease),
+      box-shadow 120ms var(--ease);
+  }
+  textarea.ui-input {
+    height: auto;
+    padding: 6px 10px;
+  }
+  .ui-input::placeholder {
+    color: var(--fg-subtle);
+  }
+  .ui-input:hover:not(:disabled) {
+    border-color: var(--border-strong);
+  }
+  .ui-input:focus {
+    outline: none;
+    border-color: var(--border-strong);
+    background: var(--surface-raised);
+    box-shadow: 0 0 0 2.5px var(--accent-soft);
+  }
+  .ui-input:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .ui-search-box {
+    border: 1px solid var(--border);
+    background: var(--control-bg);
+    box-shadow: var(--shadow-field);
+    transition:
+      border-color 120ms var(--ease),
+      background-color 120ms var(--ease),
+      box-shadow 120ms var(--ease);
+  }
+  .ui-search-box:hover {
+    border-color: var(--border-strong);
+  }
+  .ui-search-box:focus-within {
+    border-color: var(--border-strong);
+    background: var(--surface-raised);
+    box-shadow: 0 0 0 2.5px var(--accent-soft);
+  }
+}
+
+@keyframes mira-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes mira-pop-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.975);
+  }
+}
+.ui-pop {
+  transform-origin: var(
+    --radix-dropdown-menu-content-transform-origin,
+    var(
+      --radix-context-menu-content-transform-origin,
+      var(
+        --radix-popover-content-transform-origin,
+        var(--radix-tooltip-content-transform-origin, center)
+      )
+    )
+  );
+  animation: mira-pop-in 130ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ui-pop[data-closing="true"],
+.ui-pop[data-state="closed"] {
+  pointer-events: none;
+  animation: mira-pop-out 120ms var(--ease) forwards;
+}
+
+.ui-menu-surface {
+  background: var(--menu-bg);
+  backdrop-filter: blur(12px) saturate(1.08);
+  -webkit-backdrop-filter: blur(12px) saturate(1.08);
+  box-shadow: var(--shadow-menu);
+}
+
+@keyframes mira-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes mira-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+.ui-backdrop {
+  background: var(--backdrop);
+  animation: mira-fade-in 140ms var(--ease);
+}
+.ui-backdrop[data-closing="true"],
+.ui-backdrop[data-state="closed"] {
+  pointer-events: none;
+  animation: mira-fade-out 130ms var(--ease) forwards;
+}
+
+/* Standardized motion primitives */
+@keyframes mira-fade-in-down {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes mira-fade-out-up {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.ui-fade-in {
+  animation: mira-fade-in-down 160ms var(--ease);
+}
+.ui-fade-in[data-closing="true"] {
+  pointer-events: none;
+  animation: mira-fade-out-up 135ms var(--ease) forwards;
+}
+
+@keyframes mira-fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes mira-fade-out-down {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.ui-fade-up {
+  animation: mira-fade-in-up 180ms var(--ease);
+}
+.ui-fade-up[data-closing="true"] {
+  pointer-events: none;
+  animation: mira-fade-out-down 135ms var(--ease) forwards;
+}
+
+/* Full-window page (Settings) slide-in — panel tier 240ms */
+@keyframes mira-page-in {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes mira-page-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+}
+.ui-page-in {
+  animation: mira-page-in 240ms var(--ease);
+}
+.ui-page-in[data-closing="true"] {
+  pointer-events: none;
+  animation: mira-page-out 160ms var(--ease) forwards;
+}
+
+/* Adaptive panels (AdaptivePanel / Dialog compact / NavStack) — panel tier 240ms */
+.ui-backdrop.ui-backdrop-panel,
+.ui-backdrop.ui-backdrop-panel[data-closing="true"],
+.ui-backdrop.ui-backdrop-panel[data-state="closed"] {
+  animation-duration: 240ms;
+}
+
+@keyframes mira-drawer-in-right {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+@keyframes mira-drawer-out-right {
+  from { transform: translateX(0); }
+  to { transform: translateX(100%); }
+}
+@keyframes mira-drawer-in-left {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+@keyframes mira-drawer-out-left {
+  from { transform: translateX(0); }
+  to { transform: translateX(-100%); }
+}
+.ui-drawer[data-side="right"] {
+  animation: mira-drawer-in-right 240ms var(--ease);
+}
+.ui-drawer[data-side="right"][data-closing="true"],
+.ui-drawer[data-side="right"][data-state="closed"] {
+  pointer-events: none;
+  animation: mira-drawer-out-right 240ms var(--ease) forwards;
+}
+.ui-drawer[data-side="left"] {
+  animation: mira-drawer-in-left 240ms var(--ease);
+}
+.ui-drawer[data-side="left"][data-closing="true"],
+.ui-drawer[data-side="left"][data-state="closed"] {
+  pointer-events: none;
+  animation: mira-drawer-out-left 240ms var(--ease) forwards;
+}
+
+@keyframes mira-sheet-in {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+@keyframes mira-sheet-out {
+  from { transform: translateY(0); }
+  to { transform: translateY(100%); }
+}
+.ui-sheet {
+  animation: mira-sheet-in 240ms var(--ease);
+}
+.ui-sheet[data-closing="true"],
+.ui-sheet[data-state="closed"] {
+  pointer-events: none;
+  animation: mira-sheet-out 240ms var(--ease) forwards;
+}
+/* Dismissed by drag: the inline transition carries it out from the finger position. */
+.ui-sheet[data-drag-dismissed="true"] {
+  animation: none;
+}
+.ui-sheet-grabber {
+  touch-action: none;
+}
+
+@keyframes mira-nav-enter {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+@keyframes mira-nav-leave {
+  from { transform: translateX(0); }
+  to { transform: translateX(100%); }
+}
+.ui-nav-page {
+  transition: transform 240ms var(--ease);
+}
+.ui-nav-page[data-nav-pushed="true"] {
+  box-shadow: var(--shadow-pop);
+  animation: mira-nav-enter 240ms var(--ease);
+}
+.ui-nav-page[data-nav-state="under"],
+.ui-nav-page[data-nav-state="buried"] {
+  transform: translateX(-30%);
+}
+.ui-nav-page[data-nav-state="buried"] {
+  visibility: hidden;
+}
+.ui-nav-page[data-nav-state="leaving"] {
+  pointer-events: none;
+  animation: mira-nav-leave 240ms var(--ease) forwards;
+}
+/* Popped by edge swipe: the inline transform continues from the finger position. */
+.ui-nav-page[data-nav-state="leaving"][data-nav-gesture="true"] {
+  animation: none;
+}
+.ui-nav-edge {
+  touch-action: none;
+}
+
+/* Smooth grid-row expand/collapse for collapsible sections.
+   Height runs a balanced in-out curve long enough to be perceived; content fades in
+   slightly after the height starts opening and fades out first when collapsing, so
+   neither direction reads as a flash. Keep `DISCLOSURE_MS` in use-ui-motion.ts in sync. */
+.ui-disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--disclosure-ms) var(--ease-disclosure),
+    opacity 160ms var(--ease-disclosure);
+}
+.ui-disclosure[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--disclosure-ms) var(--ease-disclosure),
+    opacity 200ms var(--ease-disclosure) 60ms;
+}
+.ui-disclosure > .ui-disclosure-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Subtle zero-layout-shift pulse when locating an open session in the sidebar */
+@keyframes mira-sidebar-reveal-pulse {
+  0% {
+    background-color: var(--selected);
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+  22% {
+    background-color: color-mix(in srgb, var(--brand) 16%, var(--selected));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 48%, transparent);
+  }
+  100% {
+    background-color: var(--selected);
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+}
+[data-sidebar-revealed="true"] {
+  animation: mira-sidebar-reveal-pulse 950ms var(--ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-sidebar-revealed="true"] {
+    animation: none;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 48%, transparent);
+  }
+}
+
+/* Subtle zero-layout-shift pulse when locating a setting from settings search */
+@keyframes mira-setting-locate-pulse {
+  0% {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+  18% {
+    background-color: color-mix(in srgb, var(--brand) 12%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 42%, transparent);
+  }
+  72% {
+    background-color: color-mix(in srgb, var(--brand) 9%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 32%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+}
+[data-setting-located="true"] {
+  border-radius: 10px;
+  animation: mira-setting-locate-pulse 1400ms var(--ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-setting-located="true"] {
+    animation: none;
+    border-radius: 10px;
+    background-color: color-mix(in srgb, var(--brand) 10%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 42%, transparent);
+  }
+}
+
+/* GPU-composited text pulse: avoids per-frame background-position + background-clip: text repaints in WebKit. */
+@keyframes mira-shimmer {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.52; }
+}
+.shimmer-text {
+  display: inline-block;
+  color: var(--fg-muted);
+  will-change: opacity;
+  animation: mira-shimmer 1.8s ease-in-out infinite;
+}
+
+@keyframes mira-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.status-breathe {
+  will-change: opacity;
+  animation: mira-breathe 1.6s var(--ease) infinite;
+}
+
+/* Status indicator animations (GPU-composited, zero layout impact) */
+@keyframes mira-status-arc-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes mira-session-sheen {
+  0% {
+    transform: translateX(-25%);
+  }
+  100% {
+    transform: translateX(75%);
+  }
+}
+.status-arc-spin {
+  transform-origin: center;
+  will-change: transform;
+  animation: mira-status-arc-spin 1.05s linear infinite;
+}
+svg g.status-arc-spin {
+  transform-box: view-box;
+  transform-origin: 7px 7px;
+}
+@keyframes mira-hold-to-quit-ring {
+  from {
+    stroke-dashoffset: var(--hold-ring-c);
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.hold-to-quit-ring {
+  animation: mira-hold-to-quit-ring var(--hold-ring-ms, 1000ms) linear forwards;
+}
+.session-running-sheen {
+  background: linear-gradient(
+    105deg,
+    transparent 18%,
+    color-mix(in srgb, var(--info) 8%, transparent) 42%,
+    color-mix(in srgb, var(--info) 15%, transparent) 50%,
+    color-mix(in srgb, var(--info) 8%, transparent) 58%,
+    transparent 82%
+  );
+  will-change: transform;
+  animation: mira-session-sheen 3.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-arc-spin,
+  .session-running-sheen,
+  .hold-to-quit-ring,
+  .shimmer-text {
+    animation: none;
+    transform: none;
+  }
+  .shimmer-text {
+    opacity: 1;
+  }
+  .hold-to-quit-ring {
+    stroke-dashoffset: 0;
+  }
+  .session-running-sheen {
+    opacity: 0;
+  }
+}
+
+/* Status dot organic ripple for compact dot variant (GPU-composited, zero layout impact) */
+@keyframes mira-dot-ripple {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+.status-dot-running::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: var(--info);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: mira-dot-ripple 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* Compact status badge micro-pop on mount / count change */
+@keyframes mira-badge-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.ui-badge-pop {
+  animation: mira-badge-pop 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Tactile cleanup checkbox checkmark draw & staggered item entrance */
+@keyframes mira-check-draw {
+  from {
+    stroke-dashoffset: 18;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.ui-check-stroke {
+  stroke-dasharray: 18;
+  stroke-dashoffset: 0;
+  animation: mira-check-draw 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes mira-stagger-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.ui-stagger-item {
+  animation: mira-stagger-in 180ms var(--ease) both;
+}
+
+/* Session TodoBar motion — transforms/opacity only, zero layout shift.
+   Entry animations use `backwards` fill and are only attached on real
+   transitions, so content is never left hidden if an animation is paused. */
+@keyframes mira-todo-swap {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.todo-swap {
+  animation: mira-todo-swap 200ms var(--ease) backwards;
+}
+
+@keyframes mira-todo-item-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.todo-item-enter {
+  animation: mira-todo-item-enter 220ms var(--ease) backwards;
+}
+/* Staggered reveal when the user expands the list */
+.todo-reveal > li {
+  animation: mira-todo-item-enter 220ms var(--ease) backwards;
+  animation-delay: calc(min(var(--i, 0), 10) * 18ms);
+}
+
+@keyframes mira-todo-check-pop {
+  0% {
+    transform: scale(0.6);
+  }
+  60% {
+    transform: scale(1.14);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.todo-check-pop {
+  animation: mira-todo-check-pop 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Soft halo ring that radiates once from a freshly completed check */
+@keyframes mira-todo-halo {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+.todo-halo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: var(--success);
+  pointer-events: none;
+  animation: mira-todo-halo 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Active progress segment: gentle breathing glow */
+@keyframes mira-todo-seg-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.todo-seg-active {
+  animation: mira-todo-seg-breathe 1.6s var(--ease) infinite;
+}
+
+/* One-shot light sweep across the header when the whole plan completes */
+@keyframes mira-todo-complete-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+.todo-complete-sweep {
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    color-mix(in srgb, var(--success) 12%, transparent) 50%,
+    transparent 80%
+  );
+  animation: mira-todo-complete-sweep 900ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+/* Thin, quiet scrollbar + bottom fade for the plan list */
+.todo-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.todo-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.todo-scroll[data-overflow="true"] {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .todo-seg-active,
+  .todo-complete-sweep,
+  .todo-halo::after {
+    animation: none;
+  }
+  .todo-complete-sweep,
+  .todo-halo::after {
+    opacity: 0;
+  }
+}
+
+/* Antigravity-style turn pagination rail: tight spacing + CSS proximity wave + gliding bead */
+.mira-turn-dot {
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms var(--ease),
+    background-color 150ms var(--ease);
+  will-change: transform, opacity;
+}
+
+.mira-turn-slot:hover .mira-turn-dot,
+.mira-turn-slot:focus-visible .mira-turn-dot {
+  transform: scale(1.45);
+  opacity: 0.85;
+  background-color: var(--fg-muted);
+}
+
+.mira-turn-slot:has(+ .mira-turn-slot:hover) .mira-turn-dot,
+.mira-turn-slot:hover + .mira-turn-slot .mira-turn-dot {
+  transform: scale(1.2);
+  opacity: 0.58;
+}
+
+.mira-turn-active-bead {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.mira-turn-rail:has(.mira-turn-slot[data-active="true"]:hover) .mira-turn-active-bead-inner,
+.mira-turn-rail:has(.mira-turn-slot[data-active="true"]:focus-visible) .mira-turn-active-bead-inner {
+  transform: scale(1.22);
+}
+
+.mira-turn-active-bead-inner {
+  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Composer CodeMirror inline rich editor & atomic command/mention pills */
+.cm-composer-host .cm-editor {
+  background: transparent;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.cm-composer-host .cm-editor.cm-focused {
+  outline: none;
+}
+
+.cm-composer-host .cm-scroller {
+  font-family: inherit;
+  line-height: 22px;
+  overflow: visible;
+}
+
+.cm-composer-host .cm-content {
+  padding: 0;
+  caret-color: var(--fg);
+  font-family: inherit;
+  min-height: inherit;
+}
+
+.cm-composer-host .cm-line {
+  padding: 0;
+}
+
+.cm-composer-host .cm-placeholder {
+  color: var(--fg-subtle);
+}
+
+@keyframes mira-ghost-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.cm-composer-host .cm-ghost-suggestion {
+  display: inline;
+  animation: mira-ghost-in 160ms var(--ease) both;
+}
+
+.cm-composer-host .cm-ghost-suggestion-text {
+  color: var(--fg-subtle);
+}
+
+.cm-composer-host .cm-ghost-suggestion-kbd {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 5px;
+  height: 17px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--fg-subtle);
+  background: var(--control-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  vertical-align: 1px;
+  user-select: none;
+}
+
+.cm-composer-host .cm-cursor,
+.cm-composer-host .cm-dropCursor {
+  border-left-color: var(--fg);
+}
+
+.cm-composer-host .cm-selectionBackground,
+.cm-composer-host .cm-editor.cm-focused .cm-selectionBackground {
+  background: color-mix(in srgb, var(--brand) 22%, transparent) !important;
+}
+
+.cm-composer-token {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: baseline;
+  height: 20px;
+  padding: 0 6px;
+  margin: 0 1px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 500;
+  letter-spacing: -0.008em;
+  user-select: none;
+  -webkit-user-select: none;
+  transition:
+    background-color 120ms var(--ease),
+    border-color 120ms var(--ease),
+    color 120ms var(--ease);
+}
+
+.cm-composer-token-icon {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.cm-composer-token-label {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cm-composer-token-clickable {
+  cursor: pointer;
+}
+
+.cm-composer-token-command {
+  color: var(--tone-search);
+  background: color-mix(in srgb, var(--tone-search) 9%, transparent);
+  border-color: color-mix(in srgb, var(--tone-search) 20%, transparent);
+  font-weight: 500;
+}
+
+.cm-composer-token-skill {
+  color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 9%, transparent);
+  border-color: color-mix(in srgb, var(--brand) 20%, transparent);
+}
+
+.cm-composer-token-skill.cm-composer-token-clickable:hover {
+  background: color-mix(in srgb, var(--brand) 15%, transparent);
+  border-color: color-mix(in srgb, var(--brand) 34%, transparent);
+}
+
+.cm-composer-token-file,
+.cm-composer-token-folder {
+  color: var(--tone-read);
+  background: color-mix(in srgb, var(--tone-read) 8.5%, transparent);
+  border-color: color-mix(in srgb, var(--tone-read) 18%, transparent);
+}
+
+.cm-composer-token-file.cm-composer-token-clickable:hover {
+  background: color-mix(in srgb, var(--tone-read) 14%, transparent);
+  border-color: color-mix(in srgb, var(--tone-read) 32%, transparent);
+}
+
+.cm-composer-token-git {
+  color: var(--tone-edit);
+  background: color-mix(in srgb, var(--tone-edit) 8.5%, transparent);
+  border-color: color-mix(in srgb, var(--tone-edit) 18%, transparent);
+}
+
+.cm-composer-token-git.cm-composer-token-clickable:hover {
+  background: color-mix(in srgb, var(--tone-edit) 14%, transparent);
+  border-color: color-mix(in srgb, var(--tone-edit) 32%, transparent);
+}
+
+.cm-composer-token-tool {
+  color: var(--tone-mcp);
+  background: color-mix(in srgb, var(--tone-mcp) 8.5%, transparent);
+  border-color: color-mix(in srgb, var(--tone-mcp) 18%, transparent);
+}
+
+/* Main conversation pane container + responsive full-width thread column */
+.mira-main-pane {
+  container-type: inline-size;
+  container-name: main;
+  contain: layout style;
+}
+
+.mira-thread-gutter {
+  padding-inline: 16px;
+}
+
+@container main (min-width: 520px) {
+  .mira-thread-gutter {
+    padding-inline: 24px;
+  }
+}
+
+@container main (min-width: 960px) {
+  .mira-thread-gutter {
+    padding-inline: 28px;
+  }
+}
+
+.mira-thread-col {
+  width: 100%;
+  max-width: var(--thread-max-width, 1200px);
+  margin-inline: auto;
+}
+
+.mira-turn-rail-host {
+  display: none;
+}
+
+@container main (min-width: 640px) {
+  .mira-turn-rail-host {
+    display: flex;
+  }
+}
+
+@container main (max-width: 480px) {
+  .mira-compact-hide-label {
+    display: none;
+  }
+}
+
+/* FLIP reorder rows (Automation popover & management list) */
+.mira-flip-row {
+  position: relative;
+}
+.mira-flip-row::before {
+  content: "";
+  position: absolute;
+  inset: 1px -6px;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: 0 0 0 1px transparent;
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+  transition:
+    opacity 180ms var(--ease),
+    background-color 180ms var(--ease),
+    box-shadow 180ms var(--ease);
+}
+.mira-flip-row[data-flip-active="primary"] {
+  z-index: 2;
+  border-color: transparent;
+}
+.mira-flip-row[data-flip-active="primary"]::before {
+  opacity: 1;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-control), 0 0 0 1px var(--border-strong);
+}
+.mira-flip-row[data-flip-active="shift"] {
+  z-index: 1;
+}
+
+.mira-flip-panel-row[data-flip-active="primary"] {
+  z-index: 2;
+  background: var(--surface-raised);
+  box-shadow:
+    var(--shadow-control),
+    0 -1px 0 var(--border),
+    0 1px 0 var(--border);
+}
+.mira-flip-panel-row[data-flip-active="shift"] {
+  z-index: 1;
+}
+
+/* Built-in browser: agent activity over the live page */
+@keyframes mira-browser-aura-breathe {
+  0%, 100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes mira-browser-click-ripple {
+  0% {
+    transform: translate(-50%, -50%) scale(0.28);
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.9);
+    opacity: 0;
+  }
+}
+
+@keyframes mira-browser-cursor-press {
+  0%, 100% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(0.82);
+  }
+}
+
+@keyframes mira-browser-loading {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.mira-browser-aura {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent),
+    inset 0 0 36px color-mix(in srgb, var(--accent) 22%, transparent);
+  animation: mira-browser-aura-breathe 2.8s ease-in-out infinite;
+}
+
+.mira-browser-spotlight {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--accent) 70%, transparent),
+    0 0 18px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.mira-browser-ripple {
+  animation: mira-browser-click-ripple 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.mira-browser-cursor-press {
+  transform-origin: 0 0;
+  animation: mira-browser-cursor-press 240ms var(--ease);
+}
+
+.mira-browser-loading {
+  animation: mira-browser-loading 1.1s ease-in-out infinite;
+}
+
+/* Autopilot (AP) — theme-native minimal surface with GPU-composited FSD motion */
+@keyframes mira-ap-chip-sheen {
+  0% {
+    transform: translateX(-140%);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.7;
+  }
+  72% {
+    transform: translateX(320%);
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateX(320%);
+    opacity: 0;
+  }
+}
+
+@keyframes mira-ap-comet {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(340%);
+    opacity: 0;
+  }
+}
+
+@keyframes mira-ap-center-expand {
+  0% {
+    transform: scaleX(0.08);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.95;
+  }
+  75% {
+    transform: scaleX(1);
+    opacity: 0.35;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 0;
+  }
+}
+
+@keyframes mira-ap-steer {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  20% {
+    transform: rotate(14deg);
+  }
+  48% {
+    transform: rotate(-10deg);
+  }
+  75% {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes mira-ap-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes mira-ap-row-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mira-ap-wheel-active {
+  color: var(--info);
+}
+
+.mira-ap-wheel-steer {
+  transform-box: view-box;
+  transform-origin: 12px 12px;
+  will-change: transform;
+  animation: mira-ap-steer 4.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.mira-ap-wheel-orbit {
+  transform-box: view-box;
+  transform-origin: 12px 12px;
+  will-change: transform;
+  animation: mira-ap-orbit 2.8s linear infinite;
+}
+
+.mira-ap-chip {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--info) 30%, transparent);
+  background: color-mix(in srgb, var(--info) 9%, var(--surface-raised));
+  color: var(--info);
+}
+
+.mira-ap-chip::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--info) 16%, transparent) 50%,
+    transparent 100%
+  );
+  will-change: transform, opacity;
+  animation: mira-ap-chip-sheen 3.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.mira-ap-chip:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--info) 44%, transparent);
+  background: color-mix(in srgb, var(--info) 14%, var(--surface-raised));
+}
+
+.mira-ap-row-enter {
+  animation: mira-ap-row-enter 180ms var(--ease) both;
+}
+
+.mira-ap-guide-line {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--info) 14%, transparent);
+  pointer-events: none;
+}
+
+.mira-ap-guide-line::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 32%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--info) 45%, transparent) 45%,
+    var(--info) 88%,
+    transparent 100%
+  );
+  will-change: transform, opacity;
+  animation: mira-ap-comet 2.4s cubic-bezier(0.45, 0, 0.25, 1) infinite;
+}
+
+.mira-ap-banner {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--info) 22%, transparent);
+  background: color-mix(in srgb, var(--info) 7%, transparent);
+}
+
+.mira-ap-banner::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 1.5px;
+  transform-origin: center;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--info) 35%,
+    var(--info) 65%,
+    transparent 100%
+  );
+  will-change: transform, opacity;
+  animation: mira-ap-center-expand 2.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mira-ap-chip::after,
+  .mira-ap-guide-line::after,
+  .mira-ap-banner::before,
+  .mira-ap-wheel-steer,
+  .mira-ap-wheel-orbit {
+    animation: none;
+    opacity: 0;
+  }
+  .mira-ap-wheel-steer,
+  .mira-ap-wheel-orbit {
+    opacity: 1;
+    transform: none;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

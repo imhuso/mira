@@ -1,0 +1,27 @@
+{
+  "name": "@mira/plugins-all",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mira/kernel": "workspace:*",
+    "@mira/plugin-github-issues": "workspace:*",
+    "@mira/plugin-issue-board": "workspace:*",
+    "@mira/plugin-issue-local": "workspace:*",
+    "@mira/plugin-memory-file": "workspace:*",
+    "@mira/plugin-models-custom": "workspace:*",
+    "@mira/plugin-models-pi": "workspace:*",
+    "@mira/plugin-privacy-model": "workspace:*",
+    "@mira/plugin-privacy-rules": "workspace:*",
+    "@mira/plugin-ecosystem-discovery": "workspace:*",
+    "@mira/plugin-web-search": "workspace:*"
+  }
+}

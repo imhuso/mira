@@ -1,0 +1,37 @@
+{
+  "name": "@mira/cli",
+  "version": "0.1.9",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "mira": "./src/index.ts"
+  },
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "serve": "bun ./src/index.ts serve"
+  },
+  "dependencies": {
+    "@mira/app": "workspace:*",
+    "@mira/kernel": "workspace:*",
+    "@mira/plugins-all": "workspace:*",
+    "@mira/model-api": "workspace:*",
+    "@mira/runtime-agy": "workspace:*",
+    "@mira/runtime-api": "workspace:*",
+    "@mira/runtime-dim": "workspace:*",
+    "@mira/runtime-pi": "workspace:*",
+    "@mira/store-api": "workspace:*",
+    "@mira/store-sqlite": "workspace:*",
+    "@mira/supervisor-api": "workspace:*",
+    "@mira/supervisor-launchd": "workspace:*",
+    "@mira/ui-api": "workspace:*",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.14"
+  }
+}
