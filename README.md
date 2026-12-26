@@ -68,7 +68,7 @@ In-app updates work on Apple silicon Macs only. They come from this repository's
 
 ### Build from source
 
-You need [Bun](https://bun.sh) 1.4.4, Node.js 24, ripgrep and Rust 1.93.1.
+You need [Bun](https://bun.sh) 1.4.4, Node.js 24 and ripgrep.
 
 ```bash
 git clone https://github.com/imhuso/mira.git
@@ -76,28 +76,13 @@ cd mira
 bun install --frozen-lockfile
 ```
 
-On Linux, first install the build packages (Ubuntu names):
+Then build the package for your system:
 
 ```bash
-sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf
+bun run build:electron
 ```
 
-Then build for your system:
-
-```bash
-# macOS
-bun run build:desktop
-
-# Windows
-bun run build:sidecar
-bun run --cwd apps/desktop tauri build --bundles nsis
-
-# Linux
-bun run build:sidecar
-NO_STRIP=true bun run --cwd apps/desktop tauri build --bundles appimage,deb
-```
-
-The output is under `apps/desktop/src-tauri/target/release/bundle/`: `macos/` on macOS, `nsis/` on Windows, and `appimage/` and `deb/` on Linux. See [CONTRIBUTING.md](CONTRIBUTING.md) for checks and tests.
+The output is under `apps/desktop/dist/electron-release/`. See [CONTRIBUTING.md](CONTRIBUTING.md) for checks and tests.
 
 ## First steps
 
@@ -130,7 +115,7 @@ Optional plugins are in [imhuso/mira-plugins](https://github.com/imhuso/mira-plu
 
 ## Tech stack
 
-- Desktop shell: Tauri 2 and Rust, not Electron
+- Desktop shell: Electron
 - Interface: TypeScript, React 19, Vite and Tailwind CSS 4
 - Core and the `mira` command: TypeScript on Bun, compiled into one executable
 - Local data: SQLite
