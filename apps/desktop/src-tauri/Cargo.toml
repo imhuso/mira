@@ -1,6 +1,6 @@
 [package]
 name = "mira-desktop"
-version = "0.1.3"
+version = "0.1.4"
 license = "MIT"
 description = "Mira Desktop Shell (Tauri 2)"
 edition = "2021"
