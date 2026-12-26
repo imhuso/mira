@@ -679,7 +679,10 @@ export class CoreWsClient implements UiClient {
         : method === "mcp.login" &&
             this.requestTimeoutMs >= DEFAULT_REQUEST_TIMEOUT_MS
           ? Math.max(this.requestTimeoutMs, 330_000)
-          : (method === "model.provider.refresh" || method === "model.health.probe") &&
+          : (method === "model.provider.refresh" ||
+                method === "model.health.probe" ||
+                // Measures every candidate on disk.
+                method === "storage.preview") &&
               this.requestTimeoutMs >= DEFAULT_REQUEST_TIMEOUT_MS
             ? Math.max(this.requestTimeoutMs, 120_000)
             : this.requestTimeoutMs;

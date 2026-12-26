@@ -248,6 +248,7 @@ async function tryConnectRunningCore(
         method === "plugin.update" ||
         method === "browser.engine.install" ||
         method === "browser.watch" ||
+        method === "storage.preview" ||
         method === "autopilot.start" ||
         method === "autopilot.switch-driver" ||
         method === "autopilot.advance" ||
@@ -1554,6 +1555,348 @@ function formatSessionAgentQueueLines(
   return lines;
 }
 
+function formatStorageBytes(bytes: number | null | undefined): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes)) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"] as const;
+  let value = bytes / 1024;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx++;
+  }
+  return `${value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)} ${units[idx]}`;
+}
+
+function storageLabelText(label: unknown): string {
+  if (typeof label === "string") return label;
+  if (label && typeof label === "object") {
+    const rec = label as { readonly en?: unknown; readonly zh?: unknown };
+    if (typeof rec.en === "string" && rec.en.trim()) return rec.en;
+    if (typeof rec.zh === "string" && rec.zh.trim()) return rec.zh;
+  }
+  return "";
+}
+
+function formatStorageOverview(rec: Record<string, unknown>): string {
+  const scanning = rec.scanning === true;
+  const scannedAt = typeof rec.scannedAt === "number" ? rec.scannedAt : null;
+  const totalBytes = typeof rec.totalBytes === "number" ? rec.totalBytes : 0;
+  const reclaimableBytes =
+    typeof rec.reclaimableBytes === "number" ? rec.reclaimableBytes : 0;
+  const areas = Array.isArray(rec.areas)
+    ? (rec.areas as Array<Record<string, unknown>>)
+    : [];
+  const categories = Array.isArray(rec.categories)
+    ? (rec.categories as Array<Record<string, unknown>>)
+    : [];
+
+  const lines: string[] = [];
+  const statusTag = scanning
+    ? "scanning in background..."
+    : scannedAt !== null
+      ? `scanned ${new Date(scannedAt).toISOString()}`
+      : "not scanned yet";
+  lines.push(
+    `Storage overview (${statusTag}): total ${formatStorageBytes(totalBytes)}, reclaimable ${formatStorageBytes(reclaimableBytes)}`,
+  );
+  if (areas.length > 0) {
+    lines.push("Areas:");
+    for (const a of areas) {
+      const name = storageLabelText(a.label) || String(a.id ?? "");
+      const sizeText = formatStorageBytes(
+        typeof a.bytes === "number" ? a.bytes : null,
+      );
+      const errText = typeof a.error === "string" ? ` [error: ${a.error}]` : "";
+      lines.push(`  • ${name} (${String(a.id ?? "")}): ${sizeText}${errText}`);
+    }
+  }
+  if (categories.length > 0) {
+    lines.push("Categories:");
+    for (const c of categories) {
+      const name = storageLabelText(c.label) || String(c.id ?? "");
+      const sizeText = formatStorageBytes(
+        typeof c.reclaimableBytes === "number" ? c.reclaimableBytes : null,
+      );
+      const countText =
+        typeof c.itemCount === "number" ? `${c.itemCount} item(s)` : "—";
+      const permTag = c.content === true ? " [permanent]" : "";
+      lines.push(
+        `  • ${String(c.id ?? "")} — ${name}${permTag}: ${countText}, ${sizeText}`,
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
+function formatStoragePreview(rec: Record<string, unknown>): string {
+  const planId = String(rec.planId ?? "");
+  const olderThanDays =
+    typeof rec.olderThanDays === "number" ? rec.olderThanDays : 30;
+  const itemCount = typeof rec.itemCount === "number" ? rec.itemCount : 0;
+  const bytes = typeof rec.bytes === "number" ? rec.bytes : 0;
+  const requiresPerm = rec.requiresPermanentConfirmation === true;
+  const categories = Array.isArray(rec.categories)
+    ? (rec.categories as Array<Record<string, unknown>>)
+    : [];
+
+  const lines: string[] = [
+    `Storage preview (plan ${planId}, olderThanDays=${olderThanDays}): ${itemCount} item(s), ${formatStorageBytes(bytes)}`,
+  ];
+  if (requiresPerm) {
+    lines.push(
+      "  ! Includes permanent session content (must be confirmed in the Mira app).",
+    );
+  }
+  for (const cat of categories) {
+    const id = String(cat.id ?? "");
+    const cCount = typeof cat.itemCount === "number" ? cat.itemCount : 0;
+    const cBytes = typeof cat.bytes === "number" ? cat.bytes : 0;
+    const keptCount = typeof cat.keptCount === "number" ? cat.keptCount : 0;
+    const permTag = cat.content === true ? " [permanent]" : "";
+    lines.push(
+      `  • ${id}${permTag}: ${cCount} to clean (${formatStorageBytes(cBytes)}), ${keptCount} kept`,
+    );
+    if (typeof cat.error === "string") {
+      lines.push(`    error: ${cat.error}`);
+    }
+    const items = Array.isArray(cat.items)
+      ? (cat.items as Array<Record<string, unknown>>)
+      : [];
+    for (const item of items.slice(0, 10)) {
+      lines.push(
+        `    - ${String(item.label ?? item.id ?? "")} (${formatStorageBytes(typeof item.bytes === "number" ? item.bytes : null)})`,
+      );
+    }
+    if (cCount > 10) {
+      lines.push(`    ... and ${cCount - 10} more item(s)`);
+    }
+    const kept = Array.isArray(cat.kept)
+      ? (cat.kept as Array<Record<string, unknown>>)
+      : [];
+    for (const k of kept.slice(0, 10)) {
+      const detail = typeof k.detail === "string" ? ` (${k.detail})` : "";
+      lines.push(
+        `    [kept:${String(k.reason ?? "unknown")}] ${String(k.label ?? k.id ?? "")}${detail}`,
+      );
+    }
+    if (keptCount > 10) {
+      lines.push(`    ... and ${keptCount - 10} more kept item(s)`);
+    }
+  }
+  lines.push(`Run cleanup with: mira storage clean ${planId}`);
+  return lines.join("\n");
+}
+
+function formatStorageRun(rec: Record<string, unknown>): string {
+  const id = String(rec.id ?? "");
+  const state = String(rec.state ?? "unknown");
+  const trigger = String(rec.trigger ?? "manual");
+  const total = typeof rec.total === "number" ? rec.total : 0;
+  const processed = typeof rec.processed === "number" ? rec.processed : 0;
+  const removed = typeof rec.removed === "number" ? rec.removed : 0;
+  const skipped = typeof rec.skipped === "number" ? rec.skipped : 0;
+  const failed = typeof rec.failed === "number" ? rec.failed : 0;
+  const freedBytes = typeof rec.freedBytes === "number" ? rec.freedBytes : 0;
+
+  const lines: string[] = [
+    `Storage run ${id} [${state}] (${trigger}): ${processed}/${total} processed — removed ${removed}, skipped ${skipped}, failed ${failed}, freed ${formatStorageBytes(freedBytes)}`,
+  ];
+  if (state === "awaiting_confirmation") {
+    lines.push(
+      `This cleanup includes permanent session content and cannot be confirmed from the CLI. Please confirm in the Mira app (desktop or mobile) for run ${id}.`,
+    );
+    lines.push(`To cancel instead: mira storage cancel ${id}`);
+  }
+  const categories = Array.isArray(rec.categories)
+    ? (rec.categories as Array<Record<string, unknown>>)
+    : [];
+  for (const c of categories) {
+    const label = storageLabelText(c.label) || String(c.id ?? "");
+    lines.push(
+      `  • ${label}: removed ${Number(c.removed ?? 0)}, skipped ${Number(c.skipped ?? 0)}, failed ${Number(c.failed ?? 0)}, freed ${formatStorageBytes(typeof c.freedBytes === "number" ? c.freedBytes : 0)}`,
+    );
+  }
+  if (rec.counts && typeof rec.counts === "object" && !Array.isArray(rec.counts)) {
+    const entries = Object.entries(rec.counts as Record<string, unknown>).filter(
+      ([, v]) => typeof v === "number",
+    );
+    if (entries.length > 0) {
+      lines.push(
+        `  Counts: ${entries.map(([k, v]) => `${k}=${String(v)}`).join(", ")}`,
+      );
+    }
+  }
+  const issues = Array.isArray(rec.issues)
+    ? (rec.issues as Array<Record<string, unknown>>)
+    : [];
+  if (issues.length > 0) {
+    lines.push(`Issues (${issues.length}):`);
+    for (const issue of issues.slice(0, 20)) {
+      const detailSuffix =
+        typeof issue.detail === "string" && issue.detail.trim()
+          ? ` (${issue.detail.trim()})`
+          : "";
+      lines.push(
+        `  • [${String(issue.outcome ?? "skipped")}] ${String(issue.categoryId ?? "")} / ${String(issue.label ?? "")}: ${String(issue.reason ?? "")}${detailSuffix}`,
+      );
+    }
+    if (issues.length > 20) {
+      lines.push(`  ... and ${issues.length - 20} more issue(s)`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function formatStorageHistory(rec: Record<string, unknown>): string {
+  const runs = Array.isArray(rec.runs)
+    ? (rec.runs as Array<Record<string, unknown>>)
+    : [];
+  if (runs.length === 0) {
+    return "Storage history: (no runs recorded yet)";
+  }
+  const lines: string[] = [`Storage history (${runs.length} run(s)):`];
+  for (const r of runs) {
+    const when =
+      typeof r.startedAt === "number"
+        ? new Date(r.startedAt).toISOString()
+        : "?";
+    const removed = Number(r.removed ?? 0);
+    const skipped = Number(r.skipped ?? 0);
+    const failed = Number(r.failed ?? 0);
+    const freed = formatStorageBytes(
+      typeof r.freedBytes === "number" ? r.freedBytes : 0,
+    );
+    lines.push(
+      `  • ${when} [${String(r.trigger ?? "")}/${String(r.state ?? "")}] ${String(r.id ?? "")}: removed ${removed}, skipped ${skipped}, failed ${failed}, freed ${freed}`,
+    );
+  }
+  return lines.join("\n");
+}
+
+function formatStoragePolicy(rec: Record<string, unknown>): string {
+  const fmtRule = (name: string, val: unknown): string => {
+    if (!val || typeof val !== "object") return `  • ${name}: (unknown)`;
+    const r = val as { readonly enabled?: unknown; readonly days?: unknown };
+    return `  • ${name}: ${r.enabled === true ? "enabled" : "disabled"}, retain ${String(r.days ?? "?")} day(s)`;
+  };
+  const lines: string[] = [
+    "Storage automatic cleanup policy:",
+    fmtRule("subagentSessions", rec.subagentSessions),
+    fmtRule("subagentTranscripts", rec.subagentTranscripts),
+    fmtRule("archivedTranscripts", rec.archivedTranscripts),
+  ];
+  const worktrees = rec.worktrees as { readonly archivedDays?: unknown } | undefined;
+  if (worktrees && typeof worktrees.archivedDays === "number") {
+    lines.push(
+      `  • worktrees.archivedDays: ${worktrees.archivedDays} day(s)`,
+    );
+  }
+  const fixedRules = Array.isArray(rec.fixedRules)
+    ? (rec.fixedRules as Array<Record<string, unknown>>)
+    : [];
+  if (fixedRules.length > 0) {
+    lines.push("Fixed rules:");
+    for (const fr of fixedRules) {
+      lines.push(`  • ${String(fr.id ?? "")}: ${String(fr.days ?? "?")} day(s)`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function isStorageOverviewLike(rec: Record<string, unknown>): boolean {
+  return (
+    typeof rec.scanning === "boolean" &&
+    (rec.scannedAt === null || typeof rec.scannedAt === "number") &&
+    typeof rec.totalBytes === "number" &&
+    typeof rec.reclaimableBytes === "number" &&
+    Array.isArray(rec.areas) &&
+    Array.isArray(rec.categories)
+  );
+}
+
+function isStoragePreviewLike(rec: Record<string, unknown>): boolean {
+  return (
+    typeof rec.planId === "string" &&
+    typeof rec.expiresAt === "number" &&
+    typeof rec.requiresPermanentConfirmation === "boolean" &&
+    Array.isArray(rec.categories)
+  );
+}
+
+function isStorageRunLike(rec: Record<string, unknown>): boolean {
+  return (
+    typeof rec.id === "string" &&
+    (rec.trigger === "manual" ||
+      rec.trigger === "automatic" ||
+      rec.trigger === "compact") &&
+    typeof rec.state === "string" &&
+    typeof rec.freedBytes === "number" &&
+    Array.isArray(rec.categories) &&
+    Array.isArray(rec.issues)
+  );
+}
+
+function isStorageHistoryLike(rec: Record<string, unknown>): boolean {
+  if (!Array.isArray(rec.runs)) return false;
+  const keys = Object.keys(rec);
+  if (keys.length !== 1 || keys[0] !== "runs") return false;
+  return (
+    rec.runs.length === 0 ||
+    (typeof rec.runs[0] === "object" &&
+      rec.runs[0] !== null &&
+      isStorageRunLike(rec.runs[0] as Record<string, unknown>))
+  );
+}
+
+function isStoragePolicyLike(rec: Record<string, unknown>): boolean {
+  return (
+    typeof rec.subagentSessions === "object" &&
+    rec.subagentSessions !== null &&
+    typeof rec.subagentTranscripts === "object" &&
+    rec.subagentTranscripts !== null &&
+    typeof rec.archivedTranscripts === "object" &&
+    rec.archivedTranscripts !== null &&
+    Array.isArray(rec.fixedRules)
+  );
+}
+
+async function followStorageRunToEnd(
+  invoker: CoreInvoker,
+  initialRun: Record<string, unknown>,
+  io: CliIo,
+  jsonMode: boolean,
+): Promise<Record<string, unknown>> {
+  let current = initialRun;
+  let lastProcessed =
+    typeof current.processed === "number" ? current.processed : -1;
+  const runId = typeof current.id === "string" ? current.id : "";
+  if (!runId) return current;
+
+  const deadline = Date.now() + 10 * 60 * 1000;
+  while (current.state === "running" && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 80));
+    const next = (await invoker.call("storage.run", { runId })) as Record<
+      string,
+      unknown
+    >;
+    current = next;
+    const processed =
+      typeof current.processed === "number" ? current.processed : 0;
+    const total = typeof current.total === "number" ? current.total : 0;
+    if (!jsonMode && processed !== lastProcessed) {
+      lastProcessed = processed;
+      const freed = formatStorageBytes(
+        typeof current.freedBytes === "number" ? current.freedBytes : 0,
+      );
+      io.stderr(
+        `Cleaning... ${processed}/${total} (removed ${Number(current.removed ?? 0)}, skipped ${Number(current.skipped ?? 0)}, failed ${Number(current.failed ?? 0)}, freed ${freed})`,
+      );
+    }
+  }
+  return current;
+}
+
 export function formatHumanOutput(result: unknown): string {
   if (result === null || result === undefined) {
     return "(none)";
@@ -1905,6 +2248,22 @@ export function formatHumanOutput(result: unknown): string {
       Array.isArray(rec.issues)
     ) {
       return formatConfigDoctorResult(rec);
+    }
+    // storage.* readable outputs
+    if (isStorageOverviewLike(rec)) {
+      return formatStorageOverview(rec);
+    }
+    if (isStoragePreviewLike(rec)) {
+      return formatStoragePreview(rec);
+    }
+    if (isStorageRunLike(rec)) {
+      return formatStorageRun(rec);
+    }
+    if (isStorageHistoryLike(rec)) {
+      return formatStorageHistory(rec);
+    }
+    if (isStoragePolicyLike(rec)) {
+      return formatStoragePolicy(rec);
     }
     // session.clean: per-group classification (dry run) or archive summary.
     if (
@@ -2929,7 +3288,12 @@ export async function runCli(
       cmd.id === "ui.page.action" ||
       cmd.id === "github.merge-gate" ||
       cmd.id === "github.merge-gate.request" ||
-      cmd.id === "automation.confirmCommandApproval"
+      cmd.id === "automation.confirmCommandApproval" ||
+      cmd.id === "storage.clean" ||
+      cmd.id === "storage.confirm" ||
+      cmd.id === "storage.policy.set" ||
+      cmd.id === "config.set" ||
+      cmd.id === "config.unset"
     ) {
       // Calls from an agent's shell carry its session id: `request` raises the approval card in
       // that session; Core refuses user-only approvals (`session.respond` on user-only cards,
@@ -3084,6 +3448,20 @@ export async function runCli(
       result = waited.result;
     } else {
       result = await invoker.call(cmd.id, finalParams);
+    }
+    if (
+      (cmd.id === "storage.clean" || cmd.id === "storage.confirm") &&
+      result &&
+      typeof result === "object" &&
+      isStorageRunLike(result as Record<string, unknown>) &&
+      (result as Record<string, unknown>).state === "running"
+    ) {
+      result = await followStorageRunToEnd(
+        invoker,
+        result as Record<string, unknown>,
+        io,
+        parsed.json,
+      );
     }
     if (
       connectedToRunningCore &&

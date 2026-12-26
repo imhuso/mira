@@ -3014,6 +3014,188 @@ export interface BrowserStreamCursorMessage {
   readonly cursor: string;
 }
 
+export const STORAGE_OVERVIEW_UPDATED_TOPIC = "storage.overview.updated";
+export const STORAGE_RUN_UPDATED_TOPIC = "storage.run.updated";
+
+export interface StorageLabel {
+  readonly en: string;
+  readonly zh: string;
+}
+
+export type StorageKeepReason =
+  | "running"
+  | "waiting"
+  | "pinned"
+  | "undelivered"
+  | "open_todos"
+  | "has_session"
+  | "not_archived"
+  | "too_recent"
+  | "in_use"
+  | "current_version"
+  | "previous_version"
+  | "pending_upgrade"
+  | "dirty"
+  | "untracked"
+  | "unpushed"
+  | "locked"
+  | "outside_root"
+  | "symlink"
+  | "protected"
+  | "already_gone"
+  | "changed"
+  | "unknown";
+
+export interface StorageCategoryView {
+  readonly id: string;
+  readonly areaId: string;
+  readonly label: StorageLabel;
+  readonly description: StorageLabel;
+  readonly content: boolean;
+  readonly ageApplies: boolean;
+  readonly reclaimableBytes: number | null;
+  readonly itemCount: number | null;
+}
+
+export interface StorageAreaView {
+  readonly id: string;
+  readonly label: StorageLabel;
+  readonly bytes: number | null;
+  readonly error?: string;
+}
+
+export interface StorageOverview {
+  readonly scanning: boolean;
+  readonly scannedAt: number | null;
+  readonly totalBytes: number;
+  readonly reclaimableBytes: number;
+  readonly areas: readonly StorageAreaView[];
+  readonly categories: readonly StorageCategoryView[];
+}
+
+export interface StoragePreviewItem {
+  readonly id: string;
+  readonly label: string;
+  readonly bytes: number | null;
+  readonly lastUsedAt?: number;
+}
+
+export interface StoragePreviewKeptItem {
+  readonly id: string;
+  readonly label: string;
+  readonly bytes: number | null;
+  readonly reason: StorageKeepReason;
+  readonly detail?: string;
+}
+
+export interface StoragePreviewCategory {
+  readonly id: string;
+  readonly content: boolean;
+  readonly itemCount: number;
+  readonly bytes: number;
+  readonly items: readonly StoragePreviewItem[];
+  readonly kept: readonly StoragePreviewKeptItem[];
+  readonly keptCount: number;
+  readonly error?: string;
+}
+
+export interface StoragePreview {
+  readonly planId: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+  readonly olderThanDays: number;
+  readonly itemCount: number;
+  readonly bytes: number;
+  readonly requiresPermanentConfirmation: boolean;
+  readonly categories: readonly StoragePreviewCategory[];
+}
+
+export type StorageRunState =
+  | "awaiting_confirmation"
+  | "running"
+  | "done"
+  | "cancelled"
+  | "interrupted";
+
+export type StorageRunTrigger = "manual" | "automatic" | "compact";
+
+export interface StorageRunCategorySummary {
+  readonly id: string;
+  readonly label: StorageLabel;
+  readonly removed: number;
+  readonly skipped: number;
+  readonly failed: number;
+  readonly freedBytes: number;
+  readonly total: number;
+}
+
+export interface StorageRunIssue {
+  readonly categoryId: string;
+  readonly label: string;
+  readonly outcome: "skipped" | "failed";
+  readonly reason: string;
+  readonly detail?: string;
+}
+
+export interface StorageRunPendingItem {
+  readonly categoryId: string;
+  readonly label: string;
+  readonly bytes: number | null;
+  readonly lastUsedAt?: number;
+}
+
+export interface StorageRun {
+  readonly id: string;
+  readonly trigger: StorageRunTrigger;
+  readonly state: StorageRunState;
+  readonly startedAt: number;
+  readonly finishedAt?: number;
+  readonly total: number;
+  readonly processed: number;
+  readonly removed: number;
+  readonly skipped: number;
+  readonly failed: number;
+  readonly freedBytes: number;
+  readonly estimatedBytes: number;
+  readonly olderThanDays?: number;
+  readonly requiresPermanentConfirmation: boolean;
+  readonly pendingItems?: readonly StorageRunPendingItem[];
+  readonly categories: readonly StorageRunCategorySummary[];
+  readonly issues: readonly StorageRunIssue[];
+  readonly counts?: Readonly<Record<string, number>>;
+}
+
+export interface StorageHistoryResult {
+  readonly runs: readonly StorageRun[];
+}
+
+export interface StoragePolicyRule {
+  readonly enabled: boolean;
+  readonly days: number;
+}
+
+export interface StoragePolicyRuleSet {
+  readonly subagentSessions: StoragePolicyRule;
+  readonly subagentTranscripts: StoragePolicyRule;
+  readonly archivedTranscripts: StoragePolicyRule;
+}
+
+export interface StoragePolicyFixedRule {
+  readonly id: string;
+  readonly days: number;
+}
+
+export interface StoragePolicy {
+  readonly subagentSessions: StoragePolicyRule;
+  readonly subagentTranscripts: StoragePolicyRule;
+  readonly archivedTranscripts: StoragePolicyRule;
+  readonly defaults: StoragePolicyRuleSet;
+  readonly fixedRules: readonly StoragePolicyFixedRule[];
+  readonly worktrees: {
+    readonly archivedDays: number;
+  };
+}
+
 export {
   classifyAgentAttention,
   classifyAgentsAttention,

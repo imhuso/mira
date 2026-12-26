@@ -34,6 +34,7 @@ import type {
   TurnContextValue,
   UserInput,
 } from "@mira/runtime-api";
+import type { StorageArea } from "@mira/storage-api";
 import { AsyncEventQueue } from "./async-queue.ts";
 import {
   buildDimModelBinding,
@@ -48,6 +49,7 @@ import {
   isDimVersionCompatible,
   parseDimVersion,
 } from "./version.ts";
+import { createDimStorageArea } from "./storage-area.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -1453,6 +1455,10 @@ export class DimRuntime implements AgentRuntime {
       platforms: this.platforms,
       homeDir: this.homeDir,
     };
+  }
+
+  storageArea(): StorageArea {
+    return createDimStorageArea({ homeDir: this.homeDir });
   }
 
   private describeCache:

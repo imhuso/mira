@@ -25,6 +25,9 @@ export type ErrorCategory =
   | "autopilotSwitchFailed"
   | "autopilotUnknownDriver"
   | "sourceUnavailable"
+  | "storagePlanExpired"
+  | "storageRunActive"
+  | "storageRunNotWaiting"
   | PluginErrorCategory
   | "unknown";
 
@@ -266,6 +269,12 @@ const AUTOPILOT_CODE_CATEGORIES: Readonly<Record<string, ErrorCategory>> = {
   AUTOPILOT_UNKNOWN_DRIVER: "autopilotUnknownDriver",
 };
 
+const STORAGE_CODE_CATEGORIES: Readonly<Record<string, ErrorCategory>> = {
+  STORAGE_PLAN_EXPIRED: "storagePlanExpired",
+  STORAGE_RUN_ACTIVE: "storageRunActive",
+  STORAGE_RUN_NOT_AWAITING: "storageRunNotWaiting",
+};
+
 const PLUGIN_CODE_CATEGORIES: Readonly<Record<string, PluginErrorCategory>> = {
   PLUGIN_SOURCE_NOT_FOUND: "pluginSourceNotFound",
   PLUGIN_SOURCE_INVALID: "pluginSourceInvalid",
@@ -300,7 +309,9 @@ export function classifyError(input: unknown, now: number = Date.now()): ErrorCl
   const dataCode = (input as { data?: { code?: unknown } } | null | undefined)?.data?.code;
   const businessCode = codeText || String(dataCode ?? "");
   const mappedCategory =
-    AUTOPILOT_CODE_CATEGORIES[businessCode] ?? pluginCategory(businessCode, raw);
+    AUTOPILOT_CODE_CATEGORIES[businessCode] ??
+    STORAGE_CODE_CATEGORIES[businessCode] ??
+    pluginCategory(businessCode, raw);
 
   let category: ErrorCategory;
   if (mappedCategory) {
@@ -386,6 +397,12 @@ export function humanizeError(
     case "sourceUnavailable":
       title = t("humanError.sourceUnavailable");
       hint = t("humanError.sourceUnavailableHint");
+      break;
+    case "storagePlanExpired":
+    case "storageRunActive":
+    case "storageRunNotWaiting":
+      title = t(`humanError.${c.category}`);
+      hint = t(`humanError.${c.category}Hint`);
       break;
     case "privacyBlocked":
       title = t("humanError.privacyBlocked");

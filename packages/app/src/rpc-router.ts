@@ -55,7 +55,7 @@ import { GitService } from "./git-service.ts";
 import { ENCODING_GUARD_SERVICE } from "@mira/tool-api";
 import { createEncodingGuardService } from "./encoding-guard.ts";
 import { HookService } from "./hook-service.ts";
-import { isEnglishUiLanguage } from "./mira-config.ts";
+import { inferMiraHomeDir, isEnglishUiLanguage } from "./mira-config.ts";
 import { MemoryService } from "./memory-service.ts";
 import { HABIT_SERVICE_NAME, HabitService } from "./habit-service.ts";
 import { PRESENCE_SERVICE_NAME, PresenceService } from "./presence-service.ts";
@@ -130,6 +130,7 @@ import { registerPlanRpcCommands } from "./rpc/plan-rpc.ts";
 import { registerReminderRpcCommands } from "./rpc/reminder-rpc.ts";
 import { registerPrivacyRpcCommands } from "./rpc/privacy-rpc.ts";
 import { registerStatusRpcCommands } from "./rpc/status-rpc.ts";
+import { registerStorageRpcCommands } from "./rpc/storage-rpc.ts";
 import { registerTeamRpcCommands } from "./rpc/team-rpc.ts";
 import { registerToolsRpcCommands } from "./rpc/tools-rpc.ts";
 import { registerUnattendedRpcCommands } from "./rpc/unattended-rpc.ts";
@@ -162,6 +163,7 @@ import { SessionInboxService } from "./session-inbox.ts";
 import { AppError, SessionService } from "./session-service.ts";
 import { SlashCommandRegistry } from "./slash-command-registry.ts";
 import { StatusService } from "./status-service.ts";
+import { STORAGE_SERVICE_NAME, StorageService } from "./storage/index.ts";
 import { TeamModeService } from "./team-mode-service.ts";
 import { PlanModeService } from "./plan-mode-service.ts";
 import { TeamService } from "./team-service.ts";
@@ -252,6 +254,7 @@ export class CoreRpcRouter {
   readonly appHost: AppPluginHost;
   readonly configService: LayeredConfigService;
   readonly privacy: PrivacyService;
+  readonly storage: StorageService;
   readonly prompts: PromptTemplateRegistry;
   readonly keybindings: KeybindingRegistry;
   readonly promptHistory: PromptHistoryService;
@@ -851,6 +854,25 @@ export class CoreRpcRouter {
       kernel.services.register(BROWSER_SERVICE_NAME, this.browser, "core");
     }
     this.browser.attachAttentionProvider(this.attention);
+    this.storage =
+      kernel.services.tryGet<StorageService>(STORAGE_SERVICE_NAME) ??
+      new StorageService({
+        kernel,
+        sessions: this.sessions,
+        configStore: this.models.configStore,
+        configService: this.configService,
+        browser: this.browser,
+        daemon: this.daemon,
+        miraHome: inferMiraHomeDir(globalConfigPath),
+      });
+    if (!kernel.services.has(STORAGE_SERVICE_NAME)) {
+      kernel.services.register(STORAGE_SERVICE_NAME, this.storage, "core");
+    }
+    this.hydrationPromises.push(
+      this.storage.hydrateFromStore().catch((err: unknown) => {
+        console.error("[rpc-router] storage.hydrateFromStore failed:", err);
+      }),
+    );
     this.secretary =
       kernel.services.tryGet<SecretaryService>(SECRETARY_SERVICE_NAME) ??
       new SecretaryService({
@@ -1056,6 +1078,7 @@ export class CoreRpcRouter {
       appHost: this.appHost,
       configService: this.configService,
       privacy: this.privacy,
+      storage: this.storage,
       prompts: this.prompts,
       keybindings: this.keybindings,
       promptHistory: this.promptHistory,
@@ -1151,6 +1174,7 @@ export class CoreRpcRouter {
     registerPlanRpcCommands(ctx);
     registerReminderRpcCommands(ctx);
     registerPrivacyRpcCommands(ctx);
+    registerStorageRpcCommands(ctx);
     registerGitRpcCommands(ctx);
     registerModelRpcCommands(ctx);
     registerConfigRpcCommands(ctx);
@@ -1551,6 +1575,7 @@ export class CoreRpcRouter {
     await this.browser.dispose().catch(() => {});
     this.appHost.disposeAll();
     this.remoteControl.dispose();
+    this.storage.dispose();
     this.privacy.dispose();
     this.unsubAutopilotDrivers();
     this.secretary.dispose();

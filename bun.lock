@@ -20,6 +20,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@mira/runtime-api": "workspace:*",
+        "@mira/storage-api": "workspace:*",
       },
     },
     "adapters/runtime-dim": {
@@ -27,6 +28,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@mira/runtime-api": "workspace:*",
+        "@mira/storage-api": "workspace:*",
       },
     },
     "adapters/runtime-pi": {
@@ -38,6 +40,7 @@
         "@earendil-works/pi-mcp": "1.11.0",
         "@mira/model-api": "workspace:*",
         "@mira/runtime-api": "workspace:*",
+        "@mira/storage-api": "workspace:*",
       },
     },
     "adapters/store-sqlite": {
@@ -155,6 +158,7 @@
         "@mira/model-api": "workspace:*",
         "@mira/privacy-api": "workspace:*",
         "@mira/runtime-api": "workspace:*",
+        "@mira/storage-api": "workspace:*",
         "@mira/store-api": "workspace:*",
         "@mira/supervisor-api": "workspace:*",
         "@mira/tool-api": "workspace:*",
@@ -195,6 +199,10 @@
     },
     "packages/runtime-api": {
       "name": "@mira/runtime-api",
+      "version": "0.1.0",
+    },
+    "packages/storage-api": {
+      "name": "@mira/storage-api",
       "version": "0.1.0",
     },
     "packages/store-api": {
@@ -661,6 +669,8 @@
     "@mira/runtime-dim": ["@mira/runtime-dim@workspace:adapters/runtime-dim"],
 
     "@mira/runtime-pi": ["@mira/runtime-pi@workspace:adapters/runtime-pi"],
+
+    "@mira/storage-api": ["@mira/storage-api@workspace:packages/storage-api"],
 
     "@mira/store-api": ["@mira/store-api@workspace:packages/store-api"],
 

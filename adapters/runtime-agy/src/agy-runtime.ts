@@ -30,6 +30,7 @@ import type {
   TurnContext,
   UserInput,
 } from "@mira/runtime-api";
+import type { StorageArea } from "@mira/storage-api";
 import { AcpRpcError, AcpStdioClient } from "./acp-client.ts";
 import { AsyncQueue } from "./async-queue.ts";
 import {
@@ -39,6 +40,7 @@ import {
   type ProcessEntry,
   type ProcessListProvider,
 } from "./process-monitor.ts";
+import { createAgyStorageArea } from "./storage-area.ts";
 
 export const AGY_RUNTIME_ID = "agy";
 export const AGY_BUILTIN_PROVIDER_ID = "antigravity";
@@ -1913,6 +1915,12 @@ export class AgyRuntime implements AgentRuntime {
 
   capabilities(): RuntimeCapabilities {
     return AGY_CAPABILITIES;
+  }
+
+  storageArea(): StorageArea {
+    return createAgyStorageArea({
+      dataDir: this.dataDir ?? resolveDefaultAgyDataDir(),
+    });
   }
 
   supportedApis(): readonly string[] {

@@ -13,6 +13,7 @@ import {
   FileText,
   Globe,
   Info,
+  HardDrive,
   Keyboard,
   Layers,
   Lock,
@@ -123,6 +124,7 @@ import { RemoteSettingsTab } from "./settings/RemoteSettingsTab.tsx";
 import { RolesSettingsTab } from "./settings/RolesSettingsTab.tsx";
 import { RuntimeSettingsTab } from "./settings/RuntimeSettingsTab.tsx";
 import { ShortcutsSettingsTab } from "./settings/ShortcutsSettingsTab.tsx";
+import { StorageSettingsTab } from "./settings/StorageSettingsTab.tsx";
 import { TeamSettingsTab } from "./settings/TeamSettingsTab.tsx";
 import { ThemePresetPicker } from "./settings/ThemePresetGrid.tsx";
 import { ToolsSettingsTab } from "./settings/ToolsSettingsTab.tsx";
@@ -252,6 +254,7 @@ const NAV_GROUPS: readonly {
     groupKey: "settings.navGroups.system",
     items: [
       { id: "runtime", labelKey: "settings.tabs.runtime", icon: Cpu },
+      { id: "storage", labelKey: "settings.tabs.storage", icon: HardDrive },
       {
         id: "remote",
         labelKey: "settings.tabs.remote",
@@ -275,6 +278,7 @@ const TAB_REQUIRED_COMMAND: Readonly<Partial<Record<SettingsTab, string>>> = {
   automation: "automation.list",
   remote: "remoteControl.status",
   privacy: "privacy.status",
+  storage: "storage.overview",
 };
 
 const ALL_TABS: readonly NavItem[] = [
@@ -1439,6 +1443,7 @@ export function SettingsModal() {
                 )}
                 {activeTab === "memory" && <MemorySettingsTab />}
                 {activeTab === "privacy" && <PrivacySettingsTab />}
+                {activeTab === "storage" && <StorageSettingsTab />}
 
                 {activeTab === "general" && (
                   <div className="space-y-5">

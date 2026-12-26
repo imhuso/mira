@@ -313,6 +313,52 @@ export class ProfileManager {
     return path.join(this.miraHome, "browser", "profiles");
   }
 
+  /** True when the profile currently has an active lease or running Chromium process. */
+  isProfileBusy(profileId: string): boolean {
+    if (this.leases.has(profileId) || this.namedProcesses.has(profileId)) {
+      return true;
+    }
+    const lockPath = path.join(this.profilesRoot(), profileId, "lease.lock");
+    let content: string;
+    try {
+      content = fs.readFileSync(lockPath, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        return false;
+      }
+      // Lock file exists (or cannot be read): conservatively treat as busy (S3).
+      return true;
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(content);
+    } catch {
+      // Corrupt or partially written lock file: conservatively treat as busy (S3).
+      return true;
+    }
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      typeof (raw as { pid?: unknown }).pid !== "number" ||
+      !Number.isInteger((raw as { pid: number }).pid) ||
+      (raw as { pid: number }).pid <= 0
+    ) {
+      return true;
+    }
+    try {
+      process.kill((raw as { pid: number }).pid, 0);
+      return true;
+    } catch (err) {
+      // ESRCH means the PID is gone; EPERM means it is alive under another UID.
+      return (err as NodeJS.ErrnoException).code !== "ESRCH";
+    }
+  }
+
+  /** True when the shared ephemeral browser host process is running. */
+  isEphemeralHostRunning(): boolean {
+    return this.ephemeralHost !== null || this.ephemeralHostPromise !== null;
+  }
+
   private snapshotsRoot(profileId: string): string {
     return path.join(this.miraHome, "browser", "snapshots", profileId);
   }

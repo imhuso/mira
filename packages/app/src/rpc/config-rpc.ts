@@ -2,16 +2,23 @@ import { execFile } from "node:child_process";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ThinkingLevel } from "@mira/runtime-api";
+import type { CallerContext } from "@mira/ui-api";
 import {
   KEYBINDING_ACTIONS,
   MEMORY_CONFIG_KEY_METADATA,
   PROMPT_TEMPLATE_IDS,
   UNIFIED_NAMESPACE_ROOTS,
+  coerceValueForSchema,
   configKeySetCommand,
+  isStorageRetentionPolicyLoosened,
   listConfigKeyMetadata,
+  lookupFieldSchema,
+  resolveStorageConfig,
+  unifiedNamespacesSchema,
   type UnifiedNamespaceRoot,
   type WritableConfigScope,
 } from "../config/index.ts";
+import { assertUserOnlyAction } from "../unattended-attribution.ts";
 import {
   BUILTIN_CODE_FONTS,
   BUILTIN_COLOR_THEMES,
@@ -80,6 +87,64 @@ import { isRecord, requireString } from "./params.ts";
 import { RpcParamError, type RpcContext } from "./types.ts";
 
 let systemFontFamiliesCache: Promise<readonly string[]> | undefined;
+
+function assertStorageConfigWriteAllowed(
+  ctx: RpcContext,
+  action: "set" | "unset",
+  key: string,
+  rawVal: unknown,
+  caller: CallerContext | undefined,
+  invokerSessionId: string | undefined,
+): void {
+  if (key !== "storage" && !key.startsWith("storage.")) {
+    return;
+  }
+  const currentConfig = resolveStorageConfig(ctx.getConfigStore().read().storage);
+  const current = currentConfig.retention;
+  const simulated: Record<string, unknown> = structuredClone({
+    storage: currentConfig,
+  });
+  const segments = key.split(".").filter(Boolean);
+  if (action === "set") {
+    const fieldSchema = lookupFieldSchema(unifiedNamespacesSchema, key);
+    if (!fieldSchema) {
+      return;
+    }
+    const coerced = coerceValueForSchema(fieldSchema, rawVal);
+    const parsed = fieldSchema.safeParse(coerced);
+    if (!parsed.success) {
+      return;
+    }
+    let cursor = simulated;
+    for (let i = 0; i < segments.length - 1; i++) {
+      const seg = segments[i]!;
+      const next = cursor[seg];
+      if (!next || typeof next !== "object" || Array.isArray(next)) {
+        cursor[seg] = {};
+      }
+      cursor = cursor[seg] as Record<string, unknown>;
+    }
+    cursor[segments[segments.length - 1]!] = parsed.data;
+  } else {
+    let cursor: Record<string, unknown> | undefined = simulated;
+    for (let i = 0; i < segments.length - 1; i++) {
+      const seg = segments[i]!;
+      const next = cursor[seg];
+      if (!next || typeof next !== "object" || Array.isArray(next)) {
+        cursor = undefined;
+        break;
+      }
+      cursor = next as Record<string, unknown>;
+    }
+    if (cursor) {
+      delete cursor[segments[segments.length - 1]!];
+    }
+  }
+  const next = resolveStorageConfig(simulated.storage).retention;
+  if (isStorageRetentionPolicyLoosened(current, next)) {
+    assertUserOnlyAction(caller, invokerSessionId, "扩大自动清理范围");
+  }
+}
 
 function runText(file: string, args: readonly string[]): Promise<string> {
   // Executor form: tsconfig lib predates Promise.withResolvers.
@@ -398,6 +463,14 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
         scope,
         caller,
         ctx.devices.getRemoteConfig().scopes,
+      );
+      assertStorageConfigWriteAllowed(
+        ctx,
+        "set",
+        key,
+        rawVal,
+        caller,
+        parseOptionalString(p.invokerSessionId),
       );
 
       if (unified) {
@@ -1654,6 +1727,14 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
         resolvedScope,
         caller,
         ctx.devices.getRemoteConfig().scopes,
+      );
+      assertStorageConfigWriteAllowed(
+        ctx,
+        "unset",
+        key,
+        undefined,
+        caller,
+        parseOptionalString(p.invokerSessionId),
       );
 
       if (unified) {
