@@ -467,6 +467,7 @@ const SYSTEM_NOTICE_LABEL_KEYS = {
   "context-handoff": "stream.systemNoticeContextHandoff",
   "restart-resume": "stream.systemNoticeRestartResume",
   "budget-reminder": "stream.systemNoticeBudgetReminder",
+  "outcome-reminder": "stream.systemNoticeOutcomeReminder",
   "cwd-moved": "stream.systemNoticeCwdMoved",
   reminder: "stream.systemNoticeReminder",
 } as const satisfies Record<SystemNoticeKind, string>;

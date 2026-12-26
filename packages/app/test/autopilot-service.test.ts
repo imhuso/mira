@@ -547,6 +547,74 @@ describe("AutopilotService periodic refill", () => {
     service.dispose();
   });
 
+  it("wakes from standby for a new issue, in every mode, without repeating the notice", async () => {
+    for (const input of [{ mode: "rolling" as const }, { mode: "batch" as const }]) {
+      const harness = createHarness({ pollItems: [], refillCheckIntervalMs: 10 });
+      const { cwd, service } = harness;
+      await service.start({ cwd, batchSize: 2, ...input });
+      await ticks();
+      expect(harness.notify).toHaveBeenCalledTimes(1);
+      expect(harness.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ details: expect.objectContaining({ event: "standby" }) }),
+      );
+
+      harness.pollItems.push(issue(1));
+      await ticks();
+      expect(startedIds(harness)).toEqual(["local:1"]);
+      expect(((await service.status({ cwd })) as AutopilotStatus).standby).toBeUndefined();
+      service.dispose();
+    }
+  });
+
+  it("asks before starting the batch that ends a standby when batches need confirmation", async () => {
+    const harness = createHarness({ pollItems: [issue(1)], refillCheckIntervalMs: 10 });
+    const { cwd, service } = harness;
+    await service.start({ cwd, batchSize: 1, mode: "batch", confirmBatches: true });
+    harness.kernel.events.emit(SESSION_DELIVERY_CHANGED_TOPIC, {
+      sessionId: "sess-1",
+      delivery: { sessionId: "sess-1", state: "delivered", pr: { number: 101, state: "merged" } },
+    });
+    await ticks();
+    expect(((await service.status({ cwd })) as AutopilotStatus).standby).toBe(true);
+
+    harness.pollItems.push(issue(2));
+    await ticks();
+    const status = (await service.status({ cwd })) as AutopilotStatus;
+    expect(status.awaitingBatchApproval).toMatchObject({ nextBatch: 2 });
+    expect(startedIds(harness)).toEqual(["local:1"]);
+    service.dispose();
+  });
+
+  it("does not wake after the user stopped a run in standby", async () => {
+    const harness = createHarness({ pollItems: [], refillCheckIntervalMs: 10 });
+    const { cwd, service } = harness;
+    await service.start({ cwd, batchSize: 2 });
+    await service.stop({ cwd });
+    harness.pollItems.push(issue(1));
+    await ticks();
+    expect(startedIds(harness)).toEqual([]);
+    expect(((await service.status({ cwd })) as AutopilotStatus).enabled).toBe(false);
+    service.dispose();
+  });
+
+  it("stays in standby across a restart, silently, and still picks up new issues", async () => {
+    const store = createMemoryAutopilotStore();
+    const first = createHarness({ pollItems: [], store });
+    const { cwd } = first;
+    await first.service.start({ cwd, batchSize: 2 });
+    first.service.dispose();
+
+    const second = createHarness({ cwd, pollItems: [], store, refillCheckIntervalMs: 10 });
+    await second.service.hydrateFromStore();
+    await ticks();
+    expect(((await second.service.status({ cwd })) as AutopilotStatus).standby).toBe(true);
+    expect(second.notify).not.toHaveBeenCalled();
+    second.pollItems.push(issue(1));
+    await ticks();
+    expect(startedIds(second)).toEqual(["local:1"]);
+    second.service.dispose();
+  });
+
   it("starts explicit ids without requiring them to be ready", async () => {
     const harness = createHarness({ pollItems: [] });
     await harness.service.start({ cwd: harness.cwd, ids: ["local:9"] });
@@ -863,8 +931,7 @@ describe("AutopilotService", () => {
     );
 
     const status = (await service.status({ cwd })) as AutopilotStatus;
-    expect(status.enabled).toBe(false);
-    expect(status.stoppedReason).toBe("no_items");
+    expect(status).toMatchObject({ enabled: true, standby: true });
     const batches = await service.batches({ cwd });
     expect(batches[0]?.items[0]).toMatchObject({
       issueId: "local:1",
@@ -1000,7 +1067,7 @@ describe("AutopilotService", () => {
     ]);
   });
 
-  it("refills rolling batches as items complete and stops when no candidates remain", async () => {
+  it("refills rolling batches as items complete and stands by when no candidates remain", async () => {
     const harness = createHarness({
       pollItems: [
         { number: 1, title: "Issue one" },
@@ -1056,8 +1123,7 @@ describe("AutopilotService", () => {
     await merge(3);
     await merge(4);
     status = (await service.status({ cwd })) as AutopilotStatus;
-    expect(status.enabled).toBe(false);
-    expect(status.stoppedReason).toBe("no_items");
+    expect(status).toMatchObject({ enabled: true, standby: true });
 
     const startedIds = harness.dispatch.mock.calls
       .filter(([command]) => command === "issue.start")
@@ -1071,7 +1137,7 @@ describe("AutopilotService", () => {
     expect(startedIds).toEqual([1, 2, 3, 4]);
   });
 
-  it("stops with no_items when the source returns no candidates", async () => {
+  it("stands by and says so once when the source returns no candidates", async () => {
     const harness = createHarness({ pollItems: [] });
     const { cwd, service } = harness;
 
@@ -1079,16 +1145,11 @@ describe("AutopilotService", () => {
     await harness.flush();
 
     const status = (await service.status({ cwd })) as AutopilotStatus;
-    expect(status.enabled).toBe(false);
-    expect(status.stoppedReason).toBe("no_items");
+    expect(status).toMatchObject({ enabled: true, standby: true });
     expect(harness.dispatch).not.toHaveBeenCalled();
+    expect(harness.notify).toHaveBeenCalledTimes(1);
     expect(harness.notify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        details: expect.objectContaining({
-          event: "stopped",
-          reason: "no_items",
-        }),
-      }),
+      expect.objectContaining({ details: expect.objectContaining({ event: "standby" }) }),
     );
   });
 
@@ -5239,7 +5300,7 @@ describe("AutopilotService excluded candidates", () => {
       },
     });
 
-    // 2. When a run is active, status() & autopilot.updated cap excludedCandidates at 20
+    // 2. When a run is active, status() & autopilot.updated carry them too
     eligibleItems = [
       {
         key: "github:100",
@@ -5255,13 +5316,13 @@ describe("AutopilotService excluded candidates", () => {
     ];
     const started = await service.start({ cwd, batchSize: 1, mode: "rolling" });
     expect(started.enabled).toBe(true);
-    expect(started.excludedCandidates).toHaveLength(20);
+    expect(started.excludedCandidates).toHaveLength(25);
     expect(started.excludedCandidates![0]?.issueId).toBe("github:101");
 
     const currentStatus = (await service.status({ cwd })) as AutopilotStatus;
-    expect(currentStatus.excludedCandidates).toHaveLength(20);
+    expect(currentStatus.excludedCandidates).toHaveLength(25);
     const lastEmitted = updates[updates.length - 1];
-    expect(lastEmitted?.excludedCandidates).toHaveLength(20);
+    expect(lastEmitted?.excludedCandidates).toHaveLength(25);
 
     service.dispose();
   });
@@ -5446,7 +5507,7 @@ describe("Autopilot interjection, explicit takeover and hand-back adoption", () 
     // Take over sess-1
     await service.takeoverSession({ sessionId: "sess-1" });
     const afterTakeover = (await service.status({ cwd })) as AutopilotStatus;
-    expect(afterTakeover.enabled).toBe(false); // single issue exhausted after takeover
+    expect(afterTakeover.standby).toBe(true); // single issue exhausted after takeover
 
     // Restart with a second issue so AP stays running while sess-1 is taken_over
     const harness2 = createHarness({

@@ -2197,7 +2197,7 @@ export class SecretaryService {
             target: {
               type: "integer",
               description:
-                "Optional number of issues to deliver before stopping (1–999); omit to work until nothing is left",
+                "Optional number of issues to deliver before stopping (1–999); omit to keep picking up new issues",
             },
             batchSize: {
               type: "integer",

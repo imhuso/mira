@@ -123,6 +123,7 @@ export function registerBuiltinAutopilotDrivers(
       if (
         event.actionable ||
         event.kind === "batch_completed" ||
+        event.kind === "autopilot_standby" ||
         event.kind === "autopilot_stopped"
       ) {
         await deps.notifySecretary(event);

@@ -107,6 +107,7 @@ const EMPTY_SLOT_PREVIEW_LIMIT = 8;
 const MAX_FAILURE_WINDOW = 16;
 export const AUTOPILOT_MAX_TARGET = 999;
 export const AUTOPILOT_QUEUED_PREVIEW_LIMIT = 20;
+const AUTOPILOT_EXCLUDED_PREVIEW_LIMIT = 100;
 export const AUTOPILOT_NEXT_DEFAULT_TIMEOUT_MS = 300_000;
 export const AUTOPILOT_NEXT_MAX_TIMEOUT_MS = 600_000;
 const DRIVER_WATCH_INTERVAL_MS = 15_000;
@@ -170,6 +171,7 @@ export const AUTOPILOT_MILESTONE_EVENT_KINDS: readonly AutopilotEventKind[] = [
   "dispatch_held",
   "dispatch_resumed",
   "driver_changed",
+  "autopilot_standby",
   "autopilot_stopped",
 ];
 
@@ -222,7 +224,7 @@ export interface AutopilotStartInput {
   readonly driverLabel?: string;
   /** Limit the run to these generic issue ids (`provider:key` or bare key). */
   readonly ids?: readonly string[];
-  /** Stop after this many issues are delivered; omitted means "until nothing is left". */
+  /** Stop after this many issues are delivered; omitted means no limit. */
   readonly target?: number;
   /** Return immediately after persisting the run and dispatch the first batch in background. */
   readonly async?: boolean;
@@ -607,6 +609,8 @@ export interface AutopilotStatus {
   /** Set while holding off starting new issues because the global teammate queue is long. */
   readonly queueHold?: AutopilotQueueHold;
   readonly waitingForSession?: boolean;
+  /** Nothing is ready to start; the run is on and picks up new issues by itself. */
+  readonly standby?: boolean;
   readonly dispatching?: boolean;
   readonly confirmBatches?: boolean;
   readonly awaitingBatchApproval?: AutopilotPendingBatchApproval;
@@ -730,6 +734,8 @@ interface InternalState {
   refillQueued?: boolean;
   /** The last source poll failed; repeated failures are not logged as new activity. */
   pollFailing?: boolean;
+  /** Ran out of issues and announced it; cleared once a session is attached. */
+  standby?: boolean;
   /** Last observed queue snapshot, used as fallback while queue provider is hydrating. */
   lastQueueSnapshot?: AgentQueueSnapshot;
   /** Fingerprint of the last emitted `queueHold` status, to avoid redundant updates. */
@@ -1947,8 +1953,127 @@ export class AutopilotService {
     return true;
   }
 
-  /** Nothing left to pick up: an explicit id list that was fully delivered counts as reached. */
-  private async stopExhausted(state: InternalState): Promise<void> {
+  /** Issues the board holds back because of a label, for telling the user why nothing starts. */
+  private heldByLabel(
+    state: InternalState,
+  ): Array<{ readonly issueId: string; readonly label?: string }> {
+    const held = new Map<string, { readonly issueId: string; readonly label?: string }>();
+    for (const item of state.items) {
+      if (item.state === "skipped" && item.skipReason === "blocking_label") {
+        held.set(item.issueId, { issueId: item.issueId });
+      }
+    }
+    for (const { issueId, reason, detail } of state.excludedCandidates) {
+      if (reason !== "blocking_label") continue;
+      held.set(issueId, {
+        issueId,
+        ...(typeof detail?.label === "string" ? { label: detail.label } : {}),
+      });
+    }
+    return [...held.values()];
+  }
+
+  private heldByLabelText(state: InternalState): string {
+    const held = this.heldByLabel(state);
+    if (held.length === 0) return "";
+    const shown = held.slice(0, 5).map(({ issueId, label }) => {
+      const ref = `#${issueId.split(/[:#]/).pop()}`;
+      return label ? this.text(`${ref} (${label})`, `${ref}（${label}）`) : ref;
+    });
+    const more = held.length > shown.length;
+    return this.text(
+      `${held.length} held back by a label: ${shown.join(", ")}${more ? ", …" : ""}`,
+      `${held.length} 个被标签拦下：${shown.join("、")}${more ? " 等" : ""}`,
+    );
+  }
+
+  /** Keeps the run on with nothing to do; `refillOpenSlots` starts issues that become ready. */
+  private async enterStandby(state: InternalState): Promise<void> {
+    if (!state.record.enabled) return;
+    const announced = state.standby === true;
+    state.standby = true;
+    this.emitStatus(state);
+    if (announced) return;
+    const { cwd } = state.record;
+    await this.recordEvent(state, {
+      kind: "autopilot_standby",
+      actionable: false,
+      payload: { heldByLabel: this.heldByLabel(state) },
+    });
+    const held = this.heldByLabelText(state);
+    await this.notify({
+      title: this.text("Project Autopilot", "项目托管"),
+      message: this.text(
+        `Project ${cwd}: nothing is ready to start, new issues will be picked up automatically${held ? `. ${held}` : ""}`,
+        `项目 ${cwd}：暂时没有可开工的需求，有新的会自动接手${held ? `。${held}` : ""}`,
+      ),
+      tone: "default",
+      level: "info",
+      details: { cwd, event: "standby" },
+    });
+  }
+
+  /** An idle run that still has to notice issues that become ready later. */
+  private awaitsNewIssues(state: InternalState): boolean {
+    const { enabled, draining, idsOnly, waitingForSession } = state.record;
+    return (
+      enabled &&
+      !draining &&
+      !idsOnly &&
+      !state.pendingBatchApproval &&
+      (state.standby === true || waitingForSession === true) &&
+      this.activeRunningCount(state) === 0
+    );
+  }
+
+  private async pickUpNewIssues(state: InternalState): Promise<void> {
+    // These are retried when a session settles; retrying them on every check would only loop.
+    const retriedLater = new Set(
+      state.items
+        .filter(
+          (item) =>
+            isTemporarySkippedItem(item) ||
+            (item.state === "skipped" && item.skipReason === "claim_bind_failed"),
+        )
+        .map((item) => item.issueId),
+    );
+    const polled = await this.pollCandidates(state, retriedLater);
+    if (this.disposed || polled.failed || !this.awaitsNewIssues(state)) return;
+    const fingerprint = (excluded: readonly AutopilotExcludedCandidate[]): string =>
+      excluded.map((entry) => `${entry.issueId}:${entry.reason}`).join("|");
+    const changed = fingerprint(state.excludedCandidates) !== fingerprint(polled.excluded);
+    state.excludedCandidates = polled.excluded;
+    if (polled.eligible.length === 0) {
+      if (changed) this.emitStatus(state);
+      return;
+    }
+    if (state.record.waitingForSession) {
+      await this.resumeWaiting(state);
+      return;
+    }
+    if (state.record.mode === "rolling") {
+      await this.fillRolling(state, { excludeIds: retriedLater });
+      return;
+    }
+    const { currentBatch, confirmBatches } = state.record;
+    if (this.batchItems(state, currentBatch).length === 0) {
+      await this.startBatch(state, currentBatch);
+    } else if (confirmBatches === true) {
+      await this.proposeBatch(state, currentBatch + 1);
+    } else {
+      await this.startBatch(state, currentBatch + 1);
+    }
+  }
+
+  /**
+   * Nothing left to pick up. A run over the whole board stands by for new issues; one limited to
+   * explicit ids is finished, and counts as reached when all of them were delivered.
+   */
+  private async settleExhausted(state: InternalState): Promise<void> {
+    if (!state.record.idsOnly && this.refillCheckIntervalMs() > 0) {
+      await this.enterStandby(state);
+      return;
+    }
     const reached =
       state.record.idsOnly === true &&
       state.record.targetCount === undefined &&
@@ -3595,7 +3720,7 @@ export class AutopilotService {
         ? {
             excludedCandidates: state.excludedCandidates.slice(
               0,
-              AUTOPILOT_QUEUED_PREVIEW_LIMIT,
+              AUTOPILOT_EXCLUDED_PREVIEW_LIMIT,
             ),
           }
         : {}),
@@ -3603,6 +3728,7 @@ export class AutopilotService {
       ...(state.record.draining ? { draining: { remaining: this.inFlightCount(state) } } : {}),
       ...(queueHold ? { queueHold } : {}),
       ...(state.record.waitingForSession ? { waitingForSession: true } : {}),
+      ...(state.standby && this.awaitsNewIssues(state) ? { standby: true } : {}),
       ...(state.dispatching ? { dispatching: true } : {}),
       ...(state.record.confirmBatches ? { confirmBatches: true } : {}),
       ...(state.pendingBatchApproval && !state.record.draining
@@ -6305,6 +6431,8 @@ export class AutopilotService {
   ): Promise<void> {
     const cwd = state.record.cwd;
     const paused = [...state.record.pausedAutomationIds];
+    const heldText = reason === "no_items" ? this.heldByLabelText(state) : "";
+    state.standby = undefined;
     state.pendingBatchApproval = undefined;
     state.remainingCandidates = [];
     state.excludedCandidates = [];
@@ -6405,7 +6533,7 @@ export class AutopilotService {
       payload: { reason },
     });
     this.emitStatus(state);
-    await this.notifyStop(state, reason);
+    await this.notifyStop(state, reason, heldText);
   }
 
   private isIssueBoardAvailable(): boolean {
@@ -6998,6 +7126,7 @@ export class AutopilotService {
     fallbackSummary?: SessionSummary,
   ): Promise<unknown> {
     item.sessionId = sessionId;
+    state.standby = undefined;
     const attachDriverId =
       state.record.driverId?.trim() || DEFAULT_AUTOPILOT_DRIVER_ID;
     const registeredAttachDriver = this.findRegisteredDriver(attachDriverId);
@@ -7999,7 +8128,7 @@ export class AutopilotService {
           return;
         }
         this.emitStatus(state);
-        await this.stopExhausted(state);
+        await this.settleExhausted(state);
         return;
       }
       const batchResult = await this.dispatchBatchItems(
@@ -8099,7 +8228,7 @@ export class AutopilotService {
         return;
       }
       this.emitStatus(state);
-      await this.stopExhausted(state);
+      await this.settleExhausted(state);
       return;
     }
     await ensureBatchStartedNotified();
@@ -8221,7 +8350,7 @@ export class AutopilotService {
           if (this.hasTemporarySkipped(state)) {
             await this.enterWaiting(state);
           } else {
-            await this.stopExhausted(state);
+            await this.settleExhausted(state);
           }
         } else {
           this.emitStatus(state);
@@ -8315,47 +8444,51 @@ export class AutopilotService {
     }
     if (await this.stopIfTargetReached(state)) return;
     if (state.record.confirmBatches === true) {
-      const nextBatch = batch + 1;
-      const candidates = (
-        await this.nextCandidates(
-          state,
-          Math.min(state.record.batchSize, this.targetRemaining(state)),
-        )
-      ).map(({ issueId, title }) => ({ issueId, title }));
-      if (candidates.length === 0) {
-        if (this.hasTemporarySkipped(state)) {
-          await this.enterWaiting(state);
-          return;
-        }
-        await this.stopExhausted(state);
-        return;
-      }
-      const pendingApproval: AutopilotPendingBatchApproval = {
-        nextBatch,
-        candidates,
-      };
-      state.pendingBatchApproval = pendingApproval;
-      state.record = {
-        ...state.record,
-        pendingBatchApproval: pendingApproval,
-        updatedAt: this.now(),
-      };
-      await this.persistRun(state);
-      await this.recordEvent(state, {
-        kind: "batch_approval_pending",
-        actionable: true,
-        batch: nextBatch,
-        payload: {
-          pendingId: `batch:${nextBatch}`,
-          nextBatch,
-          candidates,
-          hint: `Review candidate issues for batch ${nextBatch} and call \`mira autopilot advance --cwd ${state.record.cwd}\` (optionally with \`--ids ...\`) or \`mira autopilot stop\`.`,
-        },
-      });
-      this.emitStatus(state);
+      await this.proposeBatch(state, batch + 1);
       return;
     }
     await this.startBatch(state, batch + 1);
+  }
+
+  /** Asks the driver to confirm the next batch. */
+  private async proposeBatch(state: InternalState, nextBatch: number): Promise<void> {
+    const candidates = (
+      await this.nextCandidates(
+        state,
+        Math.min(state.record.batchSize, this.targetRemaining(state)),
+      )
+    ).map(({ issueId, title }) => ({ issueId, title }));
+    if (candidates.length === 0) {
+      if (this.hasTemporarySkipped(state)) {
+        await this.enterWaiting(state);
+        return;
+      }
+      await this.settleExhausted(state);
+      return;
+    }
+    const pendingApproval: AutopilotPendingBatchApproval = {
+      nextBatch,
+      candidates,
+    };
+    state.pendingBatchApproval = pendingApproval;
+    state.record = {
+      ...state.record,
+      pendingBatchApproval: pendingApproval,
+      updatedAt: this.now(),
+    };
+    await this.persistRun(state);
+    await this.recordEvent(state, {
+      kind: "batch_approval_pending",
+      actionable: true,
+      batch: nextBatch,
+      payload: {
+        pendingId: `batch:${nextBatch}`,
+        nextBatch,
+        candidates,
+        hint: `Review candidate issues for batch ${nextBatch} and call \`mira autopilot advance --cwd ${state.record.cwd}\` (optionally with \`--ids ...\`) or \`mira autopilot stop\`.`,
+      },
+    });
+    this.emitStatus(state);
   }
 
   async advanceBatch(input: AutopilotAdvanceInput): Promise<AutopilotStatus> {
@@ -9969,7 +10102,7 @@ export class AutopilotService {
 
   private hasPendingRefillWork(state: InternalState): boolean {
     // An ids-only run starts nothing here, but its count of ready issues outside must stay current.
-    if (this.hasFreeRollingSlots(state)) return true;
+    if (this.hasFreeRollingSlots(state) || this.awaitsNewIssues(state)) return true;
     return (
       state.record.enabled &&
       !state.record.draining &&
@@ -10000,10 +10133,19 @@ export class AutopilotService {
     if (this.isGlobalCapReached()) return;
     this.scheduleGlobalRefill();
     for (const [cwd, state] of this.states) {
-      if (state.refillQueued || !this.hasFreeRollingSlots(state)) continue;
+      if (
+        state.refillQueued ||
+        (!this.hasFreeRollingSlots(state) && !this.awaitsNewIssues(state))
+      ) {
+        continue;
+      }
       state.refillQueued = true;
       this.schedule(cwd, async () => {
         try {
+          if (!this.disposed && this.stateOf(cwd) === state && this.awaitsNewIssues(state)) {
+            await this.pickUpNewIssues(state);
+            return;
+          }
           if (this.disposed || this.stateOf(cwd) !== state || !this.hasFreeRollingSlots(state)) {
             return;
           }
@@ -10582,6 +10724,8 @@ export class AutopilotService {
             const current = this.stateOf(run.cwd);
             if (!current?.record.enabled) return;
             if (this.activeRunningCount(current) > 0) return;
+            // Idle before the restart as well: do not announce it again.
+            current.standby = true;
             const batchItems = this.batchItems(current, current.record.currentBatch);
             if (current.record.mode === "rolling") {
               await this.fillRolling(current);
@@ -11366,6 +11510,7 @@ export class AutopilotService {
   private async notifyStop(
     state: InternalState,
     reason: AutopilotStoppedReason,
+    heldText: string,
   ): Promise<void> {
     const rollingFailure = state.record.mode === "rolling";
     const { progress } = this.computePoolProgress(state);
@@ -11396,8 +11541,8 @@ export class AutopilotService {
     await this.notify({
       title: this.text("Project Autopilot", "项目托管"),
       message: this.text(
-        `Project ${state.record.cwd}: autopilot stopped (${reasonText})`,
-        `项目 ${state.record.cwd}：项目托管已停止（${reasonText}）`,
+        `Project ${state.record.cwd}: autopilot stopped (${reasonText})${heldText ? `. ${heldText}` : ""}`,
+        `项目 ${state.record.cwd}：项目托管已停止（${reasonText}）${heldText ? `。${heldText}` : ""}`,
       ),
       tone:
         reason === "user"

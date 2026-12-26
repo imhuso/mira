@@ -1570,6 +1570,7 @@ export type SystemNoticeKind =
   | "restart-resume"
   | "reminder"
   | "budget-reminder"
+  | "outcome-reminder"
   | "cwd-moved";
 
 interface MissingOutcomeTurnInfo {
@@ -3556,9 +3557,11 @@ export class SessionService {
   private requiresOutcomeReport(managed: ManagedSession, turn: MissingOutcomeTurnInfo): boolean {
     const meta = managed.metadata;
     if (meta?.role === "secretary") return false;
+    if (!this.getSessionExperienceConfig(managed.cwd).outcome.enabled) return false;
     // Native CLI bridges run their own tool loop; report_outcome is synthesized by the
     // bridge at best. Holding the session to a tool it cannot call only produces stalls.
     if (isToolLessServedModel(managed.servedModel)) return false;
+    if (turn.noticeKind === "outcome-reminder") return true;
     // The user asked interactively while present and got a direct answer: nothing left unreported.
     // Programmatic turns (automation, GitHub Issue start, secretary dispatch) still require a report.
     if (turn.source === "user" && !turn.programmatic && !turn.away && turn.replied) return false;
@@ -3601,6 +3604,50 @@ export class SessionService {
       return true;
     }
     return false;
+  }
+
+  /** The session is asked once to report its own result before the user is bothered about it. */
+  private shouldRemindOutcome(managed: ManagedSession, turn: MissingOutcomeTurnInfo): boolean {
+    return (
+      turn.noticeKind !== "outcome-reminder" &&
+      !managed.parentSessionId &&
+      !managed.outcome &&
+      !managed.carriedOutcome &&
+      !managed.archived &&
+      !managed.manualAbort &&
+      !managed.steeringInProgress &&
+      !this.draining &&
+      managed.queuedPrompts.length === 0 &&
+      managed.pendingApprovals.size === 0 &&
+      this.countPendingAsks(managed) === 0 &&
+      this.countActiveSubagents(managed.id) === 0 &&
+      this.countRunningBashJobs(managed.id) === 0 &&
+      this.requiresOutcomeReport(managed, turn)
+    );
+  }
+
+  private sendOutcomeReminder(managed: ManagedSession, turn: MissingOutcomeTurnInfo): void {
+    const configStore = this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
+    const text =
+      resolvePromptLanguage(configStore?.read().language) === "en"
+        ? "Your last turn ended without a reported result. Check the actual state, then: if everything is finished, call `report_outcome` with `done`; if work remains, finish it first and then report; if only the user can unblock it, report `needs_user` or `blocked` and say exactly what is needed. Do not repeat a conclusion you already gave."
+        : "上一轮结束时没有汇报结果。请核对实际状态：已全部完成，调用 `report_outcome` 标记 `done`；还没做完，先继续做完再汇报；确实只有用户才能解决，标记 `needs_user` 或 `blocked` 并写明需要什么。已经给出过的结论不要重复。";
+    // The turn end kept the session `running` so nobody acted on a gap between the two turns.
+    managed.status = "idle";
+    try {
+      this.beginPrompt(
+        managed.id,
+        { text },
+        { source: "system", noticeKind: "outcome-reminder" },
+      ).catch(ignoreError("outcomeReminder"));
+    } catch (err) {
+      logIgnoredError("outcomeReminder", err);
+      this.handleMissingOutcomeIfNeeded(managed, turn);
+      this.refreshActivity(managed, Date.now(), true);
+      this.persistSessionSummary(managed);
+      this.emitActivityChanged(managed.id);
+      this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(managed));
+    }
   }
 
   private handleMissingOutcomeIfNeeded(managed: ManagedSession, turn: MissingOutcomeTurnInfo): void {
@@ -14396,6 +14443,7 @@ export class SessionService {
       let endedWithError: string | undefined;
       let endedReason: "done" | "aborted" | "error" | "interrupted" | undefined;
       let sawTurnEnd = false;
+      let outcomeReminderTurn: MissingOutcomeTurnInfo | undefined;
       let preRecordedHardCooldown = false;
 
       // The secretary may run driver turns on its own model.
@@ -15412,7 +15460,21 @@ export class SessionService {
                 managed.pendingHandoffSettlement = {};
               }
             }
-            if (!handoffClaimedAtTurnEnd) {
+            const missingOutcomeTurn: MissingOutcomeTurnInfo = {
+              source: turnSource,
+              noticeKind: turnNoticeKind,
+              programmatic: turnProgrammatic,
+              away: turnAwayAtStart || this.isPresenceAway(),
+              replied: assistantTurnText.trim().length > 0,
+            };
+            if (
+              endedReason === "done" &&
+              !handoffClaimedAtTurnEnd &&
+              this.shouldRemindOutcome(managed, missingOutcomeTurn)
+            ) {
+              // Stay `running`: an idle blip here would let listeners settle the session.
+              outcomeReminderTurn = missingOutcomeTurn;
+            } else if (!handoffClaimedAtTurnEnd) {
               managed.status = "idle";
               managed.lastError = undefined;
               this.refreshActivity(managed, Date.now(), true);
@@ -15436,23 +15498,9 @@ export class SessionService {
               this.rateLimitRetryCounts.delete(sessionId);
               managed.fallbackTried = undefined;
               if (handoffClaimedAtTurnEnd) {
-                managed.pendingHandoffSettlement = {
-                  missingOutcomeTurn: {
-                    source: turnSource,
-                    noticeKind: turnNoticeKind,
-                    programmatic: turnProgrammatic,
-                    away: turnAwayAtStart || this.isPresenceAway(),
-                    replied: assistantTurnText.trim().length > 0,
-                  },
-                };
-              } else {
-                this.handleMissingOutcomeIfNeeded(managed, {
-                  source: turnSource,
-                  noticeKind: turnNoticeKind,
-                  programmatic: turnProgrammatic,
-                  away: turnAwayAtStart || this.isPresenceAway(),
-                  replied: assistantTurnText.trim().length > 0,
-                });
+                managed.pendingHandoffSettlement = { missingOutcomeTurn };
+              } else if (!outcomeReminderTurn) {
+                this.handleMissingOutcomeIfNeeded(managed, missingOutcomeTurn);
               }
             } else if (turnAcquiredProbe && turnHealthModel?.provider) {
               this.getModelService()?.releaseHalfOpenProbe?.(
@@ -15461,7 +15509,7 @@ export class SessionService {
               );
             }
           }
-          if (!handoffClaimedAtTurnEnd) {
+          if (!handoffClaimedAtTurnEnd && !outcomeReminderTurn) {
             this.persistSessionSummary(managed);
             this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(managed));
           }
@@ -15620,7 +15668,9 @@ export class SessionService {
           this.refreshActivity(managed, Date.now(), true);
         }
         this.emitActivityChanged(sessionId);
-        if (
+        if (outcomeReminderTurn && managed.status === "running") {
+          this.sendOutcomeReminder(managed, outcomeReminderTurn);
+        } else if (
           managed.status === "idle" &&
           !managed.steeringInProgress &&
           !managed.manualAbort &&
@@ -17247,6 +17297,12 @@ export class SessionService {
           !managed.contextHandoffAbortedByUser &&
           !managed.manualAbort
         ) {
+          const { missingOutcomeTurn } = pendingSettlement;
+          if (missingOutcomeTurn && this.shouldRemindOutcome(managed, missingOutcomeTurn)) {
+            release?.();
+            this.sendOutcomeReminder(managed, missingOutcomeTurn);
+            return;
+          }
           this.applyFallbackOutcomeIfNeeded(managed);
           this.refreshSessionDeliveryInBackground(managed);
           if (pendingSettlement.missingOutcomeTurn) {

@@ -386,6 +386,7 @@ export type SystemNoticeKind =
   | "restart-resume"
   | "reminder"
   | "budget-reminder"
+  | "outcome-reminder"
   | "cwd-moved";
 
 export interface ChatMessage {

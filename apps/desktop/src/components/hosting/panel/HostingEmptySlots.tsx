@@ -11,7 +11,10 @@ function issueRef(id: string): string {
   return `#${issueDisplayKey(id).replace(/^#/, "")}`;
 }
 
-function slotText(slot: AutopilotEmptySlotView, t: TFunction): string {
+function slotText(slot: AutopilotEmptySlotView, heldByLabel: number, t: TFunction): string {
+  if (slot.reason === "no_candidates" && heldByLabel > 0) {
+    return t("hosting.panel.slot.no_candidates_held", { count: heldByLabel });
+  }
   const issue = slot.issueId ? issueRef(slot.issueId) : t("hosting.panel.slot.someTask");
   if (slot.reason === "dependency") {
     const blockers = slot.blockedBy?.length
@@ -26,6 +29,9 @@ function slotText(slot: AutopilotEmptySlotView, t: TFunction): string {
 export function HostingEmptySlots({ status }: { readonly status: AutopilotStatusView }) {
   const { t } = useTranslation();
   if (!status.enabled || !status.emptySlots?.length) return null;
+  const heldByLabel = (status.excludedCandidates ?? []).filter(
+    (item) => item.reason === "blocking_label",
+  ).length;
   return (
     <ul data-testid="hosting-empty-slots" className="space-y-0.5 pt-1">
       {status.emptySlots.map((slot, index) => (
@@ -38,7 +44,7 @@ export function HostingEmptySlots({ status }: { readonly status: AutopilotStatus
             <StatusDot tone="idle" size="sm" />
           </span>
           <span className="min-w-0 break-words">
-            {t("hosting.panel.slot.free", { reason: slotText(slot, t) })}
+            {t("hosting.panel.slot.free", { reason: slotText(slot, heldByLabel, t) })}
           </span>
         </li>
       ))}

@@ -3,7 +3,7 @@ import { DEFAULT_BLOCKING_LABELS_CSV, parseCsvLabels } from "../src/policy.ts";
 import { createGithubIssueProvider, type GithubProviderIssue } from "../src/provider.ts";
 
 describe("createGithubIssueProvider blocking label matching", () => {
-  it("classifies prefix/substring blocking labels (e.g. 阻塞:观察期, 阻塞:推迟, 来源:巡检) as blocked", async () => {
+  it("blocks on hold labels (e.g. 阻塞:观察期, 阻塞:推迟) but not on where an issue came from", async () => {
     const blockingLabels = parseCsvLabels(DEFAULT_BLOCKING_LABELS_CSV);
     const issues: GithubProviderIssue[] = [
       {
@@ -73,10 +73,10 @@ describe("createGithubIssueProvider blocking label matching", () => {
       "acme/demo#3049": "ready",
       "acme/demo#2876": "blocked",
       "acme/demo#2512": "blocked",
-      "acme/demo#3002": "blocked",
+      "acme/demo#3002": "ready",
     });
 
     const ready = await provider.list({ cwd: "/tmp/demo" }, { status: "ready" });
-    expect(ready.map((i) => i.key)).toEqual(["acme/demo#3049"]);
+    expect(ready.map((i) => i.key).sort()).toEqual(["acme/demo#3002", "acme/demo#3049"]);
   });
 });

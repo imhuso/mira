@@ -845,7 +845,11 @@ describe("SessionService.requestContextHandoff", () => {
 
     expect(rt.sessions).toHaveLength(1);
     expect(rt.sessions[0]!.disposed).toBe(false);
-    expect(rt.sessions[0]!.prompts).toEqual(["scheduled work"]);
+    // Asked once to report; the user is alerted only because that went unanswered too.
+    expect(rt.sessions[0]!.prompts).toEqual([
+      "scheduled work",
+      expect.stringContaining("report_outcome"),
+    ]);
     const summary = sessions.getSession(sess.id);
     expect(summary?.outcome?.state).toBe("needs_user");
     expect(summary?.outcome?.source).toBe("fallback");

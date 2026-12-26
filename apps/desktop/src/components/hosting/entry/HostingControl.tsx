@@ -81,6 +81,7 @@ function fullChipLabel(status: AutopilotStatusView, t: TFunction): string {
   if (status.queueHold) {
     return t("autopilot.chip.labelQueueHold", { queued: status.queueHold.queued });
   }
+  if (status.standby) return t("autopilot.chip.labelRollingIdle");
   if (status.mode === "rolling" || target !== undefined) {
     if (progress.total > 0) {
       return t("autopilot.chip.labelRolling", { progress: formatAutopilotProgress(progress, t) });

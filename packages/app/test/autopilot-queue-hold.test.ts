@@ -689,10 +689,9 @@ describe("AutopilotService teammate queue hold", () => {
     );
     expect(completedEvents).toHaveLength(1);
     expect(completedEvents[0]?.batch).toBe(1);
-    // All 4 issues exhausted -> stops cleanly with no_items (not failure_rate!)
+    // All 4 issues exhausted -> stands by for new ones (no failure_rate stop!)
     const finalStatus = (await h.service.status({ cwd: h.cwd })) as AutopilotStatus;
-    expect(finalStatus.enabled).toBe(false);
-    expect(finalStatus.stoppedReason).toBe("no_items");
+    expect(finalStatus).toMatchObject({ enabled: true, standby: true });
     h.service.dispose();
   });
 
@@ -901,7 +900,7 @@ describe("AutopilotService teammate queue hold", () => {
         }) as ReturnType<NonNullable<AutopilotServiceOptions["configService"]>["getEffectiveConfig"]>,
     };
 
-    // 1. Empty board -> stops with no_items, no queueHold
+    // 1. Empty board -> stands by, no queueHold
     const hEmpty = createHarness({
       pollItems: [],
       queue: () => queue,
@@ -909,8 +908,7 @@ describe("AutopilotService teammate queue hold", () => {
       queueHoldCheckIntervalMs: 0,
     });
     const emptyStatus = await hEmpty.service.start({ cwd: hEmpty.cwd, mode: "rolling", batchSize: 4 });
-    expect(emptyStatus.enabled).toBe(false);
-    expect(emptyStatus.stoppedReason).toBe("no_items");
+    expect(emptyStatus).toMatchObject({ enabled: true, standby: true });
     expect(emptyStatus.queueHold).toBeUndefined();
     hEmpty.service.dispose();
 
