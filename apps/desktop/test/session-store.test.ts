@@ -252,6 +252,34 @@ describe("@mira/desktop session store", () => {
     }
   });
 
+  it("starts new chats from the project's last worktree choice and keeps other projects unaffected", async () => {
+    const original = useSessionStore.getState().createSession;
+    const createSession = vi.fn(async () => null);
+    useSessionStore.setState({ createSession });
+    try {
+      await useSessionStore.getState().setWorktreeMode(true, "/Users/me/a");
+      useSessionStore.getState().startNewThread("/Users/me/a");
+      await useSessionStore.getState().sendPrompt("one", "sys", "/Users/me/a");
+      expect(createSession).toHaveBeenLastCalledWith("/Users/me/a", "sys", {
+        worktree: true,
+      });
+
+      useSessionStore.getState().startNewThread("/Users/me/b");
+      await useSessionStore.getState().sendPrompt("two", "sys", "/Users/me/b");
+      expect(createSession).toHaveBeenLastCalledWith("/Users/me/b", "sys");
+
+      useSessionStore.getState().startNewThread("/Users/me/a");
+      await useSessionStore.getState().setWorktreeMode(false, "/Users/me/a");
+      useSessionStore.getState().startNewThread("/Users/me/a");
+      await useSessionStore.getState().sendPrompt("three", "sys", "/Users/me/a");
+      expect(createSession).toHaveBeenLastCalledWith("/Users/me/a", "sys", {
+        worktree: false,
+      });
+    } finally {
+      useSessionStore.setState({ createSession: original });
+    }
+  });
+
   it("optimistically inserts user and streaming assistant messages before createSession resolves, and keeps user message with error when createSession fails", async () => {
     const original = useSessionStore.getState().createSession;
     let resolveCreate!: (val: null) => void;
@@ -869,7 +897,7 @@ describe("@mira/desktop session store", () => {
       await startThreadInProject(proj);
       expect(useSessionStore.getState().activeSessionId).toBeNull();
       expect(useSessionStore.getState().pendingPermissionMode).toBeNull();
-      expect(useSessionStore.getState().pendingWorktreeMode).toBe(false);
+      expect(useSessionStore.getState().pendingWorktreeMode).toBeNull();
       expect(createSession).toHaveBeenCalledTimes(1);
 
       // Primary startNewSession reuses last-used project even if activeProjectId was cleared, and closes plugin modal

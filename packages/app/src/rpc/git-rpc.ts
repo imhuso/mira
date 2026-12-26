@@ -35,6 +35,18 @@ function parseInteger(
   return value;
 }
 
+/** Accepts a boolean, its CLI string form, or null / "null" / "inherit" to clear the setting. */
+function parseOptionalToggle(
+  raw: unknown,
+  name: string,
+): boolean | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null || raw === "null" || raw === "inherit") return null;
+  if (raw === true || raw === "true") return true;
+  if (raw === false || raw === "false") return false;
+  throw new RpcParamError(`Parameter "${name}" must be a boolean or null`);
+}
+
 export function registerGitRpcCommands(ctx: RpcContext): void {
   ctx.commands.register({
     id: "git.worktree.list",
@@ -209,6 +221,7 @@ export function registerGitRpcCommands(ctx: RpcContext): void {
         },
         defaultUseWorktreeGlobal: { type: "boolean" },
         defaultUseWorktreeProjectOverride: { type: "boolean" },
+        newSessionWorktree: { type: "boolean" },
       },
     },
     handler: (p) => {
@@ -223,7 +236,7 @@ export function registerGitRpcCommands(ctx: RpcContext): void {
     action: "worktree.config.set",
     kind: "command",
     description:
-      "Set or clear the project-level worktree base directory override and/or strict main-checkout protection",
+      "Set or clear the project-level worktree base directory override, strict main-checkout protection and worktree defaults",
     positionalArgs: ["cwd", "worktreeDir"],
     inputSchema: {
       type: "object",
@@ -249,6 +262,11 @@ export function registerGitRpcCommands(ctx: RpcContext): void {
           type: "boolean",
           description:
             "Override whether new issue / work sessions use an isolated Git worktree by default for this project (pass null to inherit global)",
+        },
+        newSessionWorktree: {
+          type: "boolean",
+          description:
+            "Whether new chats in this project start with worktree mode on (pass null to clear the remembered choice)",
         },
       },
     },
@@ -281,31 +299,27 @@ export function registerGitRpcCommands(ctx: RpcContext): void {
         p.defaultUseWorktree !== undefined
           ? p.defaultUseWorktree
           : p["default-use-worktree"];
-      const parsedDefaultUseWorktree =
-        rawDefaultUseWorktree === undefined
-          ? undefined
-          : rawDefaultUseWorktree === null ||
-              rawDefaultUseWorktree === "null" ||
-              rawDefaultUseWorktree === "inherit"
-            ? null
-            : typeof rawDefaultUseWorktree === "boolean"
-              ? rawDefaultUseWorktree
-              : rawDefaultUseWorktree === "true"
-                ? true
-                : rawDefaultUseWorktree === "false"
-                  ? false
-                  : "INVALID";
-      if (parsedDefaultUseWorktree === "INVALID") {
-        throw new RpcParamError(
-          'Parameter "defaultUseWorktree" must be a boolean or null',
-        );
-      }
+      const parsedDefaultUseWorktree = parseOptionalToggle(
+        rawDefaultUseWorktree,
+        "defaultUseWorktree",
+      );
+      const parsedNewSessionWorktree = parseOptionalToggle(
+        p.newSessionWorktree !== undefined
+          ? p.newSessionWorktree
+          : p["new-session-worktree"],
+        "newSessionWorktree",
+      );
       const hasWorktreeDir = "worktreeDir" in p;
       const hasStrict =
         "strictMainCheckout" in p || "strict-main-checkout" in p;
       const hasDefaultUseWorktree =
         "defaultUseWorktree" in p || "default-use-worktree" in p;
-      if (!hasWorktreeDir && !hasStrict && !hasDefaultUseWorktree) {
+      if (
+        !hasWorktreeDir &&
+        !hasStrict &&
+        !hasDefaultUseWorktree &&
+        parsedNewSessionWorktree === undefined
+      ) {
         return ctx.git.setProjectWorktreeDir(cwd, null);
       }
       return ctx.git.setProjectWorktreeConfig(cwd, {
@@ -325,6 +339,9 @@ export function registerGitRpcCommands(ctx: RpcContext): void {
           ? {
               defaultUseWorktree: parsedDefaultUseWorktree,
             }
+          : {}),
+        ...(parsedNewSessionWorktree !== undefined
+          ? { newSessionWorktree: parsedNewSessionWorktree }
           : {}),
       });
     },

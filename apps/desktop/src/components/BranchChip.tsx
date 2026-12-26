@@ -30,10 +30,17 @@ import { useProjectSettingsStore } from "../store/project-settings-store.ts";
 import { getCoreClient, useSessionStore } from "../store/session-store.ts";
 import { OpenInControl } from "./OpenInControl.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
-import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
+import {
+  Popover,
+  PopoverAnchor,
+  PopoverContent,
+  PopoverTrigger,
+} from "./ui/popover.tsx";
 import { Switch } from "./ui/switch.tsx";
 import { Tooltip } from "./ui/tooltip.tsx";
 import { formatUserError } from "../lib/humanize-error.ts";
+import { toast } from "../store/toast-store.ts";
+import { useWorktreeMode } from "./use-worktree-mode.ts";
 
 export interface GitStatusResult {
   readonly isRepo: boolean;
@@ -428,8 +435,15 @@ export function WorktreePopoverContent({
   const activeSession = useSessionStore((s) =>
     s.activeSessionId ? s.sessionsById[s.activeSessionId] : undefined,
   );
-  const pendingWorktreeMode = useSessionStore((s) => s.pendingWorktreeMode);
-  const setWorktreeMode = useSessionStore((s) => s.setWorktreeMode);
+  const {
+    projectPath,
+    isNewChat,
+    createdPath: createdWorktreePath,
+    enabled: worktreeEnabled,
+    locked: worktreeLocked,
+    toggling,
+    setEnabled,
+  } = useWorktreeMode(cwdPath);
   const activeProject = useProjectsStore((s) =>
     s.projects.find((p) => p.id === s.activeProjectId),
   );
@@ -441,25 +455,14 @@ export function WorktreePopoverContent({
   const [repoWorktrees, setRepoWorktrees] = useState<
     readonly GitWorktreeEntryView[]
   >([]);
-  const [toggling, setToggling] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
 
-  const projectPath =
-    activeProject?.path ?? activeSession?.projectCwd ?? cwdPath;
   const projectName =
     activeProject?.name ??
     (projectPath.split("/").filter(Boolean).pop() || projectPath);
 
-  const createdWorktreePath = activeSession?.worktree?.path;
   const createdWorktreeBranch = activeSession?.worktree?.branch;
-  const worktreeEnabled = Boolean(
-    activeSession?.worktree?.enabled ||
-      createdWorktreePath ||
-      (!activeSession && pendingWorktreeMode),
-  );
-  const isRunning = activeSession?.status === "running";
-  const worktreeLocked = Boolean(createdWorktreePath || isRunning);
 
   const displayWorktreePath =
     createdWorktreePath ??
@@ -497,16 +500,12 @@ export function WorktreePopoverContent({
   }, [open, projectPath, connectionState]);
 
   const handleSetWorktreeEnabled = async (nextEnabled: boolean) => {
-    if (toggling || worktreeLocked) return;
-    setToggling(true);
     setInlineError(null);
     try {
-      await setWorktreeMode(nextEnabled);
+      await setEnabled(nextEnabled);
     } catch (err: unknown) {
       const msg = formatUserError(err, t);
       setInlineError(msg || t("branchChip.worktreeError"));
-    } finally {
-      setToggling(false);
     }
   };
 
@@ -608,10 +607,8 @@ export function WorktreePopoverContent({
         <div className="flex items-start justify-between gap-2.5">
           <div className="min-w-0 flex-1">
             <div className="text-[12.5px] font-medium text-[var(--fg)]">
-              {worktreeEnabled
-                ? createdWorktreePath
-                  ? t("branchChip.worktreeActiveTitle")
-                  : t("branchChip.worktreePendingTitle")
+              {createdWorktreePath
+                ? t("branchChip.worktreeActiveTitle")
                 : t("branchChip.newWorktree")}
             </div>
             <div className="mt-0.5 text-[11px] leading-4 text-[var(--fg-subtle)]">
@@ -621,12 +618,18 @@ export function WorktreePopoverContent({
                   : t("branchChip.worktreeRunningHint")
                 : t("branchChip.agentWorktreeDesc")}
             </div>
+            {isNewChat && (
+              <div className="text-[11px] leading-4 text-[var(--fg-subtle)]">
+                {t("branchChip.worktreeRememberHint")}
+              </div>
+            )}
           </div>
           {!worktreeLocked && (
             <Switch
               size="sm"
               checked={worktreeEnabled}
               disabled={toggling}
+              aria-label={t("branchChip.newWorktree")}
               onCheckedChange={(checked) =>
                 void handleSetWorktreeEnabled(checked)
               }
@@ -767,8 +770,145 @@ export function WorktreePopoverContent({
   );
 }
 
+export interface WorktreeControlProps {
+  readonly cwdPath: string;
+  /** `tray` sits under the composer; `status` is the denser status line. */
+  readonly variant: "tray" | "status";
+}
+
 /**
- * Tray git controls: two distinct parts — Branch capsule and standalone Worktree icon button.
+ * Split worktree control: the main button toggles in one click, the chevron opens details.
+ * Once the mode is locked, the whole control opens details, which explain why.
+ */
+export function WorktreeControl({ cwdPath, variant }: WorktreeControlProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const { isNewChat, createdPath, enabled, locked, toggling, setEnabled } =
+    useWorktreeMode(cwdPath);
+  const tray = variant === "tray";
+
+  const label = createdPath
+    ? t("statusLine.inline.worktreeIsolated")
+    : t("branchChip.worktreeSelected");
+  const toggleHint = t(
+    enabled ? "branchChip.worktreeTurnOff" : "branchChip.worktreeTurnOn",
+  );
+  const tooltip = createdPath
+    ? `${t("branchChip.worktreeActiveTitle")} · ${createdPath}`
+    : locked
+      ? t("branchChip.worktreeRunningHint")
+      : isNewChat
+        ? `${toggleHint} · ${t("branchChip.worktreeRememberHint")}`
+        : toggleHint;
+
+  const partClass = cn(
+    "inline-flex h-full cursor-pointer items-center justify-center transition-colors duration-[120ms] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-ring)]",
+    tray && enabled
+      ? "hover:bg-[color-mix(in_srgb,var(--brand)_16%,transparent)]"
+      : "hover:bg-[var(--hover)] hover:text-[var(--fg)]",
+  );
+  const mainClass = cn(
+    partClass,
+    tray ? "gap-1.5 pl-2" : "gap-1 pl-1.5",
+    locked ? (tray ? "pr-2.5" : "pr-1.5") : tray ? "pr-2 sm:pr-1" : "pr-1",
+  );
+  const content = (
+    <>
+      <GitFork
+        className={cn("shrink-0", tray ? "size-3.5" : "size-3")}
+        strokeWidth={1.5}
+      />
+      {enabled ? (
+        <span className="whitespace-nowrap">{label}</span>
+      ) : (
+        tray && <span className="hidden sm:inline">Worktree</span>
+      )}
+    </>
+  );
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverAnchor asChild>
+        <div
+          role="group"
+          aria-label="Worktree"
+          className={cn(
+            "inline-flex shrink-0 items-center overflow-hidden",
+            tray
+              ? "h-7 rounded-full text-[12px]"
+              : "h-[22px] rounded-[6px] text-[11.5px] leading-[22px]",
+            tray && enabled
+              ? "bg-[var(--brand-soft)] font-medium text-[var(--brand)]"
+              : "text-[var(--fg-subtle)]",
+            tray && !enabled && "text-[12.5px] font-medium text-[var(--fg-muted)]",
+          )}
+        >
+          <Tooltip content={tooltip} side="top">
+            {locked ? (
+              <PopoverTrigger
+                type="button"
+                data-testid={`${variant}-worktree-details`}
+                aria-label={tooltip}
+                className={mainClass}
+              >
+                {content}
+              </PopoverTrigger>
+            ) : (
+              <button
+                type="button"
+                data-testid={`${variant}-worktree-toggle`}
+                aria-label={t("branchChip.newWorktree")}
+                aria-pressed={enabled}
+                aria-disabled={toggling || undefined}
+                className={mainClass}
+                onClick={(event) => {
+                  // Pointer users go straight back to typing; keyboard users keep their place.
+                  if (event.detail > 0) requestComposerFocus();
+                  void setEnabled(!enabled).catch((err: unknown) => {
+                    toast.error(
+                      formatUserError(err, t) || t("branchChip.worktreeError"),
+                    );
+                  });
+                }}
+              >
+                {content}
+              </button>
+            )}
+          </Tooltip>
+          {!locked && (
+            <Tooltip content={t("branchChip.worktreeDetails")} side="top">
+              <PopoverTrigger
+                type="button"
+                data-testid={`${variant}-worktree-details`}
+                aria-label={t("branchChip.worktreeDetails")}
+                className={cn(
+                  partClass,
+                  "group",
+                  // Phones have no room for the details button; the toggle is what matters there.
+                  tray ? "hidden w-6 pr-1 sm:inline-flex" : "w-[18px]",
+                )}
+              >
+                <ChevronDown
+                  className="size-3 shrink-0 transition-transform duration-[160ms] group-data-[state=open]:rotate-180"
+                  strokeWidth={1.5}
+                />
+              </PopoverTrigger>
+            </Tooltip>
+          )}
+        </div>
+      </PopoverAnchor>
+      <WorktreePopoverContent
+        open={open}
+        onClose={() => setOpen(false)}
+        cwdPath={cwdPath}
+        sideOffset={tray ? 6 : 8}
+      />
+    </Popover>
+  );
+}
+
+/**
+ * Tray git controls: the branch capsule and the worktree split button.
  */
 export const BranchChip = memo(function BranchChip({ cwdPath }: BranchChipProps) {
   const { t } = useTranslation();
@@ -776,26 +916,17 @@ export const BranchChip = memo(function BranchChip({ cwdPath }: BranchChipProps)
   const activeSession = useSessionStore((s) =>
     s.activeSessionId ? s.sessionsById[s.activeSessionId] : undefined,
   );
-  const pendingWorktreeMode = useSessionStore((s) => s.pendingWorktreeMode);
+  const setNewSessionWorktree = useSessionStore((s) => s.setNewSessionWorktree);
   const activeProject = useProjectsStore((s) =>
     s.projects.find((p) => p.id === s.activeProjectId),
   );
 
   const [status, setStatus] = useState<GitStatusResult | null>(null);
-  const [wtConfig, setWtConfig] = useState<GitWorktreeConfigView | null>(null);
   const [branchOpen, setBranchOpen] = useState(false);
-  const [wtOpen, setWtOpen] = useState(false);
 
   const effectiveCwd = activeSession?.cwd ?? cwdPath;
   const projectPath =
     activeProject?.path ?? activeSession?.projectCwd ?? cwdPath;
-
-  const createdWorktreePath = activeSession?.worktree?.path;
-  const worktreeEnabled = Boolean(
-    activeSession?.worktree?.enabled ||
-      createdWorktreePath ||
-      (!activeSession && pendingWorktreeMode),
-  );
 
   useEffect(() => {
     if (!effectiveCwd) {
@@ -835,7 +966,9 @@ export const BranchChip = memo(function BranchChip({ cwdPath }: BranchChipProps)
     const reload = () => {
       void fetchProjectWorktreeConfig(projectPath)
         .then((cfg) => {
-          if (!cancelled) setWtConfig(cfg);
+          if (!cancelled && cfg.newSessionWorktree !== undefined) {
+            setNewSessionWorktree(projectPath, cfg.newSessionWorktree);
+          }
         })
         .catch(() => {});
     };
@@ -845,17 +978,12 @@ export const BranchChip = memo(function BranchChip({ cwdPath }: BranchChipProps)
       cancelled = true;
       window.removeEventListener(WORKTREE_CONFIG_CHANGED_EVENT, reload);
     };
-  }, [projectPath, connectionState]);
+  }, [projectPath, connectionState, setNewSessionWorktree]);
 
   if (!status?.isRepo) return null;
 
   const branchLabel = status.detached ? status.head : status.branch;
   if (!branchLabel) return null;
-
-  const targetDirPreview =
-    createdWorktreePath ??
-    activeSession?.worktree?.projectWorktreeDir ??
-    wtConfig?.projectWorktreeDir;
 
   const branchTrigger = (
     <PopoverTrigger
@@ -878,34 +1006,6 @@ export const BranchChip = memo(function BranchChip({ cwdPath }: BranchChipProps)
         className="size-3 shrink-0 text-[var(--fg-subtle)] transition-transform duration-[160ms] group-data-[state=open]:rotate-180"
         strokeWidth={1.5}
       />
-    </PopoverTrigger>
-  );
-
-  const wtTooltip = worktreeEnabled
-    ? targetDirPreview
-      ? t("branchChip.agentWorktreeTooltipPath", { dir: targetDirPreview })
-      : t("branchChip.worktreeActiveTitle")
-    : t("branchChip.newWorktree");
-
-  const wtTrigger = (
-    <PopoverTrigger
-      type="button"
-      aria-label={wtTooltip}
-      className={cn(
-        "ui-row inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-[12px] transition-colors duration-[120ms] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]",
-        worktreeEnabled
-          ? "gap-1.5 bg-[var(--brand-soft)] px-2.5 font-medium text-[var(--brand)] hover:bg-[color-mix(in_srgb,var(--brand)_16%,transparent)]"
-          : "w-7 text-[var(--fg-subtle)] hover:bg-[var(--hover)] hover:text-[var(--fg)]",
-      )}
-    >
-      <GitFork className="size-3.5 shrink-0" strokeWidth={1.5} />
-      {worktreeEnabled && (
-        <span>
-          {createdWorktreePath
-            ? t("statusLine.inline.worktreeIsolated")
-            : t("statusLine.inline.worktreePending")}
-        </span>
-      )}
     </PopoverTrigger>
   );
 
@@ -937,15 +1037,7 @@ export const BranchChip = memo(function BranchChip({ cwdPath }: BranchChipProps)
         />
       </Popover>
 
-      <Popover open={wtOpen} onOpenChange={setWtOpen}>
-        <Tooltip content={wtTooltip}>{wtTrigger}</Tooltip>
-        <WorktreePopoverContent
-          open={wtOpen}
-          onClose={() => setWtOpen(false)}
-          cwdPath={cwdPath}
-          sideOffset={6}
-        />
-      </Popover>
+      <WorktreeControl cwdPath={cwdPath} variant="tray" />
     </div>
   );
 });

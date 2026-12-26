@@ -53,8 +53,9 @@ import { useSettingsStore } from "../store/settings-store.ts";
 import { useStatusStore } from "../store/status-store.ts";
 import {
   BranchPickerPopoverContent,
-  WorktreePopoverContent,
+  WorktreeControl,
 } from "./BranchChip.tsx";
+import { useWorktreeMode } from "./use-worktree-mode.ts";
 import { StatusLineConfigurator } from "./StatusLineConfigurator.tsx";
 import {
   InlineUsageMeter,
@@ -221,21 +222,8 @@ function StatusBranchMenu({
 }) {
   const { t } = useTranslation();
   const [branchOpen, setBranchOpen] = useState(false);
-  const [wtOpen, setWtOpen] = useState(false);
 
-  const activeSession = useSessionStore((s) =>
-    s.activeSessionId ? s.sessionsById[s.activeSessionId] : undefined,
-  );
-  const pendingWorktreeMode = useSessionStore((s) => s.pendingWorktreeMode);
-
-  const worktreeState = activeSession?.worktree;
-  const isWorktreeIsolated = Boolean(worktreeState?.path);
-  const isWorktreeActive = Boolean(
-    worktreeState?.enabled ||
-      isWorktreeIsolated ||
-      (!activeSession && pendingWorktreeMode) ||
-      item.icon === "git-fork",
-  );
+  const { enabled: isWorktreeActive } = useWorktreeMode(cwdPath);
 
   const parsedGit = useMemo(
     () => parseGitStatusDisplay(item.text, item.icon),
@@ -254,12 +242,6 @@ function StatusBranchMenu({
           count: parsedGit.dirtyTotal,
         })
       : t("statusLine.inline.gitChangesGeneric");
-
-  const wtTooltip = isWorktreeActive
-    ? worktreeState?.path
-      ? `${t("branchChip.worktreeActiveTitle")} · ${worktreeState.path}`
-      : t("branchChip.worktreePendingTitle")
-    : t("branchChip.newWorktree");
 
   return (
     <span className="inline-flex shrink-0 items-center gap-0.5">
@@ -309,44 +291,7 @@ function StatusBranchMenu({
         </span>
       )}
 
-      <Popover open={wtOpen} onOpenChange={setWtOpen}>
-        <Tooltip content={wtTooltip} side="top">
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              data-testid="status-worktree-trigger"
-              aria-label={wtTooltip}
-              className={cn(
-                "inline-flex h-[22px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-[11.5px] leading-[22px] text-[var(--fg-subtle)] transition-colors duration-[120ms] hover:bg-[var(--control-bg)] hover:text-[var(--fg-muted)]",
-                isWorktreeActive ? "gap-1 px-1.5" : "w-[22px]",
-              )}
-            >
-              <GitFork className="size-3 shrink-0" strokeWidth={1.5} />
-              {isWorktreeActive && (
-                <>
-                  <span>Worktree</span>
-                  {isWorktreeIsolated ? (
-                    <span
-                      aria-hidden="true"
-                      className="size-1.5 shrink-0 rounded-full bg-[var(--success)]/85"
-                    />
-                  ) : (
-                    <span className="text-[10.5px] opacity-65">
-                      {t("branchChip.worktreeStatusPending")}
-                    </span>
-                  )}
-                </>
-              )}
-            </button>
-          </PopoverTrigger>
-        </Tooltip>
-        <WorktreePopoverContent
-          open={wtOpen}
-          onClose={() => setWtOpen(false)}
-          cwdPath={cwdPath}
-          sideOffset={8}
-        />
-      </Popover>
+      <WorktreeControl cwdPath={cwdPath} variant="status" />
 
       {hasDirty && (
         <>

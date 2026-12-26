@@ -82,6 +82,7 @@ import {
   pendingDeltas,
   pickFallbackActiveSession,
   resetMsgCounter,
+  resolveNewChatWorktree,
   streamingMessageIdBySession,
   truncateLiveToolOutput,
 } from "./session/stream-reducers.ts";
@@ -1073,7 +1074,7 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
         cwd,
         ...(s.cwd !== cwd
           ? {
-              pendingWorktreeMode: false,
+              pendingWorktreeMode: null,
               pendingTeamMode: null,
               pendingPermissionMode: null,
             }
@@ -1118,7 +1119,7 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
             activeSessionId: null,
             cwd: nextCwd,
             selectedModel: null,
-            pendingWorktreeMode: false,
+            pendingWorktreeMode: null,
             pendingTeamMode: null,
             pendingPermissionMode: null,
             pendingThinkingLevel: null,
@@ -1135,7 +1136,7 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
           activeSessionId: null,
           cwd: nextCwd,
           selectedModel: null,
-          pendingWorktreeMode: false,
+          pendingWorktreeMode: null,
           pendingTeamMode: null,
           pendingPermissionMode: null,
           pendingThinkingLevel: null,
@@ -1216,7 +1217,17 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
       }
     },
 
-    async setWorktreeMode(enabled: boolean) {
+    setNewSessionWorktree(projectCwd: string, enabled: boolean) {
+      if (get().newSessionWorktreeByCwd[projectCwd] === enabled) return;
+      set((s) => ({
+        newSessionWorktreeByCwd: {
+          ...s.newSessionWorktreeByCwd,
+          [projectCwd]: enabled,
+        },
+      }));
+    },
+
+    async setWorktreeMode(enabled: boolean, projectCwd?: string) {
       const activeId = get().activeSessionId;
       if (activeId && !isDraftSessionId(activeId)) {
         try {
@@ -1228,7 +1239,7 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
             payload: { sessionId: activeId, enabled },
           });
           set((s) => ({
-            pendingWorktreeMode: false,
+            pendingWorktreeMode: null,
             sessions: s.sessions.some((x) => x.id === updated.id)
               ? s.sessions.map((x) => (x.id === updated.id ? updated : x))
               : [updated, ...s.sessions],
@@ -1242,6 +1253,19 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
         }
       }
       set({ pendingWorktreeMode: enabled });
+      const cwd = (projectCwd ?? get().cwd).trim();
+      if (!cwd || cwd === ".") return;
+      get().setNewSessionWorktree(cwd, enabled);
+      if (get().connectionState !== "connected") return;
+      try {
+        await client.dispatch({
+          name: "git.worktree.config.set",
+          payload: { cwd, newSessionWorktree: enabled },
+        });
+      } catch (err: unknown) {
+        // This chat still uses the choice; only remembering it failed.
+        toast.error(formatUserError(err));
+      }
     },
 
     async setSelectedModel(
@@ -1307,7 +1331,6 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
       const cwd = (cwdOverride ?? get().cwd).trim() || ".";
       const model = get().selectedModel;
       const trimmedPrompt = systemPrompt?.trim();
-      const useWorktree = options?.worktree ?? get().pendingWorktreeMode;
       const useTeamMode =
         options?.teamMode !== undefined
           ? options.teamMode
@@ -1318,6 +1341,17 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
         options?.thinkingLevel ?? get().pendingThinkingLevel;
       const activeBefore = get().activeSessionId;
       try {
+        let useWorktree = options?.worktree ?? resolveNewChatWorktree(get(), cwd);
+        if (useWorktree === undefined && get().connectionState === "connected") {
+          // Sent before the project's remembered choice finished loading.
+          const config = await client
+            .query<{ cwd: string }, { readonly newSessionWorktree?: boolean }>({
+              name: "git.worktree.config.get",
+              params: { cwd },
+            })
+            .catch(() => undefined);
+          useWorktree = config?.newSessionWorktree === true;
+        }
         const summary = await client.dispatch<
           Record<string, unknown>,
           SessionSummary
@@ -1347,7 +1381,7 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
             sessions: [summary, ...s.sessions.filter((x) => x.id !== summary.id)],
             activeSessionId:
               s.activeSessionId === activeBefore ? summary.id : s.activeSessionId,
-            pendingWorktreeMode: false,
+            pendingWorktreeMode: null,
             pendingTeamMode: null,
             pendingPermissionMode: null,
             pendingThinkingLevel: null,
@@ -1986,7 +2020,7 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
               }
             : {}),
           activeSessionId: sessionId,
-          pendingWorktreeMode: false,
+          pendingWorktreeMode: null,
           pendingPermissionMode: null,
           pendingThinkingLevel: null,
           ...(target?.cwd ? { cwd: target.cwd } : {}),

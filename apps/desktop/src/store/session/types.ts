@@ -774,7 +774,10 @@ export interface SessionStoreState {
   archivedSessionCount: number;
   activeSessionId: string | null;
   cwd: string;
-  pendingWorktreeMode: boolean;
+  /** Worktree choice for the chat being composed; null follows the project's remembered choice. */
+  pendingWorktreeMode: boolean | null;
+  /** Remembered new-chat worktree choice by project path, as loaded from Core. */
+  newSessionWorktreeByCwd: Readonly<Record<string, boolean>>;
   pendingTeamMode: boolean | null;
   pendingPermissionMode: PermissionMode | null;
   pendingThinkingLevel: ThinkingLevel | null;
@@ -803,7 +806,9 @@ export interface SessionStoreState {
   loadOlderHistory: (sessionId: string) => Promise<void>;
   setCwd: (cwd: string) => void;
   startNewThread: (cwd?: string) => void;
-  setWorktreeMode: (enabled: boolean) => Promise<void>;
+  /** Toggles the active session, or the new chat in `projectCwd` (which also remembers the choice). */
+  setWorktreeMode: (enabled: boolean, projectCwd?: string) => Promise<void>;
+  setNewSessionWorktree: (projectCwd: string, enabled: boolean) => void;
   setPendingTeamMode: (enabled: boolean | null) => void;
   setPendingPermissionMode: (mode: PermissionMode | null) => void;
   setSessionThinkingLevel: (

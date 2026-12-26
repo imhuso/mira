@@ -18,6 +18,7 @@ export interface GitWorktreeConfigView {
   readonly defaultUseWorktreeSource?: WorktreePathSource;
   readonly defaultUseWorktreeGlobal?: boolean;
   readonly defaultUseWorktreeProjectOverride?: boolean;
+  readonly newSessionWorktree?: boolean;
 }
 
 export type WorktreeRetainReason =

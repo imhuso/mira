@@ -107,6 +107,7 @@ const AddMcpDialog = lazy(() =>
   import("./AddMcpDialog.tsx").then((m) => ({ default: m.AddMcpDialog })),
 );
 import { BranchChip } from "./BranchChip.tsx";
+import { useWorktreeMode } from "./use-worktree-mode.ts";
 import { ErrorBoundary } from "./ErrorBoundary.tsx";
 import { StatusLine } from "./StatusLine.tsx";
 import { ComposerAddMenu } from "./composer/ComposerAddMenu.tsx";
@@ -480,13 +481,29 @@ export const Composer = memo(function Composer() {
   );
   const sendPrompt = useSessionStore((s) => s.sendPrompt);
   const startNewThread = useSessionStore((s) => s.startNewThread);
-  const pendingWorktreeMode = useSessionStore((s) => s.pendingWorktreeMode);
   const pendingTeamMode = useSessionStore((s) => s.pendingTeamMode);
   const setPendingTeamMode = useSessionStore((s) => s.setPendingTeamMode);
   const [projectDefaultTeamMode, setProjectDefaultTeamMode] = useState(false);
-  const setWorktreeMode = useSessionStore((s) => s.setWorktreeMode);
   const openSettings = useSettingsStore((s) => s.openSettings);
   const queuePrompt = useSessionStore((s) => s.queuePrompt);
+
+  const worktreeMode = useWorktreeMode(activeProject?.path ?? cwd);
+  const toggleWorktreeRef = useRef<() => void>(() => {});
+  toggleWorktreeRef.current = () => {
+    if (worktreeMode.locked) {
+      toast.message(
+        t(
+          worktreeMode.createdPath
+            ? "branchChip.worktreeIsolatedHint"
+            : "branchChip.worktreeRunningHint",
+        ),
+      );
+      return;
+    }
+    void worktreeMode.setEnabled(!worktreeMode.enabled).catch((err: unknown) => {
+      toast.error(formatUserError(err, t) || t("branchChip.worktreeError"));
+    });
+  };
 
   const draftScopeKey = useMemo(() => {
     if (activeSessionId && !isDraftSessionId(activeSessionId)) {
@@ -973,7 +990,7 @@ export const Composer = memo(function Composer() {
         slashActions: {
           onNewThread: () => startNewThread(selectedProjectPath),
           onOpenDiff: () => requestOpenDiff(),
-          onToggleWorktree: () => void setWorktreeMode(!pendingWorktreeMode),
+          onToggleWorktree: () => toggleWorktreeRef.current(),
           onTogglePlan: () => {
             const sid = activeSession?.id;
             if (!sid || isDraftSessionId(sid)) return;
@@ -1024,8 +1041,6 @@ export const Composer = memo(function Composer() {
       selectedProjectPath,
       openProjectSettings,
       startNewThread,
-      setWorktreeMode,
-      pendingWorktreeMode,
       supportsContextShake,
       shakeActiveSession,
       refreshCoreSlashCommands,

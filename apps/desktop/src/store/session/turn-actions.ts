@@ -28,6 +28,7 @@ import {
   retryingSessions,
   streamingMessageIdBySession,
   updateAssistantMessage,
+  resolveNewChatWorktree,
 } from "./stream-reducers.ts";
 import type {
   ChatMessage,
@@ -188,7 +189,7 @@ export function createTurnActions(
         draftMeta.set(sessionId, {
           projectCwd,
           systemPrompt,
-          worktree: get().pendingWorktreeMode,
+          worktree: resolveNewChatWorktree(get(), projectCwd ?? get().cwd),
           ...(typeof pendingTeam === "boolean" ? { teamMode: pendingTeam } : {}),
           ...(pendingPerm ? { permissionMode: pendingPerm } : {}),
           ...(pendingThinking ? { thinkingLevel: pendingThinking } : {}),
@@ -236,7 +237,9 @@ export function createTurnActions(
             permissionMode?: PermissionMode;
             thinkingLevel?: ThinkingLevel;
           } = {
-            ...(meta?.worktree ? { worktree: true } : {}),
+            ...(typeof meta?.worktree === "boolean"
+              ? { worktree: meta.worktree }
+              : {}),
             ...(typeof meta?.teamMode === "boolean"
               ? { teamMode: meta.teamMode }
               : {}),
@@ -421,7 +424,9 @@ export function createTurnActions(
             teamMode?: boolean;
             permissionMode?: PermissionMode;
           } = {
-            ...(meta?.worktree ? { worktree: true } : {}),
+            ...(typeof meta?.worktree === "boolean"
+              ? { worktree: meta.worktree }
+              : {}),
             ...(typeof meta?.teamMode === "boolean"
               ? { teamMode: meta.teamMode }
               : {}),
