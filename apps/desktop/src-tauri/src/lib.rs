@@ -1032,6 +1032,10 @@ async fn get_display_refresh_rate_hz(window: tauri::WebviewWindow) -> Option<u32
 #[tauri::command]
 fn reopen_app(app_handle: AppHandle, shell: State<'_, ShellState>) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // An update can finish while Mira only sits in the tray; do not pop up a window then.
+    let start_hidden = app_handle
+        .get_webview_window("main")
+        .is_some_and(|w| !w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false));
     #[cfg(unix)]
     {
         let current_pid = std::process::id();
@@ -1062,9 +1066,9 @@ fn reopen_app(app_handle: AppHandle, shell: State<'_, ShellState>) -> Result<(),
         let is_bundle = false;
 
         let script = if is_bundle {
-            r#"pid="$1"; target="$2"; flag="$3"; i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done; exec /usr/bin/open -n "$target" --args "$flag""#
+            r#"pid="$1"; target="$2"; shift 2; i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done; exec /usr/bin/open -n "$target" --args "$@""#
         } else {
-            r#"pid="$1"; target="$2"; flag="$3"; i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done; exec "$target" "$flag""#
+            r#"pid="$1"; target="$2"; shift 2; i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done; exec "$target" "$@""#
         };
 
         let mut cmd = Command::new("/bin/sh");
@@ -1077,6 +1081,9 @@ fn reopen_app(app_handle: AppHandle, shell: State<'_, ShellState>) -> Result<(),
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if start_hidden {
+            cmd.arg("--minimized");
+        }
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setsid() == -1 {
@@ -1094,6 +1101,9 @@ fn reopen_app(app_handle: AppHandle, shell: State<'_, ShellState>) -> Result<(),
         }
         let mut cmd = Command::new(&exe);
         cmd.arg(single_instance::REPLACE_INSTANCE_ARG);
+        if start_hidden {
+            cmd.arg("--minimized");
+        }
         spawn_and_reap(cmd)?;
     }
 

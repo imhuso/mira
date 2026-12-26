@@ -30,6 +30,8 @@ export interface PendingUpgradeRecord {
   readonly baselineRuns?: number;
   readonly maxCrashes: number;
   readonly logPath: string;
+  /** Skip the notification that confirms the upgrade. */
+  readonly quiet?: boolean;
 }
 
 export interface UpgradeAttemptsRecord {
@@ -236,6 +238,7 @@ export function readPendingUpgrade(
           ? parsed.maxCrashes
           : 2,
       logPath: typeof parsed.logPath === "string" ? parsed.logPath : "",
+      ...(parsed.quiet === true ? { quiet: true } : {}),
     };
   }
   return null;

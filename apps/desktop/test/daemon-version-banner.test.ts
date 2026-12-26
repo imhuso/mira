@@ -15,8 +15,13 @@ const status = (version: string, extra: Partial<DaemonStatus> = {}): DaemonStatu
 
 describe("daemon version banner direction", () => {
   test("older service waiting for idle handoff is pending, not a stale UI", () => {
-    const s = computeNextState(null, status("0.0.3"), "0.0.4");
+    const s = computeNextState(null, status("0.0.3", { pendingRestart: true }), "0.0.4");
     expect(s).toMatchObject({ uiOutdated: false, daemonPending: true });
+  });
+
+  test("older service that waits for nothing does not announce a switch", () => {
+    const s = computeNextState(null, status("0.0.3"), "0.0.4");
+    expect(s).toMatchObject({ uiOutdated: false, daemonPending: false });
   });
 
   test("newer service marks the UI outdated", () => {

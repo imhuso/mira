@@ -28,7 +28,7 @@ export interface DaemonStoreState {
   /** Baseline Core version identifier observed when this UI window first connected. */
   readonly baselineVersionId: string | null;
   readonly uiOutdated: boolean;
-  /** Service runs an older version than this UI (e.g. pending idle handoff after install). */
+  /** An older service is waiting for running tasks before it switches to this UI's version. */
   readonly daemonPending: boolean;
   fetchDaemon: () => Promise<void>;
   installDaemon: () => Promise<DaemonStatus>;
@@ -83,8 +83,9 @@ export function computeNextState(
     launchd && prevBaseline !== null && fp !== prevBaseline;
   // An older service is waiting to be upgraded, and reopening the window would not help.
   // Unless it switched while this window was open: then an update to an older release or a
-  // rollback replaced the app as well.
-  const daemonPending = launchd && cmp < 0 && !upgradedSinceLaunch;
+  // rollback replaced the app as well. A service that waits for nothing will not switch by itself.
+  const daemonPending =
+    launchd && status.pendingRestart === true && cmp < 0 && !upgradedSinceLaunch;
   return {
     baselineVersionId: baseline,
     uiOutdated: launchd && (cmp > 0 || upgradedSinceLaunch),

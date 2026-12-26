@@ -37,6 +37,7 @@ import { Composer } from "./components/Composer.tsx";
 import { EmptyHome } from "./components/EmptyHome.tsx";
 import { useDelayedLoading } from "./lib/use-ui-motion.ts";
 import { HoldToQuitOverlay } from "./components/HoldToQuitOverlay.tsx";
+import { UpdateRestartOverlay } from "./components/UpdateRestartOverlay.tsx";
 import { PerfHud } from "./components/PerfHud.tsx";
 import { OpenInControl } from "./components/OpenInControl.tsx";
 import { PERF_TOGGLE_SHORTCUT } from "./store/perf-store.ts";
@@ -2717,6 +2718,7 @@ export function App() {
           </Suspense>
         )}
         <HoldToQuitOverlay />
+        <UpdateRestartOverlay />
         <TraySyncBridge />
         <PerfHud />
         <AppToaster />

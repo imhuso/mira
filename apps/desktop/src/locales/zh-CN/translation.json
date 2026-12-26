@@ -1,4 +1,9 @@
 {
+  "updateRestart": {
+    "title": "正在更新到 v{{version}}…",
+    "hint": "Mira 会自动重新打开，未发送的内容会保留。",
+    "done": "已更新到 v{{version}}"
+  },
   "hosting": {
     "entry": {
       "title": "托管",
@@ -598,7 +603,7 @@
       "reload": "重载",
       "reloading": "重载中…",
       "uiOutdated": "界面已过期（后台已更新至 v{{version}}），重新打开以加载新版",
-      "daemonPending": "新版 v{{version}} 已安装，后台将在会话空闲后自动切换",
+      "daemonPending": "v{{version}} 已就绪，运行中的任务结束后自动切换；新消息会先排队",
       "reopenApp": "重新打开",
       "toggleDetails": "展开或收起详情",
       "viewDetails": "查看详情",
@@ -2626,12 +2631,12 @@
       "updateLabel": "Mira v{{version}}",
       "updateHint": "检查是否有新版本。",
       "updateCheck": "检查更新",
-      "updateInstall": "安装",
+      "updateInstall": "更新并重启",
       "updateNotes": "更新说明",
       "updateChecking": "正在检查更新…",
       "updateDownloading": "正在下载… {{percent}}%",
       "updateInstalling": "正在校验并安装…",
-      "updateSwitching": "正在等待运行中的任务结束，随后切换版本…",
+      "updateSwitching": "正在等待运行中的任务结束，随后自动重启…",
       "updateSwitchNow": "立即更新",
       "updateSwitchNowTitle": "不等任务结束，立即更新？",
       "updateSwitchNowDescription": "运行中的任务会被中断，更新后自动继续。正在执行的命令可能会停在中途。",

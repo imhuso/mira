@@ -1,4 +1,9 @@
 {
+  "updateRestart": {
+    "title": "Updating to v{{version}}…",
+    "hint": "Mira reopens by itself and keeps what you have not sent.",
+    "done": "Updated to v{{version}}"
+  },
   "hosting": {
     "entry": {
       "title": "Hosting",
@@ -598,7 +603,7 @@
       "reload": "Reload",
       "reloading": "Reloading…",
       "uiOutdated": "Interface is out of date (service updated to v{{version}}) — reopen to sync",
-      "daemonPending": "v{{version}} installed — the service will switch over once sessions are idle",
+      "daemonPending": "v{{version}} is ready and takes over when running tasks finish. New messages wait in the queue",
       "reopenApp": "Reopen",
       "toggleDetails": "Toggle details",
       "viewDetails": "View details",
@@ -2626,12 +2631,12 @@
       "updateLabel": "Mira v{{version}}",
       "updateHint": "Check whether a new version is available.",
       "updateCheck": "Check for updates",
-      "updateInstall": "Install",
+      "updateInstall": "Update and restart",
       "updateNotes": "Release notes",
       "updateChecking": "Checking for updates…",
       "updateDownloading": "Downloading… {{percent}}%",
       "updateInstalling": "Verifying and installing…",
-      "updateSwitching": "Waiting for running tasks to finish before switching versions…",
+      "updateSwitching": "Waiting for running tasks to finish, then restarting…",
       "updateSwitchNow": "Update now",
       "updateSwitchNowTitle": "Update without waiting?",
       "updateSwitchNowDescription": "Running tasks will be interrupted and continue automatically after the update. A command that is running may stop halfway.",

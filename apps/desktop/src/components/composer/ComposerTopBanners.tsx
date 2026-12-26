@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import { DESKTOP_UI_VERSION, useDaemonStore } from "../../store/daemon-store.ts";
 import { getCoreClient, useSessionStore } from "../../store/session-store.ts";
+import { useUpdateStore } from "../../store/update-store.ts";
 import { Button } from "../ui/button.tsx";
 
 interface PluginWatchState {
@@ -31,6 +32,10 @@ export const ComposerTopBanners = memo(function ComposerTopBanners() {
   const [unarchiving, setUnarchiving] = useState(false);
   const uiOutdated = useDaemonStore((s) => s.uiOutdated);
   const daemonPending = useDaemonStore((s) => s.daemonPending);
+  const switchingTo = useUpdateStore((s) =>
+    s.status?.phase === "switching" ? s.status.available?.version : undefined,
+  );
+  const updateWaiting = daemonPending || switchingTo !== undefined;
   const daemonVersion = useDaemonStore((s) => s.status?.version ?? "");
   const reopenDesktopApp = useDaemonStore((s) => s.reopenDesktopApp);
 
@@ -108,7 +113,7 @@ export const ComposerTopBanners = memo(function ComposerTopBanners() {
     }
   };
 
-  const hasBanner = isViewingArchived || pluginDirty || uiOutdated || daemonPending;
+  const hasBanner = isViewingArchived || pluginDirty || uiOutdated || updateWaiting;
 
   return (
     <div className={cn(hasBanner && "mb-2 space-y-1.5")}>
@@ -218,8 +223,8 @@ export const ComposerTopBanners = memo(function ComposerTopBanners() {
 
       <div
         className="ui-disclosure"
-        data-open={daemonPending ? "true" : "false"}
-        inert={!daemonPending || undefined}
+        data-open={updateWaiting ? "true" : "false"}
+        inert={!updateWaiting || undefined}
       >
         <div className="ui-disclosure-inner">
           <div
@@ -232,7 +237,9 @@ export const ComposerTopBanners = memo(function ComposerTopBanners() {
               strokeWidth={1.5}
             />
             <span className="truncate">
-              {t("composer.banners.daemonPending", { version: DESKTOP_UI_VERSION })}
+              {t("composer.banners.daemonPending", {
+                version: switchingTo ?? DESKTOP_UI_VERSION,
+              })}
             </span>
           </div>
         </div>

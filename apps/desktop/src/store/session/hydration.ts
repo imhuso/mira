@@ -26,6 +26,7 @@ import {
 import { usePowerStore } from "../power-store.ts";
 import { useAutostartStore } from "../autostart-store.ts";
 import { useDaemonStore } from "../daemon-store.ts";
+import { useUpdateStore } from "../update-store.ts";
 import { useSecretaryStore } from "../secretary-store.ts";
 import { usePerfStore } from "../perf-store.ts";
 import { useSettingsStore } from "../settings-store.ts";
@@ -545,6 +546,7 @@ export async function hydrateFromCore(
   void usePowerStore.getState().fetchPower();
   void useAutostartStore.getState().fetchAutostart();
   void useDaemonStore.getState().fetchDaemon();
+  void useUpdateStore.getState().fetchUpdate();
   void usePerfStore.getState().fetchConfig();
 
   // Sync registered workspaces between Core (SQLite / CLI) and Desktop sidebar.

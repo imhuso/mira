@@ -85,6 +85,7 @@ import {
   readComposerDraft,
   saveComposerDraft,
 } from "../lib/session-drafts.ts";
+import { takeComposerExtras, trackComposerExtras } from "../lib/update-relaunch.ts";
 import {
   formatReferencedSessionsPrompt,
   onComposerSessionReferenceRequest,
@@ -254,6 +255,20 @@ export const Composer = memo(function Composer() {
     }
     return restored;
   };
+
+  useEffect(() => {
+    const extras = takeComposerExtras();
+    if (!extras) return;
+    setAttachments((prev) => [
+      ...prev,
+      ...extras.attachments.map((item) => ({ ...item, id: nextAttachmentId() })),
+    ]);
+    setReferencedSessions((prev) => [...prev, ...extras.references]);
+  }, []);
+
+  useEffect(() => {
+    trackComposerExtras({ attachments, references: referencedSessions });
+  }, [attachments, referencedSessions]);
 
   useEffect(
     () =>
