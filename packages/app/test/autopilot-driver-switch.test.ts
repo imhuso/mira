@@ -1130,6 +1130,7 @@ describe("Autopilot driver switch, epoch guard, multi-wait, maxTotalRunning, sta
       { cmd: "autopilot.advance", params: { cwd, driverEpoch: 1 } },
       { cmd: "autopilot.stop", params: { cwd, driverEpoch: 1 } },
       { cmd: "autopilot.resume", params: { cwd, driverEpoch: 1 } },
+      { cmd: "autopilot.clear-scope", params: { cwd, driverEpoch: 1 } },
       { cmd: "autopilot.set-target", params: { cwd, target: 6, driverEpoch: 1 } },
       { cmd: "autopilot.prompt", params: { sessionId: sid, text: "hi", driverEpoch: 1 } },
       { cmd: "autopilot.complete", params: { sessionId: sid, driverEpoch: 1 } },
@@ -1913,6 +1914,20 @@ describe("Autopilot driver switch, epoch guard, multi-wait, maxTotalRunning, sta
       { sessionId: secSessionId } as never,
     );
     expect(JSON.parse(toolText(restarted)).notice).toContain("afterCurrent=true");
+
+    const bareRestart = await startTool.execute(
+      { id: "c2s", arguments: { projectId: cwd, driver: "human", target: 9 } },
+      { sessionId: secSessionId } as never,
+    );
+    const { notice } = JSON.parse(toolText(bareRestart));
+    expect(notice).toContain("--target 9");
+    expect(notice).toContain("autopilot_clear_scope");
+    const widened = await tools
+      .find((t) => t.name === "autopilot_clear_scope")!
+      .execute({ id: "c2w", arguments: { projectId: cwd } }, { sessionId: secSessionId } as never);
+    expect(widened.isError).toBeUndefined();
+    expect(await readStatus()).toMatchObject({ enabled: true, progress: { running: 1 } });
+    expect((await readStatus()).issueScope).toBeUndefined();
 
     // "Take no new issues" keeps the run and its work managed, and can be undone.
     const drained = await stopTool.execute(

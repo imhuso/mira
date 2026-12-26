@@ -581,6 +581,22 @@ describe("CLI autopilot driver switch, multi-project wait and cwd rules", () => 
     expect(out).toContain("mira autopilot switch-driver --cwd /tmp/proj --driver external");
     expect(out).toContain(new Date(startedAt).toISOString());
 
+    const limited = formatHumanOutput({
+      cwd: "/tmp/proj",
+      enabled: true,
+      mode: "rolling",
+      batchSize: 4,
+      batch: 1,
+      alreadyRunning: true,
+      message: "Not applied: target.",
+      issueScope: { outsideReady: 12 },
+      items: [],
+      progress: { done: 4, failed: 0, running: 1, remaining: 0, outOfScope: 0, total: 5 },
+      pausedAutomationIds: [],
+    });
+    expect(limited).toContain("Not applied: target.");
+    expect(limited).toContain("12 more ready outside the limit");
+
     const sup = formatHumanOutput({
       cwd: "/tmp/proj",
       events: [],

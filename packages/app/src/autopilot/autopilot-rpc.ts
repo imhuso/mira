@@ -365,6 +365,32 @@ export function registerAutopilotRpcCommands(ctx: RpcContext): void {
   });
 
   ctx.commands.register({
+    id: "autopilot.clear-scope",
+    domain: "autopilot",
+    action: "clear-scope",
+    kind: "command",
+    description:
+      "Let a running autopilot started with `--ids` pick up all project issues, without interrupting running work",
+    cwdFromShell: true,
+    inputSchema: {
+      type: "object",
+      required: ["cwd"],
+      properties: {
+        cwd: CWD_SCHEMA,
+        driverEpoch: DRIVER_EPOCH_SCHEMA,
+      },
+    },
+    handler: async (p, caller) => {
+      const driverEpoch = parseOptionalDriverEpoch(p.driverEpoch);
+      return ctx.autopilot.clearScope({
+        cwd: requireString(p, "cwd"),
+        ...(driverEpoch !== undefined ? { driverEpoch } : {}),
+        ...(isCliSurfaceCaller(caller) ? { enforceDriverEpoch: true } : {}),
+      });
+    },
+  });
+
+  ctx.commands.register({
     id: "autopilot.stop",
     domain: "autopilot",
     action: "stop",

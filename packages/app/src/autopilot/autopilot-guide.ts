@@ -22,16 +22,16 @@ mira autopilot start --cwd <repo> --driver external --driverLabel "<host name>" 
   --async [--target 5] [--confirmBatches] [--ids github:12,github:15] [--batchSize 4] [--mode rolling|batch] --json
 \`\`\`
 - \`--target N\` stops the run once N issues are delivered; failed issues are replaced and do not count. Omit it to work until nothing is left.
-- \`--ids\` limits the run to exactly those issues.
+- \`--ids\` limits the run to exactly those issues. While limited, the status has \`issueScope\` (\`outsideReady\` counts ready issues outside the limit), and free slots with nothing left inside it report \`scope_exhausted\`. \`mira autopilot clear-scope\` lifts the limit without interrupting running work.
 - \`--async\` returns the initial \`cursor\` immediately and dispatches in the background.
 - \`--confirmBatches\` pauses before each new batch with \`batch_approval_pending\`.
 - Keep the returned \`cursor\` and \`driverEpoch\`.
 - Pass \`--driverEpoch <epoch>\` on every subsequent decision command:
-  - \`autopilot\`: \`next\`, \`advance\`, \`stop\`, \`resume\`, \`set-target\`, \`set-batch-size\`, \`prompt\`, \`complete\`, \`takeover\`, \`adopt\`
+  - \`autopilot\`: \`next\`, \`advance\`, \`stop\`, \`resume\`, \`set-target\`, \`set-batch-size\`, \`clear-scope\`, \`prompt\`, \`complete\`, \`takeover\`, \`adopt\`
   - \`session\`: \`prompt\`, \`steer\`, \`continue\`, \`abort\`, \`respond\`, \`delivery.continue\`, \`answer\`, \`inbox\`, \`inbox.deliver\`, \`inbox.clear\`
   - \`unattended\`: \`resolve\`, \`resolve-batch\`, \`resume\`
   This guards against acting with a stale driver generation; it is a mistake guard, not a credential.
-- Calling \`mira autopilot start\` on an already-enabled run with a different driver id or label does **not** switch drivers: it returns the current status with \`alreadyRunning: true\`, \`driverSwitched: false\`, and a ready-to-run \`switchCommand\`.
+- Calling \`mira autopilot start\` on an already-enabled run with a different driver id or label does **not** switch drivers: it returns the current status with \`alreadyRunning: true\`, \`driverSwitched: false\`, and a ready-to-run \`switchCommand\`. Other options that differ from the running ones are not applied either: \`ignoredOptions\` lists each with the command that applies it, and \`message\` explains it.
 
 ### Take over an active run (\`switch-driver\`)
 
@@ -154,6 +154,7 @@ mira autopilot batches --cwd <repo> --json     # batch history
 mira autopilot events --cwd <repo> --after 0 --json
 mira autopilot set-target --cwd <repo> --driverEpoch <epoch> --target 8   # or --all to remove the limit
 mira autopilot set-batch-size --cwd <repo> --driverEpoch <epoch> --batchSize 6   # issues worked on at once; no upper limit, but above 8 strains the machine and model quotas
+mira autopilot clear-scope --cwd <repo> --driverEpoch <epoch>           # lift an --ids limit and work on all issues
 mira autopilot takeover <sessionId> --driverEpoch <epoch>               # explicitly take over a running session
 mira autopilot adopt <sessionId> --driverEpoch <epoch>                  # hand a session back to the active run
 mira autopilot stop --cwd <repo> --driverEpoch <epoch> --afterCurrent   # start nothing new, finish current work, then stop

@@ -21,6 +21,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
+import { Button } from "../ui/button.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { SegmentedControl } from "../ui/segmented-control.tsx";
 import { StatusDot } from "../ui/status-dot.tsx";
@@ -351,6 +352,61 @@ function AutopilotIntakeRow({
   );
 }
 
+/** Shown while the run only works on the issues it was started with. */
+function AutopilotScopeRow({
+  status,
+  projectPath,
+  busy,
+}: {
+  readonly status: AutopilotStatusView;
+  readonly projectPath: string;
+  readonly busy: boolean;
+}) {
+  const { t } = useTranslation();
+  const clearScope = useAutopilotStore((s) => s.clearScope);
+  const connected = useSessionStore((s) => s.connectionState === "connected");
+  // Nothing new is started while finishing up, so widening would have no visible effect.
+  if (!status.issueScope || status.draining) return null;
+  const { outsideReady } = status.issueScope;
+
+  const widen = async () => {
+    try {
+      await clearScope(projectPath);
+    } catch (err) {
+      toast.error(`${t("autopilot.panel.scopeFailed")}: ${formatUserError(err, t)}`);
+    }
+  };
+
+  return (
+    <div
+      data-testid="autopilot-scope-bar"
+      className="mt-2.5 flex items-center justify-between gap-3"
+    >
+      <span className="min-w-0">
+        <span className="block text-[12px] text-[var(--fg)]">
+          {t("autopilot.panel.scopeLimited")}
+        </span>
+        <span className="block text-[11px] leading-4 tabular-nums text-[var(--fg-muted)]">
+          {outsideReady === undefined
+            ? t("autopilot.panel.scopeOutsideUnknown")
+            : outsideReady === 0
+              ? t("autopilot.panel.scopeOutsideNone")
+              : t("autopilot.panel.scopeOutsideReady", { count: outsideReady })}
+        </span>
+      </span>
+      <Button
+        size="sm"
+        variant="secondary"
+        className="touch-target shrink-0"
+        disabled={busy || !connected}
+        onClick={() => void widen()}
+      >
+        {t("autopilot.panel.scopeWiden")}
+      </Button>
+    </div>
+  );
+}
+
 /** Rarely changed settings, folded to a one-line summary so the issue list keeps the space. */
 function AutopilotRunSettings({
   status,
@@ -525,6 +581,7 @@ export function AutopilotPanelHeader({
       {status.enabled && (
         <>
           <AutopilotIntakeRow status={status} projectPath={projectPath} busy={busy} />
+          <AutopilotScopeRow status={status} projectPath={projectPath} busy={busy} />
           <AutopilotRunSettings status={status} projectPath={projectPath} busy={busy} />
         </>
       )}

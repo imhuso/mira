@@ -98,6 +98,7 @@ export const SECRETARY_ALLOWED_TOOL_NAMES: readonly string[] = [
   "autopilot_start",
   "autopilot_stop",
   "autopilot_resume",
+  "autopilot_clear_scope",
   ...SECRETARY_DRIVING_TOOL_NAMES,
   "schedule_add",
   "schedule_list",
@@ -124,6 +125,7 @@ const SECRETARY_SIDE_EFFECT_TOOLS: Readonly<Record<string, true>> = {
   autopilot_start: true,
   autopilot_stop: true,
   autopilot_resume: true,
+  autopilot_clear_scope: true,
   schedule_add: true,
   schedule_remove: true,
   session_remind: true,
@@ -2266,8 +2268,7 @@ export class SecretaryService {
             return jsonToolResult({
               ...(wasRunning
                 ? {
-                    notice:
-                      "Autopilot was already running, so nothing changed and the passed options were ignored. To stop taking new issues, call autopilot_stop with afterCurrent=true; to take them again, call autopilot_resume.",
+                    notice: `${status.message ?? "Autopilot was already running with the same options, so nothing changed."}${status.issueScope ? " To lift the issue limit, call autopilot_clear_scope." : ""} To stop taking new issues, call autopilot_stop with afterCurrent=true; to take them again, call autopilot_resume.`,
                   }
                 : {}),
               status,
@@ -2332,6 +2333,29 @@ export class SecretaryService {
         execute: (call, ctx) =>
           this.runAutopilotControl(call.arguments.projectId, ctx?.sessionId, (autopilot, cwd) =>
             autopilot.resume({ cwd }),
+          ),
+      },
+      {
+        name: "autopilot_clear_scope",
+        label: "Widen Autopilot to All Issues",
+        description:
+          "Let a running Autopilot (AP) that was started with `ids` pick up all project issues. Use it when `autopilot_status` has `issueScope` (its `outsideReady` counts ready issues outside the limit) and the user wants them done too. Running issues stay managed; no restart is needed. It does not undo `autopilot_stop` with `afterCurrent: true`.",
+        readOnlyHint: true,
+        toolClass: "read-only",
+        inputSchema: {
+          type: "object",
+          required: ["projectId"],
+          properties: {
+            projectId: {
+              type: "string",
+              description: "Project ID, name, or workspace path",
+            },
+          },
+          additionalProperties: false,
+        },
+        execute: (call, ctx) =>
+          this.runAutopilotControl(call.arguments.projectId, ctx?.sessionId, (autopilot, cwd) =>
+            autopilot.clearScope({ cwd }),
           ),
       },
       {

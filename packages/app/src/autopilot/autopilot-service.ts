@@ -310,6 +310,10 @@ export interface AutopilotSetBatchSizeInput extends AutopilotDriverEpochGuard {
   readonly batchSize: number;
 }
 
+export interface AutopilotClearScopeInput extends AutopilotDriverEpochGuard {
+  readonly cwd: string;
+}
+
 export interface AutopilotStopInput extends AutopilotDriverEpochGuard {
   readonly cwd: string;
   /** Finish work in flight without starting anything new, then stop. */
@@ -495,6 +499,8 @@ export interface AutopilotEmptySlot {
     | "awaiting_batch"
     | "queue_hold"
     | "no_candidates"
+    /** Every issue the run is limited to was started; issues outside the limit may still be ready. */
+    | "scope_exhausted"
     | "target_reached"
     | "other";
   readonly issueId?: string;
@@ -540,12 +546,18 @@ export interface AutopilotProgress {
   readonly awaitingUser: number;
   /** Known issues still to be dispatched within the target (explicit queue + latest poll + temporary skips). */
   readonly remaining: number;
-  /** Known waiting issues beyond the target. */
+  /** Known waiting issues beyond the target. Issues outside an `ids` limit are in `issueScope`. */
   readonly outOfScope: number;
   /** The target when set, otherwise the known pool size (`done + running + awaitingUser + remaining`). */
   readonly total: number;
   /** Delivery target, when the run has one. */
   readonly target?: number;
+}
+
+/** Present while a run is limited to the issue ids it was started with. */
+export interface AutopilotIssueScope {
+  /** Board issues outside the limit that could start now; absent until known. */
+  readonly outsideReady?: number;
 }
 
 export interface AutopilotQueueHold {
@@ -585,6 +597,8 @@ export interface AutopilotStatus {
   /** One entry per free concurrency slot of an enabled run, up to a preview limit. */
   readonly emptySlots?: AutopilotEmptySlot[];
   readonly progress: AutopilotProgress;
+  /** Set while an enabled run only works on the ids it was started with. */
+  readonly issueScope?: AutopilotIssueScope;
   readonly queuedCandidates?: readonly AutopilotPlanCandidate[];
   readonly excludedCandidates?: readonly AutopilotExcludedCandidate[];
   readonly stoppedReason?: AutopilotStoppedReason;
@@ -599,7 +613,18 @@ export interface AutopilotStatus {
   readonly pausedAutomationIds: readonly string[];
 }
 
+export type AutopilotStartOption = "ids" | "target" | "batchSize" | "mode" | "confirmBatches";
+
+/** A start option that a run already in progress did not take over. */
+export interface AutopilotIgnoredStartOption {
+  readonly option: AutopilotStartOption;
+  /** Command that applies the option. */
+  readonly howToApply: string;
+}
+
 export interface AutopilotStartResult extends AutopilotStatus {
+  /** Requested options that differ from the running ones and were not applied. */
+  readonly ignoredOptions?: readonly AutopilotIgnoredStartOption[];
   readonly alreadyRunning?: boolean;
   readonly driverSwitched?: boolean;
   readonly switchCommand?: string;
@@ -694,6 +719,8 @@ interface InternalState {
   remainingCandidates: AutopilotPlanCandidate[];
   /** Excluded candidates from the latest issue-source poll, surfaced while active. */
   excludedCandidates: AutopilotExcludedCandidate[];
+  /** Ready board issues outside an ids-only run, from the latest poll; `undefined` when unknown. */
+  outsideCandidates?: AutopilotPlanCandidate[];
   /** Incremented every time the run enters waiting; stale wake-ups compare against it. */
   waitingEpoch: number;
   latestSeq: number;
@@ -3520,9 +3547,13 @@ export class AutopilotService {
     }
     const explained = [...blocked.values()].slice(0, open);
     const startable = state.remainingCandidates.some((c) => !blocked.has(c.issueId));
+    // With nothing ready outside either, lifting the limit would not help: that is no_candidates.
+    const scopeExhausted =
+      state.record.idsOnly === true && this.outsideReady(state)?.length !== 0;
+    const unfilled = startable ? "other" : scopeExhausted ? "scope_exhausted" : "no_candidates";
     return [
       ...explained,
-      ...fill(startable ? "other" : "no_candidates", open - explained.length),
+      ...fill(unfilled, open - explained.length),
       ...reached,
     ].slice(0, EMPTY_SLOT_PREVIEW_LIMIT);
   }
@@ -3532,6 +3563,7 @@ export class AutopilotService {
     const queueHold = this.buildQueueHoldView(state);
     const takenOver = this.handbackableTakenOverItems(state);
     const emptySlots = this.emptySlots(state);
+    const outsideReady = this.outsideReady(state)?.length;
     return {
       cwd: state.record.cwd,
       enabled: state.record.enabled,
@@ -3553,6 +3585,9 @@ export class AutopilotService {
       ...(takenOver.length > 0 ? { takenOver } : {}),
       ...(emptySlots.length > 0 ? { emptySlots } : {}),
       progress,
+      ...(state.record.enabled && state.record.idsOnly
+        ? { issueScope: outsideReady !== undefined ? { outsideReady } : {} }
+        : {}),
       ...(queuedCandidates.length > 0 ? { queuedCandidates } : {}),
       ...(state.record.enabled &&
       !state.record.draining &&
@@ -3765,8 +3800,17 @@ export class AutopilotService {
         const driverDiffers =
           (requestedDriverId !== undefined && requestedDriverId !== currentDriver.id) ||
           (driverLabel !== undefined && driverLabel !== currentDriver.label);
+        const { ignoredOptions, message: optionsMessage } = await this.describeIgnoredStart(
+          existing,
+          input,
+          requestedIds,
+        );
+        const ignored = ignoredOptions.length > 0 ? { ignoredOptions } : {};
         if (!driverDiffers) {
-          return this.toStatus(existing);
+          return {
+            ...this.toStatus(existing),
+            ...(optionsMessage ? { alreadyRunning: true, ...ignored, message: optionsMessage } : {}),
+          };
         }
         // Never suggest switching to a driver that cannot be selected.
         if (requestedDriverId) this.resolveDriver(requestedDriverId, true);
@@ -3781,10 +3825,14 @@ export class AutopilotService {
           alreadyRunning: true,
           driverSwitched: false,
           switchCommand,
-          message: this.text(
-            `Autopilot is already running with driver "${currentDriver.label}" (${currentDriver.id}); it was not switched. To switch drivers without interrupting active sessions, run: ${switchCommand}`,
-            `该项目正在由「${currentDriver.label}」（${currentDriver.id}）托管运行中，未切换驾驶员。如需在不中断会话的情况下更换驾驶员，请执行：${switchCommand}`,
-          ),
+          ...ignored,
+          message: [
+            this.text(
+              `Autopilot is already running with driver "${currentDriver.label}" (${currentDriver.id}); it was not switched. To switch drivers without interrupting active sessions, run: ${switchCommand}`,
+              `该项目正在由「${currentDriver.label}」（${currentDriver.id}）托管运行中，未切换驾驶员。如需在不中断会话的情况下更换驾驶员，请执行：${switchCommand}`,
+            ),
+            ...(optionsMessage ? [optionsMessage] : []),
+          ].join(" "),
         };
       }
       const driver = this.resolveDriver(
@@ -3956,6 +4004,100 @@ export class AutopilotService {
       }
       return this.toStatus(state);
     });
+  }
+
+  /** What a start on a running project asked for but did not change, and how to change it. */
+  private async describeIgnoredStart(
+    state: InternalState,
+    input: AutopilotStartInput,
+    requestedIds: readonly string[] | undefined,
+  ): Promise<{
+    readonly ignoredOptions: readonly AutopilotIgnoredStartOption[];
+    readonly message?: string;
+  }> {
+    const { record } = state;
+    const cwdArg = `--cwd ${shellQuoteArg(record.cwd)}`;
+    const restart = `mira autopilot stop ${cwdArg} --afterCurrent`;
+    const live: AutopilotIgnoredStartOption[] = [];
+    const needRestart: AutopilotIgnoredStartOption[] = [];
+    if (input.target !== undefined && input.target !== record.targetCount) {
+      live.push({
+        option: "target",
+        howToApply: `mira autopilot set-target ${cwdArg} --target ${input.target}`,
+      });
+    }
+    if (input.batchSize !== undefined && input.batchSize !== record.batchSize) {
+      live.push({
+        option: "batchSize",
+        howToApply: `mira autopilot set-batch-size ${cwdArg} --batchSize ${input.batchSize}`,
+      });
+    }
+    if (requestedIds && !(await this.isCurrentIssueScope(state, requestedIds))) {
+      needRestart.push({ option: "ids", howToApply: restart });
+    }
+    if (input.mode !== undefined && input.mode !== record.mode) {
+      needRestart.push({ option: "mode", howToApply: restart });
+    }
+    if (input.confirmBatches === true && record.confirmBatches !== true) {
+      needRestart.push({ option: "confirmBatches", howToApply: restart });
+    }
+
+    const parts: string[] = [];
+    if (live.length > 0) {
+      const names = live.map((entry) => entry.option).join(", ");
+      const commands = live.map((entry) => entry.howToApply).join(" ; ");
+      parts.push(
+        this.text(
+          `Not applied: ${names}. Change them on the running Autopilot with: ${commands}`,
+          `以下参数没有生效：${names}。可在运行中直接调整：${commands}`,
+        ),
+      );
+    }
+    if (needRestart.length > 0) {
+      const names = needRestart.map((entry) => entry.option).join(", ");
+      parts.push(
+        this.text(
+          `Not applied: ${names}. These only take effect on a new run: finish the current one with ${restart}, then start again with them.`,
+          `以下参数没有生效：${names}。它们只在重新启动后生效：先执行 ${restart} 做完当前任务，结束后再带上这些参数启动。`,
+        ),
+      );
+    }
+    if (!requestedIds && record.idsOnly) {
+      parts.push(
+        this.text(
+          `This run is still limited to the issues it was started with. To work on all issues without stopping, run: mira autopilot clear-scope ${cwdArg}`,
+          `本次运行仍只做启动时指定的任务。如需在不停止的情况下扩大到全部任务，请执行：mira autopilot clear-scope ${cwdArg}`,
+        ),
+      );
+    }
+    if (parts.length === 0) return { ignoredOptions: [] };
+    return {
+      ignoredOptions: [...live, ...needRestart],
+      message: [this.text("Autopilot is already running.", "自动驾驶已在运行。"), ...parts].join(" "),
+    };
+  }
+
+  private async isCurrentIssueScope(
+    state: InternalState,
+    requestedIds: readonly string[],
+  ): Promise<boolean> {
+    if (!state.record.idsOnly) return false;
+    let ids = requestedIds;
+    try {
+      ids = await this.resolveRequestedIssueIds(state.record.cwd, requestedIds);
+    } catch {
+      // Unresolvable ids cannot match; the run itself is unaffected.
+    }
+    const known = this.knownIssueIds(state);
+    return (
+      ids.every((id) => known.some((other) => issueIdsMatch(other, id))) &&
+      known.every((id) => ids.some((other) => issueIdsMatch(other, id)))
+    );
+  }
+
+  /** Issues this run started, tried or still has queued by id. */
+  private knownIssueIds(state: InternalState): string[] {
+    return [...state.items.map((item) => item.issueId), ...(state.record.queuedIds ?? [])];
   }
 
   async switchDriver(input: AutopilotSwitchDriverInput): Promise<AutopilotSwitchDriverResult> {
@@ -5201,6 +5343,61 @@ export class AutopilotService {
     });
   }
 
+  /** Lets a run started with explicit ids pick up every board issue; work in flight stays managed. */
+  async clearScope(input: AutopilotClearScopeInput): Promise<AutopilotStatus> {
+    if (!input || typeof input.cwd !== "string" || input.cwd.trim().length === 0) {
+      throw new Error("cwd is required");
+    }
+    const cwd = this.normalizeCwd(input.cwd);
+    return this.enqueue(cwd, async () => {
+      const state = this.stateOf(cwd);
+      if (!state?.record.enabled) {
+        throw new AppError(
+          "AUTOPILOT_NOT_RUNNING",
+          -32050,
+          this.text(
+            "Project autopilot is not currently enabled for this project.",
+            "当前项目尚未开启项目托管。",
+          ),
+        );
+      }
+      this.assertDriverEpoch(state, input);
+      if (!state.record.idsOnly) return this.toStatus(state);
+      // Read before the limit goes: afterwards nothing counts as outside.
+      const outside = this.outsideReady(state) ?? [];
+      // Ids still queued stay first in line.
+      const { idsOnly: _idsOnly, ...rest } = state.record;
+      state.record = { ...rest, updatedAt: this.now() };
+      state.remainingCandidates = outside;
+      state.outsideCandidates = undefined;
+      await this.persistRun(state);
+      this.logActivity({
+        level: "info",
+        tone: "brand",
+        title: this.text("Autopilot now covers all issues", "项目托管已扩大到全部任务"),
+        message: this.text(
+          `Project ${cwd}: no longer limited to the issues it was started with`,
+          `项目 ${cwd}：不再只做启动时指定的任务`,
+        ),
+        details: { cwd, event: "scope_cleared" },
+        read: true,
+      });
+      this.emitStatus(state);
+      if (!state.record.draining) {
+        this.schedule(cwd, async () => {
+          if (state.record.waitingForSession) {
+            await this.resumeWaiting(state);
+          } else if (this.hasOpenSlots(state) && !this.isGlobalCapReached()) {
+            await this.fillRolling(state);
+          } else {
+            await this.refreshRemainingCandidates(state);
+          }
+        });
+      }
+      return this.toStatus(state);
+    });
+  }
+
   /** Rolling runs refill right away; whole-batch runs use the new size from the next batch. */
   async setBatchSize(input: AutopilotSetBatchSizeInput): Promise<AutopilotStatus> {
     if (!input || typeof input.cwd !== "string" || input.cwd.trim().length === 0) {
@@ -6111,6 +6308,7 @@ export class AutopilotService {
     state.pendingBatchApproval = undefined;
     state.remainingCandidates = [];
     state.excludedCandidates = [];
+    state.outsideCandidates = undefined;
     const {
       stoppedReason: _previousReason,
       waitingForSession: _waiting,
@@ -6344,12 +6542,14 @@ export class AutopilotService {
   ): Promise<{
     readonly eligible: AutopilotPlanCandidate[];
     readonly excluded: AutopilotExcludedCandidate[];
+    /** The board could not be read, so empty lists say nothing about it. */
+    readonly failed?: boolean;
   }> {
     const cwd = state.record.cwd;
     const descriptor = this.kernel.contributions
       .getAll<AutomationSourceContribution>(AUTOMATION_SOURCE_CONTRIBUTION_POINT)
       .find((source) => source.id === "issue");
-    if (!descriptor) return { eligible: [], excluded: [] };
+    if (!descriptor) return { eligible: [], excluded: [], failed: true };
 
     const rawConfig = this.sourceConfig(cwd);
     let config: unknown = rawConfig;
@@ -6385,7 +6585,7 @@ export class AutopilotService {
           },
           read: false,
         });
-        return { eligible: [], excluded: [] };
+        return { eligible: [], excluded: [], failed: true };
       }
       config = parsed.data;
     }
@@ -6403,7 +6603,7 @@ export class AutopilotService {
       state.pollFailing = false;
     } catch (err) {
       console.error("[autopilot] failed to poll issue source:", err);
-      if (state.pollFailing) return { eligible: [], excluded: [] };
+      if (state.pollFailing) return { eligible: [], excluded: [], failed: true };
       state.pollFailing = true;
       const errMsg = err instanceof Error ? err.message : String(err);
       this.logActivity({
@@ -6422,7 +6622,7 @@ export class AutopilotService {
         },
         read: false,
       });
-      return { eligible: [], excluded: [] };
+      return { eligible: [], excluded: [], failed: true };
     }
 
     const baseAttempted = new Set(
@@ -6523,9 +6723,27 @@ export class AutopilotService {
         .filter((item) => isTemporarySkippedItem(item) && !exclude.has(item.issueId))
         .slice(0, slots)
         .map((item) => ({ issueId: item.issueId, title: item.title }));
+      if (retries.length < slots) await this.refreshOutsideCandidates(state);
       return [...queued, ...retries];
     }
     return [...queued, ...(await this.selectCandidatesWithPool(state, slots, exclude))];
+  }
+
+  /** Ready issues outside an ids-only run; `undefined` when the board was not read yet. */
+  private outsideReady(state: InternalState): AutopilotPlanCandidate[] | undefined {
+    if (!state.record.idsOnly || !state.outsideCandidates) return undefined;
+    const known = this.knownIssueIds(state);
+    return state.outsideCandidates.filter(
+      (candidate) => !known.some((id) => issueIdsMatch(id, candidate.issueId)),
+    );
+  }
+
+  /** Only counts them for the status: an ids-only run never starts these. */
+  private async refreshOutsideCandidates(state: InternalState): Promise<void> {
+    // A run with nothing in flight or to retry is about to stop.
+    if (this.activeRunningCount(state) === 0 && !this.hasTemporarySkipped(state)) return;
+    const polled = await this.pollCandidates(state);
+    state.outsideCandidates = polled.failed ? undefined : polled.eligible;
   }
 
   private async refreshRemainingCandidates(state: InternalState): Promise<void> {
@@ -7186,9 +7404,11 @@ export class AutopilotService {
       return true;
     }
     if (state.record.idsOnly) {
-      return state.items.some(
+      const retryable = state.items.some(
         (item) => isTemporarySkippedItem(item) && !excludeIds?.has(item.issueId),
       );
+      if (!retryable) await this.refreshOutsideCandidates(state);
+      return retryable;
     }
     const polled = await this.pollCandidates(state, excludeIds);
     state.remainingCandidates = polled.eligible;
@@ -9734,9 +9954,12 @@ export class AutopilotService {
 
   /** A rolling run that still has work in flight and room to start more board issues. */
   private hasOpenSlots(state: InternalState): boolean {
-    const { enabled, mode, idsOnly, waitingForSession, draining, queueHold, batchSize } =
-      state.record;
-    if (!enabled || mode !== "rolling" || idsOnly || waitingForSession || draining || queueHold) {
+    return !state.record.idsOnly && this.hasFreeRollingSlots(state);
+  }
+
+  private hasFreeRollingSlots(state: InternalState): boolean {
+    const { enabled, mode, waitingForSession, draining, queueHold, batchSize } = state.record;
+    if (!enabled || mode !== "rolling" || waitingForSession || draining || queueHold) {
       return false;
     }
     const active = this.activeRunningCount(state);
@@ -9745,7 +9968,8 @@ export class AutopilotService {
   }
 
   private hasPendingRefillWork(state: InternalState): boolean {
-    if (this.hasOpenSlots(state)) return true;
+    // An ids-only run starts nothing here, but its count of ready issues outside must stay current.
+    if (this.hasFreeRollingSlots(state)) return true;
     return (
       state.record.enabled &&
       !state.record.draining &&
@@ -9776,11 +10000,19 @@ export class AutopilotService {
     if (this.isGlobalCapReached()) return;
     this.scheduleGlobalRefill();
     for (const [cwd, state] of this.states) {
-      if (state.refillQueued || !this.hasOpenSlots(state)) continue;
+      if (state.refillQueued || !this.hasFreeRollingSlots(state)) continue;
       state.refillQueued = true;
       this.schedule(cwd, async () => {
         try {
-          if (this.disposed || this.stateOf(cwd) !== state || !this.hasOpenSlots(state)) return;
+          if (this.disposed || this.stateOf(cwd) !== state || !this.hasFreeRollingSlots(state)) {
+            return;
+          }
+          if (state.record.idsOnly) {
+            const before = this.outsideReady(state)?.length;
+            await this.refreshOutsideCandidates(state);
+            if (this.outsideReady(state)?.length !== before) this.emitStatus(state);
+            return;
+          }
           // Temporarily skipped and bind-failed issues are retried when an item settles, not on every tick.
           const skipped = state.items
             .filter(

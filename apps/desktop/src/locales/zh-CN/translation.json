@@ -70,6 +70,7 @@
         "awaiting_batch": "等你确认下一批",
         "queue_hold": "排队的协作任务较多，暂缓开工",
         "no_candidates": "没有可开工的任务",
+        "scope_exhausted": "限定范围内已没有可开工的任务",
         "target_reached": "本次目标数量已排满",
         "other": "{{issue}} 暂时无法开工"
       }
@@ -5338,7 +5339,8 @@
       "confirm": "开启全托管",
       "stopFailed": "无法停止自动驾驶",
       "started": "已开启自动驾驶（AP）",
-      "alreadyRunning": "自动驾驶已在运行，决策方没有更换。要更换，请在自动驾驶面板顶部点当前决策方。"
+      "alreadyRunning": "自动驾驶已在运行，决策方没有更换。要更换，请在自动驾驶面板顶部点当前决策方。",
+      "optionsIgnored": "自动驾驶已在运行，这次的设置没有生效。请在自动驾驶面板中调整。"
     },
     "chip": {
       "label": "AP · 第 {{batch}} 批 · {{done}}/{{total}}",
@@ -5384,6 +5386,13 @@
       "targetDecrease": "减少目标",
       "targetFailed": "无法调整目标",
       "batchSizeFailed": "无法调整同时进行的数量",
+      "scopeLimited": "本次只做指定的任务",
+      "scopeOutsideReady_one": "范围外还有 {{count}} 个可开工",
+      "scopeOutsideReady_other": "范围外还有 {{count}} 个可开工",
+      "scopeOutsideNone": "范围外也没有可开工的任务",
+      "scopeOutsideUnknown": "其他任务不会自动开工",
+      "scopeWiden": "扩大到全部",
+      "scopeFailed": "无法扩大到全部任务",
       "batchSizeRollingHint": "立即生效，不会中断进行中的 Issue",
       "batchSizeBatchHint": "从下一批开始生效",
       "emptyQueued": "没有待排的 Issue。",

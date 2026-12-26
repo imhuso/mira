@@ -253,6 +253,7 @@ async function tryConnectRunningCore(
         method === "autopilot.advance" ||
         method === "autopilot.set-target" ||
         method === "autopilot.set-batch-size" ||
+        method === "autopilot.clear-scope" ||
         method === "autopilot.stop" ||
         method === "autopilot.resume" ||
         method === "autopilot.next" ||
@@ -1308,11 +1309,11 @@ function formatAutopilotStatusLines(
   const lines = [
     `${String(rec.cwd)} [${stateLabel}] (${String(rec.mode)}, batchSize ${String(rec.batchSize)}, batch ${String(rec.batch)}${driverPart}${epochPart})`,
   ];
-  if (rec.alreadyRunning === true && rec.driverSwitched === false) {
+  if (rec.alreadyRunning === true) {
     const msg =
       typeof rec.message === "string" && rec.message
         ? rec.message
-        : "already running — driver not switched";
+        : "already running — nothing changed";
     lines.push(`${indent}notice: ${msg}`);
     if (typeof rec.switchCommand === "string" && rec.switchCommand) {
       lines.push(`${indent}switch: ${rec.switchCommand}`);
@@ -1341,6 +1342,14 @@ function formatAutopilotStatusLines(
     progParts.push(`target ${progress.target}`);
   }
   lines.push(`${indent}progress: ${progParts.join(", ")}`);
+  if (rec.issueScope && typeof rec.issueScope === "object") {
+    const { outsideReady } = rec.issueScope as { readonly outsideReady?: number };
+    const outside =
+      typeof outsideReady === "number" ? `, ${outsideReady} more ready outside the limit` : "";
+    lines.push(
+      `${indent}scope: only the issues it was started with${outside} (clear-scope works on all)`,
+    );
+  }
   if (
     rec.draining &&
     typeof rec.draining === "object" &&

@@ -168,6 +168,7 @@ describe("hosting panel", () => {
         emptySlots: [
           { reason: "dependency", issueId: "local:7", blockedBy: ["local:6"] },
           { reason: "no_candidates" },
+          { reason: "scope_exhausted" },
         ],
       }),
     );
@@ -175,6 +176,7 @@ describe("hosting panel", () => {
     expect(slots.map((s) => s.textContent)).toEqual([
       "空闲：#7 等待 #6 完成",
       "空闲：没有可开工的任务",
+      "空闲：限定范围内已没有可开工的任务",
     ]);
   });
 

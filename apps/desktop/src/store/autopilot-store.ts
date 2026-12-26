@@ -51,6 +51,7 @@ export type AutopilotEmptySlotReason =
   | "awaiting_batch"
   | "queue_hold"
   | "no_candidates"
+  | "scope_exhausted"
   | "target_reached"
   | "other";
 
@@ -186,6 +187,11 @@ export interface AutopilotStatusView {
   /** Sessions the user took over (any batch) that can be handed back now. */
   readonly takenOver?: readonly AutopilotItemView[];
   readonly progress?: AutopilotProgressView;
+  /** Set while the run only works on the issues it was started with. */
+  readonly issueScope?: {
+    /** Issues outside the limit that could start now; absent until known. */
+    readonly outsideReady?: number;
+  };
   readonly queuedCandidates?: readonly AutopilotPlanCandidateView[];
   readonly excludedCandidates?: readonly AutopilotExcludedCandidateView[];
   readonly stoppedReason?: AutopilotStoppedReason;
@@ -347,6 +353,8 @@ interface AutopilotStoreState {
   setTarget: (cwd: string, target: number | null) => Promise<AutopilotStatusView>;
   /** Changes how many issues a running autopilot works on at once. */
   setBatchSize: (cwd: string, batchSize: number) => Promise<AutopilotStatusView>;
+  /** Lets a run limited to chosen issues pick up every issue; running work continues. */
+  clearScope: (cwd: string) => Promise<AutopilotStatusView>;
   /** Number of issues autopilot could pick up right now. */
   fetchAvailable: (cwd: string) => Promise<number | undefined>;
   advance: (
@@ -508,6 +516,21 @@ export const useAutopilotStore = create<AutopilotStoreState>((set, get) => {
           { cwd: string; batchSize: number },
           AutopilotStatusView
         >({ name: "autopilot.set-batch-size", payload: { cwd, batchSize } });
+        get().apply(status);
+        return status;
+      } finally {
+        setBusy(key, false);
+      }
+    },
+
+    async clearScope(cwd) {
+      const key = autopilotKey(cwd);
+      setBusy(key, true);
+      try {
+        const status = await getCoreClient().dispatch<{ cwd: string }, AutopilotStatusView>({
+          name: "autopilot.clear-scope",
+          payload: { cwd },
+        });
         get().apply(status);
         return status;
       } finally {

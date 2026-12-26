@@ -70,6 +70,7 @@
         "awaiting_batch": "waiting for you to confirm the next batch",
         "queue_hold": "many teammate tasks are queued, holding off",
         "no_candidates": "no task is ready to start",
+        "scope_exhausted": "no task left to start within the chosen issues",
         "target_reached": "the goal for this run is already filled",
         "other": "{{issue}} cannot start yet"
       }
@@ -5338,7 +5339,8 @@
       "confirm": "Start full hosting",
       "stopFailed": "Could not stop Autopilot",
       "started": "Autopilot (AP) started",
-      "alreadyRunning": "Autopilot is already running and the driver was not changed. To change it, select the current driver at the top of the Autopilot panel."
+      "alreadyRunning": "Autopilot is already running and the driver was not changed. To change it, select the current driver at the top of the Autopilot panel.",
+      "optionsIgnored": "Autopilot is already running, so these settings were not applied. Change them in the Autopilot panel."
     },
     "chip": {
       "label": "AP · batch {{batch}} · {{done}}/{{total}}",
@@ -5384,6 +5386,13 @@
       "targetDecrease": "Lower goal",
       "targetFailed": "Could not change the goal",
       "batchSizeFailed": "Could not change how many run at once",
+      "scopeLimited": "Only working on chosen issues",
+      "scopeOutsideReady_one": "{{count}} more ready outside them",
+      "scopeOutsideReady_other": "{{count}} more ready outside them",
+      "scopeOutsideNone": "Nothing else is ready outside them",
+      "scopeOutsideUnknown": "Other issues are not started automatically",
+      "scopeWiden": "Include all",
+      "scopeFailed": "Could not include all issues",
       "batchSizeRollingHint": "Applies now; running issues are not interrupted",
       "batchSizeBatchHint": "Applies from the next batch",
       "emptyQueued": "No issues waiting.",
