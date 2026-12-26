@@ -42,12 +42,11 @@ import {
 import { ModelCapabilityBadges } from "./ModelCapabilityBadges.tsx";
 import { ModelHealthBadge } from "./ModelHealthBadge.tsx";
 import { ModelIcon } from "./ModelIcon.tsx";
-import { ConnectedModelIdentityCard } from "./ModelIdentityCard.tsx";
-import { ModelIdentityLabel } from "./ModelIdentityLabel.tsx";
 import type { DirectRedirectMatch } from "./model-redirect-match.ts";
 import { ModelVendorBadge } from "./ModelVendorBadge.tsx";
 import { resolveModelBrandIcon } from "./ProviderIcon.tsx";
 import { formatContext } from "./presets.ts";
+import { RedirectChain } from "./RedirectChain.tsx";
 
 export type TierKey = "fast" | "default" | "strong";
 
@@ -130,7 +129,7 @@ export function ProviderModelRow({
           )}
         >
         <div className="flex min-w-0 flex-1 flex-col justify-center">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
             <Tooltip
               content={
                 disabled
@@ -159,35 +158,7 @@ export function ProviderModelRow({
               </span>
             </Tooltip>
             {health && <ModelHealthBadge entry={health} now={healthNow} />}
-            {redirectMatch && !disabled && (
-              <Tooltip
-                rich
-                touchPopover
-                side="top"
-                contentClassName="px-2.5 py-2"
-                content={
-                  <ConnectedModelIdentityCard
-                    entry={redirectMatch.targetEntry}
-                    model={redirectMatch.target}
-                    title={t("models.identity.redirectedTo")}
-                  />
-                }
-              >
-                <span className="inline-flex h-[18px] max-w-[168px] shrink-0 items-center gap-1 rounded-[5px] border border-[var(--border)] bg-[var(--surface-raised)] px-1.5 text-[10.5px] font-medium leading-none text-[var(--fg-muted)]">
-                  <ArrowRight
-                    className="size-2.5 shrink-0 text-[var(--fg-subtle)]"
-                    strokeWidth={1.75}
-                  />
-                  <ModelIdentityLabel
-                    entry={redirectMatch.targetEntry}
-                    model={redirectMatch.target}
-                    iconSize={11}
-                    hideVendor
-                    className="min-w-0 text-[10.5px] text-[var(--fg)]"
-                  />
-                </span>
-              </Tooltip>
-            )}
+            {redirectMatch && !disabled && <RedirectChain match={redirectMatch} now={healthNow} />}
             {vendor && (
               <ModelVendorBadge
                 vendor={vendor}

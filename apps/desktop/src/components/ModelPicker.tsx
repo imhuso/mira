@@ -380,7 +380,7 @@ export const ModelPicker = memo(function ModelPicker({
           isRoutingBucketLabel(item.section) &&
           !matchModelVendorIconKey(item.entry.id) &&
           !matchModelVendorIconKey(item.title);
-        const directRedirect =
+        const redirectMatch =
           modelRedirects.length > 0
             ? matchDirectModelRedirect(
                 item.entry.ref,
@@ -393,14 +393,7 @@ export const ModelPicker = memo(function ModelPicker({
         return {
           ...item,
           ...(health ? { health } : {}),
-          ...(directRedirect
-            ? {
-                redirectTarget: directRedirect.target,
-                ...(directRedirect.targetEntry
-                  ? { redirectTargetEntry: directRedirect.targetEntry }
-                  : {}),
-              }
-            : {}),
+          ...(redirectMatch ? { redirectMatch } : {}),
           avatar: isGenericRoutingGroup ? (
             <span
               aria-hidden="true"

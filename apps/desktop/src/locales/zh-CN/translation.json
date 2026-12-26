@@ -3674,6 +3674,11 @@
     "leadOverrideAllowTitle": "允许额外指定的模型",
     "leadOverrideAllowAdd": "添加模型",
     "leadOverrideAllowRemove": "移除",
+    "redirectChain": {
+      "original": "原模型",
+      "missing": "不存在",
+      "unavailable": "不可用"
+    },
     "redirectsTitle": "模型路由映射",
     "redirectsDesc": "将匹配的模型引用或有序分组候选无感转发到指定服务商与引擎；动态均衡分组自动保持原样。",
     "redirectsEmptyHint": "暂无映射规则。支持精确匹配（如 provider/model）或末尾通配（如 gateway/prefix/* → provider/*）。",

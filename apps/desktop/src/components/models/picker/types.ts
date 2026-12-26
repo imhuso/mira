@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { DesktopModelHealthEntry } from "../../../store/session/types.ts";
 import type { EnrichedModelEntry } from "../model-display.ts";
+import type { DirectRedirectMatch } from "../model-redirect-match.ts";
 
 export interface PickItem {
   readonly value: string;
@@ -28,9 +29,8 @@ export interface PickItem {
   readonly reasoningLevels: readonly string[];
   readonly entry: EnrichedModelEntry;
   readonly avatar?: ReactNode;
-  /** Target model ref when this model matches an active route redirect rule. */
-  readonly redirectTarget?: string;
-  readonly redirectTargetEntry?: EnrichedModelEntry;
+  /** Redirect chain when this model matches an active route redirect rule. */
+  readonly redirectMatch?: DirectRedirectMatch;
   /** Active cooling / paused entry blocking this model (model or provider scope). */
   readonly health?: DesktopModelHealthEntry;
 }

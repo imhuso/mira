@@ -8,7 +8,7 @@ import {
   getModelVendorLabel,
   resolveModelRefIdentity,
 } from "../models/model-display.ts";
-import { ModelIcon } from "../models/ModelIcon.tsx";
+import { ModelChainChips } from "../models/ModelChainChips.tsx";
 import { parseRefString } from "../models/presets.ts";
 import { resolveModelBrandIcon } from "../models/ProviderIcon.tsx";
 import { Button } from "../ui/button.tsx";
@@ -186,42 +186,17 @@ export function ModelFallbackChainEditor({
                 open && "opacity-0",
               )}
             >
-              {summary.map((s, i) => {
-                const showVendorText =
-                  Boolean(s.vendor) && (summaryNameCounts.get(s.name) ?? 0) > 1;
-                const chipTitle = s.vendor ? `${s.name} · ${s.vendor}` : s.name;
-                return (
-                  <span key={i} className="flex min-w-0 shrink items-center gap-1">
-                    {i > 0 && (
-                      <span className="shrink-0 text-[var(--fg-subtle)]">→</span>
-                    )}
-                    <Tooltip content={chipTitle} side="top">
-                      <span
-                        className={cn(
-                          "flex min-w-0 items-center gap-1 rounded-[5px] bg-[var(--surface)] px-1.5 py-px text-[11.5px]",
-                          s.available
-                            ? "text-[var(--fg-muted)]"
-                            : "text-[var(--warning)]",
-                        )}
-                      >
-                        <ModelIcon
-                          brand={s.brand}
-                          size={11}
-                          className={cn("shrink-0", !s.available && "opacity-50")}
-                        />
-                        <span className={cn("truncate", !s.available && "line-through")}>
-                          {s.name}
-                        </span>
-                        {showVendorText && (
-                          <span className="shrink-0 text-[10.5px] text-[var(--fg-subtle)]">
-                            · {s.vendor}
-                          </span>
-                        )}
-                      </span>
-                    </Tooltip>
-                  </span>
-                );
-              })}
+              <ModelChainChips
+                chips={summary.map((s) => ({
+                  name: s.name,
+                  brand: s.brand,
+                  available: s.available,
+                  tooltip: s.vendor ? `${s.name} · ${s.vendor}` : s.name,
+                  ...(s.vendor && (summaryNameCounts.get(s.name) ?? 0) > 1
+                    ? { qualifier: s.vendor }
+                    : {}),
+                }))}
+              />
             </span>
           )}
         </button>
