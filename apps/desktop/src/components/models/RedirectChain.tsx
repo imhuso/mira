@@ -3,22 +3,10 @@ import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import { Tooltip } from "../ui/tooltip.tsx";
 import { type ModelChainChip, ModelChainChips } from "./ModelChainChips.tsx";
-import { ModelIcon } from "./ModelIcon.tsx";
+import { CopyRefButton } from "./ModelIdentityCard.tsx";
 import { formatHealthKindLabel, formatHealthRemaining } from "./model-health-format.ts";
 import type { DirectRedirectMatch, RedirectChainModel } from "./model-redirect-match.ts";
-import { resolveModelBrandIcon } from "./ProviderIcon.tsx";
-
-const resolveBrand = (model: RedirectChainModel) =>
-  resolveModelBrandIcon({
-    model: model.ref,
-    modelId: model.entry?.id,
-    modelName: model.entry?.name,
-    displayName: model.name,
-    owner: model.entry?.owner,
-    providerId: model.entry?.provider,
-    providerLabel: model.providerLabel,
-    providerApi: model.entry?.api,
-  });
+import { ProviderIcon } from "./ProviderIcon.tsx";
 
 function RedirectChainDetails({
   match,
@@ -48,7 +36,7 @@ function RedirectChainDetails({
     const state = stateLabel(model);
     return (
       <li key={model.ref} className="flex items-start gap-2">
-        <ModelIcon brand={resolveBrand(model)} size={12} className="mt-0.5 shrink-0" />
+        <ProviderIcon {...model.channel} size={12} className="mt-0.5 shrink-0" />
         <span className="min-w-0 flex-1">
           <span className="block break-words text-[var(--fg)]">
             {model.name}
@@ -71,6 +59,7 @@ function RedirectChainDetails({
             {state}
           </span>
         )}
+        <CopyRefButton text={model.ref} />
       </li>
     );
   };
@@ -125,7 +114,7 @@ export function RedirectChain({ match, now = Date.now(), touchDetails = true }: 
   const chips = targets.map(
     (target): ModelChainChip => ({
       name: target.name,
-      brand: resolveBrand(target),
+      channel: target.channel,
       available: target.state === "available",
       ...(target.qualifier ? { qualifier: target.qualifier } : {}),
       ...(target.inUse ? { inUseLabel: t("models.inUse") } : {}),

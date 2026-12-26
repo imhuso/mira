@@ -60,12 +60,13 @@ describe("Tooltip nesting prevention", () => {
           assignedTiers={[]}
           redirectMatch={{
             rule: { from: "magpie/native-agy/*", to: "antigravity/*" },
-            source: { ref: model.ref, name: model.name, state: "available", inUse: false },
+            source: { channel: { id: "magpie" }, ref: model.ref, name: model.name, state: "available", inUse: false },
             targets: [
               {
                 ref: "antigravity/gemini-4-neon",
                 name: "Gemini 4 Neon",
                 providerLabel: "Antigravity",
+                channel: { id: "antigravity" },
                 entry: targetEntry,
                 state: "available",
                 inUse: true,
@@ -122,12 +123,13 @@ describe("Tooltip nesting prevention", () => {
           assignedTiers={[]}
           redirectMatch={{
             rule: { from: "magpie/native-agy/*", to: "antigravity/*" },
-            source: { ref: model.ref, name: model.name, state: "available", inUse: false },
+            source: { channel: { id: "magpie" }, ref: model.ref, name: model.name, state: "available", inUse: false },
             targets: [
               {
                 ref: "antigravity/gemini-4-neon",
                 name: "Gemini 4 Neon",
                 providerLabel: "Antigravity",
+                channel: { id: "antigravity" },
                 entry: targetEntry,
                 state: "available",
                 inUse: true,

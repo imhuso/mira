@@ -96,6 +96,7 @@ describe("desktop model-redirect-match helpers", () => {
         ref: "antigravity/gemini-4-neon",
         name: "Gemini 4 Neon",
         qualifier: "Antigravity",
+        channel: { id: "antigravity", label: "Antigravity" },
         state: "available",
         inUse: true,
       },
@@ -216,6 +217,10 @@ describe("desktop model-redirect-match helpers", () => {
       const other = { ...ultra, id: "other", ref: "ultra/other", name: "Other" };
       expect(
         match([...all, other], [], [{ from, to: "ultra/other" }]).targets[0]?.qualifier,
+      ).toBeUndefined();
+      const renamed = { ...entries[2]!, id: "group/gemini-4-neon", provider: "magpie", ref: "magpie/group/gemini-4-neon", name: "Neon Group" };
+      expect(
+        match([...all, renamed], [], [{ from, to: renamed.ref }]).targets[0]?.qualifier,
       ).toBeUndefined();
       const twin = { ...ultra, id: "preview/gemini-4-neon", ref: "ultra/preview/gemini-4-neon" };
       expect(

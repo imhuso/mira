@@ -1,13 +1,13 @@
 import { cn } from "../../lib/cn.ts";
 import { Tooltip } from "../ui/tooltip.tsx";
-import { ModelIcon } from "./ModelIcon.tsx";
-import type { ProviderBrandIconKey } from "./ProviderIcon.tsx";
+import { ProviderIcon, type ProviderIconLookup } from "./ProviderIcon.tsx";
 
 export interface ModelChainChip {
   readonly name: string;
   /** Channel or vendor shown after the name when the name alone is ambiguous. */
   readonly qualifier?: string;
-  readonly brand: ProviderBrandIconKey | null;
+  /** Provider the model is reached through; its icon leads the chip. */
+  readonly channel: ProviderIconLookup;
   readonly available: boolean;
   /** Accessible label of the "in use" mark; the chip is unmarked without it. */
   readonly inUseLabel?: string;
@@ -45,8 +45,8 @@ export function ModelChainChips({
             className="size-1.5 shrink-0 rounded-full bg-[var(--success)]"
           />
         )}
-        <ModelIcon
-          brand={chip.brand}
+        <ProviderIcon
+          {...chip.channel}
           size={11}
           className={cn("shrink-0", !chip.available && "opacity-50")}
         />

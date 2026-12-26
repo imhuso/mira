@@ -10,7 +10,6 @@ import {
 } from "../models/model-display.ts";
 import { ModelChainChips } from "../models/ModelChainChips.tsx";
 import { parseRefString } from "../models/presets.ts";
-import { resolveModelBrandIcon } from "../models/ProviderIcon.tsx";
 import { Button } from "../ui/button.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
@@ -60,6 +59,7 @@ export function ModelFallbackChainEditor({
   const [drag, setDrag] = useState<DragState | null>(null);
   const rowRefs = useRef<(HTMLLIElement | null)[]>([]);
   const modelEntries = useSessionStore((s) => s.modelEntries);
+  const providers = useSessionStore((s) => s.providers);
 
   /** Collapsed header summary `A → B`, so the chain reads at a glance without expanding. */
   const summary = items.map((item) => {
@@ -77,27 +77,17 @@ export function ModelFallbackChainEditor({
     const vendor = entry
       ? getModelVendorLabel(entry, { providerLabel: entry.providerLabel })
       : fallbackIdentity?.vendor;
-    const owner = entry?.owner ?? fallbackIdentity?.owner;
-    const ownerIcon = entry?.ownerIcon ?? fallbackIdentity?.ownerIcon;
+    const providerId = entry?.provider ?? ref?.provider;
+    const provider = providers.find((p) => p.id === providerId);
     return {
       name,
       ...(vendor ? { vendor } : {}),
-      ...(owner ? { owner } : {}),
-      ...(ownerIcon ? { ownerIcon } : {}),
-      providerId: entry?.provider ?? ref?.provider,
-      providerLabel: entry?.providerLabel,
-      providerApi: entry?.api,
-      // Model's own vendor first, upstream provider as fallback (same rule as the picker).
-      brand: resolveModelBrandIcon({
-        model: splitModelAndEffort(item.model).modelRef,
-        modelId: entry?.id ?? ref?.id,
-        modelName: entry?.name,
-        displayName: name,
-        owner,
-        providerId: entry?.provider ?? ref?.provider,
-        providerLabel: entry?.providerLabel,
-        providerApi: entry?.api,
-      }),
+      channel: {
+        id: providerId,
+        label: provider?.label ?? entry?.providerLabel,
+        api: provider?.api ?? entry?.api,
+        baseUrl: provider?.baseUrl,
+      },
       available: item.available,
     };
   });
@@ -189,7 +179,7 @@ export function ModelFallbackChainEditor({
               <ModelChainChips
                 chips={summary.map((s) => ({
                   name: s.name,
-                  brand: s.brand,
+                  channel: s.channel,
                   available: s.available,
                   tooltip: s.vendor ? `${s.name} · ${s.vendor}` : s.name,
                   ...(s.vendor && (summaryNameCounts.get(s.name) ?? 0) > 1

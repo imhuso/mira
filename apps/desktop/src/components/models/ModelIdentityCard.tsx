@@ -94,7 +94,7 @@ export function resolveModelIdentityDetail(
   };
 }
 
-function CopyRefButton({ text }: { readonly text: string }) {
+export function CopyRefButton({ text }: { readonly text: string }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   return (

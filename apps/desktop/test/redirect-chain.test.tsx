@@ -8,12 +8,13 @@ import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 
 const match: DirectRedirectMatch = {
   rule: { from: "gateway/*", to: ["ultra/*", "antigravity/*"] },
-  source: { ref: "gateway/neon", name: "Gemini Neon", state: "available", inUse: false },
+  source: { channel: { id: "gateway" }, ref: "gateway/neon", name: "Gemini Neon", state: "available", inUse: false },
   targets: [
     {
       ref: "ultra/neon",
       name: "Gemini Neon",
       providerLabel: "Google AI Ultra",
+      channel: { id: "ultra", label: "Google AI Ultra" },
       qualifier: "Google AI Ultra",
       state: "cooling",
       inUse: false,
@@ -22,6 +23,7 @@ const match: DirectRedirectMatch = {
       ref: "antigravity/neon",
       name: "Gemini Neon",
       providerLabel: "Antigravity",
+      channel: { id: "antigravity", label: "Antigravity" },
       qualifier: "Antigravity",
       state: "available",
       inUse: true,

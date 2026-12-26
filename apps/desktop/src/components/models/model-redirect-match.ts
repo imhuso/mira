@@ -6,6 +6,7 @@ import type {
 } from "../../store/session/types.ts";
 import { findModelEntryByRef, getModelDisplayName } from "./model-display.ts";
 import { findModelHealthEntry } from "./model-health-format.ts";
+import type { ProviderIconLookup } from "./ProviderIcon.tsx";
 
 const MAX_REDIRECT_HOPS = 4;
 
@@ -20,6 +21,8 @@ export interface RedirectChainModel {
   readonly ref: string;
   readonly name: string;
   readonly providerLabel?: string;
+  /** Provider identity for its icon. */
+  readonly channel: ProviderIconLookup;
   /** Channel text to show inline, present when the name alone is ambiguous in this chain. */
   readonly qualifier?: string;
   readonly entry?: DesktopModelEntry;
@@ -126,6 +129,12 @@ function describeModel(
     ref,
     name: entry ? getModelDisplayName(entry) : ref.slice(ref.lastIndexOf("/") + 1),
     ...(providerLabel ? { providerLabel } : {}),
+    channel: {
+      id: providerId,
+      label: providerLabel,
+      api: provider?.api ?? entry?.api,
+      baseUrl: provider?.baseUrl,
+    },
     ...(entry ? { entry } : {}),
     state,
     ...(state === "cooling" && health ? { health } : {}),
@@ -138,9 +147,12 @@ function resolveQualifier(
   peers: readonly ChainModelBase[],
 ): string | undefined {
   const shortId = (m: ChainModelBase) => m.ref.slice(m.ref.lastIndexOf("/") + 1);
-  // A missing target has no display name, so its id is compared as well.
+  // A missing model has no display name, so its id is compared instead.
   const sameName = peers.filter(
-    (p) => p !== model && (p.name === model.name || shortId(p) === shortId(model)),
+    (p) =>
+      p !== model &&
+      (p.name === model.name ||
+        ((!p.entry || !model.entry) && shortId(p) === shortId(model))),
   );
   if (sameName.length === 0) return undefined;
   if (!sameName.some((p) => p.providerLabel === model.providerLabel)) return model.providerLabel;
