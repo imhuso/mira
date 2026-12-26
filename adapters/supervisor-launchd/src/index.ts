@@ -2,6 +2,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type {
   ServiceSupervisor,
   SupervisorHandoffOptions,
@@ -13,6 +14,9 @@ import type {
 
 export const DEFAULT_LAUNCHD_LABEL = "app.mira.core";
 const LAUNCHCTL_BIN = "/bin/launchctl";
+/** `bootstrap` fails while the old process is still exiting (launchd allows it 20s by default). */
+const BOOTSTRAP_ATTEMPTS = 120;
+const BOOTSTRAP_RETRY_MS = 250;
 
 export interface LaunchctlExecResult {
   readonly code: number;
@@ -438,23 +442,36 @@ export class LaunchdSupervisor implements ServiceSupervisor {
     }
 
     const forceFlag = options.forceRestart !== false ? " -k" : "";
+    const launchctl = shQuote(LAUNCHCTL_BIN);
+    const target = shQuote(this.serviceTarget);
     if (options.detached) {
       const waitLoop =
         typeof options.waitForPidExit === "number" && options.waitForPidExit > 0
           ? `for i in $(seq 1 80); do kill -0 ${Math.trunc(options.waitForPidExit)} 2>/dev/null || break; sleep 0.05; done; `
           : "sleep 0.1; ";
+      // A fresh registration already starts the job (RunAtLoad); `-k` would kill it again.
       const reloadSteps = options.reloadManifest
-        ? `${shQuote(LAUNCHCTL_BIN)} bootout ${shQuote(this.serviceTarget)} >/dev/null 2>&1 || true; ${shQuote(LAUNCHCTL_BIN)} bootstrap ${shQuote(this.domain)} ${shQuote(this.manifestPath)} >/dev/null 2>&1 || true; `
+        ? `${launchctl} bootout ${target} >/dev/null 2>&1; for i in $(seq 1 ${BOOTSTRAP_ATTEMPTS}); do ${launchctl} bootstrap ${shQuote(this.domain)} ${shQuote(this.manifestPath)} >/dev/null 2>&1 && exit 0; sleep ${BOOTSTRAP_RETRY_MS / 1000}; done; `
         : "";
       this.runDetachedShell(
-        `${waitLoop}${reloadSteps}${shQuote(LAUNCHCTL_BIN)} kickstart${forceFlag} ${shQuote(this.serviceTarget)} >/dev/null 2>&1 || true`,
+        `${waitLoop}${reloadSteps}${launchctl} kickstart${forceFlag} ${target} >/dev/null 2>&1 || true`,
       );
       return;
     }
 
     if (options.reloadManifest) {
       await this.runLaunchctl(["bootout", this.serviceTarget]);
-      await this.runLaunchctl(["bootstrap", this.domain, this.manifestPath]);
+      for (let attempt = 0; attempt < BOOTSTRAP_ATTEMPTS; attempt++) {
+        const res = await this.runLaunchctl([
+          "bootstrap",
+          this.domain,
+          this.manifestPath,
+        ]);
+        if (res.code === 0) {
+          return;
+        }
+        await sleep(BOOTSTRAP_RETRY_MS);
+      }
     }
     const args =
       options.forceRestart !== false

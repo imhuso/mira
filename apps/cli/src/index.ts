@@ -644,6 +644,15 @@ async function main(argv: readonly string[]): Promise<void> {
       console.error(
         `[mira:upgrade] Candidate ${guard.to} failed startup ${Math.max(1, (guard.attempts ?? 1) - 1)} times; automatically rolled back current -> ${guard.from}.`,
       );
+      if (process.env.MIRA_DAEMON_MODE?.trim() === "launchd") {
+        // The executable changed again. The failing exit below still respawns the service
+        // if this helper cannot run.
+        const { createLaunchdSupervisor } = await import("@mira/supervisor-launchd");
+        const supervisor = createLaunchdSupervisor();
+        if (supervisor.supported) {
+          await supervisor.restart({ detached: true, reloadManifest: true });
+        }
+      }
       process.exit(1);
     }
   }
