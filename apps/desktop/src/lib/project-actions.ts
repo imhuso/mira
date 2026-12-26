@@ -154,8 +154,8 @@ export async function revealInFileManager(path: string): Promise<void> {
 
 /**
  * Opens an external `http://`, `https://`, or `mailto:` URL in the system default browser.
- * Uses native Tauri opener command first, falls back to Core `ui.openExternal` RPC (so it
- * works even before rebuilding the Rust shell), and falls back to `window.open` in browser preview.
+ * Uses the desktop shell first, falls back to Core `ui.openExternal` RPC,
+ * and falls back to `window.open` in browser preview.
  */
 export async function openExternalUrl(rawUrl: string): Promise<void> {
   const trimmed = rawUrl.trim();

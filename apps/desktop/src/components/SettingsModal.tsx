@@ -1005,7 +1005,7 @@ export function SettingsModal() {
             <>
               {/* 76px clearance for macOS traffic lights */}
               <div
-                data-tauri-drag-region
+                data-window-drag-region
                 className="flex h-11 shrink-0 items-center pl-[76px]"
               />
               <button
@@ -1320,7 +1320,7 @@ export function SettingsModal() {
             />
           ) : (
           <header
-            data-tauri-drag-region
+            data-window-drag-region
             className="flex h-11 shrink-0 items-center justify-between gap-3 pr-6 pl-8"
           >
             <div className="flex min-w-0 items-center gap-1.5">

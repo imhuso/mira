@@ -41,7 +41,6 @@ export function getBrowserViewHost(): Pick<
 export function getShellKind(): ShellKind {
   if (typeof window === "undefined") return "web";
   if (getElectronShell()) return "electron";
-  if ("__TAURI_INTERNALS__" in window) return "tauri";
   return "web";
 }
 
@@ -51,7 +50,7 @@ export function isDesktopShell(): boolean {
 
 /**
  * Installs shell-specific document integrations once at renderer bootstrap.
- * In Electron this enables CSS window dragging for `data-tauri-drag-region`.
+ * In Electron this enables CSS window dragging for `data-window-drag-region`.
  */
 export function initDesktopShell(): void {
   if (getShellKind() === "electron") {
@@ -69,10 +68,6 @@ export async function invoke<T = unknown>(
     return (
       args === undefined ? shell.invoke(command) : shell.invoke(command, args)
     ) as Promise<T>;
-  }
-  if (kind === "tauri") {
-    const mod = await import("@tauri-apps/api/core");
-    return mod.invoke<T>(command, args);
   }
   throw new Error(
     `Desktop shell command "${command}" is unavailable in the web shell`,
@@ -98,13 +93,6 @@ export function listen<T = unknown>(
       rawUnlisten();
     });
   }
-  if (kind === "tauri") {
-    return import("@tauri-apps/api/event").then((mod) =>
-      mod.listen<T>(event, (ev) => {
-        handler({ payload: ev.payload });
-      }),
-    );
-  }
   return Promise.resolve(() => {});
 }
 
@@ -115,13 +103,6 @@ export function onDragDrop(
   if (kind === "electron") {
     const shell = getElectronShell()!;
     return Promise.resolve(subscribeElectronDragDrop(shell, handler));
-  }
-  if (kind === "tauri") {
-    return import("@tauri-apps/api/webview").then((mod) =>
-      mod.getCurrentWebview().onDragDropEvent((ev) => {
-        handler({ payload: ev.payload });
-      }),
-    );
   }
   return Promise.resolve(() => {});
 }

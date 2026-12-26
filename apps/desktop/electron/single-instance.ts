@@ -43,8 +43,8 @@ export type AcquireOutcome =
 /**
  * Tiny Perl helper that acquires a real OS `flock(LOCK_EX | LOCK_NB)` on
  * `desktop.lock` and stays alive until its stdin pipe closes. That provides
- * genuine kernel-level mutual exclusion with the Tauri binary (which uses
- * `libc::flock` on the exact same file) and automatically releases the lock
+ * genuine kernel-level mutual exclusion, also with releases up to v0.1.8 (which
+ * use `libc::flock` on the exact same file), and automatically releases the lock
  * even if the Electron process is killed with `SIGKILL`.
  */
 const PERL_FLOCK_SCRIPT = `
@@ -418,7 +418,7 @@ export async function acquireInDir(
     // `flock` helper unavailable (Windows or Unix without perl).
     // Honestly fall back to probing desktop.json without claiming kernel mutual exclusion.
     console.warn(
-      "[mira:electron] OS flock helper unavailable; single-instance check falls back to best-effort desktop.json TCP probe (no mutual exclusion with Tauri).",
+      "[mira:electron] OS flock helper unavailable; single-instance check falls back to best-effort desktop.json TCP probe.",
     );
     const existing = readInstanceFile(infoPath);
     if (existing) {

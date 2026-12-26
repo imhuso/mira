@@ -112,7 +112,7 @@ describe("manual model settings", () => {
   beforeEach(() => {
     Element.prototype.scrollTo = vi.fn();
     // The desktop shell; without it the UI counts as a remote device.
-    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    Object.assign(window, { miraShell: { kind: "electron", invoke: async () => undefined, listen: () => () => {} } });
     updateModel.mockReset();
     useSessionStore.setState({
       modelRedirects: [],
@@ -124,7 +124,7 @@ describe("manual model settings", () => {
   });
   afterEach(() => {
     cleanup();
-    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    Reflect.deleteProperty(window, "miraShell");
   });
 
   it("sends only the changed field", async () => {
@@ -171,7 +171,7 @@ describe("manual model settings", () => {
     ["another provider source", { ...manual, source: "plugin" as const }, true],
     ["a remote device", manual, false],
   ])("offers no entry for %s", async (_label, provider, desktop) => {
-    if (!desktop) Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    if (!desktop) Reflect.deleteProperty(window, "miraShell");
     renderDetail(provider);
     openMenu();
     await screen.findByText(/禁用模型|Disable model/);

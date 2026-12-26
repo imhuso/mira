@@ -297,7 +297,7 @@ export const SecretaryWorkbenchPanel = memo(function SecretaryWorkbenchPanel({
         className={cn("flex h-full shrink-0 flex-col", fill && "w-full")}
       >
         <div
-          data-tauri-drag-region
+          data-window-drag-region
           className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3"
         >
           <span className="truncate text-[13px] font-medium text-[var(--fg)]">

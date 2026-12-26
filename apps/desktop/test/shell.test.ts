@@ -11,26 +11,6 @@ import {
   type MiraElectronShell,
 } from "../src/lib/shell/index.ts";
 
-const tauriMocks = vi.hoisted(() => ({
-  invoke: vi.fn(),
-  listen: vi.fn(),
-  onDragDropEvent: vi.fn(),
-}));
-
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: tauriMocks.invoke,
-}));
-
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: tauriMocks.listen,
-}));
-
-vi.mock("@tauri-apps/api/webview", () => ({
-  getCurrentWebview: () => ({
-    onDragDropEvent: tauriMocks.onDragDropEvent,
-  }),
-}));
-
 function makeDragEvent(
   type: "dragenter" | "dragover" | "dragleave" | "drop" | "dragend",
   options: {
@@ -54,7 +34,6 @@ function makeDragEvent(
 
 function clearShellGlobals() {
   Reflect.deleteProperty(window, "miraShell");
-  Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
   for (const el of document.head.querySelectorAll(
     "style[data-mira-electron-drag-regions]",
   )) {
@@ -67,9 +46,6 @@ describe("desktop shell abstraction", () => {
 
   beforeEach(() => {
     clearShellGlobals();
-    tauriMocks.invoke.mockReset();
-    tauriMocks.listen.mockReset();
-    tauriMocks.onDragDropEvent.mockReset();
     Object.defineProperty(window, "devicePixelRatio", {
       configurable: true,
       value: 2,
@@ -84,7 +60,7 @@ describe("desktop shell abstraction", () => {
     });
   });
 
-  it("falls back to web behavior when neither shell global is present", async () => {
+  it("falls back to web behavior when the shell global is absent", async () => {
     expect(getShellKind()).toBe("web");
     expect(isDesktopShell()).toBe(false);
 
@@ -92,11 +68,9 @@ describe("desktop shell abstraction", () => {
 
     const unlisten = await listen("core:ready", vi.fn());
     expect(() => unlisten()).not.toThrow();
-    expect(tauriMocks.listen).not.toHaveBeenCalled();
 
     const unlistenDrop = await onDragDrop(vi.fn());
     expect(() => unlistenDrop()).not.toThrow();
-    expect(tauriMocks.onDragDropEvent).not.toHaveBeenCalled();
 
     initDesktopShell();
     expect(
@@ -104,54 +78,7 @@ describe("desktop shell abstraction", () => {
     ).toBeNull();
   });
 
-  it("delegates to Tauri APIs when only __TAURI_INTERNALS__ is present", async () => {
-    window.__TAURI_INTERNALS__ = {};
-    expect(getShellKind()).toBe("tauri");
-    expect(isDesktopShell()).toBe(true);
-
-    tauriMocks.invoke.mockResolvedValue(["/tmp/a.txt"]);
-    await expect(
-      invoke<string[]>("pick_files", { directory: "/tmp" }),
-    ).resolves.toEqual(["/tmp/a.txt"]);
-    expect(tauriMocks.invoke).toHaveBeenCalledWith("pick_files", {
-      directory: "/tmp",
-    });
-
-    const tauriUnlisten = vi.fn();
-    let capturedListenCb: ((ev: { payload: string }) => void) | undefined;
-    tauriMocks.listen.mockImplementation(async (_event, cb) => {
-      capturedListenCb = cb;
-      return tauriUnlisten;
-    });
-
-    const onEvent = vi.fn();
-    const unlisten = await listen<string>("tray:action", onEvent);
-    capturedListenCb?.({ payload: "open-settings" });
-    expect(onEvent).toHaveBeenCalledWith({ payload: "open-settings" });
-    unlisten();
-    expect(tauriUnlisten).toHaveBeenCalledTimes(1);
-
-    const tauriDropUnlisten = vi.fn();
-    let capturedDropCb: ((ev: { payload: DragDropPayload }) => void) | undefined;
-    tauriMocks.onDragDropEvent.mockImplementation(async (cb) => {
-      capturedDropCb = cb;
-      return tauriDropUnlisten;
-    });
-
-    const onDrop = vi.fn();
-    const unlistenDrop = await onDragDrop(onDrop);
-    capturedDropCb?.({ payload: { type: "leave" } });
-    expect(onDrop).toHaveBeenCalledWith({ payload: { type: "leave" } });
-    unlistenDrop();
-    expect(tauriDropUnlisten).toHaveBeenCalledTimes(1);
-
-    initDesktopShell();
-    expect(
-      document.head.querySelector("style[data-mira-electron-drag-regions]"),
-    ).toBeNull();
-  });
-
-  it("prefers Electron over Tauri when both globals are present", async () => {
+  it("delegates commands and events to the Electron bridge", async () => {
     const rawUnlisten = vi.fn();
     let rawListener: ((payload: unknown) => void) | undefined;
     const electronShell: MiraElectronShell = {
@@ -166,7 +93,6 @@ describe("desktop shell abstraction", () => {
       onBrowserViewEvent: vi.fn(() => () => {}),
     };
     window.miraShell = electronShell;
-    window.__TAURI_INTERNALS__ = {};
 
     expect(getShellKind()).toBe("electron");
     expect(isDesktopShell()).toBe(true);
@@ -177,7 +103,6 @@ describe("desktop shell abstraction", () => {
     expect(electronShell.invoke).toHaveBeenCalledWith("set_keep_running", {
       keepRunning: false,
     });
-    expect(tauriMocks.invoke).not.toHaveBeenCalled();
 
     const received: unknown[] = [];
     const unlisten = await listen<string>("notification:clicked", (ev) => {
@@ -187,7 +112,6 @@ describe("desktop shell abstraction", () => {
       "notification:clicked",
       expect.any(Function),
     );
-    expect(tauriMocks.listen).not.toHaveBeenCalled();
 
     rawListener?.("sess-1");
     expect(received).toEqual([{ payload: "sess-1" }]);
@@ -326,7 +250,7 @@ describe("desktop shell abstraction", () => {
     expect(styles).toHaveLength(1);
     const css = styles[0]?.textContent ?? "";
     expect(css).toContain(
-      '[data-tauri-drag-region]:not([data-tauri-drag-region="false"])',
+      '[data-window-drag-region]:not([data-window-drag-region="false"])',
     );
     expect(css).toContain("-webkit-app-region: drag");
     expect(css).toContain("-webkit-app-region: no-drag");

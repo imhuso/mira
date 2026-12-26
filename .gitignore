@@ -1,8 +1,6 @@
 node_modules
 .env.local
-target/
 dist/
-apps/desktop/src-tauri/gen/
 apps/desktop/binaries/
 apps/ios/.build/
 apps/ios/.swiftpm/

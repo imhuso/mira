@@ -2,11 +2,9 @@
 /**
  * Writes `THIRD_PARTY_NOTICES.txt` into the desktop front-end build. It is shown on the About page
  * and shipped with every desktop package.
- * Covers the npm packages reachable from the workspaces' runtime dependencies, the Rust crates
- * linked into the desktop shell and the Bun runtime inside the `mira-core` sidecar, each for the
- * platform being built.
+ * Covers the npm packages reachable from the workspaces' runtime dependencies, Electron and the
+ * Bun runtime inside the `mira-core` sidecar, for the platform it runs on.
  */
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -107,35 +105,6 @@ function npmComponents(): Component[] {
     }
   }
   return [...seen.values()];
-}
-
-/** Rust target of the package being built; `tauri build` sets the variable for its build command. */
-function targetTriple(): string {
-  if (process.env.TAURI_ENV_TARGET_TRIPLE) return process.env.TAURI_ENV_TARGET_TRIPLE;
-  const host = /^host:\s+(\S+)/m.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))?.[1];
-  if (!host) throw new Error("Could not determine host target triple from `rustc -vV`");
-  return host;
-}
-
-function cargoComponents(triple: string): Component[] {
-  const metadata = JSON.parse(
-    execFileSync(
-      "cargo",
-      ["metadata", "--locked", "--format-version", "1", "--filter-platform", triple],
-      { cwd: path.join(repoRoot, "apps/desktop/src-tauri"), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-    ),
-  ) as {
-    packages: { name: string; version: string; license: string | null; repository: string | null; source: string | null; manifest_path: string }[];
-  };
-  return metadata.packages
-    .filter((crate) => crate.source !== null)
-    .map((crate) => ({
-      name: crate.name,
-      version: crate.version,
-      license: crate.license ?? "see text",
-      source: crate.repository ?? `https://crates.io/crates/${crate.name}/${crate.version}`,
-      texts: licenseTexts(path.dirname(crate.manifest_path)),
-    }));
 }
 
 /** Code adapted into this repository, whose license text is kept next to it. */
@@ -491,42 +460,15 @@ function electronSection(): Section {
   };
 }
 
-function resolveShellKind(argv: readonly string[]): "tauri" | "electron" {
-  const flagIdx = argv.indexOf("--shell");
-  const raw =
-    (flagIdx >= 0 ? argv[flagIdx + 1] : undefined) ??
-    argv.find((a) => a.startsWith("--shell="))?.slice("--shell=".length) ??
-    process.env.MIRA_SHELL;
-  return raw?.trim().toLowerCase() === "electron" ? "electron" : "tauri";
-}
-
-function hostTargetTriple(): string {
-  if (process.env.TAURI_ENV_TARGET_TRIPLE) return process.env.TAURI_ENV_TARGET_TRIPLE;
-  if (process.platform === "win32") return "x86_64-pc-windows-msvc";
-  if (process.platform === "linux") {
-    return process.arch === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
-  }
-  return process.arch === "x64" ? "x86_64-apple-darwin" : "aarch64-apple-darwin";
-}
-
 function main(): void {
-  const shellKind = resolveShellKind(process.argv.slice(2));
-  const triple = shellKind === "electron" ? hostTargetTriple() : targetTriple();
-  const platform = triple.includes("windows") ? "win32" : triple.includes("linux") ? "linux" : "darwin";
-  const components =
-    shellKind === "electron"
-      ? [...adaptedComponents(), ...npmComponents()]
-      : [...adaptedComponents(), ...npmComponents(), ...cargoComponents(triple)];
-  const sections =
-    shellKind === "electron"
-      ? [...fixedSections(LICENSES_DIR, platform), electronSection()]
-      : fixedSections(LICENSES_DIR, platform);
-  const body = renderNotices(components, sections);
+  const components = [...adaptedComponents(), ...npmComponents()];
+  const body = renderNotices(components, [
+    ...fixedSections(LICENSES_DIR, process.platform),
+    electronSection(),
+  ]);
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   fs.writeFileSync(outFile, body);
-  console.log(
-    `[notices] ${components.length} components (${shellKind}) -> ${path.relative(repoRoot, outFile)}`,
-  );
+  console.log(`[notices] ${components.length} components -> ${path.relative(repoRoot, outFile)}`);
 }
 
 if (import.meta.main) main();

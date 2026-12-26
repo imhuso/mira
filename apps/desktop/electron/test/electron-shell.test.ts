@@ -24,7 +24,6 @@ import {
   extractAppLaunchArgs,
   formatBrowserPopoutTitle,
   isSupportedDeepLink,
-  PACKAGED_CSP,
   parseFileUrlToPath,
   parseLaunchArgs,
   parsePlistFilePaths,
@@ -65,7 +64,7 @@ function makeTempDir(prefix: string): string {
 }
 
 describe("contracts: commands, events, and sender origin allowlist", () => {
-  it("matches the exact 26 Tauri commands without duplicates", () => {
+  it("allows exactly the 26 shell commands without duplicates", () => {
     expect(SHELL_COMMANDS).toHaveLength(26);
     expect(ALLOWED_COMMANDS.size).toBe(26);
     expect(isAllowedCommand("get_core_info")).toBe(true);
@@ -516,7 +515,7 @@ describe("single-instance: lock, forwarding, isolation, replace, and token check
   });
 
   it.skipIf(process.platform === "win32" || !fs.existsSync("/usr/bin/perl"))(
-    "enforces real OS flock mutual exclusion compatible with Tauri",
+    "enforces real OS flock mutual exclusion with other lock holders",
     async () => {
       const runDir = makeTempDir("mira-si-flock-");
       const lockPath = path.join(runDir, "desktop.lock");
@@ -543,7 +542,7 @@ describe("single-instance: lock, forwarding, isolation, replace, and token check
 
         await primary.guard.release();
 
-        // 2) An external flock holder (simulating Tauri) blocks Electron from becoming primary.
+        // 2) An external flock holder (such as a release up to v0.1.8) blocks Electron from becoming primary.
         const holder = spawn(
           "/usr/bin/perl",
           [
@@ -593,15 +592,7 @@ describe("single-instance: lock, forwarding, isolation, replace, and token check
   });
 });
 
-describe("packaged protocol resolution, CSP parity, and legacy window-state migration", () => {
-  it("matches tauri.conf.json CSP exactly", () => {
-    const tauriConfPath = path.resolve(import.meta.dirname, "../../src-tauri/tauri.conf.json");
-    const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, "utf8")) as {
-      app: { security: { csp: string } };
-    };
-    expect(PACKAGED_CSP).toBe(tauriConf.app.security.csp);
-  });
-
+describe("packaged protocol resolution and legacy window-state migration", () => {
   it("resolves packaged assets strictly inside dist root and blocks traversal/symlinks", () => {
     const root = makeTempDir("mira-proto-");
     const outside = makeTempDir("mira-proto-out-");

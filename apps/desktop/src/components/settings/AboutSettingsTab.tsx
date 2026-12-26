@@ -310,12 +310,7 @@ export function AboutSettingsTab() {
 
   const projectCwd = activeCwd && activeCwd !== "." ? activeCwd : undefined;
   const shellKind = getShellKind();
-  const shellLabel =
-    shellKind === "electron"
-      ? "Electron"
-      : shellKind === "tauri"
-        ? "Tauri"
-        : "Web";
+  const shellLabel = shellKind === "electron" ? "Electron" : "Web";
 
   const [doctorResult, setDoctorResult] = useState<ConfigDoctorResult | null>(
     null,

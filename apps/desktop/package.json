@@ -8,8 +8,7 @@
     "build": "vite build && bun ../../scripts/third-party-notices.ts",
     "typecheck": "tsc --noEmit",
     "electron:typecheck": "tsc --noEmit -p electron/tsconfig.json",
-    "electron:build": "bun build electron/main.ts --target=node --format=esm --external=electron --outfile=dist/electron/main.js && bun build electron/preload.ts --target=node --format=cjs --external=electron --outfile=dist/electron/preload.cjs",
-    "tauri": "tauri"
+    "electron:build": "bun build electron/main.ts --target=node --format=esm --external=electron --outfile=dist/electron/main.js && bun build electron/preload.ts --target=node --format=cjs --external=electron --outfile=dist/electron/preload.cjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",
@@ -45,7 +44,6 @@
     "@radix-ui/react-tabs": "^1.2.6",
     "@radix-ui/react-tooltip": "^1.5.1",
     "@tanstack/react-virtual": "^3.15.4",
-    "@tauri-apps/api": "^2.5.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
@@ -65,7 +63,6 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.8",
-    "@tauri-apps/cli": "^2.13.1",
     "@types/katex": "^0.16.8",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.1.5",

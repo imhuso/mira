@@ -48,8 +48,8 @@ function extractFilePaths(
 }
 
 /**
- * Translates Electron DOM file drag-and-drop events into the Tauri
- * `onDragDropEvent` shape (`enter` / `over` / `drop` / `leave` with physical
+ * Translates Electron DOM file drag-and-drop events into
+ * `DragDropPayload` (`enter` / `over` / `drop` / `leave` with physical
  * pixel positions). Non-file drags are left completely untouched so internal
  * dragging and text editing continue to work normally.
  */

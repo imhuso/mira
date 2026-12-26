@@ -29,7 +29,7 @@ bun run check   # types, dependency rules, lint, design rules
 bun run test
 ```
 
-Release packages use the Electron desktop shell. The earlier Tauri shell is still in the repository but is no longer released; building it needs Rust 1.93.1. To develop or package the desktop app locally:
+To develop or package the desktop app locally:
 
 ```bash
 bun run desktop:dev      # isolated instance with its own data

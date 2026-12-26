@@ -24,14 +24,14 @@ beforeAll(async () => {
 
 beforeEach(() => {
   // The local desktop shell: writes are not gated by a remote scope.
-  Object.assign(window, { __TAURI_INTERNALS__: {} });
+  Object.assign(window, { miraShell: { kind: "electron", invoke: async () => undefined, listen: () => () => {} } });
   useSessionStore.setState({ connectionState: "connected" });
   vi.spyOn(getCoreClient(), "subscribe").mockReturnValue(() => {});
 });
 
 afterEach(() => {
   cleanup();
-  Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+  Reflect.deleteProperty(window, "miraShell");
   vi.restoreAllMocks();
   useSessionStore.setState(initialSession, true);
   useSecretaryStore.setState(initialSecretary, true);

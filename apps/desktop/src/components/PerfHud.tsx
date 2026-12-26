@@ -139,7 +139,7 @@ function PerfHudActive() {
   const nativeRefreshRateRef = useRef<number | undefined>(undefined);
   const effectiveTargetFpsRef = useRef<number>(60);
 
-  // Query native monitor refresh rate from Tauri shell (re-checked on window move/resize/focus)
+  // Query native monitor refresh rate from the desktop shell (re-checked on window move/resize/focus)
   useEffect(() => {
     let cancelled = false;
     let lastQueryAt = 0;

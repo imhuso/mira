@@ -47,7 +47,7 @@ function mount(resident = true) {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  Object.assign(window, { __TAURI_INTERNALS__: {} });
+  Object.assign(window, { miraShell: { kind: "electron", invoke: async () => undefined, listen: () => () => {} } });
   window.localStorage.clear();
   reopen.mockReset().mockResolvedValue(undefined);
   core = status({});
@@ -67,7 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
-  Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+  Reflect.deleteProperty(window, "miraShell");
 });
 
 describe("UpdateRestartOverlay", () => {

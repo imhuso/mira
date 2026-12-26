@@ -2042,12 +2042,12 @@ export function App() {
           >
             <AutopilotCockpitAura />
             <header
-              data-tauri-drag-region
+              data-window-drag-region
               className={`flex h-11 shrink-0 items-center justify-between gap-3 px-4 transition-[padding] duration-[180ms] ease-[var(--ease)] select-none ${
                 sidebarCollapsed ? "pl-[76px]" : "pl-5"
               }`}
             >
-              <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+              <div data-window-drag-region className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
                 {sidebarCollapsed && (
                   <>
                     <div className="relative inline-flex">
@@ -2108,7 +2108,7 @@ export function App() {
                 )}
                 {threadTitle && (
                   <div
-                    data-tauri-drag-region
+                    data-window-drag-region
                     className="flex min-w-0 items-center gap-1.5 overflow-hidden px-1 text-[13px] font-medium"
                   >
                     {canLocateActiveSession ? (
@@ -2149,19 +2149,19 @@ export function App() {
                       </Tooltip>
                     ) : (
                       <div
-                        data-tauri-drag-region
+                        data-window-drag-region
                         className="inline-flex h-7 min-w-0 items-center gap-1.5 px-1.5 text-[13px] font-medium"
                       >
                         {!isSecretarySession && activeProjectName && layoutMode === "wide" && (
                           <>
                             <span
-                              data-tauri-drag-region
+                              data-window-drag-region
                               className="min-w-[48px] max-w-[160px] shrink truncate text-[var(--fg-subtle)]"
                             >
                               {activeProjectName}
                             </span>
                             <span
-                              data-tauri-drag-region
+                              data-window-drag-region
                               className="shrink-0 text-[var(--fg-subtle)] opacity-50"
                             >
                               /
@@ -2169,7 +2169,7 @@ export function App() {
                           </>
                         )}
                         <span
-                          data-tauri-drag-region
+                          data-window-drag-region
                           className="min-w-0 truncate text-[var(--fg)]"
                         >
                           {threadTitle}

@@ -1,11 +1,11 @@
 const STYLE_ATTR = "data-mira-electron-drag-regions";
 
 const ELECTRON_DRAG_REGION_CSS = `
-[data-tauri-drag-region]:not([data-tauri-drag-region="false"]) {
+[data-window-drag-region]:not([data-window-drag-region="false"]) {
   -webkit-app-region: drag;
 }
 
-[data-tauri-drag-region] :is(
+[data-window-drag-region] :is(
   button,
   a,
   input,
@@ -28,9 +28,9 @@ const ELECTRON_DRAG_REGION_CSS = `
 `.trim();
 
 /**
- * Maps existing `data-tauri-drag-region` attributes to Chromium's
+ * Maps `data-window-drag-region` attributes to Chromium's
  * `-webkit-app-region: drag` in Electron while keeping interactive descendants
- * clickable (`no-drag`). Tauri leaves this uninjected so native behavior stays intact.
+ * clickable (`no-drag`).
  */
 export function ensureElectronDragRegions(
   doc: Document | undefined = typeof document !== "undefined"
