@@ -1,5 +1,5 @@
 import { AlertCircle, ArrowRight, FlaskConical, Plus, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
@@ -11,7 +11,10 @@ import {
 import { toast } from "../../store/toast-store.ts";
 import { findModelEntryByRef } from "../models/model-display.ts";
 import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
-import { extractPatternProviderId } from "../models/model-redirect-match.ts";
+import {
+  extractPatternProviderId,
+  redirectRuleTargets,
+} from "../models/model-redirect-match.ts";
 import {
   ProviderIcon,
   resolveProviderBrandIcon,
@@ -160,14 +163,16 @@ export function ModelRedirectsSection() {
           rules.map((rule) => {
             const enabled = rule.enabled !== false;
             const isBusy = busyKey === rule.from;
-            const targetProviderId = extractPatternProviderId(rule.to);
-            const targetProvider = targetProviderId
-              ? providerById.get(targetProviderId)
-              : undefined;
-            const targetInactive =
-              enabled &&
-              Boolean(targetProviderId) &&
-              (!targetProvider || !targetProvider.enabled);
+            const targets = redirectRuleTargets(rule);
+            const inactiveProviderIds = enabled
+              ? [
+                  ...new Set(
+                    targets
+                      .map(extractPatternProviderId)
+                      .filter((id) => id !== undefined && !providerById.get(id)?.enabled),
+                  ),
+                ]
+              : [];
 
             return (
               <div
@@ -189,9 +194,18 @@ export function ModelRedirectsSection() {
                     className="size-3 shrink-0 text-[var(--fg-subtle)]"
                     strokeWidth={1.5}
                   />
-                  <span className={cn(!enabled && "line-through")}>
-                    {renderEndpoint(rule.to)}
-                  </span>
+                  {targets.map((target, index) => (
+                    <Fragment key={target}>
+                      {index > 0 && (
+                        <span className="shrink-0 text-[11px] text-[var(--fg-subtle)]">
+                          {t("models.redirectsThenTarget")}
+                        </span>
+                      )}
+                      <span className={cn(!enabled && "line-through")}>
+                        {renderEndpoint(target)}
+                      </span>
+                    </Fragment>
+                  ))}
                   {rule.fallbackOnUnavailable === false && (
                     <Tooltip content={t("models.redirectsStrictTooltip")} side="top">
                       <span className="inline-flex h-[18px] shrink-0 cursor-default items-center rounded-[5px] border border-[var(--border)] bg-[var(--surface)] px-1.5 text-[10.5px] font-medium leading-none text-[var(--fg-muted)]">
@@ -199,10 +213,10 @@ export function ModelRedirectsSection() {
                       </span>
                     </Tooltip>
                   )}
-                  {targetInactive && targetProviderId && (
+                  {inactiveProviderIds.length > 0 && (
                     <Tooltip
                       content={t("models.redirectsTargetProviderInactive", {
-                        provider: targetProviderId,
+                        provider: inactiveProviderIds.join(", "),
                       })}
                       side="top"
                     >

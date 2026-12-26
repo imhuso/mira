@@ -725,7 +725,8 @@ export interface RollbackUndoResult {
 
 export interface DesktopModelRedirectRule {
   readonly from: string;
-  readonly to: string;
+  /** One target, or several tried in order. */
+  readonly to: string | readonly string[];
   readonly enabled?: boolean;
   readonly fallbackOnUnavailable?: boolean;
 }

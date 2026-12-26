@@ -1654,6 +1654,7 @@ export function ProviderDetail({
                         modelRedirects,
                         allModelEntries,
                         allProviders,
+                        modelHealthEntries,
                       )
                     : null;
                 const health =

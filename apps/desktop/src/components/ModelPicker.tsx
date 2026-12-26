@@ -387,6 +387,7 @@ export const ModelPicker = memo(function ModelPicker({
                 modelRedirects,
                 modelEntries,
                 providers,
+                modelHealthEntries,
               )
             : null;
         return {

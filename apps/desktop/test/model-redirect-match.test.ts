@@ -6,6 +6,7 @@ import {
 } from "../src/components/models/model-redirect-match.ts";
 import type {
   DesktopModelEntry,
+  DesktopModelHealthEntry,
   DesktopModelRedirectRule,
   DesktopProviderView,
 } from "../src/store/session/types.ts";
@@ -103,6 +104,43 @@ describe("desktop model-redirect-match helpers", () => {
         providers,
       ),
     ).toBeNull();
+  });
+
+  it("shows the first usable target of a rule with several targets", () => {
+    const rules: DesktopModelRedirectRule[] = [
+      { from: "magpie/native-agy/*", to: ["ultra/*", "antigravity/*"] },
+    ];
+    const ultra: DesktopModelEntry = {
+      ...entries[2]!,
+      provider: "ultra",
+      ref: "ultra/gemini-4-neon",
+    };
+    const target = (
+      list: readonly DesktopModelEntry[],
+      health: readonly DesktopModelHealthEntry[] = [],
+    ) =>
+      matchDirectModelRedirect("magpie/native-agy/gemini-4-neon", rules, list, providers, health)
+        ?.target;
+
+    expect(target([...entries, ultra])).toBe("ultra/gemini-4-neon");
+    expect(target(entries)).toBe("antigravity/gemini-4-neon");
+    expect(target([...entries, { ...ultra, disabled: true }])).toBe("antigravity/gemini-4-neon");
+    expect(
+      target([...entries, ultra], [
+        {
+          key: `${ultra.provider}/${ultra.id}`,
+          scope: "model",
+          provider: "ultra",
+          modelId: "gemini-4-neon",
+          kind: "quota-exhausted",
+          state: "cooling",
+          reason: "quota",
+          since: 0,
+          consecutiveFailures: 1,
+        },
+      ]),
+    ).toBe("antigravity/gemini-4-neon");
+    expect(target([])).toBe("ultra/gemini-4-neon");
   });
 
   it("extracts pattern provider prefix and builds smart wildcard suggestions", () => {
