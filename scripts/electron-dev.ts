@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Isolated Electron development launcher (`bun run electron:dev`).
+ * Isolated Electron development launcher (`bun run desktop:dev`).
  *
  * Isolation defaults (per Electron shell contract):
  *   - MIRA_HOME=~/.mira-electron-dev
@@ -9,7 +9,7 @@
  *   - userData=~/.mira-electron-dev/electron-user-data
  *   - appId=dev.mira.desktop.electron-dev
  *
- * Does not touch `scripts/dev.ts`, `desktop:dev`, `~/.mira`, or `~/.mira-dev`.
+ * `scripts/dev.ts` runs it with the home, ports and app ID of the `~/.mira-dev` instance.
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -216,9 +216,10 @@ const handleTerminationSignal = (signal: NodeJS.Signals, fallbackExitCode: numbe
 process.on("SIGINT", () => handleTerminationSignal("SIGINT", 130));
 process.on("SIGTERM", () => handleTerminationSignal("SIGTERM", 143));
 
-viteProc = spawn(viteBin, ["--port", String(VITE_PORT), "--strictPort"], {
+// Vite allows one dev server per project; instances here differ by port and get their own cache.
+viteProc = spawn(viteBin, ["--port", String(VITE_PORT), "--strictPort", "--bypass-lock"], {
   cwd: DESKTOP_DIR,
-  env: sharedEnv,
+  env: { ...sharedEnv, MIRA_VITE_CACHE_DIR: `node_modules/.vite-${VITE_PORT}` },
   stdio: "inherit",
 });
 viteProc.once("exit", (code) => {

@@ -15,9 +15,8 @@ import * as path from "node:path";
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const DESKTOP_DIR = path.join(REPO_ROOT, "apps", "desktop");
 const ELECTRON_SRC_DIR = path.join(DESKTOP_DIR, "electron");
-const TAURI_CONF_PATH = path.join(DESKTOP_DIR, "src-tauri", "tauri.conf.json");
 const DESKTOP_PKG_PATH = path.join(DESKTOP_DIR, "package.json");
-const BINARIES_DIR = path.join(DESKTOP_DIR, "src-tauri", "binaries");
+const BINARIES_DIR = path.join(DESKTOP_DIR, "binaries");
 const BUILDER_CONFIG_PATH = path.join(DESKTOP_DIR, "electron-builder.yml");
 const DEFAULT_OUT_DIR = path.join(DESKTOP_DIR, "dist", "electron-release");
 
@@ -72,18 +71,11 @@ function resolveElectronVersion(): string {
 }
 
 function resolveAppVersion(): string {
-  const conf = JSON.parse(fs.readFileSync(TAURI_CONF_PATH, "utf8")) as { version?: unknown };
   const pkg = JSON.parse(fs.readFileSync(DESKTOP_PKG_PATH, "utf8")) as { version?: unknown };
-  if (typeof conf.version !== "string" || conf.version.trim().length === 0) {
-    throw new Error(`Invalid version in ${TAURI_CONF_PATH}`);
+  if (typeof pkg.version !== "string" || pkg.version.trim().length === 0) {
+    throw new Error(`Invalid version in ${DESKTOP_PKG_PATH}`);
   }
-  const version = conf.version.trim();
-  if (pkg.version !== version) {
-    throw new Error(
-      `Version mismatch: tauri.conf.json has ${version}, apps/desktop/package.json has ${String(pkg.version)}`,
-    );
-  }
-  return version;
+  return pkg.version.trim();
 }
 
 function resolveElectronDistDir(): string {

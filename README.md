@@ -1,4 +1,4 @@
-# <img src="apps/desktop/src-tauri/icons/icon.svg" width="28" height="28" alt="Mira logo" align="center" /> Mira
+# <img src="apps/desktop/icons/icon.svg" width="28" height="28" alt="Mira logo" align="center" /> Mira
 
 Mira is a cross-platform desktop workspace for coding agents. They write, review and test your code, and you decide how much they may do on their own.
 

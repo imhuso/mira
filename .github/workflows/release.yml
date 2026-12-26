@@ -28,9 +28,9 @@ jobs:
           persist-credentials: false
       - name: Check that the tag matches the app version and comes from main
         run: |
-          version_files="apps/cli/package.json apps/desktop/package.json apps/desktop/src-tauri/Cargo.lock apps/desktop/src-tauri/Cargo.toml apps/desktop/src-tauri/tauri.conf.json bun.lock"
+          version_files="apps/cli/package.json apps/desktop/package.json apps/desktop/src-tauri/Cargo.lock apps/desktop/src-tauri/Cargo.toml bun.lock"
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "v$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)" = "$GITHUB_REF_NAME"
+          test "v$(jq -r .version apps/desktop/package.json)" = "$GITHUB_REF_NAME"
           git merge-base --is-ancestor HEAD origin/main
           # The tagged commit only sets the version: everything else was checked on main before it.
           other=$(git diff --name-only HEAD^ HEAD | grep -vxF "$(tr ' ' '\n' <<<"$version_files")" || true)

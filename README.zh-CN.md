@@ -1,4 +1,4 @@
-# <img src="apps/desktop/src-tauri/icons/icon.svg" width="28" height="28" alt="Mira 图标" align="center" /> Mira
+# <img src="apps/desktop/icons/icon.svg" width="28" height="28" alt="Mira 图标" align="center" /> Mira
 
 Mira 是一个跨平台的编码智能体桌面工作台：智能体替你编写、评审和测试代码，能放手到什么程度由你决定。
 

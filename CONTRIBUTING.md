@@ -21,7 +21,7 @@ Mira is cross-platform. What is verified differs by system:
 
 The platform tests are in [`platform.yml`](.github/workflows/platform.yml) and the package builds in [`package.yml`](.github/workflows/package.yml). Nobody has yet opened the desktop window from a Windows or Linux package or run a full agent session there.
 
-You need [Bun](https://bun.sh) 1.4.4, Node.js 24 and ripgrep. Building the desktop app also needs Rust 1.93.1.
+You need [Bun](https://bun.sh) 1.4.4, Node.js 24 and ripgrep.
 
 ```bash
 bun install --frozen-lockfile
@@ -29,10 +29,10 @@ bun run check   # types, dependency rules, lint, design rules
 bun run test
 ```
 
-Release packages use the Electron desktop shell. The earlier Tauri shell is still in the repository but is no longer released. To develop or package the Electron shell locally:
+Release packages use the Electron desktop shell. The earlier Tauri shell is still in the repository but is no longer released; building it needs Rust 1.93.1. To develop or package the desktop app locally:
 
 ```bash
-bun run electron:dev
+bun run desktop:dev      # isolated instance with its own data
 bun run build:electron   # outputs to apps/desktop/dist/electron-release/
 ```
 

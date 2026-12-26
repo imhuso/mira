@@ -1630,7 +1630,7 @@ pub(crate) fn apply_macos_app_icon() {
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::{MainThreadMarker, NSData};
 
-    const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
+    const ICON_PNG: &[u8] = include_bytes!("../../icons/icon.png");
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };

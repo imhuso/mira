@@ -3,7 +3,7 @@ node_modules
 target/
 dist/
 apps/desktop/src-tauri/gen/
-apps/desktop/src-tauri/binaries/
+apps/desktop/binaries/
 apps/ios/.build/
 apps/ios/.swiftpm/
 apps/ios/*.xcodeproj/

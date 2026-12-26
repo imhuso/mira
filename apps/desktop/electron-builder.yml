@@ -13,7 +13,7 @@ mac:
   category: public.app-category.developer-tools
   minimumSystemVersion: "13.0"
   identity: null
-  icon: apps/desktop/src-tauri/icons/icon.icns
+  icon: apps/desktop/icons/icon.icns
   target:
     - target: dir
       arch:
@@ -34,7 +34,7 @@ mac:
     - from: apps/desktop/node_modules/electron/dist/LICENSES.chromium.html
       to: LICENSES.chromium.html
 win:
-  icon: apps/desktop/src-tauri/icons/icon.ico
+  icon: apps/desktop/icons/icon.ico
   executableName: mira-desktop
   target:
     - target: nsis
@@ -57,7 +57,7 @@ nsis:
   include: apps/desktop/electron/installer.nsh
   artifactName: Mira-v${version}-windows-x64.${ext}
 linux:
-  icon: apps/desktop/src-tauri/icons/icon.png
+  icon: apps/desktop/icons/icon.png
   executableName: mira-desktop
   syncDesktopName: true
   category: Development
