@@ -87,16 +87,15 @@ function resolveAppVersion(): string {
 }
 
 function resolveElectronDistDir(): string {
-  const candidate = path.join(DESKTOP_DIR, "node_modules", "electron", "dist");
-  if (!fs.existsSync(candidate)) {
-    throw new Error(`Electron dist not found at ${candidate}; run bun install first`);
-  }
-  return candidate;
+  const electronDir = path.join(DESKTOP_DIR, "node_modules", "electron");
+  // The electron package has no postinstall script; its installer exits early when up to date.
+  run(process.execPath, [path.join(electronDir, "install.js")], DESKTOP_DIR);
+  return path.join(electronDir, "dist");
 }
 
-function resolveElectronBuilderBin(): string {
-  const ext = process.platform === "win32" ? ".cmd" : "";
-  const candidate = path.join(DESKTOP_DIR, "node_modules", ".bin", `electron-builder${ext}`);
+function resolveElectronBuilderCli(): string {
+  // Run the entry file directly: the `.bin` shim has a different name and format on Windows.
+  const candidate = path.join(DESKTOP_DIR, "node_modules", "electron-builder", "cli.js");
   if (fs.existsSync(candidate)) return candidate;
   throw new Error(`electron-builder not found at ${candidate}; run bun install first`);
 }
@@ -198,7 +197,7 @@ const { platform, outDir, skipSidecar } = parseArgs(process.argv.slice(2));
 const version = resolveAppVersion();
 const electronVersion = resolveElectronVersion();
 const electronDistDir = resolveElectronDistDir();
-const builderBin = resolveElectronBuilderBin();
+const builderCli = resolveElectronBuilderCli();
 
 console.log(`[build:electron] Building Mira v${version} for ${platform} (Electron ${electronVersion})`);
 
@@ -279,8 +278,9 @@ try {
         : ["--linux", "--x64"];
 
   run(
-    builderBin,
+    "node",
     [
+      builderCli,
       "--config",
       BUILDER_CONFIG_PATH,
       "--projectDir",
