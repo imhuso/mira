@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../lib/cn.ts";
+import { invoke, isDesktopShell } from "../lib/shell/index.ts";
 import { usePerfStore } from "../store/perf-store.ts";
 import { useSessionStore } from "../store/session-store.ts";
 import {
@@ -147,13 +148,10 @@ function PerfHudActive() {
       const now = Date.now();
       if (now - lastQueryAt < 1000) return;
       lastQueryAt = now;
-      if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      if (!isDesktopShell()) {
         return;
       }
-      void import("@tauri-apps/api/core")
-        .then(({ invoke }) =>
-          invoke<number | null>("get_display_refresh_rate_hz"),
-        )
+      void invoke<number | null>("get_display_refresh_rate_hz")
         .then((hz) => {
           if (cancelled) return;
           if (

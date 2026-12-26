@@ -474,14 +474,59 @@ export function renderNotices(input: readonly Component[], sections: readonly Se
   ].join("\n");
 }
 
+function electronSection(): Section {
+  const desktopPkg = readPackage(path.join(repoRoot, "apps", "desktop")) as PackageJson & {
+    readonly devDependencies?: Readonly<Record<string, string>>;
+  };
+  const electronVersion = desktopPkg.devDependencies?.electron ?? "unknown";
+  return {
+    title: "Electron and Chromium",
+    text: [
+      `This desktop build uses Electron ${electronVersion} (MIT License).`,
+      "Source: https://github.com/electron/electron",
+      "",
+      "Chromium and bundled third-party notices are shipped alongside this file as",
+      "LICENSES.chromium.html in the application Resources directory.",
+    ].join("\n"),
+  };
+}
+
+function resolveShellKind(argv: readonly string[]): "tauri" | "electron" {
+  const flagIdx = argv.indexOf("--shell");
+  const raw =
+    (flagIdx >= 0 ? argv[flagIdx + 1] : undefined) ??
+    argv.find((a) => a.startsWith("--shell="))?.slice("--shell=".length) ??
+    process.env.MIRA_SHELL;
+  return raw?.trim().toLowerCase() === "electron" ? "electron" : "tauri";
+}
+
+function hostTargetTriple(): string {
+  if (process.env.TAURI_ENV_TARGET_TRIPLE) return process.env.TAURI_ENV_TARGET_TRIPLE;
+  if (process.platform === "win32") return "x86_64-pc-windows-msvc";
+  if (process.platform === "linux") {
+    return process.arch === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
+  }
+  return process.arch === "x64" ? "x86_64-apple-darwin" : "aarch64-apple-darwin";
+}
+
 function main(): void {
-  const triple = targetTriple();
+  const shellKind = resolveShellKind(process.argv.slice(2));
+  const triple = shellKind === "electron" ? hostTargetTriple() : targetTriple();
   const platform = triple.includes("windows") ? "win32" : triple.includes("linux") ? "linux" : "darwin";
-  const components = [...adaptedComponents(), ...npmComponents(), ...cargoComponents(triple)];
-  const body = renderNotices(components, fixedSections(LICENSES_DIR, platform));
+  const components =
+    shellKind === "electron"
+      ? [...adaptedComponents(), ...npmComponents()]
+      : [...adaptedComponents(), ...npmComponents(), ...cargoComponents(triple)];
+  const sections =
+    shellKind === "electron"
+      ? [...fixedSections(LICENSES_DIR, platform), electronSection()]
+      : fixedSections(LICENSES_DIR, platform);
+  const body = renderNotices(components, sections);
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   fs.writeFileSync(outFile, body);
-  console.log(`[notices] ${components.length} components -> ${path.relative(repoRoot, outFile)}`);
+  console.log(
+    `[notices] ${components.length} components (${shellKind}) -> ${path.relative(repoRoot, outFile)}`,
+  );
 }
 
 if (import.meta.main) main();

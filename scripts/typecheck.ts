@@ -44,6 +44,7 @@ function runTsc(label: string, projectPath: string): Promise<StepResult> {
 const results = await Promise.all([
   runTsc("backend", "tsconfig.typecheck.json"),
   runTsc("desktop", "apps/desktop/tsconfig.json"),
+  runTsc("desktop-electron", "apps/desktop/electron/tsconfig.json"),
 ]);
 
 let failed = false;

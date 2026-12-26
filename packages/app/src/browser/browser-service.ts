@@ -65,6 +65,7 @@ import {
   isPortOwnedByPidSet,
 } from "./egress-proxy.ts";
 import { FrameHub } from "./frame-hub.ts";
+import { BrowserHostRegistry } from "./browser-host-bridge.ts";
 import {
   type AcquiredBrowserContext,
   ProfileManager,
@@ -277,6 +278,7 @@ export class BrowserService {
   readonly egressProxy: EgressProxy;
   readonly profiles: ProfileManager;
   readonly frameHub: FrameHub;
+  readonly browserHost: BrowserHostRegistry;
 
   private readonly tabs = new Map<string, ManagedTab>();
   /** Running window-mode switches by profile id. */
@@ -286,6 +288,7 @@ export class BrowserService {
   private readonly hostFactsBySession = new Map<string, AgentHostFactsAccumulator>();
   private readonly finalizedHostFacts = new Map<string, BrowserHostFacts>();
   private externalCdpConn: CdpConnection | null = null;
+  private disposing = false;
   private unregisterAttention?: () => void;
   private readonly unsubscribeActivity: () => void;
   private readonly unsubscribeSessions: () => void;
@@ -376,6 +379,7 @@ export class BrowserService {
       getConfiguredRemoteScope: options.getConfiguredRemoteScope,
       onInputFromStream: (tabId, event, caller) =>
         this.dispatchInput(tabId, event, caller),
+      onHumanActivity: (tabId) => this.noteHumanActivity(tabId),
       onViewerCountChanged: (tabId, profileId) => {
         this.profiles.notifyViewerCountChanged(profileId);
         this.publishTabsUpdated();
@@ -384,10 +388,13 @@ export class BrowserService {
       },
     });
 
+    this.browserHost = new BrowserHostRegistry();
+
     this.profiles = new ProfileManager({
       miraHome: this.miraHome,
       egressProxy: this.egressProxy,
       getBinary: options.getBinary,
+      getBrowserHost: () => this.browserHost.getActiveConnection(),
       getViewerCountForProfile: (pid) => this.frameHub.getViewerCountForProfile(pid),
       onProfilesChanged: () => this.publishProfilesUpdated(),
     });
@@ -723,6 +730,7 @@ export class BrowserService {
       viewerCount: this.frameHub.getViewerCount(tab.id),
       ...(tab.externalCdp ? { externalCdp: true } : {}),
       ...(tab.acquired.canOpenWindow ? { headed: true } : {}),
+      ...(tab.acquired.connection.supportsNativeView ? { hostTargetId: tab.targetId } : {}),
       ...(tab.controller.icon ? { icon: tab.controller.icon } : {}),
       createdAt: tab.createdAt,
       updatedAt: tab.updatedAt,
@@ -1322,6 +1330,7 @@ export class BrowserService {
       connection,
       targetId,
       mainSessionId: cdpSessionId,
+      ...(acquired.browserContextId ? { browserContextId: acquired.browserContextId } : {}),
       downloadsDir: this.profiles.downloadsDir(sessionId ?? tabId),
       screenshotDir: path.join(this.miraHome, "browser", "screenshots"),
       storageHydrationScript: acquired.storageHydrationScript,
@@ -1378,10 +1387,79 @@ export class BrowserService {
     });
     connection.onClose(() => {
       const m = this.tabs.get(tabId);
-      if (m && !m.moving && m.acquired.connection === connection) void this.closeTab(tabId);
+      if (!m || m.moving || m.acquired.connection !== connection) return;
+      if (connection.managedExternally && !this.disposing) {
+        void this.fallbackBrowserHostTab(tabId, connection);
+        return;
+      }
+      void this.closeTab(tabId);
     });
     await controller.initialize();
     return { targetId, controller };
+  }
+
+  /**
+   * Moves a live tab from a disconnected browser host bridge back onto Core's
+   * self-launched Chrome so desktop and mobile `/browser-stream` viewers keep working.
+   */
+  private async fallbackBrowserHostTab(
+    tabId: string,
+    deadConnection: CdpConnection,
+  ): Promise<void> {
+    const tab = this.tabs.get(tabId);
+    if (!tab || tab.moving || tab.acquired.connection !== deadConnection || this.disposing) {
+      return;
+    }
+    const prevUrl = tab.controller.url;
+    const prevViewport = tab.controller.currentViewport;
+    const prevAcquired = tab.acquired;
+    tab.moving = true;
+    tab.controller.dispose();
+
+    let nextAcquired: AcquiredBrowserContext | undefined;
+    try {
+      nextAcquired = await this.profiles.acquireContext({
+        profileSpec: prevAcquired.contextKind === "fork"
+          ? { fork: prevAcquired.profileName }
+          : "ephemeral",
+        holderKind: tab.controlState === "manual" ? "human" : "agent",
+        holderId: tab.ownerSessionId ?? "manual",
+        sessionId: tab.ownerSessionId,
+        projectCwd: tab.projectCwd,
+      });
+      if (this.tabs.get(tabId) !== tab || this.disposing) {
+        await nextAcquired.release();
+        return;
+      }
+      const page = await this.attachPage(tabId, nextAcquired, tab.ownerSessionId);
+      await page.controller.applyViewport(prevViewport);
+      tab.acquired = nextAcquired;
+      tab.targetId = page.targetId;
+      tab.controller = page.controller;
+      tab.moving = false;
+      this.contextToSession.delete(prevAcquired.contextKey);
+      if (tab.ownerSessionId) {
+        this.contextToSession.set(nextAcquired.contextKey, tab.ownerSessionId);
+      }
+      await this.frameHub.moveTab(tabId, {
+        targetId: page.targetId,
+        connection: nextAcquired.connection,
+        headed: Boolean(nextAcquired.headed),
+        cdpSessionId: page.controller.cdpSessionId,
+      });
+      if (prevUrl && prevUrl !== "about:blank") {
+        await this.navigateManagedTab(tab, prevUrl);
+      }
+      this.frameHub.nudgeTabFrame(tabId);
+      await prevAcquired.release().catch(() => {});
+      this.publishTabsUpdated();
+    } catch {
+      if (nextAcquired) {
+        await nextAcquired.release().catch(() => {});
+      }
+      tab.moving = false;
+      await this.closeTab(tabId);
+    }
   }
 
   async openProfileForHumanLogin(input: {
@@ -1796,17 +1874,21 @@ export class BrowserService {
       event.kind === "key" ||
       event.kind === "insertText" ||
       event.kind === "imeComposition";
-    if (active && tab.controlState === "agent") {
-      tab.humanActiveUntil = Math.max(
-        tab.humanActiveUntil ?? 0,
-        Date.now() + (this.options.humanYieldMs ?? HUMAN_ACTIVITY_YIELD_MS),
-      );
-    }
+    if (active) this.noteHumanActivity(tabId);
     const res = await tab.controller.dispatchTakeoverInput(event);
     if (!(event.kind === "mouse" && event.type === "mouseMoved")) {
       this.frameHub.nudgeTabFrame(tabId, 45);
     }
     return res;
+  }
+
+  private noteHumanActivity(tabId: string): void {
+    const tab = this.tabs.get(tabId);
+    if (tab?.controlState !== "agent") return;
+    tab.humanActiveUntil = Math.max(
+      tab.humanActiveUntil ?? 0,
+      Date.now() + (this.options.humanYieldMs ?? HUMAN_ACTIVITY_YIELD_MS),
+    );
   }
 
   private async waitForHumanYield(tab: ManagedTab): Promise<void> {
@@ -2009,12 +2091,14 @@ export class BrowserService {
   }
 
   async dispose(): Promise<void> {
+    this.disposing = true;
     this.unregisterAttention?.();
     this.unsubscribeActivity();
     this.unsubscribeSessions();
     await this.closeAllTabs();
     await this.frameHub.disposeAll();
     await this.profiles.disposeAll();
+    await this.browserHost.dispose();
     await this.egressProxy.disposeAll();
     if (this.externalCdpConn) {
       await this.externalCdpConn.close().catch(() => {});

@@ -6,8 +6,6 @@ import type {
   BrowserSelectionResult,
   BrowserTabView,
 } from "@mira/ui-api";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import {
   ArrowLeft,
   ArrowRight,
@@ -49,7 +47,9 @@ import {
   requestComposerAttachPaths,
   requestComposerDraft,
 } from "../../lib/composer-focus.ts";
-import { isRemoteShell, isTauriEnvironment } from "../../lib/core-client.ts";
+import { isRemoteShell } from "../../lib/core-client.ts";
+import { getBrowserViewHost, invoke, isDesktopShell, listen } from "../../lib/shell/index.ts";
+import { nativeViewTarget, useNativeBrowserView } from "./native-browser-view.ts";
 import { browserConnectionSecurity, resolveBrowserAddress } from "../../lib/browser-address.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import { openExternalUrl } from "../../lib/project-actions.ts";
@@ -146,7 +146,7 @@ export function BrowserInspectorView({
 }: BrowserInspectorViewProps) {
   const { t } = useTranslation();
   const remoteShell = isRemoteShell();
-  const tauriDesktop = isTauriEnvironment();
+  const tauriDesktop = isDesktopShell();
   const canControl = useCommandsAllowed(BROWSER_CONTROL_COMMANDS);
 
   const tabs = useBrowserStore((s) => s.tabs);
@@ -452,6 +452,15 @@ export function BrowserInspectorView({
     [activeTab?.id],
   );
 
+  // The real page replaces the streamed picture while an Electron shell hosts the tab.
+  const nativeTarget = nativeViewTarget({
+    hasHost: getBrowserViewHost() !== null,
+    remote: remoteShell,
+    canControl,
+    hostTargetId: activeTab?.hostTargetId,
+  });
+  const native = nativeTarget !== null;
+
   // Connect `/browser-stream` ONLY when visible (or popped out) and a tab is active (0 viewers -> stopScreencast)
   useEffect(() => {
     const tabId = activeTab?.id;
@@ -491,7 +500,10 @@ export function BrowserInspectorView({
             text?: string;
             cursor?: string;
           };
-          if (msg.type === "clipboard" && typeof msg.text === "string" && msg.text) {
+          // Still a viewer (idle eviction, agent pointer), without the frames.
+          if (msg.type === "ready" && native) {
+            ws.send(JSON.stringify({ type: "frames", enabled: false }));
+          } else if (msg.type === "clipboard" && typeof msg.text === "string" && msg.text) {
             void copyText(msg.text).catch(() => {});
           } else if (msg.type === "cursor" && typeof msg.cursor === "string") {
             if (canvasRef.current) {
@@ -504,7 +516,7 @@ export function BrowserInspectorView({
         return;
       }
 
-      const decoded = decodeFrameWirePacket(ev.data as ArrayBuffer);
+      const decoded = native ? null : decodeFrameWirePacket(ev.data as ArrayBuffer);
       if (!decoded) {
         ws.send("ack");
         return;
@@ -569,13 +581,15 @@ export function BrowserInspectorView({
         // ignore
       }
     };
-  }, [streamActive, activeTab?.id, connectionState]);
+  }, [streamActive, activeTab?.id, connectionState, native]);
 
   // Exact fitted viewport rectangle inside `stageRef` (`object-contain` math)
   const fittedViewport = useMemo(() => {
     if (stageGeo.width <= 0 || stageGeo.height <= 0) return null;
-    const devW = frameMeta?.deviceWidth ?? activeTab?.viewport.width ?? 1280;
-    const devH = frameMeta?.deviceHeight ?? activeTab?.viewport.height ?? 800;
+    // Frame metadata left over from streaming says nothing about the native page.
+    const meta = native ? null : frameMeta;
+    const devW = meta?.deviceWidth ?? activeTab?.viewport.width ?? 1280;
+    const devH = meta?.deviceHeight ?? activeTab?.viewport.height ?? 800;
     if (devW <= 0 || devH <= 0) return null;
     const scale = Math.min(stageGeo.width / devW, stageGeo.height / devH);
     const width = devW * scale;
@@ -583,7 +597,24 @@ export function BrowserInspectorView({
     const left = (stageGeo.width - width) / 2;
     const top = (stageGeo.height - height) / 2;
     return { left, top, width, height, scale, devW, devH };
-  }, [stageGeo, frameMeta, activeTab?.viewport]);
+  }, [stageGeo, frameMeta, activeTab?.viewport, native]);
+
+  const { still } = useNativeBrowserView({
+    targetId:
+      streamActive && connectionState === "connected" && !showStartPage ? nativeTarget : null,
+    stageRef,
+    place: fittedViewport,
+    onUserInput: () => {
+      noteUserInteraction();
+      const ws = streamWsRef.current;
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "human-activity" }));
+    },
+  });
+  // The capsule cannot float over the native page, so the page makes room for it.
+  const hasCapsule = Boolean(
+    activeTab &&
+      !(activeTab.controlState === "manual" && canControl && !activeTab.ownerSessionId),
+  );
 
   /**
    * Maps a client `(clientX, clientY)` point inside `<canvas>` (`object-contain`)
@@ -1252,7 +1283,10 @@ export function BrowserInspectorView({
           <ContextMenuTrigger asChild>
             <div
               ref={stageRef}
-              className="relative flex min-h-0 flex-1 touch-none items-center justify-center overflow-hidden bg-[var(--bg)]"
+              className={cn(
+                "relative flex min-h-0 flex-1 touch-none items-center justify-center bg-[var(--bg)]",
+                native && hasCapsule ? "mb-12" : "overflow-hidden",
+              )}
               onMouseDown={(e) => {
                 if (!canInteract || e.button === 2) return;
                 noteUserInteraction();
@@ -1414,11 +1448,26 @@ export function BrowserInspectorView({
                 }
                 className={cn(
                   "max-h-full max-w-full object-contain",
+                  native && "hidden",
                   canInteract ? "cursor-auto" : "cursor-default",
                 )}
               />
 
-              {!hasFrame && (
+              {native && still && fittedViewport && (
+                <img
+                  src={still}
+                  alt=""
+                  style={{
+                    left: `${fittedViewport.left}px`,
+                    top: `${fittedViewport.top}px`,
+                    width: `${fittedViewport.width}px`,
+                    height: `${fittedViewport.height}px`,
+                  }}
+                  className="pointer-events-none absolute"
+                />
+              )}
+
+              {!native && !hasFrame && (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-[12px] text-[var(--fg-subtle)]">
                   <Loader2 className="mr-2 size-3.5 animate-spin" strokeWidth={1.5} />
                   <span>{t("browser.connectingStream")}</span>
@@ -1599,7 +1648,12 @@ export function BrowserInspectorView({
 
           {/* Bottom Floating Status & Takeover / Sign-in Resume Capsule */}
           {!(activeTab.controlState === "manual" && canControl && !activeTab.ownerSessionId) && (
-          <div className="pointer-events-auto absolute bottom-3 left-1/2 z-20 flex max-w-[92%] -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-sidebar)_92%,transparent)] px-3 py-1.5 shadow-[var(--shadow-pop)] backdrop-blur-md">
+          <div
+            className={cn(
+              "pointer-events-auto absolute left-1/2 z-20 flex max-w-[92%] -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-sidebar)_92%,transparent)] px-3 py-1.5 shadow-[var(--shadow-pop)] backdrop-blur-md",
+              native ? "-bottom-10 whitespace-nowrap" : "bottom-3",
+            )}
+          >
             {activeTab.controlState === "agent" && (
               <>
                 <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--accent)]" strokeWidth={1.5} />

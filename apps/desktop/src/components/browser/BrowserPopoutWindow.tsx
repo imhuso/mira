@@ -1,7 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo } from "react";
-import { isTauriEnvironment } from "../../lib/core-client.ts";
+import { invoke, isDesktopShell, listen } from "../../lib/shell/index.ts";
 import { useBrowserStore } from "../../store/browser-store.ts";
 import { useProjectsStore } from "../../store/projects-store.ts";
 import { useSessionStore } from "../../store/session-store.ts";
@@ -67,7 +65,7 @@ export function BrowserPopoutWindow() {
 
   // Listen for cross-window tab focus requests from the main window.
   useEffect(() => {
-    if (!isTauriEnvironment()) return;
+    if (!isDesktopShell()) return;
     let disposed = false;
     const unlistenPromise = listen<string>(
       "mira://browser-popout-select-tab",
@@ -90,7 +88,7 @@ export function BrowserPopoutWindow() {
         ? ""
         : activeTab?.title || activeTab?.url || "";
     document.title = nextLabel ? `Mira Browser — ${nextLabel}` : "Mira Browser";
-    if (isTauriEnvironment()) {
+    if (isDesktopShell()) {
       void invoke("set_browser_popout_title", {
         title: nextLabel || null,
       }).catch(() => {});

@@ -281,6 +281,7 @@ export interface ProfileManagerOptions {
   readonly miraHome?: string;
   readonly egressProxy: EgressProxy;
   readonly getBinary?: () => string | undefined;
+  readonly getBrowserHost?: () => CdpConnection | null;
   readonly maxNamedProcesses?: number;
   readonly idleReapMs?: number;
   readonly getViewerCountForProfile?: (profileId: string) => number;
@@ -764,6 +765,43 @@ export class ProfileManager {
   }
 
   private async ensureEphemeralHost(): Promise<CdpConnection> {
+    const browserHost = this.options.getBrowserHost?.() ?? null;
+    if (browserHost?.isConnected()) {
+      // Retire an idle self-launched Chrome host so new ephemeral contexts use the connected browser host.
+      if (
+        this.ephemeralHost &&
+        this.ephemeralHost.connection !== browserHost &&
+        this.ephemeralHost.activeContexts === 0
+      ) {
+        const idlePipe = this.ephemeralHost;
+        if (idlePipe.idleTimer) clearTimeout(idlePipe.idleTimer);
+        this.ephemeralHost = null;
+        if (!idlePipe.connection.managedExternally) {
+          void idlePipe.connection.close().catch(() => {});
+        }
+      }
+      if (!this.ephemeralHost || this.ephemeralHost.activeContexts === 0) {
+        if (this.ephemeralHost?.connection !== browserHost) {
+          this.ephemeralHost = {
+            connection: browserHost,
+            userDataDir: "",
+            activeContexts: 0,
+            idleTimer: null,
+          };
+          browserHost.onClose(() => {
+            if (this.ephemeralHost?.connection === browserHost) {
+              this.ephemeralHost = null;
+            }
+          });
+        }
+      }
+      if (this.ephemeralHost?.connection === browserHost && this.ephemeralHost.idleTimer) {
+        clearTimeout(this.ephemeralHost.idleTimer);
+        this.ephemeralHost.idleTimer = null;
+      }
+      return browserHost;
+    }
+
     if (this.ephemeralHost?.connection.isConnected()) {
       if (this.ephemeralHost.idleTimer) {
         clearTimeout(this.ephemeralHost.idleTimer);
@@ -814,9 +852,15 @@ export class ProfileManager {
   private scheduleEphemeralHostIdleCheck(): void {
     const host = this.ephemeralHost;
     if (!host || host.activeContexts > 0) return;
+    // Never close an externally managed browser host just because no ephemeral tab is open.
+    if (host.connection.managedExternally) return;
     if (host.idleTimer) clearTimeout(host.idleTimer);
     const t = setTimeout(() => {
-      if (this.ephemeralHost === host && host.activeContexts === 0) {
+      if (
+        this.ephemeralHost === host &&
+        host.activeContexts === 0 &&
+        !host.connection.managedExternally
+      ) {
         this.ephemeralHost = null;
         void host.connection.close();
       }
@@ -1201,7 +1245,7 @@ export class ProfileManager {
       },
     );
 
-    if (this.ephemeralHost) {
+    if (this.ephemeralHost?.connection === conn) {
       this.ephemeralHost.activeContexts++;
     }
 
@@ -1244,7 +1288,7 @@ export class ProfileManager {
           }
         }
         await this.options.egressProxy.releaseContextProxy(contextKey);
-        if (this.ephemeralHost) {
+        if (this.ephemeralHost?.connection === conn) {
           this.ephemeralHost.activeContexts = Math.max(
             0,
             this.ephemeralHost.activeContexts - 1,

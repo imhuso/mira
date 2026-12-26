@@ -14,8 +14,8 @@ import {
 import {
   CoreWsClient,
   discoverCoreBootstrap,
-  isTauriEnvironment,
 } from "../lib/core-client.ts";
+import { isDesktopShell, listen } from "../lib/shell/index.ts";
 import { formatUserError } from "../lib/humanize-error.ts";
 import { i18n } from "../i18n/index.ts";
 import { isNativeTokenRevoked } from "../lib/native-bridge.ts";
@@ -953,45 +953,41 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
       lastRequestedCustomWsUrl = customWsUrl;
       clearBootstrapRetryTimer();
 
-      // Attach Tauri sidecar restart listeners immediately so late sidecar readiness always connects.
-      if (isTauriEnvironment() && !sidecarListenerAttached) {
+      // Attach desktop shell sidecar restart listeners immediately so late sidecar readiness always connects.
+      if (isDesktopShell() && !sidecarListenerAttached) {
         sidecarListenerAttached = true;
-        void import("@tauri-apps/api/event")
-          .then(({ listen }) => {
-            void listen<{
-              ws_url: string | null;
-              token: string | null;
-              startup_ms: number | null;
-            }>("core:ready", (ev) => {
-              const { ws_url, token, startup_ms } = ev.payload;
-              if (ws_url) {
-                clearBootstrapRetryTimer();
-                bootstrapRetryAttempt = 0;
-                set({
-                  wsUrl: ws_url,
-                  sidecarStartupMs: startup_ms ?? null,
-                  connectionError: null,
-                  reconnectAttempt: 0,
-                  nextRetryAt: null,
-                });
-                void client
-                  .connect(ws_url, token ?? undefined)
-                  .then(() => hydrateWithPendingFlush())
-                  .catch(() => {});
-              }
+        void listen<{
+          ws_url: string | null;
+          token: string | null;
+          startup_ms: number | null;
+        }>("core:ready", (ev) => {
+          const { ws_url, token, startup_ms } = ev.payload;
+          if (ws_url) {
+            clearBootstrapRetryTimer();
+            bootstrapRetryAttempt = 0;
+            set({
+              wsUrl: ws_url,
+              sidecarStartupMs: startup_ms ?? null,
+              connectionError: null,
+              reconnectAttempt: 0,
+              nextRetryAt: null,
             });
-            void listen<{ code: number | null; retry_in_ms: number }>(
-              "core:crashed",
-              (ev) => {
-                if (get().connectionState !== "connected") {
-                  set({
-                    connectionError: `Mira Core restarted (retrying in ${ev.payload.retry_in_ms}ms)`,
-                  });
-                }
-              },
-            );
-          })
-          .catch(() => {});
+            void client
+              .connect(ws_url, token ?? undefined)
+              .then(() => hydrateWithPendingFlush())
+              .catch(() => {});
+          }
+        }).catch(() => {});
+        void listen<{ code: number | null; retry_in_ms: number }>(
+          "core:crashed",
+          (ev) => {
+            if (get().connectionState !== "connected") {
+              set({
+                connectionError: `Mira Core restarted (retrying in ${ev.payload.retry_in_ms}ms)`,
+              });
+            }
+          },
+        ).catch(() => {});
       }
 
       // Trigger an immediate retry when the window regains focus or network returns.

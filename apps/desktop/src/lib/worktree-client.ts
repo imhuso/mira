@@ -1,7 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
 import { requestPathInput } from "./path-prompt.ts";
 import { getCoreClient } from "../store/session-store.ts";
-import { isTauriEnvironment } from "./core-client.ts";
+import { invoke, isDesktopShell } from "./shell/index.ts";
 
 export type WorktreePathSource = "default" | "global" | "project";
 
@@ -389,14 +388,14 @@ export async function updateProjectDefaultUseWorktree(
 export async function pickDirectoryPath(
   promptKey = "worktreeDialog.pathPrompt",
 ): Promise<string | null> {
-  if (isTauriEnvironment()) {
+  if (isDesktopShell()) {
     return invoke<string | null>("pick_project_folder");
   }
   return requestPathInput(promptKey);
 }
 
 export async function pickFilePaths(defaultDir?: string): Promise<string[]> {
-  if (isTauriEnvironment()) {
+  if (isDesktopShell()) {
     return invoke<string[]>("pick_files", {
       directory: defaultDir && defaultDir !== "." ? defaultDir : null,
     });

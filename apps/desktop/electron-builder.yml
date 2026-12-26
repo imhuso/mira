@@ -1,0 +1,104 @@
+appId: dev.mira.desktop
+productName: Mira
+executableName: mira-desktop
+copyright: Copyright © The Mira authors
+asar: true
+npmRebuild: false
+protocols:
+  - name: dev.mira.desktop.deeplink
+    role: Viewer
+    schemes:
+      - mira
+mac:
+  category: public.app-category.developer-tools
+  minimumSystemVersion: "13.0"
+  identity: null
+  icon: apps/desktop/src-tauri/icons/icon.icns
+  target:
+    - target: dir
+      arch:
+        - arm64
+  extendInfo:
+    CFBundleDisplayName: Mira
+    CFBundleName: Mira
+    CFBundleExecutable: mira-desktop
+    LSMinimumSystemVersion: "13.0"
+  extraFiles:
+    - from: apps/desktop/dist/.electron-stage/mira-core
+      to: MacOS/mira-core
+    - from: apps/desktop/dist/.electron-stage/desktop-dist
+      to: MacOS/desktop-dist
+  extraResources:
+    - from: apps/desktop/dist/.electron-stage/THIRD_PARTY_NOTICES.txt
+      to: THIRD_PARTY_NOTICES.txt
+    - from: apps/desktop/node_modules/electron/dist/LICENSES.chromium.html
+      to: LICENSES.chromium.html
+win:
+  icon: apps/desktop/src-tauri/icons/icon.ico
+  executableName: mira-desktop
+  target:
+    - target: nsis
+      arch:
+        - x64
+  extraFiles:
+    - from: apps/desktop/dist/.electron-stage/mira-core.exe
+      to: mira-core.exe
+    - from: apps/desktop/dist/.electron-stage/desktop-dist
+      to: desktop-dist
+  extraResources:
+    - from: apps/desktop/dist/.electron-stage/THIRD_PARTY_NOTICES.txt
+      to: THIRD_PARTY_NOTICES.txt
+    - from: apps/desktop/node_modules/electron/dist/LICENSES.chromium.html
+      to: LICENSES.chromium.html
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  artifactName: Mira-v${version}-windows-x64.${ext}
+linux:
+  icon: apps/desktop/src-tauri/icons/icon.png
+  executableName: mira-desktop
+  syncDesktopName: true
+  category: Development
+  desktop:
+    entry:
+      Name: Mira
+      Comment: Cross-platform desktop workspace for coding agents
+      MimeType: x-scheme-handler/mira;
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+  extraFiles:
+    - from: apps/desktop/dist/.electron-stage/mira-core
+      to: mira-core
+    - from: apps/desktop/dist/.electron-stage/desktop-dist
+      to: desktop-dist
+  extraResources:
+    - from: apps/desktop/dist/.electron-stage/THIRD_PARTY_NOTICES.txt
+      to: THIRD_PARTY_NOTICES.txt
+    - from: apps/desktop/node_modules/electron/dist/LICENSES.chromium.html
+      to: LICENSES.chromium.html
+appImage:
+  artifactName: Mira-v${version}-linux-x64.${ext}
+deb:
+  packageName: mira
+  maintainer: The Mira authors
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - libsecret-tools
+    - libgbm1
+    # Renamed in Ubuntu 24.04 and Debian 13.
+    - libasound2t64 | libasound2
+  artifactName: Mira-v${version}-linux-x64.${ext}

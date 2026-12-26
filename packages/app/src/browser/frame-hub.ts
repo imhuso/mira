@@ -40,6 +40,8 @@ interface ViewerSubscriber {
   sentFrames: number;
   droppedFrames: number;
   lastCursor?: string;
+  /** The viewer shows the real page itself: it counts as watching but takes no frames. */
+  frameless?: boolean;
 }
 
 interface TabScreencastChannel {
@@ -142,6 +144,8 @@ export interface FrameHubOptions {
     caller: CallerContext,
   ) => Promise<unknown>;
   readonly onViewerCountChanged?: (tabId: string, profileId?: string, count?: number) => void;
+  /** A local viewer showing the real page reports that the user is using it. */
+  readonly onHumanActivity?: (tabId: string) => void;
 }
 
 /**
@@ -272,6 +276,7 @@ export class FrameHub {
     channel.lastFrameAt = Date.now();
 
     for (const viewer of channel.viewers) {
+      if (viewer.frameless) continue;
       if (viewer.latestSlot !== null) {
         viewer.droppedFrames++;
       }
@@ -293,7 +298,7 @@ export class FrameHub {
   }
 
   private async captureBootstrapOrNudgeFrame(ch: TabScreencastChannel): Promise<void> {
-    if (ch.captureInFlight || ch.viewers.size === 0 || !ch.connection.isConnected()) {
+    if (ch.captureInFlight || !this.wantsFrames(ch) || !ch.connection.isConnected()) {
       return;
     }
     ch.captureInFlight = true;
@@ -474,6 +479,19 @@ export class FrameHub {
       return;
     }
 
+    // Loopback only: a remote device has no native view and must keep its stream.
+    if (!viewer.isRemote && msg.type === "frames" && typeof msg.enabled === "boolean") {
+      viewer.frameless = !msg.enabled;
+      viewer.latestSlot = null;
+      const ch = this.channels.get(viewer.tabId);
+      if (ch) void this.reconcileScreencast(ch);
+      return;
+    }
+    if (!viewer.isRemote && msg.type === "human-activity") {
+      this.options.onHumanActivity?.(viewer.tabId);
+      return;
+    }
+
     if (msg.type === "input" && msg.event && typeof msg.event === "object") {
       if (viewer.isRemote && !this.isRemoteBrowserControlAllowed(viewer.caller)) {
         socket.send(
@@ -620,7 +638,14 @@ export class FrameHub {
 
   private hasLocalViewer(ch: TabScreencastChannel): boolean {
     for (const v of ch.viewers) {
-      if (!v.isRemote) return true;
+      if (!v.isRemote && !v.frameless) return true;
+    }
+    return false;
+  }
+
+  private wantsFrames(ch: TabScreencastChannel): boolean {
+    for (const v of ch.viewers) {
+      if (!v.frameless) return true;
     }
     return false;
   }
@@ -631,7 +656,7 @@ export class FrameHub {
       return;
     }
 
-    if (ch.viewers.size === 0) {
+    if (!this.wantsFrames(ch)) {
       if (ch.activeSpec !== null) {
         ch.activeSpec = null;
         await ch.connection

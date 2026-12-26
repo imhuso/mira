@@ -4,6 +4,7 @@ import "./i18n/index.ts";
 import { App } from "./App.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { installBodyPointerEventsGuard } from "./lib/pointer-events-guard.ts";
+import { initDesktopShell } from "./lib/shell/index.ts";
 import "./index.css";
 
 const BrowserPopoutWindow = lazy(() =>
@@ -12,6 +13,7 @@ const BrowserPopoutWindow = lazy(() =>
   })),
 );
 
+initDesktopShell();
 installBodyPointerEventsGuard();
 
 const isBrowserPopout =

@@ -1,6 +1,5 @@
 import type { NotificationEventType, NotificationsConfig } from "@mira/ui-api";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { invoke, isDesktopShell, listen } from "./shell/index.ts";
 
 export const DEFAULT_NOTIFICATIONS_CONFIG: NotificationsConfig = {
   enabled: true,
@@ -42,10 +41,6 @@ export interface NotificationDispatcherDeps {
   readonly deliver?: (req: NotificationDeliveryPayload) => Promise<void> | void;
 }
 
-function isTauriEnvironment(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
 /**
  * Coordinates desktop system notifications with focus suppression and
  * per-session merge windows (E3). Pure enough to be unit tested directly.
@@ -68,7 +63,7 @@ export class NotificationDispatcher {
     this.isWindowFocused =
       deps.isWindowFocused ??
       (async () => {
-        if (isTauriEnvironment()) {
+        if (isDesktopShell()) {
           try {
             return await invoke<boolean>("is_window_focused");
           } catch {
@@ -179,7 +174,7 @@ let onNotificationClickHandler: ((sessionId: string) => void) | undefined;
 let nativeClickListenerInstalled = false;
 
 function ensureNativeClickListener(): void {
-  if (nativeClickListenerInstalled || !isTauriEnvironment()) {
+  if (nativeClickListenerInstalled || !isDesktopShell()) {
     return;
   }
   nativeClickListenerInstalled = true;
@@ -205,7 +200,7 @@ export function setNotificationClickHandler(
 async function defaultDeliverNotification(
   req: NotificationDeliveryPayload,
 ): Promise<void> {
-  if (isTauriEnvironment()) {
+  if (isDesktopShell()) {
     ensureNativeClickListener();
     // Prefer native bundled OS notification center first so macOS renders
     // distinct `subtitle` + `threadIdentifier` grouping with Mira's app icon.
@@ -239,7 +234,7 @@ async function defaultDeliverNotification(
           tag: `mira-session-${req.sessionId}`,
         });
         n.onclick = () => {
-          if (isTauriEnvironment()) {
+          if (isDesktopShell()) {
             void invoke("focus_main_window").catch(() => {});
           } else {
             window.focus();
@@ -253,7 +248,7 @@ async function defaultDeliverNotification(
     }
   }
 
-  if (isTauriEnvironment()) {
+  if (isDesktopShell()) {
     await invoke<boolean>("send_native_notification", {
       req: {
         sessionId: req.sessionId,

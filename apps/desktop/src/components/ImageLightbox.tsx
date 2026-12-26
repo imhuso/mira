@@ -21,7 +21,7 @@ import {
   loadImageSrc,
 } from "../lib/attachment-client.ts";
 import { cn } from "../lib/cn.ts";
-import { isTauriEnvironment } from "../lib/core-client.ts";
+import { isDesktopShell } from "../lib/shell/index.ts";
 import { usePresence } from "../lib/use-ui-motion.ts";
 import { OpenInControl } from "./OpenInControl.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
@@ -259,7 +259,7 @@ export function ImageLightbox() {
       <div
         className={cn(
           "flex h-11 shrink-0 items-center justify-between gap-3 px-4",
-          isTauriEnvironment() && "pl-[76px]",
+          isDesktopShell() && "pl-[76px]",
         )}
         onClick={(e) => e.stopPropagation()}
       >

@@ -68,12 +68,28 @@ const tauriConfPath = path.join(
 );
 
 function detectRustTargetTriple(): string {
-  const rustcOut = execFileSync("rustc", ["-vV"], { encoding: "utf8" });
-  const match = /^host:\s+(\S+)/m.exec(rustcOut);
-  if (!match?.[1]) {
-    throw new Error("Could not determine host target triple from `rustc -vV`");
+  try {
+    const rustcOut = execFileSync("rustc", ["-vV"], { encoding: "utf8" });
+    const match = /^host:\s+(\S+)/m.exec(rustcOut);
+    if (match?.[1]) {
+      return match[1];
+    }
+  } catch {
+    // Fall back to Node platform/arch mapping when Rust is not installed.
   }
-  return match[1];
+  const host = `${process.platform}-${process.arch}`;
+  const fallback: Readonly<Record<string, string>> = {
+    "darwin-arm64": "aarch64-apple-darwin",
+    "darwin-x64": "x86_64-apple-darwin",
+    "linux-x64": "x86_64-unknown-linux-gnu",
+    "linux-arm64": "aarch64-unknown-linux-gnu",
+    "win32-x64": "x86_64-pc-windows-msvc",
+  };
+  const triple = fallback[host];
+  if (!triple) {
+    throw new Error(`Could not determine target triple for ${host}`);
+  }
+  return triple;
 }
 
 function resolveBuildVersion(): string {

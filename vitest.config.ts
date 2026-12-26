@@ -26,6 +26,7 @@ export default defineConfig({
       "packages/*/test/**/*.test.{ts,tsx}",
       "packages/*/src/**/*.test.{ts,tsx}",
       "apps/*/test/**/*.test.{ts,tsx}",
+      "apps/desktop/electron/test/**/*.test.{ts,tsx}",
       "plugins/*/test/**/*.test.{ts,tsx}",
       "adapters/*/test/**/*.test.{ts,tsx}",
     ],

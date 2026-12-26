@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import { usePluginAppsStore } from "../store/plugin-apps-store.ts";
 import {
   resolvePreferredProject,
@@ -11,8 +10,8 @@ import {
   requestComposerAttachPaths,
   requestComposerFocus,
 } from "./composer-focus.ts";
-import { isTauriEnvironment } from "./core-client.ts";
 import { requestPathInput } from "./path-prompt.ts";
+import { invoke, isDesktopShell } from "./shell/index.ts";
 
 export type ProjectHeaderClickAction = "collapse" | "expand" | "enter";
 
@@ -86,7 +85,7 @@ export async function enterProjectFolder(path: string): Promise<void> {
  */
 export async function openProjectFolder(): Promise<void> {
   let path: string | null;
-  if (isTauriEnvironment()) {
+  if (isDesktopShell()) {
     path = await invoke<string | null>("pick_project_folder");
   } else {
     path = await requestPathInput("home.pathPrompt");
@@ -149,7 +148,7 @@ export async function fetchWorkspaceCleanupPreview(
 
 /** Desktop shell only: reveals `path` in Finder / the platform file manager. */
 export async function revealInFileManager(path: string): Promise<void> {
-  if (!isTauriEnvironment()) return;
+  if (!isDesktopShell()) return;
   await invoke("reveal_path", { path });
 }
 
@@ -161,7 +160,7 @@ export async function revealInFileManager(path: string): Promise<void> {
 export async function openExternalUrl(rawUrl: string): Promise<void> {
   const trimmed = rawUrl.trim();
   if (!trimmed || !/^(?:https?:\/\/|mailto:)/i.test(trimmed)) return;
-  if (isTauriEnvironment()) {
+  if (isDesktopShell()) {
     try {
       await invoke("open_external_url", { url: trimmed });
       return;

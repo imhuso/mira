@@ -2,8 +2,6 @@ import {
   secretaryAttentionCount,
   type SecretaryHistoryItem,
 } from "@mira/ui-api";
-import { listen } from "@tauri-apps/api/event";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   ArrowLeft,
   Check,
@@ -191,7 +189,7 @@ import {
   subscribeDeepLinkEvents,
   subscribeSessionJumpStack,
 } from "./lib/app-navigator.ts";
-import { isTauriEnvironment } from "./lib/core-client.ts";
+import { isDesktopShell, listen, onDragDrop } from "./lib/shell/index.ts";
 import {
   onOpenSkillRequest,
   type OpenSkillRequest,
@@ -609,8 +607,10 @@ export function App() {
 
   // Dropping folders anywhere on the window adds them as projects.
   useEffect(() => {
-    if (!isTauriEnvironment()) return;
-    const unlisten = getCurrentWebview().onDragDropEvent(({ payload }) => {
+    if (!isDesktopShell()) return;
+    let disposed = false;
+    const unlisten = onDragDrop(({ payload }) => {
+      if (disposed) return;
       if (payload.type === "enter" || payload.type === "over") {
         setDropActive(true);
       } else {
@@ -619,13 +619,14 @@ export function App() {
       }
     });
     return () => {
+      disposed = true;
       void unlisten.then((fn) => fn());
     };
   }, []);
 
   // Receive screenshots captured inside the detached OS browser pop-out window.
   useEffect(() => {
-    if (!isTauriEnvironment()) return;
+    if (!isDesktopShell()) return;
     let disposed = false;
     const unlisten = listen<string>("mira://browser-attach-screenshot", (ev) => {
       if (disposed || typeof ev.payload !== "string" || !ev.payload.trim()) {
