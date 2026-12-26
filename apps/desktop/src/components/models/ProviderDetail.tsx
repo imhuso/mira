@@ -386,37 +386,42 @@ export function ProviderDetail({
   const isFiltered =
     Boolean(modelQuery.trim()) || capabilityFilter !== "all";
 
-  // Group headers the user collapsed; reset per provider, ignored while filtering so hits stay visible.
-  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
+  // Groups start collapsed when there are several, expanded when there is only one.
+  // Holds the headers the user flipped from that default; reset per provider,
+  // ignored while filtering so hits stay visible.
+  const [toggledGroups, setToggledGroups] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   useEffect(() => {
-    setCollapsedGroups(new Set());
+    setToggledGroups(new Set());
   }, [provider.id]);
   const toggleGroup = (key: string) => {
-    setCollapsedGroups((prev) => {
+    setToggledGroups((prev) => {
       const next = new Set(prev);
       if (!next.delete(key)) next.add(key);
       return next;
     });
   };
 
-  const listRows = useMemo(() => {
+  const { listRows, collapsedByDefault } = useMemo(() => {
     // Disabled models sink to the bottom of their group; order is otherwise stable.
     const ordered = [...filteredModels].sort(
       (a, b) => Number(Boolean(a.disabled)) - Number(Boolean(b.disabled)),
     );
     const rows = buildProviderModelRows(ordered, provider.label);
-    if (isFiltered || collapsedGroups.size === 0) return rows;
+    const collapsedByDefault =
+      rows.filter((row) => row.kind === "header").length > 1;
+    if (isFiltered) return { listRows: rows, collapsedByDefault };
     let hiding = false;
-    return rows.filter((row) => {
+    const listRows = rows.filter((row) => {
       if (row.kind === "header") {
-        hiding = collapsedGroups.has(row.key);
+        hiding = toggledGroups.has(row.key) !== collapsedByDefault;
         return true;
       }
       return !hiding;
     });
-  }, [filteredModels, provider.label, isFiltered, collapsedGroups]);
+    return { listRows, collapsedByDefault };
+  }, [filteredModels, provider.label, isFiltered, toggledGroups]);
 
   const virtualizer = useVirtualizer({
     count: listRows.length,
@@ -1595,7 +1600,8 @@ export function ProviderDetail({
                 const row = listRows[virtualRow.index]!;
                 if (row.kind === "header") {
                   const groupCollapsed =
-                    !isFiltered && collapsedGroups.has(row.key);
+                    !isFiltered &&
+                    toggledGroups.has(row.key) !== collapsedByDefault;
                   return (
                     <button
                       type="button"
