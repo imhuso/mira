@@ -3674,6 +3674,11 @@
     "leadOverrideAllowTitle": "Extra allowed models",
     "leadOverrideAllowAdd": "Add model",
     "leadOverrideAllowRemove": "Remove",
+    "redirectChain": {
+      "original": "original",
+      "missing": "Not found",
+      "unavailable": "Unavailable"
+    },
     "redirectsTitle": "Model Route Redirects",
     "redirectsDesc": "Transparently forward matching model refs or ordered routing-group candidates to another provider and runtime; dynamic load-balanced groups stay untouched.",
     "redirectsEmptyHint": "No redirect rules yet. Supports exact matches (provider/model) or trailing wildcards (gateway/prefix/* → provider/*).",

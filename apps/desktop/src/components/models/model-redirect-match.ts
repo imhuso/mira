@@ -6,15 +6,37 @@ import type {
 } from "../../store/session/types.ts";
 import { findModelEntryByRef, getModelDisplayName } from "./model-display.ts";
 import { findModelHealthEntry } from "./model-health-format.ts";
+import type { ProviderIconLookup } from "./ProviderIcon.tsx";
 
 const MAX_REDIRECT_HOPS = 4;
 
+export type RedirectModelState =
+  | "available"
+  | "cooling"
+  | "disabled"
+  | "unavailable"
+  | "missing";
+
+export interface RedirectChainModel {
+  readonly ref: string;
+  readonly name: string;
+  readonly providerLabel?: string;
+  /** Provider identity for its icon. */
+  readonly channel: ProviderIconLookup;
+  /** Channel text to show inline, present when the name alone is ambiguous in this chain. */
+  readonly qualifier?: string;
+  readonly entry?: DesktopModelEntry;
+  readonly state: RedirectModelState;
+  /** Health entry behind the `cooling` state. */
+  readonly health?: DesktopModelHealthEntry;
+  readonly inUse: boolean;
+}
+
 export interface DirectRedirectMatch {
-  readonly target: string;
-  readonly targetProviderId?: string;
-  readonly targetProviderLabel?: string;
-  readonly targetEntry?: DesktopModelEntry;
-  readonly targetDisplayLabel: string;
+  /** Final targets in the order they are tried. */
+  readonly targets: readonly RedirectChainModel[];
+  /** The redirected model; tried last unless the rule sets `fallbackOnUnavailable: false`. */
+  readonly source: RedirectChainModel;
   readonly rule: DesktopModelRedirectRule;
 }
 
@@ -80,10 +102,68 @@ function resolveTargets(
   return walk(input, [input]) ? { rule: first.rule, targets: [...targets] } : null;
 }
 
+type ChainModelBase = Omit<RedirectChainModel, "inUse" | "qualifier">;
+
+function describeModel(
+  ref: string,
+  entries: readonly DesktopModelEntry[],
+  providers: readonly DesktopProviderView[],
+  healthEntries: readonly DesktopModelHealthEntry[],
+): ChainModelBase {
+  const entry = findModelEntryByRef(ref, entries);
+  const providerId = entry?.provider ?? extractPatternProviderId(ref);
+  const provider = providers.find((p) => p.id === providerId);
+  const providerLabel = provider?.label ?? entry?.providerLabel ?? providerId;
+  const health = entry
+    ? findModelHealthEntry(healthEntries, entry.provider, entry.id)
+    : undefined;
+  const cooling = health && (health.state !== "half-open" || health.probing);
+
+  let state: RedirectModelState = "available";
+  if (entry?.disabled || (!entry?.available && provider?.enabled === false)) state = "disabled";
+  else if (!entry) state = "missing";
+  else if (!entry.available) state = "unavailable";
+  else if (cooling) state = "cooling";
+
+  return {
+    ref,
+    name: entry ? getModelDisplayName(entry) : ref.slice(ref.lastIndexOf("/") + 1),
+    ...(providerLabel ? { providerLabel } : {}),
+    channel: {
+      id: providerId,
+      label: providerLabel,
+      api: provider?.api ?? entry?.api,
+      baseUrl: provider?.baseUrl,
+    },
+    ...(entry ? { entry } : {}),
+    state,
+    ...(state === "cooling" && health ? { health } : {}),
+  };
+}
+
+/** Channel text that tells `model` apart from same-named `peers`; none when its name is unique. */
+function resolveQualifier(
+  model: ChainModelBase,
+  peers: readonly ChainModelBase[],
+): string | undefined {
+  const shortId = (m: ChainModelBase) => m.ref.slice(m.ref.lastIndexOf("/") + 1);
+  // A missing model has no display name, so its id is compared instead.
+  const sameName = peers.filter(
+    (p) =>
+      p !== model &&
+      (p.name === model.name ||
+        ((!p.entry || !model.entry) && shortId(p) === shortId(model))),
+  );
+  if (sameName.length === 0) return undefined;
+  if (!sameName.some((p) => p.providerLabel === model.providerLabel)) return model.providerLabel;
+  // Same name on the same provider: only the ref is guaranteed to differ.
+  return model.ref;
+}
+
 /**
  * Synchronous client-side direct redirect matcher (mirrors Core's exact > longest
  * prefix wildcard > declaration order semantics, first usable target and cycle guard) for displaying
- * subtle route badges in virtualized model lists and pickers at 60fps.
+ * the route chain in virtualized model lists and pickers at 60fps.
  */
 export function matchDirectModelRedirect(
   modelRef: string,
@@ -96,36 +176,26 @@ export function matchDirectModelRedirect(
   if (!input || rules.length === 0) return null;
 
   const resolved = resolveTargets(input, rules);
-  if (!resolved) return null;
+  if (!resolved || resolved.targets.length === 0) return null;
 
-  const isUsable = (target: string): boolean => {
-    const entry = findModelEntryByRef(target, entries);
-    if (!entry?.available || entry.disabled) return false;
-    const health = findModelHealthEntry(healthEntries, entry.provider, entry.id);
-    return !health || (health.state === "half-open" && !health.probing);
-  };
-  // With no usable target, show the preferred one.
-  const current = resolved.targets.find(isUsable) ?? resolved.targets[0];
-  if (!current) return null;
-
-  const slashIdx = current.indexOf("/");
-  const targetProviderId = slashIdx > 0 ? current.slice(0, slashIdx) : undefined;
-  const targetProvider = targetProviderId
-    ? providers.find((p) => p.id === targetProviderId)
-    : undefined;
-  const targetEntry = findModelEntryByRef(current, entries);
-  const targetProviderLabel =
-    targetProvider?.label ?? targetEntry?.providerLabel ?? targetProviderId;
-  const targetDisplayLabel = targetEntry
-    ? getModelDisplayName(targetEntry)
-    : targetProviderLabel ?? current;
+  const describe = (ref: string) => describeModel(ref, entries, providers, healthEntries);
+  const source = describe(input);
+  const targets = resolved.targets.map(describe);
+  const peers = [source, ...targets];
+  const current = targets.find((target) => target.state === "available");
 
   return {
-    target: current,
-    ...(targetProviderId ? { targetProviderId } : {}),
-    ...(targetProviderLabel ? { targetProviderLabel } : {}),
-    ...(targetEntry ? { targetEntry } : {}),
-    targetDisplayLabel,
+    targets: targets.map((target) => {
+      const qualifier = resolveQualifier(target, peers);
+      return { ...target, ...(qualifier ? { qualifier } : {}), inUse: target === current };
+    }),
+    source: {
+      ...source,
+      inUse:
+        !current &&
+        resolved.rule.fallbackOnUnavailable !== false &&
+        source.state === "available",
+    },
     rule: resolved.rule,
   };
 }

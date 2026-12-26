@@ -1,4 +1,4 @@
-import { ArrowRight, Check, Star } from "lucide-react";
+import { Check, Star } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../../lib/cn.ts";
@@ -6,11 +6,10 @@ import { Tooltip } from "../../ui/tooltip.tsx";
 import { EffortMeterIcon } from "../EffortMeterIcon.tsx";
 import { ModelCapabilityBadges } from "../ModelCapabilityBadges.tsx";
 import { ModelHealthBadge } from "../ModelHealthBadge.tsx";
-import { ConnectedModelIdentityCard } from "../ModelIdentityCard.tsx";
-import { ModelIdentityLabel } from "../ModelIdentityLabel.tsx";
 import { ModelVendorBadge } from "../ModelVendorBadge.tsx";
 import { resolveModelBrandIcon } from "../ProviderIcon.tsx";
 import { getLocalizedReasoningLabel, resolveDefaultReasoningLevel } from "../model-display.ts";
+import { RedirectChain } from "../RedirectChain.tsx";
 import type { PickItem } from "./types.ts";
 
 export interface PickerRowProps {
@@ -111,85 +110,71 @@ export function PickerRow({
         disabled && "cursor-not-allowed opacity-45",
       )}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        {avatar}
-        <span
-          data-pick-title
-          className={cn(
-            "min-w-0 truncate font-medium leading-5 tracking-[-0.005em] text-[var(--fg)]",
-            compactLayout ? "shrink text-[14px]" : "max-w-[256px] shrink-0 text-[13px]",
-          )}
-        >
-          {title}
-        </span>
-        {compactLayout && item?.vendor && (
-          <ModelVendorBadge
-            vendor={item.vendor}
-            owner={item.owner}
-            ownerIcon={item.ownerIcon}
-            providerId={item.providerId}
-            providerLabel={item.providerLabel}
-            providerApi={item.providerApi}
-            providerBaseUrl={item.providerBaseUrl}
-            modelBrand={resolveModelBrandIcon({
-              modelId: item.entry.id,
-              modelName: item.entry.name,
-              displayName: item.title,
-              owner: item.owner,
-              providerId: item.providerId,
-              providerLabel: item.providerLabel,
-              providerApi: item.providerApi,
-              providerBaseUrl: item.providerBaseUrl,
-            })}
-            size={13}
-            showTextDot={false}
-            textClassName="min-w-0 max-w-[104px] shrink truncate text-[11.5px] leading-5"
-          />
-        )}
-        {badge && (
-          <span className="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-[var(--surface)] px-1.5 text-[10.5px] leading-none text-[var(--fg-muted)]">
-            {badge}
-          </span>
-        )}
-        {item && <ModelCapabilityBadges model={item.entry} variant="pill" showFree />}
-        {item?.health && (
-          <ModelHealthBadge
-            entry={item.health}
-            now={healthNow}
-            iconOnly={compactLayout}
-            className={compactLayout ? "max-w-[18px] justify-center px-1" : "max-w-[120px]"}
-          />
-        )}
-        {!compactLayout && item?.redirectTarget && (
-          <Tooltip
-            rich
-            touchPopover
-            side="top"
-            contentClassName="px-2.5 py-2"
-            content={
-              <ConnectedModelIdentityCard
-                entry={item.redirectTargetEntry}
-                model={item.redirectTarget}
-                title={t("models.identity.redirectedTo")}
-              />
-            }
+      <div className="flex min-w-0 flex-1 flex-col justify-center">
+        <div className="flex min-w-0 items-center gap-2">
+          {avatar}
+          <span
+            data-pick-title
+            className={cn(
+              "min-w-0 truncate font-medium leading-5 tracking-[-0.005em] text-[var(--fg)]",
+              compactLayout ? "shrink text-[14px]" : "max-w-[256px] shrink-0 text-[13px]",
+            )}
           >
-            <span className="inline-flex h-[18px] max-w-[160px] shrink-0 items-center gap-1 rounded-[5px] border border-[var(--border)] bg-[var(--surface-raised)] px-1.5 text-[10.5px] font-medium leading-none text-[var(--fg-muted)]">
-              <ArrowRight className="size-2.5 shrink-0 text-[var(--fg-subtle)]" strokeWidth={1.75} />
-              <ModelIdentityLabel
-                entry={item.redirectTargetEntry}
-                model={item.redirectTarget}
-                iconSize={11}
-                hideVendor
-                className="min-w-0 text-[10.5px] text-[var(--fg)]"
-              />
-            </span>
-          </Tooltip>
-        )}
-        {sub && !compactLayout && (
-          <span className="min-w-0 flex-1 truncate text-[11.5px] leading-5 text-[var(--fg-subtle)]">
-            {sub}
+            {title}
           </span>
+          {compactLayout && item?.vendor && (
+            <ModelVendorBadge
+              vendor={item.vendor}
+              owner={item.owner}
+              ownerIcon={item.ownerIcon}
+              providerId={item.providerId}
+              providerLabel={item.providerLabel}
+              providerApi={item.providerApi}
+              providerBaseUrl={item.providerBaseUrl}
+              modelBrand={resolveModelBrandIcon({
+                modelId: item.entry.id,
+                modelName: item.entry.name,
+                displayName: item.title,
+                owner: item.owner,
+                providerId: item.providerId,
+                providerLabel: item.providerLabel,
+                providerApi: item.providerApi,
+                providerBaseUrl: item.providerBaseUrl,
+              })}
+              size={13}
+              showTextDot={false}
+              textClassName="min-w-0 max-w-[104px] shrink truncate text-[11.5px] leading-5"
+            />
+          )}
+          {badge && (
+            <span className="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-[var(--surface)] px-1.5 text-[10.5px] leading-none text-[var(--fg-muted)]">
+              {badge}
+            </span>
+          )}
+          {item && <ModelCapabilityBadges model={item.entry} variant="pill" showFree />}
+          {item?.health && (
+            <ModelHealthBadge
+              entry={item.health}
+              now={healthNow}
+              iconOnly={compactLayout}
+              className={compactLayout ? "max-w-[18px] justify-center px-1" : "max-w-[120px]"}
+            />
+          )}
+          {!compactLayout && item?.redirectMatch && (
+            <RedirectChain match={item.redirectMatch} now={healthNow} />
+          )}
+          {sub && !compactLayout && (
+            <span className="min-w-0 flex-1 truncate text-[11.5px] leading-5 text-[var(--fg-subtle)]">
+              {sub}
+            </span>
+          )}
+        </div>
+        {/* Phone rows have no room beside the title: the chain takes a second line. */}
+        {compactLayout && item?.redirectMatch && (
+          <div className="flex min-w-0 pl-[26px]">
+            {/* A tap on the row selects the model, so the details stay closed. */}
+            <RedirectChain match={item.redirectMatch} now={healthNow} touchDetails={false} />
+          </div>
         )}
       </div>
 
