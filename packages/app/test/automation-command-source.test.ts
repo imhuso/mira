@@ -841,6 +841,81 @@ describe("Automation built-in command source", () => {
     }
   });
 
+  it("applies source changes from the model automation tool only after approval", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-tool-source-update-"));
+    const h = createHarness(tmpDir);
+    try {
+      await h.kernel.reconcile();
+      h.kernel.contributions.add(
+        AUTOMATION_SOURCE_CONTRIBUTION_POINT,
+        {
+          id: "test.items",
+          title: "Test items",
+          description: "Test items",
+          scope: "project",
+          configSchema: {},
+          poll: async () => ({ items: [] }),
+        },
+        "test",
+      );
+      const withSource = (await h.router.dispatch("automation.create", {
+        name: "Watcher",
+        manual: true,
+        cwd: tmpDir,
+        source: "test.items",
+        sourceConfig: { label: "old" },
+        notify: "Hi",
+      })) as { id: string };
+      const withoutSource = (await h.router.dispatch("automation.create", {
+        name: "Plain",
+        manual: true,
+        cwd: tmpDir,
+        notify: "Hi",
+      })) as { id: string };
+
+      const session = await h.sessions.createSession({ cwd: tmpDir });
+      const details: Array<Readonly<Record<string, unknown>> | undefined> = [];
+      let allow = false;
+      h.sessions.requestInteractiveApproval = async (_sessionId, input) => {
+        details.push(input.detail);
+        return allow ? { kind: "allow" } : { kind: "deny" };
+      };
+      const toolProvider = createCoreAutomationToolProvider(h.kernel);
+      const update = (args: Record<string, unknown>) =>
+        toolProvider.callTool(
+          { id: "call", name: "automation", arguments: { action: "update", ...args } },
+          { metadata: { sessionId: session.id } },
+        );
+      const sourceOf = (id: string) => h.router.automations.get(id)?.source;
+      const change = { id: withSource.id, sourceConfig: { label: "new" } };
+
+      expect((await update(change)).isError).toBe(true);
+      expect(sourceOf(withSource.id)).toEqual({ id: "test.items", config: { label: "old" } });
+
+      allow = true;
+      expect((await update(change)).isError).toBeFalsy();
+      expect(sourceOf(withSource.id)).toEqual({ id: "test.items", config: { label: "new" } });
+      expect(details.at(-1)).toMatchObject({
+        source: "test.items",
+        sourceConfig: JSON.stringify({ label: "new" }),
+      });
+
+      // Repeating only the source ID must not wipe its configuration.
+      await update({ id: withSource.id, sourceId: "test.items" });
+      expect(sourceOf(withSource.id)).toEqual({ id: "test.items", config: { label: "new" } });
+
+      const approvals = details.length;
+      const orphan = await update({ id: withoutSource.id, sourceConfig: { label: "x" } });
+      expect(orphan.isError).toBe(true);
+      expect((await update({ ...change, sourceConfig: "label" })).isError).toBe(true);
+      expect(details).toHaveLength(approvals);
+      expect(sourceOf(withoutSource.id)).toBeUndefined();
+    } finally {
+      await h.dispose();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects creating or modifying command-source automations via the model automation tool", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-cmd-src-tool-"));
     const h = createHarness(tmpDir);
