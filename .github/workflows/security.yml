@@ -32,8 +32,7 @@ jobs:
           ./gitleaks git "$GITHUB_WORKSPACE" --config "$GITHUB_WORKSPACE/.gitleaks.toml" --redact --no-banner
 
   dependencies:
-    # Dependency review is not available while the repository is private.
-    if: github.event_name == 'pull_request' && !github.event.repository.private
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -46,8 +45,8 @@ jobs:
 
   codeql:
     # A pull request is scanned in 2 minutes, main in 10: main is left to the weekly run, so releases
-    # do not wait for it. Not available while the repository is private.
-    if: ${{ github.event_name != 'push' && !github.event.repository.private }}
+    # do not wait for it.
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:

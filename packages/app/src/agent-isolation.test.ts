@@ -789,7 +789,8 @@ describe("T8 Agent Isolation", () => {
     expect(first.allow).toBe(false);
     expect(first.reason).toContain("echo pwn > README.md");
     expect(first.reason).toContain("isolated: true");
-    expect(first.reason).not.toMatch(/ADR/);
+    // With the dash: the random part of the repository path can contain "ADR".
+    expect(first.reason).not.toMatch(/ADR-/);
     expect(first.reason).not.toMatch(/2 times|重复拦截/);
     const second = await hook.run({
       phase: "tool.before",
