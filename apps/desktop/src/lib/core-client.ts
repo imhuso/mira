@@ -225,6 +225,17 @@ export class CoreWsClient implements UiClient {
     }
   }
 
+  /** Core's sandboxed host page for HTML artifacts; `null` before the first connection. */
+  getArtifactFrameUrl(): string | null {
+    if (!this.lastWsUrl) return null;
+    try {
+      const { protocol, host } = new URL(this.lastWsUrl);
+      return `${protocol === "wss:" ? "https:" : "http:"}//${host}/artifact-frame`;
+    } catch {
+      return null;
+    }
+  }
+
   onEvent(handler: (event: UiEvent) => void): () => void {
     this.eventListeners.add(handler);
     return () => {

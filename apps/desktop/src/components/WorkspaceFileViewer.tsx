@@ -61,9 +61,11 @@ import {
   resolveAndFetchWorkspaceFile,
   type OpenFileRequest,
 } from "../lib/diff-parser.ts";
+import { inlineArtifactAssets } from "../lib/html-artifact.ts";
 import { sanitizeSvg, svgToLightboxDataUrl } from "../lib/svg-sanitize.ts";
 import { useDelayedLoading } from "../lib/use-ui-motion.ts";
 import type { LineReviewComment } from "./DiffViewer.tsx";
+import { HtmlArtifactFrame } from "./HtmlArtifactFrame.tsx";
 import { openImageLightbox } from "./ImageLightbox.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { OpenInControl } from "./OpenInControl.tsx";
@@ -193,10 +195,19 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
   });
   const [wrapped, setWrapped] = useState(true);
   const [copied, setCopied] = useState(false);
-  const [mdViewMode, setMdViewMode] = useState<"preview" | "source">("preview");
+  // A line target in an HTML file means the source, not the rendered page.
+  const [mdViewMode, setMdViewMode] = useState<"preview" | "source">(() =>
+    target.startLine && /\.html?$/i.test(target.path) ? "source" : "preview",
+  );
+  const [htmlPreview, setHtmlPreview] = useState<{
+    readonly html: string;
+    readonly revision: number;
+  } | null>(null);
+  const [htmlRevision, setHtmlRevision] = useState(0);
   const effectivePathForType = resolvedPath || target.path;
   const isMarkdownFile = /\.(md|markdown|mdx)$/i.test(effectivePathForType);
   const isSvgFile = /\.svg$/i.test(effectivePathForType);
+  const isHtmlFile = /\.html?$/i.test(effectivePathForType);
   const isRasterImageFile = isLikelyImagePath(effectivePathForType) && !isSvgFile;
   const [imagePreview, setImagePreview] = useState<CachedImageEntry | null>(() =>
     isRasterImageFile
@@ -351,8 +362,38 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
     isMarkdownFile && mdViewMode === "preview" && !showPlaceholder;
   const showSvgPreview =
     isSvgFile && Boolean(sanitizedSvg) && mdViewMode === "preview" && !showPlaceholder;
+  const showHtmlPreview =
+    isHtmlFile && mdViewMode === "preview" && !showPlaceholder;
   const isPreviewPaneActive =
-    showMarkdownPreview || showSvgPreview || showRasterImagePreview;
+    showMarkdownPreview ||
+    showSvgPreview ||
+    showHtmlPreview ||
+    showRasterImagePreview;
+
+  useEffect(() => {
+    if (!showHtmlPreview) return;
+    let cancelled = false;
+    void inlineArtifactAssets(
+      docContent,
+      resolvedPath,
+      cwd,
+      projectCwd,
+      sessionId,
+    ).then((html) => {
+      if (!cancelled) setHtmlPreview({ html, revision: htmlRevision });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    showHtmlPreview,
+    docContent,
+    resolvedPath,
+    cwd,
+    projectCwd,
+    sessionId,
+    htmlRevision,
+  ]);
 
   // Mount CodeMirror 6 EditorView once when container is ready
   useEffect(() => {
@@ -728,7 +769,7 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
         </Tooltip>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          {(isMarkdownFile || (isSvgFile && Boolean(sanitizedSvg))) && !missingOrBinary && (
+          {(isMarkdownFile || isHtmlFile || (isSvgFile && Boolean(sanitizedSvg))) && !missingOrBinary && (
             <SegmentedControl
               size="sm"
               className="mr-1.5"
@@ -744,7 +785,7 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
             <button
               type="button"
               onClick={() => {
-                if (showMarkdownPreview || showSvgPreview) {
+                if (showMarkdownPreview || showSvgPreview || showHtmlPreview) {
                   setMdViewMode("source");
                 } else {
                   scrollToLine(selectedRange.start);
@@ -803,7 +844,9 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
           <IconButton
             small
             label={t("inspector.refresh")}
-            onClick={() => void loadFile(true)}
+            onClick={() =>
+              void loadFile(true).then(() => setHtmlRevision((n) => n + 1))
+            }
             disabled={loading}
           >
             <RefreshCw
@@ -907,6 +950,14 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
               />
             </button>
           </div>
+        ) : showHtmlPreview ? (
+          htmlPreview && (
+            <HtmlArtifactFrame
+              key={htmlPreview.revision}
+              source={htmlPreview.html}
+              title={baseName}
+            />
+          )
         ) : showMarkdownPreview ? (
           <div className="h-full overflow-y-auto px-5 py-4 [scrollbar-gutter:stable]">
             <MarkdownContent

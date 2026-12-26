@@ -63,6 +63,8 @@ import {
   InlinePluginEntityChip,
 } from "./MarkdownEntityChips.tsx";
 import { MarkdownMath } from "./MarkdownMath.tsx";
+import { isRunnableHtml } from "../lib/html-artifact.ts";
+import { MarkdownHtmlBlock } from "./MarkdownHtmlBlock.tsx";
 import { MarkdownMermaidBlock } from "./MarkdownMermaidBlock.tsx";
 import { MarkdownSvgBlock } from "./MarkdownSvgBlock.tsx";
 import { MarkdownTable } from "./MarkdownTable.tsx";
@@ -1293,6 +1295,19 @@ export function ensureBuiltinContentRenderers(): void {
       if (ctx.streaming || ctx.lang !== "svg") return null;
       return sanitizeSvg(ctx.code) !== null ? (
         <MarkdownSvgBlock source={ctx.code} />
+      ) : null;
+    },
+  });
+  registerFenceRenderer({
+    id: "builtin:html",
+    order: 25,
+    render(ctx) {
+      if (ctx.streaming) return null;
+      if (ctx.lang === "widget") {
+        return <MarkdownHtmlBlock source={ctx.code} kind="widget" />;
+      }
+      return ctx.lang === "html" && isRunnableHtml(ctx.code) ? (
+        <MarkdownHtmlBlock source={ctx.code} kind="html" />
       ) : null;
     },
   });

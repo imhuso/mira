@@ -21,6 +21,9 @@ export function hasCoreToolPolicyHeading(prompt: string): boolean {
   );
 }
 
+const WIDGET_POLICY_LINE =
+  "- Visuals in replies: ```mermaid and ```svg fences render inline. When an interactive chart, calculator, or simulation explains something better than text, put a self-contained HTML fragment in a ```widget fence. It runs in a sandbox without network access: inline all CSS, JS, and data, load nothing from a CDN, and use the theme variables `--fg`, `--fg-muted`, `--bg`, `--surface`, `--border`, `--brand`, `--success`, `--warning`, `--danger`. A button may call `sendPrompt(\"...\")` to put a follow-up in the user's input box. Write pages and reports the user should keep as `.html` files instead; Mira previews them.";
+
 export function buildCoreToolPolicy(options?: ToolPolicyOptions): string {
   const lang = options?.lang ?? "en";
   const uniqueTools = options?.availableTools
@@ -126,6 +129,7 @@ export function buildCoreToolPolicy(options?: ToolPolicyOptions): string {
     lines.push(
       "- 向用户提供由用户本人执行的 shell / CLI 命令时，每条可执行命令单独放在独立的 ```bash 代码块中（不要只写行内反引号），以便用户在对话界面一键点击运行。",
     );
+    if (!readOnly) lines.push(WIDGET_POLICY_LINE);
     if (options?.planState === "planning" || options?.planState === "awaiting_approval") {
       lines.push(
         "- 计划模式（只读）：当前处于计划阶段，禁止修改工作区文件或执行写类 shell 命令，仅可只读调研或派发只读调研子代理。使用 `plan_write` 将方案写入会话 `plan.md`（须含目标、现状证据、改动清单、风险、验证步骤、待决问题六段），完成后调用 `exit_plan_mode` 提交用户审批。",
@@ -227,6 +231,7 @@ export function buildCoreToolPolicy(options?: ToolPolicyOptions): string {
   lines.push(
     "- Runnable commands for the user: whenever giving the user a shell or CLI command to run themselves, place each runnable command in its own fenced ```bash code block (never only inline backticks) so they can run it with one click in chat.",
   );
+  if (!readOnly) lines.push(WIDGET_POLICY_LINE);
   if (options?.planState === "planning" || options?.planState === "awaiting_approval") {
     lines.push(
       "- Plan Mode (read-only): workspace edits and mutating shell commands are disabled; only read-only inspection and read-only research subagents are allowed. Write the structured proposal to `plan.md` via `plan_write` (Goal, Current Evidence, Changes, Risks, Verification Steps, Open Questions), then call `exit_plan_mode` for user approval.",

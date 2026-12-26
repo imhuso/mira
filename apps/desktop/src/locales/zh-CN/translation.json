@@ -1293,6 +1293,14 @@
       "code": "代码",
       "viewSwitchAria": "切换 SVG 预览与代码视图"
     },
+    "html": {
+      "preview": "预览",
+      "code": "代码",
+      "viewSwitchAria": "切换网页预览与代码视图",
+      "copy": "复制 HTML",
+      "frameTitle": "网页预览",
+      "unavailable": "连接 Mira Core 后才能预览此网页"
+    },
     "visual": {
       "expand": "放大查看"
     },
@@ -4339,6 +4347,7 @@
     "overviewDuration": "累计耗时",
     "overviewFiles": "涉及文件",
     "overviewFilterAll": "全部",
+    "overviewFilterArtifacts": "产物",
     "overviewFilterModified": "改动",
     "overviewFilterRead": "读取",
     "overviewFilterErrors": "失败",

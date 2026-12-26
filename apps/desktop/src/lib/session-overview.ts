@@ -19,6 +19,13 @@ import {
 import { resolveTurnModelInfo } from "./turn-metrics.ts";
 import { userPromptCleanText } from "./user-start-display.ts";
 
+const ARTIFACT_PATH_RE = /\.(html?|svg|md|markdown|csv|pdf|png|jpe?g|gif|webp)$/i;
+
+/** Files the session wrote that are meant to be looked at: pages, reports, images. */
+export function isArtifactFile(file: OverviewTouchedFile): boolean {
+  return file.modified && ARTIFACT_PATH_RE.test(file.path);
+}
+
 export interface OverviewTouchedFile {
   readonly path: string;
   readonly modified: boolean;

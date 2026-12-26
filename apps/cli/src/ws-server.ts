@@ -19,6 +19,7 @@ import {
 } from "@mira/app";
 import type { CallerContext, RemoteAccessConfig } from "@mira/ui-api";
 import { WebSocket, WebSocketServer } from "ws";
+import { serveArtifactFrame } from "./artifact-frame.ts";
 import { resolveDesktopDistDir, serveDesktopStatic } from "./desktop-static.ts";
 
 const DEFAULT_MAX_PAYLOAD = 16 * 1024 * 1024; // 16 MiB
@@ -624,6 +625,7 @@ class RemoteWsListenerController {
     if (await serveDesktopStatic(req, res, this.desktopDistDir)) {
       return;
     }
+    if (serveArtifactFrame(req, res)) return;
 
     if (!isAllowedOrigin(req.headers.origin, this.allowedOrigins)) {
       res.writeHead(403, { "content-type": "application/json" });
@@ -1046,6 +1048,7 @@ export async function startCoreWsServer(
   } | null = null;
 
   const httpServer: HttpServer = createServer((req, res) => {
+    if (serveArtifactFrame(req, res)) return;
     if (req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
