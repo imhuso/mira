@@ -397,6 +397,9 @@ export class BrowserPageController {
     string,
     { method: string; url: string }
   >();
+  private static readonly MAX_EGRESS_BLOCKS = 200;
+  private readonly egressBlockByUrl = new Map<string, string>();
+  private readonly egressBlockByOrigin = new Map<string, string>();
   private readonly loadWaiters = new Set<() => void>();
   private nextDialogPolicy: { accept: boolean; promptText?: string } | null = null;
   private activeModifiers = 0;
@@ -743,11 +746,18 @@ export class BrowserPageController {
         );
       }
       const tracked = this.inflightRequestUrls.get(reqId);
-      if (typeof resp.status === "number" && resp.status >= 400) {
+      const scrubbedRespUrl = scrubSensitiveUrl(resp.url ?? tracked?.url ?? "");
+      if (typeof resp.status === "number" && resp.status < 400) {
+        const origin = this.normalizeOrigin(scrubbedRespUrl);
+        if (origin) this.egressBlockByOrigin.delete(origin);
+      } else if (typeof resp.status === "number" && resp.status >= 400) {
+        const blockedReason =
+          resp.status === 403 ? this.lookupEgressBlock(scrubbedRespUrl) : undefined;
         this.pushBounded(this.failedRequests, {
           method: tracked?.method ?? "GET",
-          url: scrubSensitiveUrl(resp.url ?? tracked?.url ?? ""),
+          url: scrubbedRespUrl,
           status: resp.status,
+          ...(blockedReason ? { blockedReason } : {}),
           timestamp: Date.now(),
         });
         this.options.onFailedRequest?.();
@@ -761,15 +771,19 @@ export class BrowserPageController {
       this.inflightRequestUrls.delete(reqId);
       if (ev.params.canceled === true) return;
       if (tracked) {
+        const egressReason = this.lookupEgressBlock(tracked.url);
+        const blockedReason =
+          egressReason ??
+          (typeof ev.params.blockedReason === "string"
+            ? ev.params.blockedReason
+            : undefined);
         this.pushBounded(this.failedRequests, {
           method: tracked.method,
           url: tracked.url,
           ...(typeof ev.params.errorText === "string"
             ? { errorText: ev.params.errorText }
             : {}),
-          ...(typeof ev.params.blockedReason === "string"
-            ? { blockedReason: ev.params.blockedReason }
-            : {}),
+          ...(blockedReason ? { blockedReason } : {}),
           timestamp: Date.now(),
         });
         this.options.onFailedRequest?.();
@@ -2325,6 +2339,63 @@ export class BrowserPageController {
     return { text, url: scrubSensitiveUrl(this.currentUrl), title: this.currentTitle };
   }
 
+  recordEgressBlock(input: {
+    readonly url: string;
+    readonly reason: string;
+    readonly category: string;
+  }): void {
+    const scrubbedUrl = scrubSensitiveUrl(input.url);
+    const formatted = `egress-blocked (${input.category}): ${scrubDiagnosticText(input.reason)}`;
+    this.setBoundedMapEntry(this.egressBlockByUrl, scrubbedUrl, formatted);
+    const origin = this.normalizeOrigin(scrubbedUrl);
+    if (origin) {
+      this.setBoundedMapEntry(this.egressBlockByOrigin, origin, formatted);
+    }
+  }
+
+  private lookupEgressBlock(scrubbedUrl: string): string | undefined {
+    const exact = this.egressBlockByUrl.get(scrubbedUrl);
+    if (exact) return exact;
+    const origin = this.normalizeOrigin(scrubbedUrl);
+    if (origin) return this.egressBlockByOrigin.get(origin);
+    return undefined;
+  }
+
+  private setBoundedMapEntry(
+    map: Map<string, string>,
+    key: string,
+    value: string,
+  ): void {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    while (map.size > BrowserPageController.MAX_EGRESS_BLOCKS) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
+  private normalizeOrigin(rawUrl: string): string | undefined {
+    try {
+      return new URL(rawUrl).origin;
+    } catch {
+      // Handle unbracketed IPv6 emitted by EgressProxy.handleConnect (e.g. "https://::1:443")
+      const match = rawUrl.match(
+        /^([a-z][a-z0-9+.-]*):\/\/([^/]+?)(?::(\d+))?(?:[/?#].*)?$/i,
+      );
+      if (!match) return undefined;
+      const [, scheme, host, port] = match;
+      if (!scheme || !host || !host.includes(":") || host.startsWith("[")) {
+        return undefined;
+      }
+      try {
+        return new URL(`${scheme}://[${host}]${port ? `:${port}` : ""}`).origin;
+      } catch {
+        return undefined;
+      }
+    }
+  }
+
   getDiagnostics(): {
     readonly console: readonly BrowserConsoleDiagnostic[];
     readonly failedRequests: readonly BrowserNetworkDiagnostic[];
@@ -2395,5 +2466,7 @@ export class BrowserPageController {
     this.loadWaiters.clear();
     this.refMap.clear();
     this.childSessions.clear();
+    this.egressBlockByUrl.clear();
+    this.egressBlockByOrigin.clear();
   }
 }
