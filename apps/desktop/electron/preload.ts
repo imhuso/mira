@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import {
+  BROWSER_OVERLAY_WINDOW_NAME,
   BROWSER_VIEW_CHANNEL,
   BROWSER_VIEW_EVENT_CHANNEL,
   IPC_EVENT_CHANNEL,
@@ -36,6 +37,7 @@ ipcRenderer.on(IPC_EVENT_CHANNEL, (_ipcEvent, message: unknown) => {
 
 const miraShell: MiraShellApi = {
   kind: "electron",
+  overlayWindowName: BROWSER_OVERLAY_WINDOW_NAME,
   browserView(request) {
     return ipcRenderer.invoke(BROWSER_VIEW_CHANNEL, request);
   },

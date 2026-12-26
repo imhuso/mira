@@ -60,7 +60,7 @@ import { useProjectsStore } from "../../store/projects-store.ts";
 import { getCoreClient, useSessionStore } from "../../store/session-store.ts";
 import { toast } from "../../store/toast-store.ts";
 import { Button } from "../ui/button.tsx";
-import { BrowserAgentPointer } from "./BrowserAgentPointer.tsx";
+import { BrowserActivityOverlay } from "./BrowserActivityOverlay.tsx";
 import { BrowserStartPage } from "./BrowserStartPage.tsx";
 import {
   ContextMenu,
@@ -599,11 +599,16 @@ export function BrowserInspectorView({
     return { left, top, width, height, scale, devW, devH };
   }, [stageGeo, frameMeta, activeTab?.viewport, native]);
 
-  const { still } = useNativeBrowserView({
+  const isAgentVisualActive =
+    activeTab?.controlState === "agent" || effectAlive;
+  const activeSpotlight = effectAlive ? (activeCursor?.box ?? lastSpotlightBox) : null;
+
+  const { still, overlayContainer } = useNativeBrowserView({
     targetId:
       streamActive && connectionState === "connected" && !showStartPage ? nativeTarget : null,
     stageRef,
     place: fittedViewport,
+    overlayActive: isAgentVisualActive,
     onUserInput: () => {
       noteUserInteraction();
       const ws = streamWsRef.current;
@@ -893,9 +898,6 @@ export function BrowserInspectorView({
   };
 
   const security = browserConnectionSecurity(activeTab?.url ?? "");
-  const isAgentVisualActive =
-    activeTab?.controlState === "agent" || effectAlive;
-  const activeSpotlight = effectAlive ? (activeCursor?.box ?? lastSpotlightBox) : null;
   // Localized step text derived from structured cursor fields (never show backend-built strings).
   const cursorName = activeCursor?.box?.name?.trim();
   let cursorStepLabel: string | null = null;
@@ -1582,69 +1584,29 @@ export function BrowserInspectorView({
           )}
 
           {/* Agent activity overlay, aligned with the page */}
-          {fittedViewport && (
-            <div
-              aria-hidden="true"
-              style={{
-                left: `${fittedViewport.left}px`,
-                top: `${fittedViewport.top}px`,
-                width: `${fittedViewport.width}px`,
-                height: `${fittedViewport.height}px`,
-              }}
-              className="pointer-events-none absolute overflow-hidden rounded-[2px]"
-            >
-              <div
-                className={cn(
-                  "absolute inset-0 transition-opacity duration-[240ms] ease-[var(--ease)]",
-                  isAgentVisualActive ? "opacity-100" : "opacity-0",
-                )}
-              >
-                {isAgentVisualActive && <div className="mira-browser-aura absolute inset-0" />}
-              </div>
-
-              {activeSpotlight && (
-                <div
-                  style={{
-                    transform: `translate3d(${Math.round(activeSpotlight.x * fittedViewport.scale)}px, ${Math.round(activeSpotlight.y * fittedViewport.scale)}px, 0)`,
-                    width: `${Math.max(12, Math.round(activeSpotlight.width * fittedViewport.scale))}px`,
-                    height: `${Math.max(12, Math.round(activeSpotlight.height * fittedViewport.scale))}px`,
-                  }}
-                  className="mira-browser-spotlight absolute top-0 left-0 rounded-[6px] transition-[transform,width,height] duration-[240ms] ease-[var(--ease)]"
-                />
-              )}
-
-              {effectAlive &&
-                activeCursor &&
-                (activeCursor.kind === "click" || activeCursor.kind === "dblclick") &&
-                activeCursor.x !== undefined &&
-                activeCursor.y !== undefined && (
-                  <span
-                    key={`ripple-${activeCursor.timestamp}`}
-                    style={{
-                      left: `${Math.round(activeCursor.x * fittedViewport.scale)}px`,
-                      top: `${Math.round(activeCursor.y * fittedViewport.scale)}px`,
-                    }}
-                    className="mira-browser-ripple absolute size-8 rounded-full border-[1.5px] border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_20%,transparent)]"
-                  />
-                )}
-
-              {isAgentVisualActive && pointer && (
-                <BrowserAgentPointer
-                  x={Math.round(pointer.x * fittedViewport.scale)}
-                  y={Math.round(pointer.y * fittedViewport.scale)}
-                  stageWidth={fittedViewport.width}
-                  stageHeight={fittedViewport.height}
-                  kind={effectAlive ? activeCursor?.kind : undefined}
-                  pressKey={
-                    activeCursor?.kind === "click" || activeCursor?.kind === "dblclick"
-                      ? activeCursor.timestamp
-                      : undefined
-                  }
+          {fittedViewport &&
+            (() => {
+              const overlay = (
+                <BrowserActivityOverlay
+                  width={fittedViewport.width}
+                  height={fittedViewport.height}
+                  scale={fittedViewport.scale}
+                  left={fittedViewport.left}
+                  top={fittedViewport.top}
+                  fill={native && overlayContainer !== null}
+                  isAgentVisualActive={isAgentVisualActive}
+                  activeSpotlight={activeSpotlight}
+                  effectAlive={effectAlive}
+                  activeCursor={activeCursor}
+                  pointer={pointer}
                   label={(effectAlive && cursorStepLabel) || t("browser.thinking")}
                 />
-              )}
-            </div>
-          )}
+              );
+              if (native) {
+                return overlayContainer ? createPortal(overlay, overlayContainer) : null;
+              }
+              return overlay;
+            })()}
 
           {/* Bottom Floating Status & Takeover / Sign-in Resume Capsule */}
           {!(activeTab.controlState === "manual" && canControl && !activeTab.ownerSessionId) && (

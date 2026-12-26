@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import {
   ALLOWED_COMMANDS,
   ALLOWED_EVENTS,
+  BROWSER_OVERLAY_WINDOW_NAME,
+  isAllowedBrowserOverlayOpen,
   isAllowedCommand,
   isAllowedEvent,
   isAllowedShellSenderUrl,
@@ -16,6 +18,7 @@ import {
   SHELL_COMMANDS,
   SHELL_EVENTS,
 } from "../contracts.ts";
+import { isTransparentOverlaySupported } from "../browser/cdp-bridge.ts";
 import {
   escapeAppleScriptString,
   extractAppLaunchArgs,
@@ -107,6 +110,39 @@ describe("contracts: commands, events, and sender origin allowlist", () => {
       isAllowedShellSenderUrl("https://localhost:1520/index.html", "http://localhost:1520"),
     ).toBe(false);
     expect(isAllowedShellSenderUrl("file:///etc/passwd", PACKAGED_ORIGIN)).toBe(false);
+  });
+
+  it("allows window.open only for the fixed browser overlay portal from trusted shell windows", () => {
+    const base = {
+      url: "about:blank",
+      frameName: BROWSER_OVERLAY_WINDOW_NAME,
+      senderUrl: `${PACKAGED_ORIGIN}/index.html?popout=browser&tabId=t1`,
+      referrerUrl: `${PACKAGED_ORIGIN}/index.html`,
+      expectedOrigin: PACKAGED_ORIGIN,
+      isShellWindow: true,
+      transparentSupported: true,
+    };
+    expect(isAllowedBrowserOverlayOpen(base)).toBe(true);
+    expect(isAllowedBrowserOverlayOpen({ ...base, url: "" })).toBe(true);
+    expect(isAllowedBrowserOverlayOpen({ ...base, referrerUrl: undefined })).toBe(true);
+    expect(isAllowedBrowserOverlayOpen({ ...base, url: "https://example.com" })).toBe(false);
+    expect(isAllowedBrowserOverlayOpen({ ...base, frameName: "other" })).toBe(false);
+    expect(
+      isAllowedBrowserOverlayOpen({ ...base, senderUrl: "https://evil.example/index.html" }),
+    ).toBe(false);
+    expect(
+      isAllowedBrowserOverlayOpen({ ...base, referrerUrl: "https://evil.example/frame.html" }),
+    ).toBe(false);
+    expect(isAllowedBrowserOverlayOpen({ ...base, isShellWindow: false })).toBe(false);
+    expect(isAllowedBrowserOverlayOpen({ ...base, transparentSupported: false })).toBe(false);
+  });
+
+  it("reports transparent overlay support conservatively on Linux", () => {
+    expect(isTransparentOverlaySupported("darwin", {})).toBe(true);
+    expect(isTransparentOverlaySupported("win32", {})).toBe(true);
+    expect(isTransparentOverlaySupported("linux", {})).toBe(false);
+    expect(isTransparentOverlaySupported("linux", { DISPLAY: ":0" })).toBe(false);
+    expect(isTransparentOverlaySupported("linux", { WAYLAND_DISPLAY: "wayland-0" })).toBe(true);
   });
 });
 

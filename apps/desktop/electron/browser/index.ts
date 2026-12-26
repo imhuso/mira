@@ -1,3 +1,4 @@
+import type { BrowserWindow } from "electron";
 import { type BrowserHostContext, ElectronBrowserHostClient } from "./host-client.ts";
 import { registerBrowserViewIpc } from "./view-ipc.ts";
 
@@ -5,6 +6,7 @@ export {
   type BrowserViewBounds,
   type CdpBridgeEvent,
   ElectronCdpBridge,
+  isTransparentOverlaySupported,
 } from "./cdp-bridge.ts";
 export {
   BROWSER_HOST_PROTOCOL_VERSION,
@@ -18,6 +20,8 @@ export {
 export interface BrowserHostHandle {
   stop(): Promise<void>;
   disposeIpc(): void;
+  attachOverlayWindow(owner: BrowserWindow, overlay: BrowserWindow): boolean;
+  isOverlayWindow(window: BrowserWindow): boolean;
 }
 
 /**
@@ -31,5 +35,7 @@ export function registerBrowserHost(ctx: BrowserHostContext): BrowserHostHandle 
   return {
     stop: () => client.stop(),
     disposeIpc: disposeViewIpc,
+    attachOverlayWindow: (owner, overlay) => client.bridge.attachOverlayWindow(owner, overlay),
+    isOverlayWindow: (window) => client.bridge.isOverlayWindow(window),
   };
 }
