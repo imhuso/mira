@@ -1,25 +1,9 @@
-# Builds and checks the desktop packages of every platform. `release.yml` calls it for a tag; a pull
-# request that touches packaging runs it too. It holds no secrets and publishes nothing.
+# Builds and checks the desktop packages of every platform. `release.yml` calls it for a tag, and
+# `pr.yml` for a pull request that touches packaging. It holds no secrets and publishes nothing.
 name: Package
 
 on:
   workflow_call:
-  pull_request:
-    branches: [main]
-    paths:
-      - .github/workflows/package.yml
-      - .github/workflows/release.yml
-      - apps/desktop/electron/**
-      - apps/desktop/icons/**
-      - apps/desktop/electron-builder.yml
-      - apps/desktop/package.json
-      - package.json
-      - bun.lock
-      - scripts/build-sidecar.ts
-      - scripts/build-electron.ts
-      - scripts/third-party-notices.ts
-      - scripts/licenses/**
-      - scripts/verify-package.ts
 
 permissions:
   contents: read
