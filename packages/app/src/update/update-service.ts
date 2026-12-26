@@ -14,6 +14,7 @@ import type { DaemonService } from "../daemon/daemon-service.ts";
 import {
   CORE_BINARY_FILENAME,
   coreCurrentLinkPath,
+  coreEntryPath,
   coreRootDir,
   readJsonSafe,
   readPendingUpgrade,
@@ -131,7 +132,7 @@ export class UpdateService {
     this.homeDir = options.homeDir;
     this.headless = options.headless === true;
     this.version = options.version;
-    this.execPath = options.execPath ?? process.execPath;
+    this.execPath = coreEntryPath(options.execPath ?? process.execPath);
     this.platform = options.platform ?? `${process.platform}-${process.arch}`;
     this.fetchImpl = options.fetch ?? ((url, init) => fetch(url, init));
     this.request = createReleaseRequest({

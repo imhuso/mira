@@ -10,6 +10,49 @@ import type {
 export const CORE_BINARY_FILENAME =
   process.platform === "win32" ? "mira-core.exe" : "mira-core";
 
+/** macOS helper app that gives Core a name and icon in system settings. */
+export const CORE_HELPER_BUNDLE_NAME = "Mira Core.app";
+const CORE_HELPER_SUFFIX = path.join(
+  path.sep,
+  CORE_HELPER_BUNDLE_NAME,
+  "Contents",
+  "MacOS",
+  CORE_BINARY_FILENAME,
+);
+
+/**
+ * Maps the executable inside the helper app to the stable `mira-core` link that points at it:
+ * `Mira.app/Contents/MacOS/mira-core`, or `mira-core` in a version directory.
+ * `process.execPath` has that link resolved. Any other path is returned unchanged.
+ */
+export function coreEntryPath(execPath: string): string {
+  if (!execPath.endsWith(CORE_HELPER_SUFFIX)) return execPath;
+  const parent = execPath.slice(0, -CORE_HELPER_SUFFIX.length);
+  const dir =
+    path.basename(parent) === "Helpers"
+      ? path.join(path.dirname(parent), "MacOS")
+      : parent;
+  return path.join(dir, CORE_BINARY_FILENAME);
+}
+
+/** Copies Core, with its helper app when it has one, and returns the staged `mira-core` path. */
+export function stageCoreBinary(sourceBinary: string, stagingDir: string): string {
+  const stagedBin = path.join(stagingDir, CORE_BINARY_FILENAME);
+  const realSource = fs.realpathSync(sourceBinary);
+  if (realSource.endsWith(CORE_HELPER_SUFFIX)) {
+    const bundle = path.resolve(realSource, "..", "..", "..");
+    fs.cpSync(bundle, path.join(stagingDir, CORE_HELPER_BUNDLE_NAME), {
+      recursive: true,
+      verbatimSymlinks: true,
+    });
+    fs.symlinkSync(CORE_HELPER_SUFFIX.slice(path.sep.length), stagedBin);
+  } else {
+    fs.copyFileSync(realSource, stagedBin);
+    fs.chmodSync(stagedBin, 0o755);
+  }
+  return stagedBin;
+}
+
 export interface StoredVersionManifest {
   readonly id: string;
   readonly version: string;

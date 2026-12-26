@@ -1,9 +1,20 @@
 # Builds and checks the desktop packages of every platform. `release.yml` calls it for a tag, and
-# `pr.yml` for a pull request that touches packaging. It holds no secrets and publishes nothing.
+# `pr.yml` for a pull request that touches packaging. It publishes nothing. Only a release passes the
+# macOS signing certificate; a pull request build is signed ad hoc.
 name: Package
 
 on:
   workflow_call:
+    inputs:
+      signed:
+        description: Sign the macOS app with the release certificate, and fail without it
+        type: boolean
+        default: false
+    secrets:
+      MACOS_SIGNING_P12:
+        required: false
+      MACOS_SIGNING_P12_PASSWORD:
+        required: false
 
 permissions:
   contents: read
@@ -37,6 +48,27 @@ jobs:
           bun-version: 1.4.4
           no-cache: true
       - run: bun install --frozen-lockfile
+      - name: Import the macOS signing certificate
+        if: runner.os == 'macOS' && inputs.signed
+        env:
+          P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+        run: |
+          test -n "$P12" && test -n "$P12_PASSWORD"
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(openssl rand -hex 16)
+          base64 -d <<<"$P12" > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          # Self-signed, so it is selected by hash: it is not a trusted identity on the runner.
+          hash=$(security find-certificate -c Mira -Z "$keychain" | awk '/SHA-1 hash:/ {print $3}')
+          test -n "$hash"
+          echo "MIRA_CODESIGN_IDENTITY=$hash" >> "$GITHUB_ENV"
       - run: bun run build:electron
       - name: Collect Electron artifacts
         run: |
@@ -63,6 +95,14 @@ jobs:
           codesign --verify --deep --strict "$app"
           test -x "$app/Contents/MacOS/mira-desktop"
           test -x "$app/Contents/MacOS/mira-core"
+          helper="$app/Contents/Helpers/Mira Core.app"
+          codesign --verify --strict "$helper"
+          test "$(plutil -extract CFBundleIdentifier raw -o - "$helper/Contents/Info.plist")" = "dev.mira.core"
+          if [ "${{ inputs.signed }}" = true ]; then
+            for bundle in "$app" "$helper"; do
+              codesign -dvv "$bundle" 2>&1 | grep -x "Authority=Mira"
+            done
+          fi
           test -f "$app/Contents/MacOS/desktop-dist/index.html"
           test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = "dev.mira.desktop"
           test "$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")" = "mira-desktop"

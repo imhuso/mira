@@ -52,6 +52,14 @@ describe("CliShimService", () => {
     expect(rc.split(CLI_PATH_BLOCK_START)).toHaveLength(2);
   });
 
+  it("links to the stable path when Core runs inside its helper app", () => {
+    const s = setup();
+    const contents = path.dirname(path.dirname(s.core));
+    const real = path.join(contents, "Helpers", "Mira Core.app", "Contents", "MacOS", "mira-core");
+    expect(s.make(real).ensureInstalled()).toMatchObject({ supported: true, installed: true });
+    expect(fs.readlinkSync(s.link)).toBe(s.core);
+  });
+
   it("does not touch the shell rc when ~/.local/bin is already on PATH", () => {
     const s = setup();
     const svc = new CliShimService({

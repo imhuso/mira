@@ -19,7 +19,9 @@ import {
 } from "./daemon-service.ts";
 import {
   CORE_BINARY_FILENAME,
+  coreCurrentBinaryPath,
   coreCurrentLinkPath,
+  coreEntryPath,
   corePreviousLinkPath,
   evaluateEarlyBootPendingUpgrade,
   readPendingUpgrade,
@@ -162,6 +164,56 @@ describe("DaemonService self-upgrade & auto-rollback", () => {
     for (const dir of tempDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it.skipIf(process.platform === "win32")("keeps the helper app when installing and upgrading Core", async () => {
+    const { root, homeDir, miraHome, makeFakeBin, notifications } = makeEnv();
+    const makeApp = (name: string, content: string) => {
+      const contents = path.join(name, "Contents");
+      const real = makeFakeBin(
+        path.join(contents, "Helpers", "Mira Core.app", "Contents", "MacOS", CORE_BINARY_FILENAME),
+        content,
+      );
+      makeFakeBin(path.join(contents, "Helpers", "Mira Core.app", "Contents", "Info.plist"), content);
+      makeFakeBin(path.join(contents, "MacOS", "desktop-dist", "index.html"), content);
+      const link = path.join(root, contents, "MacOS", CORE_BINARY_FILENAME);
+      fs.symlinkSync(
+        path.join("..", "Helpers", "Mira Core.app", "Contents", "MacOS", CORE_BINARY_FILENAME),
+        link,
+      );
+      return { app: path.join(root, name), real, link };
+    };
+    const v1 = makeApp("old/Mira.app", "v1");
+    const v2 = makeApp("new/Mira.app", "v2");
+    expect(coreEntryPath(v1.real)).toBe(v1.link);
+
+    const svc = new DaemonService(createKernel(), {
+      supervisor: new MockUpgradeSupervisor(),
+      notifications,
+      homeDir,
+      miraHome,
+      execPath: v1.real,
+      version: "0.1.0",
+      commit: "aaa1111",
+      mode: "launchd",
+      pid: 4000,
+      clock: new FakeClock(),
+      selfCheckRunner: async () => ({ ok: true, version: "0.2.0", commit: "bbb2222" }),
+    });
+    const expectCurrent = (content: string) => {
+      const bin = coreCurrentBinaryPath(miraHome);
+      const dir = fs.realpathSync(coreCurrentLinkPath(miraHome));
+      expect(fs.readFileSync(bin, "utf8")).toBe(content);
+      expect(coreEntryPath(fs.realpathSync(bin))).toBe(path.join(dir, CORE_BINARY_FILENAME));
+      expect(fs.readFileSync(path.join(dir, "Mira Core.app", "Contents", "Info.plist"), "utf8")).toBe(content);
+      expect(fs.readFileSync(path.join(dir, "desktop-dist", "index.html"), "utf8")).toBe(content);
+    };
+
+    await svc.install();
+    expectCurrent("v1");
+    await svc.upgrade({ from: v2.app });
+    expectCurrent("v2");
+    svc.dispose();
   });
 
   it("stages .app bundle, passes self-check, switches symlinks, confirms after 60s, and sends notification", async () => {
