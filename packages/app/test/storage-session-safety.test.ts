@@ -1132,5 +1132,100 @@ describe("SessionService storage safety (items 3, 4, 11, 12)", () => {
       expect(skippedById.get(subIdle.id)).toBe("in_use");
       expect(skippedById.get(subAborted.id)).toBe("in_use");
     });
+
+    it("keeps an archived secretary session targeted by a pending or in-flight secretary switch (#52)", async () => {
+      const h = createHarness();
+      const now = Date.now();
+      const oldMs = now - 45 * 24 * 60 * 60 * 1000;
+
+      const archivedSecretary = await h.sessions.createSession({
+        cwd: h.cwd,
+        metadata: { role: "secretary", secretaryId: "default" },
+      });
+      const raceSecretary = await h.sessions.createSession({
+        cwd: h.cwd,
+        metadata: { role: "secretary", secretaryId: "default" },
+      });
+
+      const internalMap = (
+        h.sessions as unknown as {
+          sessions: Map<string, Record<string, unknown>>;
+        }
+      ).sessions;
+      for (const s of [archivedSecretary, raceSecretary]) {
+        const entry = internalMap.get(s.id)!;
+        entry.archived = true;
+        entry.archivedAt = oldMs;
+        entry.lastActiveAt = oldMs;
+        entry.runtimeId = "stub";
+        entry.runtimeSessionId = `rt-${s.id}`;
+      }
+
+      const pendingTargets = new Set<string>([archivedSecretary.id]);
+      h.kernel.services.register(
+        "secretary",
+        {
+          hasPendingSwitchTarget(sessionId: string): boolean {
+            return pendingTargets.has(sessionId);
+          },
+        },
+        "test",
+      );
+
+      // Preview keeps archivedSecretary (already pending switch), selects raceSecretary
+      const preview = await h.sessions.cleanSessions({
+        mode: "dispose",
+        dryRun: true,
+        archivedOnly: true,
+        includeArchived: true,
+        olderThanMs: 30 * 24 * 60 * 60 * 1000,
+        now,
+      });
+      expect(preview.sessionIds).toEqual([raceSecretary.id]);
+      expect(
+        preview.skippedDetails?.find((d) => d.sessionId === archivedSecretary.id),
+      ).toMatchObject({
+        reason: "waiting",
+        detail: "pending secretary switch",
+      });
+
+      // Between selection and dispose, raceSecretary becomes a pending switch target too.
+      const res = await h.sessions.cleanSessions(
+        {
+          mode: "dispose",
+          dryRun: false,
+          archivedOnly: true,
+          includeArchived: true,
+          olderThanMs: 30 * 24 * 60 * 60 * 1000,
+          now,
+        },
+        {
+          beforeExecute() {
+            pendingTargets.add(raceSecretary.id);
+          },
+        },
+      );
+
+      expect(res.sessionIds).toEqual([]);
+      expect(
+        res.skippedDetails?.find((d) => d.sessionId === raceSecretary.id),
+      ).toMatchObject({
+        reason: "waiting",
+        detail: "pending secretary switch",
+      });
+
+      // Both sessions remain alive, referenced for runtime orphan cleanup, and present for bash-outputs cleanup.
+      await h.sessions.checkPersistedSessionsHealthy();
+      for (const s of [archivedSecretary, raceSecretary]) {
+        expect(h.sessions.getSession(s.id)).toBeDefined();
+        expect(
+          h.sessions.getSessionStateForStorage({
+            runtimeId: "stub",
+            runtimeSessionId: `rt-${s.id}`,
+          }),
+        ).toBe("referenced");
+        expect(h.sessions.hasPersistedOrLiveSession(s.id)).toBe(true);
+      }
+    });
   });
 });

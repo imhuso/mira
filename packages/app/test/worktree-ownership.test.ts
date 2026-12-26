@@ -426,6 +426,125 @@ describe("worktree state across agent, lead and user actions", () => {
       await sessions.disposeAll();
     }
   });
+
+  it("keeps worktrees recorded via owned, reported, or pending ownership state during pruneWorktrees (#51)", async () => {
+    const fx = initRepo();
+    const prevMiraHome = process.env.MIRA_HOME;
+    const miraHome = path.dirname(fx.configPath);
+    process.env.MIRA_HOME = miraHome;
+
+    // Create a bare remote so branches created from HEAD have 0 unpushed commits and would otherwise be prunable.
+    const remoteDir = path.join(miraHome, "remote.git");
+    fs.mkdirSync(remoteDir, { recursive: true });
+    git(remoteDir, ["init", "--bare"]);
+    git(fx.repoDir, ["remote", "add", "origin", remoteDir]);
+    git(fx.repoDir, ["push", "-u", "origin", "main"]);
+
+    const ownedOne = path.join(fx.projectWorktreeDir, "owned-one");
+    const ownedTwo = path.join(fx.projectWorktreeDir, "owned-two");
+    const reportedWt = path.join(fx.projectWorktreeDir, "reported-wt");
+    const pendingWt = path.join(fx.projectWorktreeDir, "pending-wt");
+    const unusedWt = path.join(fx.projectWorktreeDir, "unused-clean");
+
+    addWorktree(fx.repoDir, reportedWt, "fix/reported");
+    addWorktree(fx.repoDir, unusedWt, "fix/unused");
+
+    const pendingEntered = gate();
+    const pendingRelease = gate();
+    const reportEntered = gate();
+    const reportRelease = gate();
+
+    const { sessions, router } = setup(fx, {
+      "lead-prep": [
+        {
+          command: addCmd(fx.repoDir, ownedOne, "fix/owned-one"),
+          run: () => addWorktree(fx.repoDir, ownedOne, "fix/owned-one"),
+        },
+        {
+          command: addCmd(fx.repoDir, ownedTwo, "fix/owned-two"),
+          run: () => addWorktree(fx.repoDir, ownedTwo, "fix/owned-two"),
+        },
+      ],
+      "pending-cmd": [
+        {
+          command: addCmd(fx.repoDir, pendingWt, "fix/pending"),
+          run: async () => {
+            addWorktree(fx.repoDir, pendingWt, "fix/pending");
+            pendingEntered.resolve();
+            await pendingRelease.promise;
+          },
+        },
+      ],
+      "reported-turn": [
+        {
+          command: "echo working",
+          run: async () => {
+            reportEntered.resolve();
+            await reportRelease.promise;
+          },
+        },
+      ],
+    });
+
+    try {
+      // 1. Unbound lead that created two worktrees with worktree mode off -> ownedWorktreeAddPaths
+      const lead = await sessions.createSession({ cwd: fx.repoDir, model: MODEL });
+      const afterLead = await prompt(router, lead.id, "lead-prep");
+      expect(afterLead.worktree).toBeUndefined();
+
+      // 2. Running session with a worktree reported mid-turn -> reportedWorktreePaths (unbound until turn end)
+      const reportedSession = await sessions.createSession({ cwd: fx.repoDir, model: MODEL });
+      const reportedTurn = prompt(router, reportedSession.id, "reported-turn");
+      await reportEntered.promise;
+      await sessions.reportSessionWorktree(reportedSession.id, reportedWt);
+      expect(sessions.getSession(reportedSession.id)?.worktree?.path).toBeUndefined();
+
+      // 3. Running session whose in-flight bash command just created pendingWt -> pendingWorktreePaths
+      const pendingSession = await sessions.createSession({ cwd: fx.repoDir, model: MODEL });
+      const pendingTurn = prompt(router, pendingSession.id, "pending-cmd");
+      await pendingEntered.promise;
+
+      // Preview must retain all 4 owned/reported/pending worktrees and only mark unusedWt removable.
+      const preview = await sessions.pruneWorktrees({ dryRun: true, project: fx.repoDir });
+      const byReal = new Map(preview.items.map((item) => [real(item.path), item]));
+      expect(byReal.get(real(ownedOne))).toMatchObject({ action: "retained", retainReason: "in_use" });
+      expect(byReal.get(real(ownedTwo))).toMatchObject({ action: "retained", retainReason: "in_use" });
+      expect(byReal.get(real(reportedWt))).toMatchObject({ action: "retained", retainReason: "running" });
+      expect(byReal.get(real(pendingWt))).toMatchObject({ action: "retained", retainReason: "running" });
+      expect(byReal.get(real(unusedWt))).toMatchObject({ action: "would_remove" });
+
+      // Actual prune must remove only unusedWt and leave all 4 protected worktrees intact on disk.
+      const realUnused = real(unusedWt);
+      const pruned = await sessions.pruneWorktrees({ dryRun: false, project: fx.repoDir });
+      const prunedByReal = new Map(
+        pruned.items.map((item) => [fs.existsSync(item.path) ? real(item.path) : path.resolve(item.path), item]),
+      );
+      expect(prunedByReal.get(real(ownedOne))?.action).toBe("retained");
+      expect(prunedByReal.get(real(ownedTwo))?.action).toBe("retained");
+      expect(prunedByReal.get(real(reportedWt))?.action).toBe("retained");
+      expect(prunedByReal.get(real(pendingWt))?.action).toBe("retained");
+      expect(pruned.items.some((item) => item.action === "removed" && path.basename(item.path) === path.basename(realUnused))).toBe(true);
+      expect(fs.existsSync(ownedOne)).toBe(true);
+      expect(fs.existsSync(ownedTwo)).toBe(true);
+      expect(fs.existsSync(reportedWt)).toBe(true);
+      expect(fs.existsSync(pendingWt)).toBe(true);
+      expect(fs.existsSync(unusedWt)).toBe(false);
+
+      pendingRelease.resolve();
+      reportRelease.resolve();
+      await Promise.all([pendingTurn, reportedTurn]);
+    } finally {
+      pendingRelease.resolve();
+      reportRelease.resolve();
+      await router.dispose();
+      await sessions.disposeAll();
+      if (prevMiraHome === undefined) {
+        delete process.env.MIRA_HOME;
+      } else {
+        process.env.MIRA_HOME = prevMiraHome;
+      }
+    }
+  });
 });
 
 describe("extractNamedPaths", () => {

@@ -14194,6 +14194,9 @@ export class SessionService {
     const unattendedSvc = this.kernel.services.tryGet<{
       hasPendingAttentionForSession?(sessionId: string): boolean;
     }>("unattended");
+    const secretarySvc = this.kernel.services.tryGet<{
+      hasPendingSwitchTarget?(sessionId: string): boolean;
+    }>("secretary");
 
     const checkNode = (
       node: ManagedSession,
@@ -14209,7 +14212,11 @@ export class SessionService {
       ) {
         return { reason: "running" };
       }
+      if (secretarySvc?.hasPendingSwitchTarget?.(node.id)) {
+        return { reason: "waiting", detail: "pending secretary switch" };
+      }
       if (
+        node.queuedPrompts.length > 0 ||
         node.pendingApprovals.size > 0 ||
         this.countPendingAsks(node) > 0 ||
         node.activity.state === "waiting_approval" ||
@@ -20594,6 +20601,30 @@ export class SessionService {
     }
   }
 
+  private hasSessionWorktreeOwnershipPath(
+    s: ManagedSession,
+    targetReal: string,
+  ): boolean {
+    if (s.ownedWorktreeAddPaths) {
+      for (const p of s.ownedWorktreeAddPaths) {
+        if (this.safeRealpath(p) === targetReal) return true;
+      }
+    }
+    if (s.reportedWorktreePaths) {
+      for (const p of s.reportedWorktreePaths) {
+        if (this.safeRealpath(p) === targetReal) return true;
+      }
+    }
+    if (s.pendingWorktreePaths) {
+      for (const paths of s.pendingWorktreePaths.values()) {
+        for (const p of paths) {
+          if (this.safeRealpath(p) === targetReal) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private findReferencingSessions(
     worktreePath: string,
     excludeSessionId?: string,
@@ -20610,6 +20641,10 @@ export class SessionService {
         : undefined;
       const sCwd = s.cwd ? this.safeRealpath(s.cwd) : undefined;
       if (sWtPath === targetReal || sCwd === targetReal) {
+        matches.push(s);
+        continue;
+      }
+      if (!s.archived && this.hasSessionWorktreeOwnershipPath(s, targetReal)) {
         matches.push(s);
         continue;
       }
@@ -20858,6 +20893,19 @@ export class SessionService {
       const cwdReal = s.cwd ? this.safeRealpath(s.cwd) : undefined;
       if (wtReal) addRef(wtReal, s);
       if (cwdReal && cwdReal !== wtReal) addRef(cwdReal, s);
+      if (!s.archived) {
+        if (s.ownedWorktreeAddPaths) {
+          for (const p of s.ownedWorktreeAddPaths) addRef(this.safeRealpath(p), s);
+        }
+        if (s.reportedWorktreePaths) {
+          for (const p of s.reportedWorktreePaths) addRef(this.safeRealpath(p), s);
+        }
+        if (s.pendingWorktreePaths) {
+          for (const paths of s.pendingWorktreePaths.values()) {
+            for (const p of paths) addRef(this.safeRealpath(p), s);
+          }
+        }
+      }
     }
 
     const enriched: GitWorktreeEntry[] = new Array(list.worktrees.length);
