@@ -568,6 +568,8 @@ describe("ElectronCdpBridge", () => {
   });
 
   it("shows, tracks, hides, and destroys transparent overlay windows for main and popout", async () => {
+    // Linux supports the overlay only on Wayland, which CI does not run.
+    vi.stubEnv("WAYLAND_DISPLAY", "wayland-0");
     const asWindow = (win: FakeBaseWindow) => win as unknown as BrowserWindow;
     mainWin.visible = true;
     mainWin.bounds = { x: 100, y: 80, width: 1200, height: 800 };
@@ -673,6 +675,7 @@ describe("ElectronCdpBridge", () => {
   });
 
   it("destroys overlay windows during bridge dispose and cleans IPC lifecycle on reload/crash", async () => {
+    vi.stubEnv("WAYLAND_DISPLAY", "wayland-0");
     ipcHandlers.clear();
     const asWindow = (win: FakeBaseWindow) => win as unknown as BrowserWindow;
     const shellWin = new FakeBaseWindow();
@@ -715,6 +718,10 @@ describe("ElectronCdpBridge", () => {
       handle.disposeIpc();
     }
   });
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe("ElectronBrowserHostClient", () => {
