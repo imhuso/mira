@@ -282,7 +282,11 @@ describe("DaemonService self-upgrade & auto-rollback", () => {
     expect(readPendingUpgrade(miraHome)).not.toBeNull();
 
     clock.advance(70);
-    expect(supervisor.restartCalls.at(-1)).toEqual({ forceRestart: true });
+    expect(supervisor.restartCalls.at(-1)).toEqual({
+      detached: true,
+      reloadManifest: true,
+      forceRestart: true,
+    });
     oldSvc.dispose();
 
     // New v0.2.0 Core boots, passes early boot guard (attempt 1), and confirms after 60s!

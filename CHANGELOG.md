@@ -7,3 +7,7 @@ The list of changes in each release is in its [GitHub Release notes](https://git
 ## [Unreleased]
 
 This is the first public version of Mira. Changes made before it are not listed.
+
+### Fixed
+
+- macOS: switching to another version registers the background service again, so the system does not hold the new version to the old one's launch restrictions.

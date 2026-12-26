@@ -1271,6 +1271,21 @@ export interface SecretaryAuditRecord {
   readonly createdAt: number;
 }
 
+/** `requirement`: a limit set by the user. `task`: work in progress and its next step. */
+export type SecretaryNoteKind = "requirement" | "task";
+
+export interface SecretaryNoteRecord {
+  readonly id: string;
+  readonly secretaryId: string;
+  readonly kind: SecretaryNoteKind;
+  /** Project path; absent when the note applies to every project. */
+  readonly cwd?: string;
+  readonly projectName?: string;
+  readonly text: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
 export interface SecretaryStore {
   insertProposal(record: SecretaryProposalRecord): Promise<void>;
   getProposal(id: string): Promise<SecretaryProposalRecord | undefined>;
@@ -1306,6 +1321,11 @@ export interface SecretaryStore {
   getGrant(sessionId: string): Promise<SecretaryGrantRecord | undefined>;
   listGrants(secretaryId?: string): Promise<readonly SecretaryGrantRecord[]>;
   deleteGrant(sessionId: string): Promise<boolean>;
+
+  upsertNote(record: SecretaryNoteRecord): Promise<void>;
+  /** Oldest first. */
+  listNotes(secretaryId: string): Promise<readonly SecretaryNoteRecord[]>;
+  deleteNote(id: string): Promise<boolean>;
 
   insertAudit(record: SecretaryAuditRecord): Promise<void>;
   listAudit(query?: {

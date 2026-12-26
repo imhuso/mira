@@ -116,6 +116,8 @@ export interface SecretaryStoreState {
     readonly driverModel?: string;
   }) => Promise<SecretaryConfigView | null>;
   revokeGrant: (sessionId: string) => Promise<void>;
+  /** Makes the secretary forget a requirement or task. */
+  removeNote: (id: string) => Promise<void>;
 }
 
 function createInitialWorkbenchState() {
@@ -457,6 +459,15 @@ export const useSecretaryStore = create<SecretaryStoreState>((set, get) => ({
     await coreClientGetter().dispatch<{ sessionId: string }, unknown>({
       name: "secretary.revoke",
       payload: { sessionId },
+    });
+    await get().fetchBoard();
+  },
+
+  async removeNote(id) {
+    if (!coreClientGetter) return;
+    await coreClientGetter().dispatch<{ id: string }, unknown>({
+      name: "secretary.note.remove",
+      payload: { id },
     });
     await get().fetchBoard();
   },

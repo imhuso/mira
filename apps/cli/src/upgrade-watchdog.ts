@@ -5,7 +5,10 @@ import {
   performAtomicRollbackFromPending,
   readPendingUpgrade,
 } from "@mira/app";
-import { parseLaunchctlPrint } from "@mira/supervisor-launchd";
+import {
+  createLaunchdSupervisor,
+  parseLaunchctlPrint,
+} from "@mira/supervisor-launchd";
 import { defaultRunFilePath, readCoreRunFile } from "./run-file.ts";
 
 async function isCoreRunFileHealthy(runFilePath: string): Promise<boolean> {
@@ -44,18 +47,9 @@ function queryLaunchdJob(serviceTarget: string): {
   }
 }
 
-function kickstartLaunchdJob(serviceTarget: string): void {
-  if (process.platform !== "darwin") {
-    return;
-  }
-  try {
-    execFileSync("/bin/launchctl", ["kickstart", "-k", serviceTarget], {
-      timeout: 8_000,
-      stdio: "ignore",
-    });
-  } catch {
-    // Best-effort kickstart.
-  }
+/** Runs since the cutover. Registering the service again restarts launchd's own count. */
+export function runsSinceCutover(runs: number, baseline: number): number {
+  return runs < baseline ? runs : runs - baseline;
 }
 
 function cleanupWatchdogJob(): void {
@@ -93,6 +87,13 @@ export async function runUpgradeWatchdog(miraHome: string): Promise<void> {
   const supervisorLabel =
     process.env.MIRA_SUPERVISOR_LABEL?.trim() || "app.mira.core";
   const serviceTarget = `gui/${uid}/${supervisorLabel}`;
+  const supervisor = createLaunchdSupervisor({ label: supervisorLabel });
+  const restartRolledBackCore = () =>
+    supervisor
+      .restart({ reloadManifest: true, forceRestart: true })
+      .catch((err: unknown) => {
+        console.error("[mira:upgrade] Could not restart the rolled back Core:", err);
+      });
   const runFilePath = defaultRunFilePath();
 
   try {
@@ -112,9 +113,10 @@ export async function runUpgradeWatchdog(miraHome: string): Promise<void> {
 
       const job = queryLaunchdJob(serviceTarget);
       if (job) {
-        const baseline = pending.baselineRuns ?? 0;
         const deltaRuns =
-          typeof job.runs === "number" ? job.runs - baseline : 0;
+          typeof job.runs === "number"
+            ? runsSinceCutover(job.runs, pending.baselineRuns ?? 0)
+            : 0;
         if (
           !job.running &&
           deltaRuns >= pending.maxCrashes &&
@@ -127,7 +129,7 @@ export async function runUpgradeWatchdog(miraHome: string): Promise<void> {
               reason: "watchdog_crash_limit",
             })
           ) {
-            kickstartLaunchdJob(serviceTarget);
+            await restartRolledBackCore();
           }
           return;
         }
@@ -142,7 +144,7 @@ export async function runUpgradeWatchdog(miraHome: string): Promise<void> {
               reason: "watchdog_deadline",
             })
           ) {
-            kickstartLaunchdJob(serviceTarget);
+            await restartRolledBackCore();
           }
           return;
         }

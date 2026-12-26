@@ -51,6 +51,7 @@ function makeFakeBoard(activeSecretarySessionId: string | null): SecretaryBoardS
     proposals: [],
     grants: [],
     schedules: [],
+    notes: [],
   };
 }
 
