@@ -14199,6 +14199,9 @@ export class SessionService {
     const secretarySvc = this.kernel.services.tryGet<{
       hasPendingSwitchTarget?(sessionId: string): boolean;
     }>("secretary");
+    const autopilotSvc = this.kernel.services.tryGet<{
+      isSessionManaged?(sessionId: string): boolean;
+    }>("autopilot");
 
     const checkNode = (
       node: ManagedSession,
@@ -14216,6 +14219,9 @@ export class SessionService {
       }
       if (secretarySvc?.hasPendingSwitchTarget?.(node.id)) {
         return { reason: "waiting", detail: "pending secretary switch" };
+      }
+      if (autopilotSvc?.isSessionManaged?.(node.id)) {
+        return { reason: "in_use", detail: "managed by autopilot" };
       }
       if (
         node.queuedPrompts.length > 0 ||
@@ -14782,7 +14788,8 @@ export class SessionService {
             if (syncCheck.reason === "pinned") skippedPinnedCount++;
             else if (
               syncCheck.reason === "running" ||
-              syncCheck.reason === "waiting"
+              syncCheck.reason === "waiting" ||
+              syncCheck.reason === "in_use"
             ) {
               skippedActiveCount++;
             }

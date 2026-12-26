@@ -2710,4 +2710,102 @@ describe("StorageService core areas, S1-S9, and C1-C11", () => {
     expect(done?.removed).toBe(1);
     expect(fs.existsSync(oldTmp)).toBe(false);
   });
+
+  it("#54/#56: core.versions keeps in-flight upgrade target and updates/pending.json versions, and privacy span cache stays protected and counted once", async () => {
+    const h = await setupHarness();
+    const vRoot = coreVersionsDir(h.miraHome);
+    const makeVer = (id: string, version: string, installedAt: string) => {
+      const dir = path.join(vRoot, id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, CORE_BINARY_FILENAME), "binary-data", "utf8");
+      fs.writeFileSync(
+        path.join(dir, "version.json"),
+        JSON.stringify({ id, version, installedAt }),
+        "utf8",
+      );
+      return dir;
+    };
+
+    const dirCurrent = makeVer("0.1.12-aaa", "0.1.12", "2026-05-01T00:00:00.000Z");
+    const dirInFlight = makeVer("0.1.13-bbb", "0.1.13", "2026-05-02T00:00:00.000Z");
+    const dirPendingTo = makeVer("0.1.14-ccc", "0.1.14", "2026-05-03T00:00:00.000Z");
+    const dirRaceTarget = makeVer("0.1.11-ddd", "0.1.11", "2026-04-01T00:00:00.000Z");
+    const dirOld = makeVer("0.1.9-old", "0.1.9", "2025-01-01T00:00:00.000Z");
+
+    fs.symlinkSync(dirCurrent, coreCurrentLinkPath(h.miraHome));
+
+    // updates/pending.json protects matching versions even before pending-upgrade.json exists
+    const updatesDir = path.join(h.miraHome, "updates");
+    fs.mkdirSync(updatesDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(updatesDir, "pending.json"),
+      JSON.stringify({
+        appPath: "/Applications/Mira.app",
+        fromVersion: "0.1.12",
+        toVersion: "0.1.14",
+      }),
+      "utf8",
+    );
+
+    // Privacy-model span cache file added in #54
+    const privacyCacheDir = path.join(h.miraHome, "privacy", "model", "astrlink-guard");
+    fs.mkdirSync(privacyCacheDir, { recursive: true });
+    const privacyCacheFile = path.join(privacyCacheDir, "results.json");
+    const privacyPayload = JSON.stringify([["hash", []]]);
+    fs.writeFileSync(privacyCacheFile, privacyPayload, "utf8");
+
+    // Simulate DaemonService.upgrade holding dirInFlight during the drain wait
+    let inFlightId: string | null = "0.1.13-bbb";
+    const inFlightSpy = vi
+      .spyOn(h.router.daemon, "getInFlightUpgradeVersionId")
+      .mockImplementation(() => inFlightId);
+
+    try {
+      // S8: preview mutates nothing and keeps current, in-flight target, and updates/pending.json target
+      const preview = await h.storage.preview({ categories: ["core.versions"] });
+      const cat = preview.categories[0]!;
+      expect(cat.items.map((i) => i.id).sort()).toEqual(["0.1.11-ddd", "0.1.9-old"]);
+      const keptById = new Map(cat.kept.map((k) => [k.id, k.reason]));
+      expect(keptById.get("0.1.12-aaa")).toBe("current_version");
+      expect(keptById.get("0.1.13-bbb")).toBe("pending_upgrade");
+      expect(keptById.get("0.1.14-ccc")).toBe("pending_upgrade");
+      expect(fs.existsSync(dirOld)).toBe(true);
+      expect(fs.existsSync(dirRaceTarget)).toBe(true);
+
+      // Before clean executes, an upgrade/downgrade starts targeting dirRaceTarget
+      inFlightId = "0.1.11-ddd";
+      const run = h.storage.startClean({ planId: preview.planId, caller: CLI_CALLER });
+      const done = await h.storage.waitForActiveRun();
+      expect(done?.id).toBe(run.id);
+      expect(done?.state).toBe("done");
+      expect(done?.removed).toBe(1);
+      expect(done?.skipped).toBe(1);
+      expect(done?.issues.find((i) => i.label === "0.1.11")).toMatchObject({
+        reason: "pending_upgrade",
+      });
+      expect(fs.existsSync(dirOld)).toBe(false);
+      expect(fs.existsSync(dirRaceTarget)).toBe(true);
+      expect(fs.existsSync(dirInFlight)).toBe(true);
+      expect(fs.existsSync(dirPendingTo)).toBe(true);
+      expect(fs.existsSync(dirCurrent)).toBe(true);
+
+      // S4: privacy-model span cache is protected and counted once in `other` (not double-counted)
+      const guardFs = createStorageFs({
+        miraHome: h.miraHome,
+        allowedRoots: [h.miraHome],
+      });
+      const removeCache = await guardFs.remove(privacyCacheFile);
+      expect(removeCache).toMatchObject({ status: "skipped", reason: "protected" });
+      expect(fs.existsSync(privacyCacheFile)).toBe(true);
+
+      h.storage.getOverview({ refresh: true });
+      const overview = await h.storage.waitForOverviewScan();
+      const sumAreas = overview.areas.reduce((sum, a) => sum + (a.bytes ?? 0), 0);
+      expect(overview.totalBytes).toBe(sumAreas);
+      const otherArea = overview.areas.find((a) => a.id === "other");
+      expect(otherArea?.bytes ?? 0).toBeGreaterThanOrEqual(Buffer.byteLength(privacyPayload));
+    } finally {
+      inFlightSpy.mockRestore();
+    }
+  });
 });

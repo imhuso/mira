@@ -572,6 +572,7 @@ function isAnyPathInsideDir(
  * Never mutates the filesystem.
  *
  * Always keeps `current`, `previous`, both `pending-upgrade` endpoints (`from` & `to`),
+ * any version referenced by an in-flight switch (`pendingVersionIds`) or `<miraHome>/updates/pending.json`,
  * the directory containing the running process executable (`process.execPath`),
  * plus `keepRecent` most recently installed versions when `keepRecent > 0`.
  * Leftover `.staging-*` directories are only removable when older than `stagingMinAgeMs` (default 24h).
@@ -583,6 +584,7 @@ export function selectPrunableVersions(
     readonly now?: number;
     readonly stagingMinAgeMs?: number;
     readonly execPath?: string;
+    readonly pendingVersionIds?: ReadonlySet<string>;
   },
 ): VersionPruneSelection {
   const versionsRoot = coreVersionsDir(miraHome);
@@ -604,6 +606,18 @@ export function selectPrunableVersions(
   const currentId = resolveVersionSymlinkId(coreCurrentLinkPath(miraHome));
   const previousId = resolveVersionSymlinkId(corePreviousLinkPath(miraHome));
   const pending = readPendingUpgrade(miraHome);
+  const pendingAppUpdate = readJsonSafe<{
+    readonly fromVersion?: unknown;
+    readonly toVersion?: unknown;
+  }>(path.join(miraHome, "updates", "pending.json"));
+  const pendingAppVersions = new Set<string>();
+  if (typeof pendingAppUpdate?.fromVersion === "string" && pendingAppUpdate.fromVersion.trim()) {
+    pendingAppVersions.add(pendingAppUpdate.fromVersion.trim());
+  }
+  if (typeof pendingAppUpdate?.toVersion === "string" && pendingAppUpdate.toVersion.trim()) {
+    pendingAppVersions.add(pendingAppUpdate.toVersion.trim());
+  }
+  const extraPendingIds = options?.pendingVersionIds;
 
   const candidates: Array<{
     readonly id: string;
@@ -678,7 +692,11 @@ export function selectPrunableVersions(
       kept.push({ ...item, reason: "current_version" });
     } else if (item.id === previousId) {
       kept.push({ ...item, reason: "previous_version" });
-    } else if (pending && (item.id === pending.from || item.id === pending.to)) {
+    } else if (
+      (pending && (item.id === pending.from || item.id === pending.to)) ||
+      extraPendingIds?.has(item.id) ||
+      pendingAppVersions.has(item.version)
+    ) {
       kept.push({ ...item, reason: "pending_upgrade" });
     } else if (isAnyPathInsideDir(item.dir, execPathCandidates)) {
       kept.push({ ...item, reason: "in_use" });

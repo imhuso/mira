@@ -590,10 +590,12 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
         minAgeMs: ONE_DAY_MS,
         async scan(ctx) {
           // S8: Never call DaemonService.listVersions() (it prunes on read).
+          const inFlightId = deps.daemon?.getInFlightUpgradeVersionId?.();
           const selection = selectPrunableVersions(miraHome, {
             keepRecent: 0,
             now: ctx.now,
             stagingMinAgeMs: ONE_DAY_MS,
+            ...(inFlightId ? { pendingVersionIds: new Set([inFlightId]) } : {}),
           });
           const items: StorageItem[] = [];
           const kept: StorageKeptItem[] = [];
@@ -646,10 +648,12 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
             info?: StorageRemoveRecheckInfo,
             initialStagingMaxMtimeMs?: number,
           ): StorageRemoveSkipped | undefined => {
+            const inFlightId = deps.daemon?.getInFlightUpgradeVersionId?.();
             const selection = selectPrunableVersions(miraHome, {
               keepRecent: 0,
               now: Date.now(),
               stagingMinAgeMs: ONE_DAY_MS,
+              ...(inFlightId ? { pendingVersionIds: new Set([inFlightId]) } : {}),
             });
             const keptVersion = selection.kept.find((e) => e.id === itemId);
             if (keptVersion) {

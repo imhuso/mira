@@ -1423,4 +1423,175 @@ describe("SessionService storage safety (items 3, 4, 11, 12)", () => {
       }
     });
   });
+
+  describe("#55: sessions actively managed by Autopilot (e.g. secretary multi-project takeover)", () => {
+    it("excludes autopilot-managed sessions and their subagents from sessions.archived and sessions.subagents at scan and sync recheck", async () => {
+      const h = createHarness();
+      const now = Date.now();
+      const oldMs = now - 45 * 24 * 60 * 60 * 1000;
+
+      // Project A: idle managed root with a finished terminal subagent
+      const managedRoot = await h.sessions.createSession({ cwd: h.cwd });
+      const managedChild = await h.sessions.createSession({
+        cwd: h.cwd,
+        metadata: { parentSessionId: managedRoot.id },
+      });
+
+      // Project B: root that becomes managed between preview and dispose, with a terminal subagent
+      const raceRoot = await h.sessions.createSession({ cwd: h.cwd });
+      const raceChild = await h.sessions.createSession({
+        cwd: h.cwd,
+        metadata: { parentSessionId: raceRoot.id },
+      });
+
+      // Archived root still bound to an enabled autopilot run (e.g. before async settlement)
+      const archivedBound = await h.sessions.createSession({ cwd: h.cwd });
+      const archivedRace = await h.sessions.createSession({ cwd: h.cwd });
+
+      const internalMap = (
+        h.sessions as unknown as { sessions: Map<string, Record<string, unknown>> }
+      ).sessions;
+      for (const s of [managedRoot, managedChild, raceRoot, raceChild]) {
+        const entry = internalMap.get(s.id)!;
+        entry.lastActiveAt = oldMs;
+        entry.createdAt = oldMs;
+      }
+      for (const s of [archivedBound, archivedRace]) {
+        const entry = internalMap.get(s.id)!;
+        entry.archived = true;
+        entry.archivedAt = oldMs;
+        entry.lastActiveAt = oldMs;
+        entry.createdAt = oldMs;
+      }
+
+      h.kernel.services.register(
+        "agents",
+        {
+          listAgents: () => [
+            {
+              id: "ag_managed_child",
+              parentSessionId: managedRoot.id,
+              childSessionId: managedChild.id,
+              status: "expired",
+              endedAt: oldMs,
+            },
+            {
+              id: "ag_race_child",
+              parentSessionId: raceRoot.id,
+              childSessionId: raceChild.id,
+              status: "failed",
+              endedAt: oldMs,
+            },
+          ],
+          async killAll() {},
+          async purgeBySession() {},
+        },
+        "test",
+      );
+
+      const managedIds = new Set<string>([managedRoot.id, archivedBound.id]);
+      h.kernel.services.register(
+        "autopilot",
+        {
+          isSessionManaged(sessionId: string): boolean {
+            return managedIds.has(sessionId);
+          },
+        },
+        "test",
+      );
+
+      // 1. sessions.subagents: managedChild is kept at scan time; raceChild becomes protected before dispose
+      const subPreview = await h.sessions.cleanSessions({
+        mode: "dispose",
+        dryRun: true,
+        targetKind: "subagents",
+        olderThanMs: 30 * 24 * 60 * 60 * 1000,
+        now,
+      });
+      expect(subPreview.sessionIds).toEqual([raceChild.id]);
+      expect(
+        subPreview.skippedDetails?.find((d) => d.sessionId === managedChild.id),
+      ).toMatchObject({
+        reason: "in_use",
+        detail: "managed by autopilot",
+      });
+
+      const subClean = await h.sessions.cleanSessions(
+        {
+          mode: "dispose",
+          dryRun: false,
+          targetKind: "subagents",
+          olderThanMs: 30 * 24 * 60 * 60 * 1000,
+          now,
+        },
+        {
+          beforeExecute() {
+            managedIds.add(raceRoot.id);
+          },
+        },
+      );
+      expect(subClean.sessionIds).toEqual([]);
+      expect(
+        subClean.skippedDetails?.find((d) => d.sessionId === raceChild.id),
+      ).toMatchObject({
+        reason: "in_use",
+        detail: "managed by autopilot",
+      });
+      expect(h.sessions.getSession(managedChild.id)).toBeDefined();
+      expect(h.sessions.getSession(raceChild.id)).toBeDefined();
+
+      // 2. sessions.archived: archivedBound kept at scan time; archivedRace becomes protected before dispose
+      const archPreview = await h.sessions.cleanSessions({
+        mode: "dispose",
+        dryRun: true,
+        archivedOnly: true,
+        includeArchived: true,
+        olderThanMs: 30 * 24 * 60 * 60 * 1000,
+        now,
+      });
+      expect(archPreview.sessionIds).toEqual([archivedRace.id]);
+      expect(
+        archPreview.skippedDetails?.find((d) => d.sessionId === archivedBound.id),
+      ).toMatchObject({
+        reason: "in_use",
+        detail: "managed by autopilot",
+      });
+
+      const archClean = await h.sessions.cleanSessions(
+        {
+          mode: "dispose",
+          dryRun: false,
+          archivedOnly: true,
+          includeArchived: true,
+          olderThanMs: 30 * 24 * 60 * 60 * 1000,
+          now,
+        },
+        {
+          beforeExecute() {
+            managedIds.add(archivedRace.id);
+          },
+        },
+      );
+      expect(archClean.sessionIds).toEqual([]);
+      expect(
+        archClean.skippedDetails?.find((d) => d.sessionId === archivedRace.id),
+      ).toMatchObject({
+        reason: "in_use",
+        detail: "managed by autopilot",
+      });
+      expect(h.sessions.getSession(archivedBound.id)).toBeDefined();
+      expect(h.sessions.getSession(archivedRace.id)).toBeDefined();
+
+      // 3. Once autopilot stops managing a session, normal eligibility resumes
+      managedIds.delete(managedRoot.id);
+      const afterRelease = await h.sessions.cleanSessions({
+        mode: "dispose",
+        dryRun: true,
+        targetKind: "subagents",
+        olderThanMs: 30 * 24 * 60 * 60 * 1000,
+        now,
+      });
+      expect(afterRelease.sessionIds).toEqual([managedChild.id]);
+    });
+  });
 });
