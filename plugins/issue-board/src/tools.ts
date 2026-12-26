@@ -128,6 +128,7 @@ export interface IssueBoardToolDeps {
   readonly claims: ClaimEngine;
   readonly holderName: () => string;
   readonly resolveSessionId?: (sessionId: string) => string;
+  readonly reportWorktree?: (sessionId: string, worktreePath: string) => Promise<void>;
 }
 
 function parsePaths(raw: unknown): string[] | undefined {
@@ -572,6 +573,9 @@ export function createIssueBoardToolProvider(
         await provider
           .update?.(resolvedScope, detail.ref.key, { assignee: deps.holderName() })
           .catch(() => undefined);
+      }
+      if (result.ok && sessionId && worktree) {
+        await deps.reportWorktree?.(sessionId, worktree).catch(() => undefined);
       }
       const json = legacyResult(result);
       return {

@@ -2765,6 +2765,7 @@ describe("Autopilot driver switch, epoch guard, multi-wait, maxTotalRunning, sta
       "session.unarchiveMany": "Restores archived sessions back to the active list",
       "session.setThinkingLevel": "Model thinking level setting only",
       "session.setWorktree": "Worktree toggle metadata on an idle session before creation",
+      "session.bindWorktree": "Records which existing worktree a session works in (no turn sent)",
       "session.todo.add": "Local session checklist item",
       "session.todo.update": "Local session checklist item",
       "session.todo.remove": "Local session checklist item",
