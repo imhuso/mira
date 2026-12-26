@@ -8,6 +8,7 @@ import type {
   AutostartConfigPatch,
   AutostartStatus,
 } from "@mira/ui-api";
+import { coreEntryPath } from "../daemon/version-layout.ts";
 import {
   DEFAULT_AUTOSTART_ENABLED,
   DEFAULT_AUTOSTART_MINIMIZED,
@@ -232,7 +233,7 @@ export class AutostartService {
   constructor(kernel: Kernel, options: AutostartServiceOptions = {}) {
     this.kernel = kernel;
     this.explicitConfigStore = options.configStore;
-    this.execPath = options.execPath ?? process.execPath;
+    this.execPath = coreEntryPath(options.execPath ?? process.execPath);
     this.explicitDesktopBinaryPath = options.desktopBinaryPath;
     this.explicitManifestPath = options.manifestPath;
     this.homeDir = options.homeDir ?? os.homedir();
