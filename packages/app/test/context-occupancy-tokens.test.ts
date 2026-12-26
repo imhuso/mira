@@ -185,6 +185,22 @@ describe("context occupancy uses TokenUsage.contextTokens across app services", 
     await sessions.disposeSession(s.id);
   });
 
+  it("reports context usage once a turn has been observed", async () => {
+    const { sessions, repo } = setupSessionEnv([ISSUE_1063_LOW_USAGE]);
+    const s = await sessions.createSession({
+      cwd: repo,
+      runtimeId: "agy-stub",
+      model: { provider: "agy-stub", id: "m1" },
+    });
+    expect(await sessions.getContextUsage(s.id)).toBeUndefined();
+    await sessions.prompt(s.id, { text: "turn 1" });
+    expect(await sessions.getContextUsage(s.id)).toEqual({
+      usedTokens: 82_593,
+      windowTokens: CONTEXT_WINDOW,
+    });
+    await sessions.disposeSession(s.id);
+  });
+
   it("triggers end-of-turn auto compaction when contextTokens reaches threshold", async () => {
     const { sessions, repo, getCompactCalls } = setupSessionEnv([ISSUE_1063_HIGH_USAGE]);
     const s = await sessions.createSession({
