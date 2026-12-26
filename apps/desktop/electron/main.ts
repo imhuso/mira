@@ -21,8 +21,13 @@ import {
   Tray,
   type WebContents,
 } from "electron";
-import { type BrowserHostHandle, registerBrowserHost } from "./browser/index.ts";
 import {
+  type BrowserHostHandle,
+  isTransparentOverlaySupported,
+  registerBrowserHost,
+} from "./browser/index.ts";
+import {
+  BROWSER_OVERLAY_WINDOW_NAME,
   type ClassifiedPaths,
   DEV_APP_ID,
   DEV_CORE_PORT,
@@ -30,6 +35,7 @@ import {
   DEV_ORIGIN,
   IPC_EVENT_CHANNEL,
   IPC_INVOKE_CHANNEL,
+  isAllowedBrowserOverlayOpen,
   isAllowedCommand,
   isAllowedEvent,
   isAllowedShellSenderUrl,
@@ -474,6 +480,10 @@ function requestHoldQuit(): void {
     // for the 5-second fallback timer.
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
+        if (browserHost?.isOverlayWindow(win)) {
+          win.hide();
+          continue;
+        }
         win.setIgnoreMouseEvents(true);
         win.setOpacity(0);
       }
@@ -721,13 +731,89 @@ function attachHoldToQuitMonitor(win: BrowserWindow): void {
   });
 }
 
+function getTrustedShellOwnerWindow(contents: WebContents): BrowserWindow | null {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents === contents) {
+    return mainWindow;
+  }
+  if (popoutWindow && !popoutWindow.isDestroyed() && popoutWindow.webContents === contents) {
+    return popoutWindow;
+  }
+  return null;
+}
+
 function hardenWebContentsNavigation(contents: WebContents): void {
-  contents.setWindowOpenHandler(({ url }) => {
-    const checked = validateExternalUrl(url);
+  contents.setWindowOpenHandler((details) => {
+    const owner = getTrustedShellOwnerWindow(contents);
+    if (
+      owner &&
+      browserHost &&
+      isAllowedBrowserOverlayOpen({
+        url: details.url,
+        frameName: details.frameName,
+        senderUrl: contents.getURL(),
+        referrerUrl: details.referrer?.url,
+        expectedOrigin: EXPECTED_ORIGIN,
+        isShellWindow: true,
+        transparentSupported: isTransparentOverlaySupported(),
+      })
+    ) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          parent: owner,
+          show: false,
+          frame: false,
+          transparent: true,
+          hasShadow: false,
+          focusable: false,
+          skipTaskbar: true,
+          resizable: false,
+          movable: false,
+          minimizable: false,
+          maximizable: false,
+          fullscreenable: false,
+          roundedCorners: false,
+          backgroundColor: "#00000000",
+          webPreferences: {
+            contextIsolation: true,
+            sandbox: true,
+            nodeIntegration: false,
+            nodeIntegrationInSubFrames: false,
+            webSecurity: true,
+            spellcheck: false,
+            backgroundThrottling: false,
+          },
+        },
+      };
+    }
+    const checked = validateExternalUrl(details.url);
     if (checked.ok) {
       void shell.openExternal(checked.url);
     }
     return { action: "deny" };
+  });
+  contents.on("did-create-window", (child, details) => {
+    const owner = getTrustedShellOwnerWindow(contents);
+    if (
+      !owner ||
+      !browserHost ||
+      details.frameName !== BROWSER_OVERLAY_WINDOW_NAME ||
+      (details.url !== "about:blank" && details.url !== "")
+    ) {
+      if (!child.isDestroyed()) {
+        child.destroy();
+      }
+      return;
+    }
+    child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    child.webContents.on("will-navigate", (ev, targetUrl) => {
+      if (targetUrl !== "about:blank") {
+        ev.preventDefault();
+      }
+    });
+    if (!browserHost.attachOverlayWindow(owner, child) && !child.isDestroyed()) {
+      child.destroy();
+    }
   });
   contents.on("will-navigate", (event, targetUrl) => {
     if (!isAllowedShellSenderUrl(targetUrl, EXPECTED_ORIGIN)) {

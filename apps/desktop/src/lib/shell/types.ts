@@ -41,11 +41,12 @@ export interface ViewRect {
   readonly height: number;
 }
 
-/** Electron only: place, hide or snapshot the real page of a hosted browser tab. */
+/** Electron only: place, hide, snapshot the real page, or toggle its overlay window. */
 export type BrowserViewRequest =
   | { readonly type: "show"; readonly targetId: string; readonly bounds: ViewRect }
   | { readonly type: "hide" }
-  | { readonly type: "capture"; readonly targetId: string };
+  | { readonly type: "capture"; readonly targetId: string }
+  | { readonly type: "overlay"; readonly visible: boolean };
 
 export type BrowserViewEvent =
   | { readonly type: "input"; readonly targetId: string }
@@ -53,6 +54,7 @@ export type BrowserViewEvent =
 
 export interface MiraElectronShell {
   readonly kind: "electron";
+  readonly overlayWindowName?: string;
   browserView(request: BrowserViewRequest): Promise<unknown>;
   onBrowserViewEvent(handler: (event: BrowserViewEvent) => void): () => void;
   invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;

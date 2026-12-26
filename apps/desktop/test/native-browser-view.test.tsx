@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   isViewOccluded,
   nativeViewTarget,
+  prepareOverlayDocument,
   useNativeBrowserView,
 } from "../src/components/browser/native-browser-view.ts";
 import type { BrowserViewRequest } from "../src/lib/shell/types.ts";
@@ -137,5 +138,131 @@ describe("real view placement", () => {
     topmost = stage;
     await frame();
     expect(browserView).toHaveBeenLastCalledWith({ type: "show", targetId: "t1", bounds: rect });
+  });
+
+  it("opens, syncs, hides on occlusion, and closes the transparent overlay portal", async () => {
+    const popupDoc = document.implementation.createHTMLDocument("overlay");
+    let closed = false;
+    const popupWin = {
+      document: popupDoc,
+      get closed() {
+        return closed;
+      },
+      close: vi.fn(() => {
+        closed = true;
+      }),
+    } as unknown as Window;
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(popupWin);
+
+    document.documentElement.className = "dark";
+    document.documentElement.setAttribute("data-theme", "nord");
+    const appStyle = document.createElement("style");
+    appStyle.textContent = "body { background: #111; }";
+    document.head.append(appStyle);
+
+    window.miraShell = {
+      kind: "electron",
+      overlayWindowName: "mira-browser-overlay",
+      invoke: vi.fn(),
+      listen: vi.fn(() => () => {}),
+      pathForFile: vi.fn(() => ""),
+      browserView,
+      onBrowserViewEvent: vi.fn(() => () => {}),
+    };
+
+    stageRef.current = stage;
+    const view = renderHook(
+      (props: { targetId: string | null; overlayActive: boolean }) =>
+        useNativeBrowserView({
+          targetId: props.targetId,
+          stageRef,
+          place,
+          overlayActive: props.overlayActive,
+          onUserInput: () => {},
+        }),
+      { initialProps: { targetId: "t1" as string | null, overlayActive: true } },
+    );
+
+    await frame();
+    await frame();
+    expect(openSpy).toHaveBeenCalledWith("about:blank", "mira-browser-overlay");
+    expect(view.result.current.overlayContainer).toBe(
+      popupDoc.getElementById("mira-browser-overlay-root"),
+    );
+    expect(popupDoc.documentElement.className).toBe("dark");
+    expect(popupDoc.documentElement.getAttribute("data-theme")).toBe("nord");
+    expect(popupDoc.head.querySelector("style:last-child")?.hasAttribute("data-mira-overlay-reset")).toBe(true);
+    expect(browserView).toHaveBeenLastCalledWith({ type: "overlay", visible: true });
+
+    // Occlusion hides overlay immediately before hiding the view.
+    topmost = document.body;
+    await frame();
+    expect(browserView.mock.calls.map(([r]) => (r.type === "overlay" ? `overlay:${r.visible}` : r.type))).toEqual([
+      "show",
+      "overlay:true",
+      "overlay:false",
+      "capture",
+      "hide",
+    ]);
+
+    // Turning overlayActive off keeps the view mounted while hiding the overlay.
+    topmost = stage;
+    view.rerender({ targetId: "t1", overlayActive: false });
+    await frame();
+    expect(browserView).toHaveBeenLastCalledWith({ type: "show", targetId: "t1", bounds: rect });
+
+    // Turning overlayActive back on shows the overlay again.
+    view.rerender({ targetId: "t1", overlayActive: true });
+    await frame();
+    expect(browserView).toHaveBeenLastCalledWith({ type: "overlay", visible: true });
+
+    // Unmounting / switching target hides overlay, hides view, and closes popup.
+    view.rerender({ targetId: null, overlayActive: false });
+    expect(browserView).toHaveBeenCalledWith({ type: "overlay", visible: false });
+    expect(popupWin.close).toHaveBeenCalled();
+
+    appStyle.remove();
+    openSpy.mockRestore();
+  });
+
+  it("keeps the real page working when window.open returns null (unsupported transparency)", async () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    window.miraShell = {
+      kind: "electron",
+      overlayWindowName: "mira-browser-overlay",
+      invoke: vi.fn(),
+      listen: vi.fn(() => () => {}),
+      pathForFile: vi.fn(() => ""),
+      browserView,
+      onBrowserViewEvent: vi.fn(() => () => {}),
+    };
+    stageRef.current = stage;
+    const view = renderHook(() =>
+      useNativeBrowserView({
+        targetId: "t1",
+        stageRef,
+        place,
+        overlayActive: true,
+        onUserInput: () => {},
+      }),
+    );
+
+    await frame();
+    await frame();
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(view.result.current.overlayContainer).toBeNull();
+    expect(browserView.mock.calls).toEqual([[{ type: "show", targetId: "t1", bounds: rect }]]);
+    openSpy.mockRestore();
+  });
+
+  it("mirrors dynamic theme attribute updates in prepareOverlayDocument", async () => {
+    const targetDoc = document.implementation.createHTMLDocument("overlay");
+    document.documentElement.className = "dark";
+    const { dispose } = prepareOverlayDocument(targetDoc, document);
+    expect(targetDoc.documentElement.className).toBe("dark");
+    document.documentElement.className = "light";
+    await Promise.resolve();
+    expect(targetDoc.documentElement.className).toBe("light");
+    dispose();
   });
 });

@@ -33,9 +33,38 @@ class FakeBaseWindow {
   destroyed = false;
   opacity = 1;
   ignoreMouse = false;
+  focusable = true;
   shownInactive = false;
   visible = false;
+  minimized = false;
   bounds = { x: 0, y: 0, width: 1280, height: 800 };
+  contentOffset = { x: 0, y: 0 };
+  zoomFactor = 1;
+  readonly listeners = new Map<string, Handler[]>();
+  readonly wcListeners = new Map<string, Handler[]>();
+  readonly setBoundsCalls: Array<{ bounds: { x: number; y: number; width: number; height: number }; animate?: boolean }> = [];
+  readonly hideCalls = { count: 0 };
+  readonly showInactiveCalls = { count: 0 };
+  readonly setZoomCalls: number[] = [];
+  readonly webContents = {
+    mainFrame: { url: "" },
+    on: (event: string, fn: Handler) => {
+      const list = this.wcListeners.get(event) ?? [];
+      list.push(fn);
+      this.wcListeners.set(event, list);
+    },
+    removeListener: (event: string, fn: Handler) => {
+      const list = this.wcListeners.get(event) ?? [];
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    getZoomFactor: () => this.zoomFactor,
+    setZoomFactor: (z: number) => {
+      this.zoomFactor = z;
+      this.setZoomCalls.push(z);
+    },
+    isDestroyed: () => this.destroyed,
+  };
 
   constructor(opts: Record<string, unknown> = {}) {
     if (typeof opts.x === "number") this.bounds.x = opts.x;
@@ -44,18 +73,49 @@ class FakeBaseWindow {
     if (typeof opts.height === "number") this.bounds.height = opts.height;
     createdWindows.push(this);
   }
+  on(event: string, fn: Handler) {
+    const list = this.listeners.get(event) ?? [];
+    list.push(fn);
+    this.listeners.set(event, list);
+  }
+  removeListener(event: string, fn: Handler) {
+    const list = this.listeners.get(event) ?? [];
+    const idx = list.indexOf(fn);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+  emit(event: string, ...args: unknown[]) {
+    for (const fn of [...(this.listeners.get(event) ?? [])]) fn(...args);
+  }
+  emitWc(event: string, ...args: unknown[]) {
+    for (const fn of [...(this.wcListeners.get(event) ?? [])]) fn(...args);
+  }
   setIgnoreMouseEvents(v: boolean) {
     this.ignoreMouse = v;
+  }
+  setFocusable(v: boolean) {
+    this.focusable = v;
   }
   setOpacity(v: number) {
     this.opacity = v;
   }
+  setBounds(b: { x: number; y: number; width: number; height: number }, animate?: boolean) {
+    this.bounds = { ...b };
+    this.setBoundsCalls.push({ bounds: { ...b }, animate });
+  }
   showInactive() {
     this.shownInactive = true;
     this.visible = true;
+    this.showInactiveCalls.count += 1;
+  }
+  hide() {
+    this.visible = false;
+    this.hideCalls.count += 1;
   }
   isVisible() {
     return this.visible;
+  }
+  isMinimized() {
+    return this.minimized;
   }
   isDestroyed() {
     return this.destroyed;
@@ -63,8 +123,19 @@ class FakeBaseWindow {
   getBounds() {
     return { ...this.bounds };
   }
+  getContentBounds() {
+    return {
+      x: this.bounds.x + this.contentOffset.x,
+      y: this.bounds.y + this.contentOffset.y,
+      width: Math.max(0, this.bounds.width - this.contentOffset.x),
+      height: Math.max(0, this.bounds.height - this.contentOffset.y),
+    };
+  }
   destroy() {
+    if (this.destroyed) return;
     this.destroyed = true;
+    this.visible = false;
+    this.emit("closed");
   }
 }
 
@@ -495,6 +566,162 @@ describe("ElectronCdpBridge", () => {
       /Unsupported CDP command or unknown sessionId/,
     );
   });
+
+  it("shows, tracks, hides, and destroys transparent overlay windows for main and popout", async () => {
+    // Linux supports the overlay only on Wayland, which CI does not run.
+    vi.stubEnv("WAYLAND_DISPLAY", "wayland-0");
+    const asWindow = (win: FakeBaseWindow) => win as unknown as BrowserWindow;
+    mainWin.visible = true;
+    mainWin.bounds = { x: 100, y: 80, width: 1200, height: 800 };
+    mainWin.contentOffset = { x: 0, y: 28 };
+
+    const overlay = new FakeBaseWindow();
+    expect(bridge.attachOverlayWindow(asWindow(mainWin), asWindow(overlay))).toBe(true);
+    expect(bridge.isOverlayWindow(asWindow(overlay))).toBe(true);
+    expect(overlay.ignoreMouse).toBe(true);
+    expect(overlay.focusable).toBe(false);
+    expect(overlay.isVisible()).toBe(false);
+
+    // Even when visible=true, overlay stays hidden until a view is mounted.
+    expect(bridge.setOverlayVisible(asWindow(mainWin), true)).toBe(true);
+    expect(overlay.isVisible()).toBe(false);
+
+    const { targetId } = (await bridge.handleCommand("Target.createTarget", {
+      url: "about:blank",
+    })) as { targetId: string };
+    expect(bridge.setMountedView(targetId, { x: 20, y: 30, width: 640, height: 480 }, asWindow(mainWin), 1.25)).toBe(true);
+    expect(overlay.isVisible()).toBe(true);
+    expect(overlay.bounds).toEqual({ x: 120, y: 138, width: 640, height: 480 });
+    expect(overlay.setZoomCalls).toEqual([1.25]);
+
+    // Follows owner move, resize, and fullscreen transitions.
+    mainWin.bounds = { x: 250, y: 120, width: 1400, height: 900 };
+    mainWin.emit("move");
+    expect(overlay.bounds).toEqual({ x: 270, y: 178, width: 640, height: 480 });
+    mainWin.emit("enter-full-screen");
+    expect(overlay.isVisible()).toBe(true);
+
+    // Hides on minimize/hide and re-shows on restore/show.
+    mainWin.minimized = true;
+    mainWin.emit("minimize");
+    expect(overlay.isVisible()).toBe(false);
+    mainWin.minimized = false;
+    mainWin.emit("restore");
+    expect(overlay.isVisible()).toBe(true);
+
+    // On macOS, `w.show()` after `w.hide()` emits `focus` without `show`.
+    mainWin.visible = false;
+    mainWin.emit("hide");
+    expect(overlay.isVisible()).toBe(false);
+    mainWin.visible = true;
+    mainWin.emit("focus");
+    expect(overlay.isVisible()).toBe(true);
+
+    // On macOS, `show` can also fire while `owner.isVisible()` still reports false.
+    mainWin.visible = false;
+    mainWin.emit("hide");
+    expect(overlay.isVisible()).toBe(false);
+    mainWin.emit("show");
+    expect(overlay.isVisible()).toBe(true);
+    mainWin.visible = true;
+
+    // Switching the target to a popout window hides main's overlay and shows popout's.
+    const popout = new FakeBaseWindow();
+    popout.visible = true;
+    popout.bounds = { x: 400, y: 200, width: 900, height: 700 };
+    const popoutOverlay = new FakeBaseWindow();
+    bridge.attachOverlayWindow(asWindow(popout), asWindow(popoutOverlay));
+    bridge.setOverlayVisible(asWindow(popout), true);
+    bridge.setMountedView(targetId, { x: 10, y: 15, width: 500, height: 350 }, asWindow(popout), 1);
+    expect(overlay.isVisible()).toBe(false);
+    expect(popoutOverlay.isVisible()).toBe(true);
+    expect(popoutOverlay.bounds).toEqual({ x: 410, y: 215, width: 500, height: 350 });
+
+    // Closing the target hides popout's overlay.
+    await bridge.handleCommand("Target.closeTarget", { targetId });
+    expect(popoutOverlay.isVisible()).toBe(false);
+
+    // Crash of overlay renderer destroys it; owner close destroys remaining overlay.
+    popoutOverlay.emitWc("render-process-gone");
+    expect(popoutOverlay.isDestroyed()).toBe(true);
+    mainWin.emit("closed");
+    expect(overlay.isDestroyed()).toBe(true);
+    expect(mainWin.listeners.get("move") ?? []).toHaveLength(0);
+  });
+
+  it("keeps the real view usable when transparent overlays are unsupported", async () => {
+    const unsupportedBridge = new ElectronCdpBridge({
+      getMainWindow: () => mainWin as unknown as BrowserWindow,
+      emitEvent: (ev) => emitted.push(ev),
+      supportsTransparentOverlay: () => false,
+    });
+    try {
+      const asWindow = (win: FakeBaseWindow) => win as unknown as BrowserWindow;
+      const overlay = new FakeBaseWindow();
+      expect(unsupportedBridge.attachOverlayWindow(asWindow(mainWin), asWindow(overlay))).toBe(false);
+      expect(overlay.isDestroyed()).toBe(true);
+      expect(unsupportedBridge.setOverlayVisible(asWindow(mainWin), true)).toBe(false);
+
+      const { targetId } = (await unsupportedBridge.handleCommand("Target.createTarget", {
+        url: "about:blank",
+      })) as { targetId: string };
+      expect(
+        unsupportedBridge.setMountedView(targetId, { x: 0, y: 0, width: 800, height: 600 }, asWindow(mainWin)),
+      ).toBe(true);
+      expect(mainWin.children).toHaveLength(1);
+    } finally {
+      await unsupportedBridge.dispose();
+    }
+  });
+
+  it("destroys overlay windows during bridge dispose and cleans IPC lifecycle on reload/crash", async () => {
+    vi.stubEnv("WAYLAND_DISPLAY", "wayland-0");
+    ipcHandlers.clear();
+    const asWindow = (win: FakeBaseWindow) => win as unknown as BrowserWindow;
+    const shellWin = new FakeBaseWindow();
+    shellWin.visible = true;
+    shellWin.webContents.mainFrame = { url: `${DEV_ORIGIN}/index.html` };
+    shellWin.zoomFactor = 1.5;
+
+    const handle = registerBrowserHost({
+      getMainWindow: () => asWindow(shellWin),
+      getCoreInfo: () => null,
+      onCoreReady: () => () => {},
+    });
+    try {
+      const ipc = ipcHandlers.get(BROWSER_VIEW_CHANNEL)!;
+      const overlay1 = new FakeBaseWindow();
+      handle.attachOverlayWindow(asWindow(shellWin), asWindow(overlay1));
+      expect(
+        await ipc(
+          { sender: shellWin.webContents, senderFrame: shellWin.webContents.mainFrame },
+          { type: "overlay", visible: true },
+        ),
+      ).toBe(true);
+
+      // Reload (did-navigate) destroys the overlay cleanly.
+      shellWin.emitWc("did-navigate");
+      expect(overlay1.isDestroyed()).toBe(true);
+
+      // Render crash also destroys the overlay cleanly.
+      const overlay2 = new FakeBaseWindow();
+      handle.attachOverlayWindow(asWindow(shellWin), asWindow(overlay2));
+      shellWin.emitWc("render-process-gone");
+      expect(overlay2.isDestroyed()).toBe(true);
+
+      // stop() destroys any surviving overlay before returning.
+      const overlay3 = new FakeBaseWindow();
+      handle.attachOverlayWindow(asWindow(shellWin), asWindow(overlay3));
+      await handle.stop();
+      expect(overlay3.isDestroyed()).toBe(true);
+    } finally {
+      handle.disposeIpc();
+    }
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe("ElectronBrowserHostClient", () => {
@@ -613,13 +840,9 @@ describe("ElectronBrowserHostClient", () => {
   it("keeps the browser-view IPC handler registered across stop() until disposeIpc()", async () => {
     ipcHandlers.clear();
     createdWindows.length = 0;
-    const win = new FakeBaseWindow() as unknown as FakeBaseWindow & {
-      webContents: { mainFrame: { url: string }; on: () => void };
-      on: () => void;
-    };
+    const win = new FakeBaseWindow();
     const mainFrame = { url: `${DEV_ORIGIN}/index.html` };
-    win.webContents = { mainFrame, on: () => {} };
-    win.on = () => {};
+    win.webContents.mainFrame = mainFrame;
 
     const handle = registerBrowserHost({
       getMainWindow: () => win as unknown as BrowserWindow,

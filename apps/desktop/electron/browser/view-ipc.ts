@@ -27,18 +27,26 @@ export function registerBrowserViewIpc(bridge: ElectronCdpBridge): () => void {
     }
     if (!watched.has(window)) {
       watched.add(window);
-      // The view must leave the window before it is destroyed or reloads.
-      const release = () => bridge.setMountedView(null, undefined, window);
-      window.on("close", release);
-      window.webContents.on("did-navigate", release);
-      window.webContents.on("render-process-gone", release);
+      // The view must leave the window before it hides/closes, and the overlay
+      // is destroyed once the window actually closes, reloads, or crashes.
+      const hideView = () => bridge.setMountedView(null, undefined, window);
+      const releaseAll = () => {
+        bridge.setMountedView(null, undefined, window);
+        bridge.destroyOverlay(window);
+      };
+      window.on("close", hideView);
+      window.on("closed", () => bridge.destroyOverlay(window));
+      window.webContents.on("did-navigate", releaseAll);
+      window.webContents.on("render-process-gone", releaseAll);
     }
-    const { type, targetId, bounds } = (request ?? {}) as {
+    const { type, targetId, bounds, visible } = (request ?? {}) as {
       type?: unknown;
       targetId?: unknown;
       bounds?: Record<string, unknown>;
+      visible?: unknown;
     };
     if (type === "hide") return bridge.setMountedView(null, undefined, window);
+    if (type === "overlay") return bridge.setOverlayVisible(window, visible === true);
     if (typeof targetId !== "string") return false;
     if (type === "capture") return bridge.captureView(targetId);
     if (type !== "show" || !bounds) return false;
@@ -47,7 +55,7 @@ export function registerBrowserViewIpc(bridge: ElectronCdpBridge): () => void {
       (value) => Number(value) * zoom,
     ) as [number, number, number, number];
     if (![x, y, width, height].every(Number.isFinite)) return false;
-    return bridge.setMountedView(targetId, { x, y, width, height }, window);
+    return bridge.setMountedView(targetId, { x, y, width, height }, window, zoom);
   };
 
   ipcMain.handle(BROWSER_VIEW_CHANNEL, handle);

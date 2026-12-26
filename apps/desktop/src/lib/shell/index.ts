@@ -32,7 +32,7 @@ function getElectronShell(): MiraElectronShell | null {
 /** The Electron bridge for the native browser view; null in every other shell. */
 export function getBrowserViewHost(): Pick<
   MiraElectronShell,
-  "browserView" | "onBrowserViewEvent"
+  "browserView" | "onBrowserViewEvent" | "overlayWindowName"
 > | null {
   const shell = getElectronShell();
   return shell && typeof shell.browserView === "function" ? shell : null;

@@ -47,6 +47,34 @@ export type BrowserViewEvent =
   | { readonly type: "input"; readonly targetId: string }
   | { readonly type: "context-menu"; readonly targetId: string; readonly x: number; readonly y: number };
 
+interface MountedEntry {
+  readonly targetId: string;
+  bounds: BrowserViewBounds;
+  zoom: number;
+}
+
+interface OverlayState {
+  window: BrowserWindow | null;
+  visible: boolean;
+  zoom: number;
+  cleanupListeners: (() => void) | null;
+}
+
+/**
+ * Reports whether a transparent click-through overlay child window can be
+ * displayed safely without painting an opaque rectangle over the real page.
+ */
+export function isTransparentOverlaySupported(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (platform === "darwin" || platform === "win32") return true;
+  if (platform === "linux") {
+    return Boolean(env.WAYLAND_DISPLAY?.trim());
+  }
+  return false;
+}
+
 const USER_INPUT_TYPES = new Set(["mouseDown", "mouseWheel", "keyDown", "rawKeyDown"]);
 
 type ElectronStorageType =
@@ -93,15 +121,200 @@ export class ElectronCdpBridge {
   private readonly defaultContextId = "default";
   private parkedWindow: BaseWindow | null = null;
   /** Target shown in each shell window (main window and browser pop-out). */
-  private readonly mounted = new Map<BrowserWindow, string>();
+  private readonly mounted = new Map<BrowserWindow, MountedEntry>();
+  /** Transparent click-through overlay child window per shell window. */
+  private readonly overlays = new Map<BrowserWindow, OverlayState>();
+  private readonly overlayWindowSet = new WeakSet<BrowserWindow>();
 
   constructor(
     private readonly options: {
       readonly getMainWindow: () => BrowserWindow | null;
       readonly emitEvent: (ev: CdpBridgeEvent) => void;
       readonly emitViewEvent?: (window: BrowserWindow, ev: BrowserViewEvent) => void;
+      readonly supportsTransparentOverlay?: () => boolean;
     },
   ) {}
+
+  private canUseTransparentOverlay(): boolean {
+    return this.options.supportsTransparentOverlay
+      ? this.options.supportsTransparentOverlay()
+      : isTransparentOverlaySupported();
+  }
+
+  isOverlayWindow(window: BrowserWindow): boolean {
+    return this.overlayWindowSet.has(window);
+  }
+
+  /**
+   * Registers a transparent click-through child window created for `owner`'s
+   * portal overlay. Keeps it hidden until a real page is mounted, `owner` is
+   * visible and unminimized, and the renderer reports overlay effects active.
+   */
+  attachOverlayWindow(owner: BrowserWindow, overlay: BrowserWindow): boolean {
+    if (!this.canUseTransparentOverlay() || owner.isDestroyed() || overlay.isDestroyed()) {
+      if (!overlay.isDestroyed()) {
+        try {
+          overlay.destroy();
+        } catch {
+          // ignore
+        }
+      }
+      return false;
+    }
+
+    const existing = this.overlays.get(owner);
+    const keepVisible = existing?.visible ?? false;
+    if (existing?.window && existing.window !== overlay) {
+      this.destroyOverlay(owner);
+    } else if (existing?.cleanupListeners) {
+      existing.cleanupListeners();
+    }
+
+    this.overlayWindowSet.add(overlay);
+    overlay.setIgnoreMouseEvents(true);
+    if (typeof overlay.setFocusable === "function") {
+      overlay.setFocusable(false);
+    }
+
+    const onSync = () => this.syncOverlay(owner);
+    const onShow = () => this.syncOverlay(owner, true);
+    const onHide = () => {
+      const current = this.overlays.get(owner);
+      if (current?.window && !current.window.isDestroyed() && current.window.isVisible()) {
+        current.window.hide();
+      }
+    };
+    const onDestroy = () => this.destroyOverlay(owner);
+    const onOverlayClosed = () => {
+      const current = this.overlays.get(owner);
+      if (!current || current.window !== overlay) return;
+      this.destroyOverlay(owner);
+    };
+
+    const ownerEvents = [
+      ["move", onSync],
+      ["moved", onSync],
+      ["resize", onSync],
+      ["resized", onSync],
+      ["enter-full-screen", onSync],
+      ["leave-full-screen", onSync],
+      ["show", onShow],
+      ["focus", onSync],
+      ["restore", onShow],
+      ["hide", onHide],
+      ["minimize", onHide],
+      ["close", onHide],
+      ["closed", onDestroy],
+    ] as const;
+
+    for (const [ev, handler] of ownerEvents) {
+      owner.on(ev as never, handler);
+    }
+    overlay.on("closed", onOverlayClosed);
+    overlay.webContents.on("render-process-gone", onOverlayClosed);
+
+    const cleanupListeners = () => {
+      for (const [ev, handler] of ownerEvents) {
+        if (!owner.isDestroyed()) {
+          owner.removeListener(ev as never, handler);
+        }
+      }
+      if (!overlay.isDestroyed()) {
+        overlay.removeListener("closed", onOverlayClosed);
+        if (!overlay.webContents.isDestroyed()) {
+          overlay.webContents.removeListener("render-process-gone", onOverlayClosed);
+        }
+      }
+    };
+
+    this.overlays.set(owner, {
+      window: overlay,
+      visible: keepVisible,
+      // Sentinel forces the first syncOverlay to apply the owner's current zoom factor.
+      zoom: -1,
+      cleanupListeners,
+    });
+    this.syncOverlay(owner);
+    return true;
+  }
+
+  setOverlayVisible(owner: BrowserWindow, visible: boolean): boolean {
+    if (!this.canUseTransparentOverlay()) {
+      this.destroyOverlay(owner);
+      return false;
+    }
+    const existing = this.overlays.get(owner);
+    if (!existing) {
+      if (!visible) return true;
+      this.overlays.set(owner, {
+        window: null,
+        visible: true,
+        zoom: -1,
+        cleanupListeners: null,
+      });
+      return false;
+    }
+    existing.visible = visible;
+    this.syncOverlay(owner);
+    return Boolean(existing.window && !existing.window.isDestroyed());
+  }
+
+  destroyOverlay(owner: BrowserWindow): void {
+    const state = this.overlays.get(owner);
+    if (!state) return;
+    this.overlays.delete(owner);
+    state.cleanupListeners?.();
+    if (state.window && !state.window.isDestroyed()) {
+      try {
+        state.window.destroy();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private syncOverlay(owner: BrowserWindow, assumeOwnerVisible = false): void {
+    const state = this.overlays.get(owner);
+    if (!state?.window || state.window.isDestroyed()) return;
+    const overlay = state.window;
+    const entry = this.mounted.get(owner);
+    const rec = entry ? this.targets.get(entry.targetId) : undefined;
+    const shouldShow =
+      this.canUseTransparentOverlay() &&
+      state.visible &&
+      entry !== undefined &&
+      rec !== undefined &&
+      rec.mountedInMain &&
+      !owner.isDestroyed() &&
+      (assumeOwnerVisible || owner.isVisible()) &&
+      !owner.isMinimized();
+
+    if (!shouldShow) {
+      if (overlay.isVisible()) {
+        overlay.hide();
+      }
+      return;
+    }
+
+    const content = owner.getContentBounds();
+    const nextBounds = {
+      x: Math.round(content.x + entry.bounds.x),
+      y: Math.round(content.y + entry.bounds.y),
+      width: Math.max(1, Math.round(entry.bounds.width)),
+      height: Math.max(1, Math.round(entry.bounds.height)),
+    };
+    overlay.setBounds(nextBounds, false);
+    if (Math.abs(state.zoom - entry.zoom) > 0.001) {
+      state.zoom = entry.zoom;
+      if (!overlay.webContents.isDestroyed()) {
+        overlay.webContents.setZoomFactor(entry.zoom);
+      }
+    }
+    overlay.setIgnoreMouseEvents(true);
+    if (!overlay.isVisible()) {
+      overlay.showInactive();
+    }
+  }
 
   private ensureParkedWindow(): BaseWindow {
     if (!this.parkedWindow || this.parkedWindow.isDestroyed()) {
@@ -230,25 +443,45 @@ export class ElectronCdpBridge {
     targetId: string | null,
     bounds?: BrowserViewBounds,
     window: BrowserWindow | null = this.options.getMainWindow(),
+    zoom = 1,
   ): boolean {
     if (!window) return false;
     const current = this.mounted.get(window);
-    if (current && current !== targetId) this.parkView(window, current);
-    if (!targetId) return true;
-    const rec = this.targets.get(targetId);
-    if (!rec || window.isDestroyed()) return false;
-    for (const [other, tid] of this.mounted) {
-      if (other !== window && tid === targetId) this.mounted.delete(other);
+    if (current && current.targetId !== targetId) this.parkView(window, current.targetId);
+    if (!targetId) {
+      this.syncOverlay(window);
+      return true;
     }
-    this.attachViewToWindow(rec, window, bounds ?? { x: 0, y: 0, width: 1280, height: 800 }, true);
+    const rec = this.targets.get(targetId);
+    if (!rec || window.isDestroyed()) {
+      this.syncOverlay(window);
+      return false;
+    }
+    for (const [other, entry] of [...this.mounted.entries()]) {
+      if (other !== window && entry.targetId === targetId) {
+        this.mounted.delete(other);
+        this.syncOverlay(other);
+      }
+    }
+    const rawBounds = bounds ?? { x: 0, y: 0, width: 1280, height: 800 };
+    const roundedBounds: BrowserViewBounds = {
+      x: Math.round(rawBounds.x),
+      y: Math.round(rawBounds.y),
+      width: Math.max(1, Math.round(rawBounds.width)),
+      height: Math.max(1, Math.round(rawBounds.height)),
+    };
+    const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+    this.attachViewToWindow(rec, window, roundedBounds, true);
     rec.view.setVisible(true);
-    this.mounted.set(window, targetId);
+    this.mounted.set(window, { targetId, bounds: roundedBounds, zoom: safeZoom });
     this.applyDisplayScale(rec);
+    this.syncOverlay(window);
     return true;
   }
 
   private parkView(window: BrowserWindow, targetId: string): void {
     this.mounted.delete(window);
+    this.syncOverlay(window);
     const rec = this.targets.get(targetId);
     if (!rec) return;
     this.attachViewToWindow(
@@ -633,8 +866,8 @@ export class ElectronCdpBridge {
     this.targets.set(targetId, rec);
 
     const owner = (): BrowserWindow | null => {
-      for (const [window, tid] of this.mounted) {
-        if (tid === targetId && !window.isDestroyed()) return window;
+      for (const [window, entry] of this.mounted) {
+        if (entry.targetId === targetId && !window.isDestroyed()) return window;
       }
       return null;
     };
@@ -726,9 +959,10 @@ export class ElectronCdpBridge {
     const rec = this.targets.get(targetId);
     if (!rec) return false;
     this.targets.delete(targetId);
-    for (const [win, tid] of this.mounted) {
-      if (tid === targetId) {
+    for (const [win, entry] of [...this.mounted.entries()]) {
+      if (entry.targetId === targetId) {
         this.mounted.delete(win);
+        this.syncOverlay(win);
       }
     }
     if (rec.cdpSessionId) {
@@ -776,6 +1010,9 @@ export class ElectronCdpBridge {
   }
 
   async dispose(): Promise<void> {
+    for (const owner of [...this.overlays.keys()]) {
+      this.destroyOverlay(owner);
+    }
     await this.closeAllTargets();
     if (this.parkedWindow && !this.parkedWindow.isDestroyed()) {
       this.parkedWindow.destroy();

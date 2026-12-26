@@ -216,9 +216,43 @@ export interface PersistedWindowState {
 /** Renderer requests for the native browser view, and the view's events back. */
 export const BROWSER_VIEW_CHANNEL = "mira:browser-view";
 export const BROWSER_VIEW_EVENT_CHANNEL = "mira:browser-view-event";
+/** Fixed window name allowed from shell windows solely for the transparent browser overlay portal. */
+export const BROWSER_OVERLAY_WINDOW_NAME = "mira-browser-overlay";
+
+export function isAllowedBrowserOverlayOpen(details: {
+  readonly url: string;
+  readonly frameName: string;
+  readonly senderUrl: string;
+  readonly referrerUrl?: string;
+  readonly expectedOrigin: string;
+  readonly isShellWindow: boolean;
+  readonly transparentSupported: boolean;
+}): boolean {
+  if (
+    !details.transparentSupported ||
+    !details.isShellWindow ||
+    details.frameName !== BROWSER_OVERLAY_WINDOW_NAME
+  ) {
+    return false;
+  }
+  if (details.url !== "about:blank" && details.url !== "") {
+    return false;
+  }
+  if (!isAllowedShellSenderUrl(details.senderUrl, details.expectedOrigin)) {
+    return false;
+  }
+  if (
+    details.referrerUrl &&
+    !isAllowedShellSenderUrl(details.referrerUrl, details.expectedOrigin)
+  ) {
+    return false;
+  }
+  return true;
+}
 
 export interface MiraShellApi {
   readonly kind: "electron";
+  readonly overlayWindowName?: string;
   browserView(request: Record<string, unknown>): Promise<unknown>;
   onBrowserViewEvent(handler: (event: unknown) => void): () => void;
   invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
