@@ -148,6 +148,71 @@ describe("model install", () => {
   });
 });
 
+describe("results kept across restarts", () => {
+  function start(root: string, sha256 = "a") {
+    const read: string[] = [];
+    const install = new ModelInstall({
+      id: "astrlink-guard",
+      name: "Guard",
+      minScore: 0.8,
+      dir: root,
+      files: [{ name: "model.bin", size: 5, sha256, url: "" }],
+      localDirs: [],
+      runner: {
+        find: async (text) => {
+          read.push(text);
+          const start = text.indexOf("张伟");
+          return start < 0 ? [] : [{ start, end: start + 2, label: "private_person", score: 0.9 }];
+        },
+        stop: () => {},
+      },
+      onChange: () => {},
+    });
+    const detect = (text: string) => install.model.detect({ text, kinds: new Set(["PERSON"]) });
+    return { install, read, detect };
+  }
+
+  function makeRoot(): string {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "privacy-model-"));
+    dirs.push(root);
+    return root;
+  }
+
+  test("does not read the same text again, and never stores it", async () => {
+    const root = makeRoot();
+    const first = start(root);
+    const found = await first.detect("请联系张伟确认");
+    expect(found).toHaveLength(1);
+    expect(await first.detect("没有姓名")).toEqual([]);
+    first.install.dispose();
+    expect(fs.readFileSync(path.join(root, "results.json"), "utf8")).not.toContain("张伟");
+
+    const second = start(root);
+    expect(await second.detect("请联系张伟确认")).toEqual(found);
+    expect(await second.detect("没有姓名")).toEqual([]);
+    expect(second.read).toEqual([]);
+    second.install.dispose();
+  });
+
+  test("reads again with other model files or a damaged file", async () => {
+    const root = makeRoot();
+    const first = start(root);
+    await first.detect("请联系张伟确认");
+    first.install.dispose();
+
+    const other = start(root, "b");
+    expect(await other.detect("请联系张伟确认")).toHaveLength(1);
+    expect(other.read).toHaveLength(1);
+    other.install.dispose();
+
+    fs.writeFileSync(path.join(root, "results.json"), "[[");
+    const damaged = start(root);
+    expect(await damaged.detect("请联系张伟确认")).toHaveLength(1);
+    expect(damaged.read).toHaveLength(1);
+    damaged.install.dispose();
+  });
+});
+
 describe("privacy filter replies", () => {
   test("waits for a whole reply and turns byte offsets into characters", () => {
     const text = Buffer.from("联系😀张伟");

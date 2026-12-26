@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as path from "node:path";
 import type {
   PrivacyDetector,
   PrivacyModelService,
@@ -7,6 +8,7 @@ import type {
 } from "@mira/privacy-api";
 import type { ModelSpan } from "./classifier.ts";
 import { downloadSize, findLocal, installFile, missingFiles, type ModelFile } from "./files.ts";
+import { SpanCache } from "./span-cache.ts";
 import { PRIVACY_MODEL_KINDS, toFindings } from "./spans.ts";
 
 const PROGRESS_MS = 300;
@@ -34,17 +36,28 @@ export class ModelInstall {
   private installed: boolean;
   private install: { readonly abort: AbortController; total: number; done: number } | undefined;
   private error: string | undefined;
+  private readonly cache: SpanCache;
   readonly model: PrivacyDetector;
 
   constructor(readonly options: ModelInstallOptions) {
     this.installed = missingFiles(options.dir, options.files).length === 0;
+    this.cache = new SpanCache(
+      path.join(options.dir, "results.json"),
+      options.files.map((f) => f.sha256).join(),
+    );
     this.model = {
       // Part of the key findings are cached under, so each model has its own.
       id: `privacy-model/${options.id}`,
       kinds: PRIVACY_MODEL_KINDS,
       detect: async ({ text, kinds, signal }) => {
         if (!PRIVACY_MODEL_KINDS.some((k) => kinds.has(k.kind)) || !/\p{L}{2}/u.test(text)) return [];
-        return toFindings(text, await options.runner.find(text, signal), options.minScore);
+        const key = this.cache.key(text);
+        let spans = this.cache.get(key);
+        if (!spans) {
+          spans = await options.runner.find(text, signal);
+          this.cache.set(key, spans);
+        }
+        return toFindings(text, spans, options.minScore);
       },
     };
   }
@@ -93,6 +106,7 @@ export class ModelInstall {
     this.installed = false;
     this.stop();
     this.error = undefined;
+    this.cache.clear();
     await fs.promises.rm(this.options.dir, { recursive: true, force: true });
     this.options.onChange();
   }
@@ -105,6 +119,7 @@ export class ModelInstall {
   dispose(): void {
     this.install?.abort.abort();
     this.stop();
+    this.cache.save();
   }
 
   private async run(): Promise<void> {
