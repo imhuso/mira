@@ -529,6 +529,34 @@ describe("storage settings", () => {
     expect(screen.queryAllByText("Delivered session messages")).toHaveLength(1);
   });
 
+  it("shows only the translated reason for skipped items and hides raw detail", async () => {
+    core.replies["storage.history"] = () => ({
+      runs: [
+        {
+          ...RUN,
+          trigger: "manual",
+          state: "done",
+          finishedAt: 2_000,
+          skipped: 1,
+          issues: [
+            {
+              categoryId: "sessions.archived",
+              label: "feat/keep-me",
+              outcome: "skipped",
+              reason: "unpushed_commits",
+              detail: "raw English detail from core",
+            },
+          ],
+        },
+      ],
+    });
+    await renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /^Manual cleanup/ }));
+    expect(screen.getByText("feat/keep-me")).toBeTruthy();
+    expect(screen.getByText(en.settings.storage.reasons.unpushed_commits)).toBeTruthy();
+    expect(screen.queryByText("raw English detail from core")).toBeNull();
+  });
+
   it("says so when another cleanup is already active", async () => {
     core.replies["storage.clean"] = () => {
       throw new RpcError("busy", -32000, { code: "STORAGE_RUN_ACTIVE" });

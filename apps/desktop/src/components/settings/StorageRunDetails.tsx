@@ -57,11 +57,6 @@ export function StorageRunDetails({ run }: { readonly run: StorageRun }) {
                   <div className="break-words text-[11.5px] text-[var(--fg-muted)]">
                     {storageReason(issue.reason, t)}
                   </div>
-                  {issue.outcome === "skipped" && issue.detail && (
-                    <div className="break-words text-[11px] text-[var(--fg-subtle)]">
-                      {issue.detail}
-                    </div>
-                  )}
                 </li>
               ))}
             </ul>
