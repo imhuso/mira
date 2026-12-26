@@ -83,6 +83,7 @@ async function seedRetentionFixture(): Promise<SeedFixture> {
     parentSessionId: "root_active",
     archived: true,
     archivedAt: NOW - 5 * DAY_MS,
+    systemPrompt: "legacy child prompt",
   });
   await store.agents.upsert({
     id: "ag_arch_5d",
@@ -118,11 +119,54 @@ async function seedRetentionFixture(): Promise<SeedFixture> {
     },
   ]);
 
-  // 3. Archived root session (>14d) with telemetry, heavy tool payload, and >4096 search doc
+  // 2b. Archived subagent (>14d archived child whose `agents` row is ALSO expired >14d)
+  await store.kv.set("session:child_archived_20d", {
+    id: "child_archived_20d",
+    parentSessionId: "root_active",
+    archived: true,
+    archivedAt: NOW - 20 * DAY_MS,
+    systemPrompt: "legacy expired archived child prompt",
+  });
+  await store.agents.upsert({
+    id: "ag_arch_20d",
+    name: "archived-20d-expired-subagent",
+    parentSessionId: "root_active",
+    childSessionId: "child_archived_20d",
+    role: "coder",
+    status: "expired",
+    assignment: "old archived task",
+    requestCount: 2,
+    tokens: 200,
+    cost: 0.02,
+    linesAdded: 0,
+    linesRemoved: 0,
+    continuationCount: 0,
+    startedAt: NOW - 22 * DAY_MS,
+    endedAt: NOW - 20 * DAY_MS,
+    lastActivityAt: NOW - 20 * DAY_MS,
+    depth: 1,
+  });
+  await store.events.appendBatch!([
+    {
+      type: "session.event",
+      streamId: "child_archived_20d",
+      timestamp: NOW - 20 * DAY_MS,
+      payload: { event: { type: "text.delta", text: "old archived child turn 1" } },
+    },
+    {
+      type: "session.event",
+      streamId: "child_archived_20d",
+      timestamp: NOW - 20 * DAY_MS,
+      payload: { event: { type: "text.delta", text: "old archived child turn 2" } },
+    },
+  ]);
+
+  // 3. Archived root session (>14d) with telemetry, heavy tool payload, legacy systemPrompt, and >4096 search doc
   await store.kv.set("session:root_archived_20d", {
     id: "root_archived_20d",
     archived: true,
     archivedAt: NOW - 20 * DAY_MS,
+    systemPrompt: "legacy root prompt",
   });
   await store.events.appendBatch!([
     {
@@ -191,7 +235,7 @@ async function seedRetentionFixture(): Promise<SeedFixture> {
   const raw = new DatabaseSync(dbPath);
   raw
     .prepare(
-      "UPDATE kv_entries SET updated_at = ? WHERE key IN ('session:child_orphan_kv', 'prompt_blob:orphan', 'status.usage:child_expired')",
+      "UPDATE kv_entries SET updated_at = ? WHERE key IN ('session:child_orphan_kv', 'session:child_archived_20d', 'prompt_blob:orphan', 'status.usage:child_expired')",
     )
     .run(NOW - 5 * DAY_MS);
   raw.close();
@@ -209,8 +253,8 @@ describe("SqliteStore retention policy, compactStorage(prune:false), and reclaim
       const rDefault = s1.pruneStaleData(NOW);
       const rExplicit = s2.pruneStaleData(NOW, DEFAULT_STORAGE_RETENTION_POLICY);
       expect(rDefault).toEqual(rExplicit);
-      expect(rDefault.agentsDeleted).toBe(1);
-      expect(rDefault.subagentSessionsDeleted).toBe(2);
+      expect(rDefault.agentsDeleted).toBe(2);
+      expect(rDefault.subagentSessionsDeleted).toBe(3);
       expect(rDefault.subagentTranscriptEventsDeleted).toBe(2);
       expect(rDefault.archivedRootEventsPruned).toBe(2);
       expect(rDefault.archivedToolPayloadsTrimmed).toBe(1);
@@ -240,7 +284,7 @@ describe("SqliteStore retention policy, compactStorage(prune:false), and reclaim
         expect(res.agentsDeleted).toBe(0);
         expect(res.subagentSessionsDeleted).toBeUndefined();
         // Other rules still ran
-        expect(res.subagentTranscriptEventsDeleted).toBe(2);
+        expect(res.subagentTranscriptEventsDeleted).toBe(4);
         expect(res.archivedRootEventsPruned).toBe(2);
 
         // Neither expired agent nor orphan child nor their event_logs were deleted directly or indirectly
@@ -266,7 +310,7 @@ describe("SqliteStore retention policy, compactStorage(prune:false), and reclaim
       }
     });
 
-    it(`disabling subagentTranscripts keeps archived child event_log (${mode})`, async () => {
+    it(`disabling subagentTranscripts keeps archived child event_log even when agents expired and across repeated runs (${mode})`, async () => {
       const fx = await seedRetentionFixture();
       try {
         const store = createSqliteStore({ filename: fx.dbPath });
@@ -284,9 +328,34 @@ describe("SqliteStore retention policy, compactStorage(prune:false), and reclaim
         expect(
           await store.events.read({ streamId: "child_archived_5d" }),
         ).toHaveLength(2);
+        // Critical C8 indirect path: archived 20d child whose `agents` row also expired (>14d)
+        // must NOT lose its event_log via staleAgentChildren -> orphan event_log sweep.
+        expect(
+          await store.events.read({ streamId: "child_archived_20d" }),
+        ).toHaveLength(2);
+        // Legacy inline systemPrompt on archived children is preserved while subagentTranscripts is off.
+        const child5dKv = await store.kv.get<Record<string, unknown>>(
+          "session:child_archived_5d",
+        );
+        expect(child5dKv?.systemPrompt).toBe("legacy child prompt");
+        const child20dKv = await store.kv.get<Record<string, unknown>>(
+          "session:child_archived_20d",
+        );
+        expect(child20dKv?.systemPrompt).toBe("legacy expired archived child prompt");
+
         // Other rules still ran
-        expect(res.agentsDeleted).toBe(1);
+        expect(res.agentsDeleted).toBe(2);
         expect(res.archivedRootEventsPruned).toBe(2);
+
+        // Second run must ALSO keep child_archived_20d's event_log (no delayed orphan sweep).
+        const res2 =
+          mode === "prune"
+            ? store.pruneStaleData(NOW + 2 * DAY_MS, policy)
+            : store.compactStorage({ nowMs: NOW + 2 * DAY_MS, policy }).pruned;
+        expect(res2.subagentTranscriptEventsDeleted).toBeUndefined();
+        expect(
+          await store.events.read({ streamId: "child_archived_20d" }),
+        ).toHaveLength(2);
 
         await store.close();
       } finally {
@@ -294,7 +363,7 @@ describe("SqliteStore retention policy, compactStorage(prune:false), and reclaim
       }
     });
 
-    it(`disabling archivedTranscripts keeps telemetry, tool payloads, and search docs intact (${mode})`, async () => {
+    it(`disabling archivedTranscripts keeps telemetry, tool payloads, search docs, and legacy systemPrompt intact (${mode})`, async () => {
       const fx = await seedRetentionFixture();
       try {
         const store = createSqliteStore({ filename: fx.dbPath });
@@ -323,8 +392,13 @@ describe("SqliteStore retention policy, compactStorage(prune:false), and reclaim
         );
         expect(docState?.content.length).toBe(9000);
 
+        const rootKv = await store.kv.get<Record<string, unknown>>(
+          "session:root_archived_20d",
+        );
+        expect(rootKv?.systemPrompt).toBe("legacy root prompt");
+
         // Other rules still ran
-        expect(res.agentsDeleted).toBe(1);
+        expect(res.agentsDeleted).toBe(2);
         expect(res.subagentTranscriptEventsDeleted).toBe(2);
 
         await store.close();
@@ -351,12 +425,16 @@ describe("SqliteStore retention policy, compactStorage(prune:false), and reclaim
             : store.compactStorage({ nowMs: NOW, policy }).pruned;
 
         expect(res.agentsDeleted).toBe(0);
-        expect(res.subagentTranscriptEventsDeleted).toBeUndefined();
+        // 5d archived child kept under 7d threshold; 20d archived child pruned (2 events)
+        expect(res.subagentTranscriptEventsDeleted).toBe(2);
         expect(res.archivedRootEventsPruned).toBeUndefined();
         expect(await store.agents.get("ag_expired")).toBeDefined();
         expect(
           await store.events.read({ streamId: "child_archived_5d" }),
         ).toHaveLength(2);
+        expect(
+          await store.events.read({ streamId: "child_archived_20d" }),
+        ).toHaveLength(0);
         expect(
           await store.events.read({ streamId: "root_archived_20d" }),
         ).toHaveLength(4);

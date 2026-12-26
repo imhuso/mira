@@ -733,53 +733,136 @@ describe("StorageService core areas, S1-S9, and C1-C11", () => {
     ).sessions.get(sWaiting)!;
     internalWait.outcome = { state: "needs_user", summary: "waiting", updatedAt: oldMs };
 
+    const sRunning = await createOldArchived("Running Archived");
+    const internalRunning = (
+      h.sessions as unknown as { sessions: Map<string, Record<string, unknown>> }
+    ).sessions.get(sRunning)!;
+    internalRunning.status = "running";
+
+    const sQueued = await createOldArchived("Queued Prompt Archived");
+    const internalQueued = (
+      h.sessions as unknown as { sessions: Map<string, Record<string, unknown>> }
+    ).sessions.get(sQueued)!;
+    internalQueued.queuedPrompts = [{ id: "q1", text: "queued", createdAt: oldMs }];
+
+    const sPendingReminder = await createOldArchived("Pending Reminder Archived");
+    const automationsSvc = h.kernel.services.tryGet<{
+      hasPendingReminder?(sessionId: string): boolean;
+    }>("automations");
+    if (automationsSvc) {
+      automationsSvc.hasPendingReminder = (id: string) => id === sPendingReminder;
+    } else {
+      h.kernel.services.register(
+        "automations",
+        { hasPendingReminder: (id: string) => id === sPendingReminder },
+        "test",
+      );
+    }
+
+    const sUnattendedBlocked = await createOldArchived("Unattended Blocked Archived");
+    const unattendedSvc = h.kernel.services.tryGet<{
+      hasPendingAttentionForSession?(sessionId: string): boolean;
+    }>("unattended");
+    if (unattendedSvc) {
+      unattendedSvc.hasPendingAttentionForSession = (id: string) =>
+        id === sUnattendedBlocked;
+    } else {
+      h.kernel.services.register(
+        "unattended",
+        {
+          hasPendingAttentionForSession: (id: string) =>
+            id === sUnattendedBlocked,
+        },
+        "test",
+      );
+    }
+
+    const sUndelivered = await createOldArchived("Patch Ready Isolation Archived");
+    const listAgentsSpy = vi.spyOn(h.router.agents, "listAgents").mockReturnValue([
+      {
+        id: "ag_undelivered_iso",
+        parentSessionId: sUndelivered,
+        childSessionId: undefined,
+        status: "expired",
+        endedAt: oldMs,
+        isolation: { status: "patch_ready", worktreePath: "/tmp/wt" },
+      },
+    ] as never);
+
     const sChangesBeforeClean = await createOldArchived("Becomes Pinned After Preview");
     const sUnarchivedBeforeClean = await createOldArchived("Unarchived After Preview");
 
-    const preview = await h.storage.preview({
-      categories: ["sessions.archived"],
-      olderThanDays: 30,
-    });
-    expect(preview.requiresPermanentConfirmation).toBe(true);
-    const cat = preview.categories[0]!;
-    const previewIds = new Set(cat.items.map((i) => i.id));
-    expect(previewIds.has(sSafe)).toBe(true);
-    expect(previewIds.has(sChangesBeforeClean)).toBe(true);
-    expect(previewIds.has(sUnarchivedBeforeClean)).toBe(true);
+    try {
+      const preview = await h.storage.preview({
+        categories: ["sessions.archived"],
+        olderThanDays: 30,
+      });
+      expect(preview.requiresPermanentConfirmation).toBe(true);
+      const cat = preview.categories[0]!;
+      const previewIds = new Set(cat.items.map((i) => i.id));
+      expect(previewIds.has(sSafe)).toBe(true);
+      expect(previewIds.has(sChangesBeforeClean)).toBe(true);
+      expect(previewIds.has(sUnarchivedBeforeClean)).toBe(true);
+      for (const protectedId of [
+        sPinned,
+        sPinnedDescParent,
+        sOpenTodos,
+        sWaiting,
+        sRunning,
+        sQueued,
+        sPendingReminder,
+        sUnattendedBlocked,
+        sUndelivered,
+      ]) {
+        expect(previewIds.has(protectedId)).toBe(false);
+      }
 
-    // S1 items kept in preview
-    const keptMap = new Map(cat.kept.map((k) => [k.id, k.reason]));
-    expect(keptMap.get(sPinned)).toBe("pinned");
-    expect(keptMap.get(sPinnedDescParent)).toBe("pinned");
-    expect(keptMap.get(sOpenTodos)).toBe("open_todos");
-    expect(keptMap.get(sWaiting)).toBe("waiting");
+      // S1 items kept in preview
+      const keptMap = new Map(cat.kept.map((k) => [k.id, k.reason]));
+      expect(keptMap.get(sPinned)).toBe("pinned");
+      expect(keptMap.get(sPinnedDescParent)).toBe("pinned");
+      expect(keptMap.get(sOpenTodos)).toBe("open_todos");
+      expect(keptMap.get(sWaiting)).toBe("waiting");
+      expect(keptMap.get(sRunning)).toBe("running");
+      expect(keptMap.get(sQueued)).toBe("waiting");
+      expect(keptMap.get(sPendingReminder)).toBe("waiting");
+      expect(keptMap.get(sUnattendedBlocked)).toBe("waiting");
+      expect(keptMap.get(sUndelivered)).toBe("undelivered");
 
-    // C2: Mutate state AFTER preview and BEFORE clean
-    await h.sessions.updateSession(sChangesBeforeClean, { pinned: true });
-    h.sessions.unarchiveSession(sUnarchivedBeforeClean);
+      // C2: Mutate state AFTER preview and BEFORE clean
+      await h.sessions.updateSession(sChangesBeforeClean, { pinned: true });
+      h.sessions.unarchiveSession(sUnarchivedBeforeClean);
 
-    // Also create a BRAND NEW old archived session after preview -> S2 fixed plan must NOT delete it!
-    const sCreatedAfterPreview = await createOldArchived("Created After Preview");
+      // Also create a BRAND NEW old archived session after preview -> S2 fixed plan must NOT delete it!
+      const sCreatedAfterPreview = await createOldArchived("Created After Preview");
 
-    h.storage.startClean({
-      planId: preview.planId,
-      confirmPermanent: true,
-      caller: DESKTOP_USER,
-    });
-    const done = await h.storage.waitForActiveRun();
-    expect(done?.state).toBe("done");
-    expect(done?.removed).toBe(1);
-    expect(done?.skipped).toBe(2);
+      h.storage.startClean({
+        planId: preview.planId,
+        confirmPermanent: true,
+        caller: DESKTOP_USER,
+      });
+      const done = await h.storage.waitForActiveRun();
+      expect(done?.state).toBe("done");
+      expect(done?.removed).toBe(1);
+      expect(done?.skipped).toBe(2);
 
-    // Only sSafe deleted; mutated & post-preview sessions intact
-    expect(h.sessions.getSession(sSafe)).toBeUndefined();
-    expect(h.sessions.getSession(sChangesBeforeClean)).toBeDefined();
-    expect(h.sessions.getSession(sUnarchivedBeforeClean)).toBeDefined();
-    expect(h.sessions.getSession(sCreatedAfterPreview)).toBeDefined();
-    expect(h.sessions.getSession(sPinned)).toBeDefined();
-    expect(h.sessions.getSession(sPinnedDescParent)).toBeDefined();
-    expect(h.sessions.getSession(sOpenTodos)).toBeDefined();
-    expect(h.sessions.getSession(sWaiting)).toBeDefined();
+      // Only sSafe deleted; mutated, post-preview, and all S1-protected sessions intact
+      expect(h.sessions.getSession(sSafe)).toBeUndefined();
+      expect(h.sessions.getSession(sChangesBeforeClean)).toBeDefined();
+      expect(h.sessions.getSession(sUnarchivedBeforeClean)).toBeDefined();
+      expect(h.sessions.getSession(sCreatedAfterPreview)).toBeDefined();
+      expect(h.sessions.getSession(sPinned)).toBeDefined();
+      expect(h.sessions.getSession(sPinnedDescParent)).toBeDefined();
+      expect(h.sessions.getSession(sOpenTodos)).toBeDefined();
+      expect(h.sessions.getSession(sWaiting)).toBeDefined();
+      expect(h.sessions.getSession(sRunning)).toBeDefined();
+      expect(h.sessions.getSession(sQueued)).toBeDefined();
+      expect(h.sessions.getSession(sPendingReminder)).toBeDefined();
+      expect(h.sessions.getSession(sUnattendedBlocked)).toBeDefined();
+      expect(h.sessions.getSession(sUndelivered)).toBeDefined();
+    } finally {
+      listAgentsSpy.mockRestore();
+    }
   });
 
   it("C1 + C2: worktrees with dirty/untracked/unpushed/locked/in_use are kept in preview and clean, and becoming dirty before clean skips removal", async () => {
@@ -2074,5 +2157,557 @@ describe("StorageService core areas, S1-S9, and C1-C11", () => {
       ),
     ).toBe(true);
     expect(runHistoryWrites.at(-1)?.state).toBe("done");
+  });
+
+  it("Fix 1 + Fix 2: StorageFs.remove runs synchronous recheck, isPathCurrentlyInUse, and parent-symlink check after size measurement right before rm", async () => {
+    const miraHome = makeTempDir("mira-sfs-recheck-");
+    const outsideDir = makeTempDir("mira-sfs-recheck-out-");
+    const outsidePrecious = path.join(outsideDir, "target");
+    fs.mkdirSync(outsidePrecious, { recursive: true });
+    fs.writeFileSync(path.join(outsidePrecious, "keep.txt"), "precious", "utf8");
+
+    const tmpRoot = path.join(miraHome, "tmp");
+    const subDir = path.join(tmpRoot, "sub");
+    const dirA = path.join(subDir, "dir-a");
+    const dirB = path.join(subDir, "dir-b");
+    const dirC = path.join(subDir, "dir-c");
+    const dirSwapParent = path.join(tmpRoot, "swap-parent");
+    const dirSwapTarget = path.join(dirSwapParent, "target");
+    for (const d of [dirA, dirB, dirC, dirSwapTarget]) {
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, "f.txt"), "payload", "utf8");
+    }
+
+    let inUse = false;
+    const storageFs = createStorageFs({
+      miraHome,
+      allowedRoots: [tmpRoot],
+      isPathCurrentlyInUse: () => inUse,
+    });
+
+    const origReaddir = fs.promises.readdir;
+    const spyReaddirOnce = (
+      matchSuffix: string,
+      onMeasure: () => void,
+    ) => {
+      let fired = false;
+      return vi.spyOn(fs.promises, "readdir").mockImplementation((async (
+        p: fs.PathLike,
+        opts?: unknown,
+      ) => {
+        const res = await origReaddir(p, opts as never);
+        if (!fired && String(p).endsWith(matchSuffix)) {
+          fired = true;
+          onMeasure();
+        }
+        return res;
+      }) as typeof fs.promises.readdir);
+    };
+
+    // 1. recheck returns skipped after state changes during size measurement
+    let becameBusy = false;
+    let spy = spyReaddirOnce("dir-a", () => {
+      becameBusy = true;
+    });
+    try {
+      const res = await storageFs.remove(dirA, {
+        recheck: () =>
+          becameBusy
+            ? { status: "skipped", reason: "in_use", detail: "busy mid-measure" }
+            : undefined,
+      });
+      expect(res).toEqual({
+        status: "skipped",
+        reason: "in_use",
+        detail: "busy mid-measure",
+      });
+      expect(fs.existsSync(path.join(dirA, "f.txt"))).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // 2. recheck throws -> target is kept on disk and remove rejects
+    spy = spyReaddirOnce("dir-b", () => {});
+    try {
+      await expect(
+        storageFs.remove(dirB, {
+          recheck: () => {
+            throw new Error("recheck exploded");
+          },
+        }),
+      ).rejects.toThrow("recheck exploded");
+      expect(fs.existsSync(path.join(dirB, "f.txt"))).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // 3. isPathCurrentlyInUse flips to true during size measurement -> kept as in_use
+    inUse = false;
+    spy = spyReaddirOnce("dir-c", () => {
+      inUse = true;
+    });
+    try {
+      const res = await storageFs.remove(dirC);
+      expect(res).toMatchObject({ status: "skipped", reason: "in_use" });
+      expect(fs.existsSync(path.join(dirC, "f.txt"))).toBe(true);
+    } finally {
+      inUse = false;
+      spy.mockRestore();
+    }
+
+    // 4. Fix 2: parent directory below real MIRA_HOME swapped to symlink during size measurement
+    const realSwapParent = fs.realpathSync(dirSwapParent);
+    const parkedParent = path.join(tmpRoot, "swap-parent-moved");
+    spy = spyReaddirOnce(path.join("swap-parent", "target"), () => {
+      fs.renameSync(realSwapParent, parkedParent);
+      fs.symlinkSync(outsideDir, realSwapParent);
+    });
+    try {
+      const res = await storageFs.remove(dirSwapTarget);
+      expect(res).toMatchObject({ status: "skipped", reason: "symlink" });
+      expect(fs.existsSync(path.join(outsidePrecious, "keep.txt"))).toBe(true);
+      expect(fs.existsSync(path.join(parkedParent, "target", "f.txt"))).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("Fix 1: every core category catches mid-measurement races via StorageFs.remove recheck", async () => {
+    const h = await setupHarness();
+    const oldMs = 45 * 24 * 60 * 60 * 1000;
+
+    // 1. browser.cache: profile becomes busy during size measurement
+    const profDir = path.join(h.miraHome, "browser", "profiles", "prof-race");
+    const cacheDir = path.join(profDir, "user-data", "Default", "Cache");
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const cacheFile = path.join(cacheDir, "entry.dat");
+    fs.writeFileSync(cacheFile, "cached-bytes", "utf8");
+
+    // 2. browser.engines: old engine becomes active during size measurement
+    const oldEngineDir = path.join(h.miraHome, "browser", "chrome", "101.0.0.0");
+    fs.mkdirSync(oldEngineDir, { recursive: true });
+    const oldEngineBin = path.join(oldEngineDir, "chrome");
+    fs.writeFileSync(oldEngineBin, "engine-bin", "utf8");
+
+    // 3. tmp.files: file inside old tmp tree is written during size measurement
+    const oldTmpDir = path.join(h.miraHome, "tmp", "race-tree");
+    fs.mkdirSync(oldTmpDir, { recursive: true });
+    const oldTmpInner = path.join(oldTmpDir, "a.txt");
+    fs.writeFileSync(oldTmpInner, "old", "utf8");
+    setFileAge(oldTmpInner, oldMs);
+    setFileAge(oldTmpDir, oldMs);
+
+    // 4. tmp/bash-outputs: session becomes referenced during size measurement
+    const bashSessId = "sess_bash_race_1";
+    const bashDir = path.join(h.miraHome, "tmp", "bash-outputs", bashSessId);
+    fs.mkdirSync(bashDir, { recursive: true });
+    const bashOutFile = path.join(bashDir, "out.txt");
+    fs.writeFileSync(bashOutFile, "output", "utf8");
+    setFileAge(bashOutFile, oldMs);
+    setFileAge(bashDir, oldMs);
+
+    // 5. logs.files: old log file is written during size measurement
+    const logsDir = path.join(h.miraHome, "logs");
+    fs.mkdirSync(logsDir, { recursive: true });
+    const raceLog = path.join(logsDir, "rotated-race.log");
+    fs.writeFileSync(raceLog, "old-log", "utf8");
+    setFileAge(raceLog, oldMs);
+
+    // 6. runtimes.leftovers: nested file inside .install-old is written during size measurement
+    const leftoverDir = path.join(h.miraHome, "runtimes", "demo", ".install-race");
+    const leftoverSub = path.join(leftoverDir, "nested");
+    fs.mkdirSync(leftoverSub, { recursive: true });
+    const leftoverFile = path.join(leftoverSub, "part.bin");
+    fs.writeFileSync(leftoverFile, "part", "utf8");
+    setFileAge(leftoverFile, oldMs);
+    setFileAge(leftoverSub, oldMs);
+    setFileAge(leftoverDir, oldMs);
+
+    // 7. core.versions: old version becomes core/current during size measurement
+    const vRoot = coreVersionsDir(h.miraHome);
+    const vCurrent = path.join(vRoot, "v2.0.0");
+    const vRaceOld = path.join(vRoot, "v1.0.0-race");
+    for (const [dir, ver] of [
+      [vCurrent, "v2.0.0"],
+      [vRaceOld, "v1.0.0-race"],
+    ] as const) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, CORE_BINARY_FILENAME), "bin", "utf8");
+      fs.writeFileSync(
+        path.join(dir, "version.json"),
+        JSON.stringify({ version: ver, installedAt: "2025-01-01T00:00:00.000Z" }),
+        "utf8",
+      );
+    }
+    fs.symlinkSync(vCurrent, coreCurrentLinkPath(h.miraHome));
+
+    const preview = await h.storage.preview({
+      categories: [
+        "browser.cache",
+        "browser.engines",
+        "tmp.files",
+        "logs.files",
+        "runtimes.leftovers",
+        "core.versions",
+      ],
+      olderThanDays: 30,
+    });
+    expect(preview.itemCount).toBe(7);
+
+    // Trigger mutations strictly DURING StorageFs.remove's measurePathStats phase
+    const browserSvc = h.router.browser;
+    let engineActivated = false;
+    const origGetEngineStatus = browserSvc.getEngineStatus.bind(browserSvc);
+    const engineSpy = vi
+      .spyOn(browserSvc, "getEngineStatus")
+      .mockImplementation(() => {
+        const base = origGetEngineStatus();
+        return engineActivated ? { ...base, managedVersion: "101.0.0.0" } : base;
+      });
+
+    let bashSessionLive = false;
+    const origHasSession = h.sessions.hasPersistedOrLiveSession.bind(h.sessions);
+    const hasSessionSpy = vi
+      .spyOn(h.sessions, "hasPersistedOrLiveSession")
+      .mockImplementation((sid: string) =>
+        sid === bashSessId && bashSessionLive ? true : origHasSession(sid),
+      );
+
+    // Note: core-areas calls measureTreeMaxMtimeMs (which uses readdir) BEFORE ctx.fs.remove,
+    // and then StorageFs.remove calls measurePathStats (which calls readdir again).
+    // Trigger on the LAST readdir / lstat inside StorageFs.remove for each target!
+    const readdirCounts = new Map<string, number>();
+    const origReaddir = fs.promises.readdir;
+    const readdirSpy = vi
+      .spyOn(fs.promises, "readdir")
+      .mockImplementation((async (p: fs.PathLike, opts?: unknown) => {
+        const res = await origReaddir(p, opts as never);
+        const s = String(p);
+        let key = path.resolve(s);
+        try {
+          key = fs.realpathSync(key);
+        } catch {
+          // ignore
+        }
+        const count = (readdirCounts.get(key) ?? 0) + 1;
+        readdirCounts.set(key, count);
+
+        if (key.endsWith(path.join("Default", "Cache")) && count === 1) {
+          fs.writeFileSync(
+            path.join(profDir, "lease.lock"),
+            JSON.stringify({ pid: process.pid }),
+            "utf8",
+          );
+        } else if (key.endsWith(path.join("chrome", "101.0.0.0")) && count === 1) {
+          engineActivated = true;
+        } else if (key.endsWith(path.join("tmp", "race-tree")) && count === 2) {
+          fs.writeFileSync(path.join(oldTmpDir, "fresh.txt"), "new-write", "utf8");
+        } else if (key.endsWith(path.join("bash-outputs", bashSessId)) && count === 2) {
+          bashSessionLive = true;
+        } else if (key.endsWith(".install-race") && count === 2) {
+          // Overwrite nested file without changing top-level .install-race dir mtime
+          fs.writeFileSync(leftoverFile, "active-install-update", "utf8");
+        } else if (key.endsWith("v1.0.0-race") && count === 1) {
+          fs.rmSync(coreCurrentLinkPath(h.miraHome), { force: true });
+          fs.symlinkSync(vRaceOld, coreCurrentLinkPath(h.miraHome));
+        }
+        return res;
+      }) as typeof fs.promises.readdir);
+
+    let logLstatCount = 0;
+    const origLstat = fs.promises.lstat;
+    const lstatSpy = vi
+      .spyOn(fs.promises, "lstat")
+      .mockImplementation((async (p: fs.PathLike, opts?: unknown) => {
+        const res = await origLstat(p, opts as never);
+        if (String(p).endsWith("rotated-race.log")) {
+          logLstatCount++;
+          // Call 1: logs.files.remove lstat; Call 2: StorageFs.remove initial lstat;
+          // Call 3: StorageFs.remove hasSymlinkBelowBase; Call 4: measurePathStats rootStat.
+          if (logLstatCount === 4) {
+            fs.appendFileSync(raceLog, "\nnewly written log line\n", "utf8");
+          }
+        }
+        return res;
+      }) as typeof fs.promises.lstat);
+
+    try {
+      h.storage.startClean({ planId: preview.planId, caller: CLI_CALLER });
+      const done = await h.storage.waitForActiveRun();
+      expect(done?.state).toBe("done");
+      expect(done?.removed).toBe(0);
+      expect(done?.failed).toBe(0);
+      expect(done?.skipped).toBe(7);
+
+      const reasonByCatAndLabel = new Map(
+        (done?.issues ?? []).map((i) => [`${i.categoryId}:${i.label}`, i.reason]),
+      );
+      expect(reasonByCatAndLabel.get("browser.cache:prof-race / Default/Cache")).toBe("in_use");
+      expect(reasonByCatAndLabel.get("browser.engines:101.0.0.0")).toBe("in_use");
+      expect(reasonByCatAndLabel.get("tmp.files:race-tree")).toBe("too_recent");
+      expect(reasonByCatAndLabel.get(`tmp.files:bash-outputs/${bashSessId}`)).toBe("in_use");
+      expect(reasonByCatAndLabel.get("logs.files:rotated-race.log")).toBe("in_use");
+      expect(reasonByCatAndLabel.get("runtimes.leftovers:demo/.install-race")).toBe("changed");
+      expect(reasonByCatAndLabel.get("core.versions:v1.0.0-race")).toBe("current_version");
+
+      // Every single file must still exist on disk
+      expect(fs.existsSync(cacheFile)).toBe(true);
+      expect(fs.existsSync(oldEngineBin)).toBe(true);
+      expect(fs.existsSync(oldTmpInner)).toBe(true);
+      expect(fs.existsSync(bashOutFile)).toBe(true);
+      expect(fs.existsSync(raceLog)).toBe(true);
+      expect(fs.existsSync(leftoverFile)).toBe(true);
+      expect(fs.existsSync(path.join(vRaceOld, CORE_BINARY_FILENAME))).toBe(true);
+    } finally {
+      readdirSpy.mockRestore();
+      lstatSpy.mockRestore();
+      engineSpy.mockRestore();
+      hasSessionSpy.mockRestore();
+    }
+  });
+
+  it("Fix 3: cancel causing throwIfAborted inside an area ends as cancelled with item neither failed nor removed", async () => {
+    const h = await setupHarness();
+    const areaRoot = path.join(h.miraHome, "tmp", "cancel-abort-area");
+    fs.mkdirSync(areaRoot, { recursive: true });
+    const targetFile = path.join(areaRoot, "item1.dat");
+    fs.writeFileSync(targetFile, "keep-me", "utf8");
+
+    let notifyEntered!: () => void;
+    const entered = new Promise<void>((r) => {
+      notifyEntered = r;
+    });
+    let releaseWait!: () => void;
+    const waitGate = new Promise<void>((r) => {
+      releaseWait = r;
+    });
+
+    const abortArea: StorageArea = {
+      id: "abort-test",
+      label: { en: "Abort test", zh: "取消测试" },
+      roots: [areaRoot],
+      async usage() {
+        return { bytes: 7 };
+      },
+      categories: [
+        {
+          id: "abort.items",
+          label: { en: "Abort items", zh: "取消项" },
+          description: { en: "test", zh: "测试" },
+          content: false,
+          ageApplies: false,
+          async scan() {
+            return {
+              items: [{ id: "item1.dat", label: "item1.dat", bytes: 7 }],
+              kept: [],
+            };
+          },
+          async remove(itemId, ctx) {
+            notifyEntered();
+            await waitGate;
+            ctx.signal.throwIfAborted();
+            return ctx.fs.remove(path.join(areaRoot, itemId));
+          },
+        },
+      ],
+    };
+    h.kernel.contributions.add(STORAGE_AREA_EXTENSION_POINT, abortArea, "test-abort");
+
+    const preview = await h.storage.preview({ categories: ["abort.items"] });
+    const run = h.storage.startClean({ planId: preview.planId, caller: CLI_CALLER });
+    await entered;
+    h.storage.cancelRun(run.id);
+    releaseWait();
+
+    const done = await h.storage.waitForActiveRun();
+    expect(done?.state).toBe("cancelled");
+    expect(done?.failed).toBe(0);
+    expect(done?.removed).toBe(0);
+    expect(done?.skipped).toBe(0);
+    expect(done?.processed).toBe(0);
+    expect(done?.issues).toEqual([]);
+    expect(fs.existsSync(targetFile)).toBe(true);
+  });
+
+  it("Fix 4: Core shutdown during a run records interrupted unless the user cancelled first", async () => {
+    // Subcase A: dispose() without prior cancelRun -> interrupted
+    const hA = await setupHarness();
+    let enterA!: () => void;
+    const enteredA = new Promise<void>((r) => {
+      enterA = r;
+    });
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((r) => {
+      releaseA = r;
+    });
+    const slowAreaA: StorageArea = {
+      id: "shutdown-a",
+      label: { en: "Shutdown A", zh: "关闭 A" },
+      roots: [],
+      async usage() {
+        return { bytes: 0 };
+      },
+      categories: [
+        {
+          id: "shutdown.a",
+          label: { en: "Shutdown A", zh: "关闭 A" },
+          description: { en: "test", zh: "测试" },
+          content: false,
+          ageApplies: false,
+          async scan() {
+            return {
+              items: [{ id: "x", label: "x", bytes: 10 }],
+              kept: [],
+            };
+          },
+          async remove(_id, ctx) {
+            enterA();
+            await gateA;
+            ctx.signal.throwIfAborted();
+            return { status: "removed", freedBytes: 10 };
+          },
+        },
+      ],
+    };
+    hA.kernel.contributions.add(STORAGE_AREA_EXTENSION_POINT, slowAreaA, "test-a");
+
+    const svcA = new StorageService({
+      kernel: hA.kernel,
+      sessions: hA.sessions,
+      configStore: hA.configStore,
+      configService: hA.router.configService,
+      miraHome: hA.miraHome,
+    });
+    const prevA = await svcA.preview({ categories: ["shutdown.a"] });
+    const runA = svcA.startClean({ planId: prevA.planId, caller: CLI_CALLER });
+    await enteredA;
+    const waitA = svcA.waitForActiveRun();
+    svcA.dispose();
+    releaseA();
+    const doneA = await waitA;
+    expect(doneA?.state).toBe("interrupted");
+    expect(doneA?.failed).toBe(0);
+    const persistedA = (
+      await hA.store.kv.get<StorageRun[]>(STORAGE_HISTORY_KV_KEY)
+    )?.find((r) => r.id === runA.id);
+    expect(persistedA?.state).toBe("interrupted");
+
+    // Subcase B: cancelRun() called first, then dispose() -> cancelled
+    const hB = await setupHarness();
+    let enterB!: () => void;
+    const enteredB = new Promise<void>((r) => {
+      enterB = r;
+    });
+    let releaseB!: () => void;
+    const gateB = new Promise<void>((r) => {
+      releaseB = r;
+    });
+    const slowAreaB: StorageArea = {
+      id: "shutdown-b",
+      label: { en: "Shutdown B", zh: "关闭 B" },
+      roots: [],
+      async usage() {
+        return { bytes: 0 };
+      },
+      categories: [
+        {
+          id: "shutdown.b",
+          label: { en: "Shutdown B", zh: "关闭 B" },
+          description: { en: "test", zh: "测试" },
+          content: false,
+          ageApplies: false,
+          async scan() {
+            return {
+              items: [{ id: "y", label: "y", bytes: 10 }],
+              kept: [],
+            };
+          },
+          async remove(_id, ctx) {
+            enterB();
+            await gateB;
+            ctx.signal.throwIfAborted();
+            return { status: "removed", freedBytes: 10 };
+          },
+        },
+      ],
+    };
+    hB.kernel.contributions.add(STORAGE_AREA_EXTENSION_POINT, slowAreaB, "test-b");
+
+    const svcB = new StorageService({
+      kernel: hB.kernel,
+      sessions: hB.sessions,
+      configStore: hB.configStore,
+      configService: hB.router.configService,
+      miraHome: hB.miraHome,
+    });
+    const prevB = await svcB.preview({ categories: ["shutdown.b"] });
+    const runB = svcB.startClean({ planId: prevB.planId, caller: CLI_CALLER });
+    await enteredB;
+    const waitB = svcB.waitForActiveRun();
+    svcB.cancelRun(runB.id);
+    svcB.dispose();
+    releaseB();
+    const doneB = await waitB;
+    expect(doneB?.state).toBe("cancelled");
+  });
+
+  it("Fix 5: many CLI/agent previews do not evict a plan previewed on a user surface", async () => {
+    const h = await setupHarness();
+    const tmpDir = path.join(h.miraHome, "tmp");
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const oldTmp = path.join(tmpDir, "user-plan-file.tmp");
+    fs.writeFileSync(oldTmp, "hello", "utf8");
+    setFileAge(oldTmp, 45 * 24 * 60 * 60 * 1000);
+
+    // Preview on interactive user surface via RPC
+    const userPreview = (await h.router.dispatch(
+      "storage.preview",
+      { categories: ["tmp.files"], olderThanDays: 30 },
+      DESKTOP_USER,
+    )) as { planId: string };
+
+    // Flood 25 previews from CLI and agent callers via RPC (exceeds per-group cap of 20)
+    const nonUserPlanIds: string[] = [];
+    for (let i = 0; i < 15; i++) {
+      const p = (await h.router.dispatch(
+        "storage.preview",
+        { categories: ["tmp.files"], olderThanDays: 30 },
+        CLI_CALLER,
+      )) as { planId: string };
+      nonUserPlanIds.push(p.planId);
+    }
+    for (let i = 0; i < 10; i++) {
+      const p = (await h.router.dispatch(
+        "storage.preview",
+        {
+          categories: ["tmp.files"],
+          olderThanDays: 30,
+          invokerSessionId: "sess_agent_flood",
+        },
+        DESKTOP_USER,
+      )) as { planId: string };
+      nonUserPlanIds.push(p.planId);
+    }
+
+    // Oldest non-user plan was evicted
+    await expect(
+      h.router.dispatch(
+        "storage.clean",
+        { planId: nonUserPlanIds[0]! },
+        CLI_CALLER,
+      ),
+    ).rejects.toMatchObject({ code: "STORAGE_PLAN_EXPIRED" });
+
+    // User-surface plan was NOT evicted and executes cleanly
+    const run = (await h.router.dispatch(
+      "storage.clean",
+      { planId: userPreview.planId },
+      DESKTOP_USER,
+    )) as StorageRun;
+    const done = await h.storage.waitForActiveRun();
+    expect(done?.id).toBe(run.id);
+    expect(done?.state).toBe("done");
+    expect(done?.removed).toBe(1);
+    expect(fs.existsSync(oldTmp)).toBe(false);
   });
 });

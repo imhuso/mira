@@ -4,6 +4,7 @@ import * as path from "node:path";
 import type {
   StorageContext,
   StorageFs,
+  StorageRemoveOptions,
   StorageRemoveResult,
   StorageSessionRef,
   StorageSessionState,
@@ -63,7 +64,12 @@ async function dirSizeNoSymlinks(target: string): Promise<number> {
   return total;
 }
 
-function createTestFs(allowedRoot: string): {
+function createTestFs(
+  allowedRoot: string,
+  hooks?: {
+    readonly beforeRecheck?: (resolvedPath: string) => Promise<void> | void;
+  },
+): {
   readonly fs: StorageFs;
   readonly removedPaths: string[];
 } {
@@ -74,7 +80,10 @@ function createTestFs(allowedRoot: string): {
     async size(targetPath: string): Promise<number> {
       return dirSizeNoSymlinks(targetPath);
     },
-    async remove(targetPath: string): Promise<StorageRemoveResult> {
+    async remove(
+      targetPath: string,
+      options?: StorageRemoveOptions,
+    ): Promise<StorageRemoveResult> {
       const resolved = path.resolve(targetPath);
       const rel = path.relative(resolvedRoot, resolved);
       if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
@@ -92,9 +101,27 @@ function createTestFs(allowedRoot: string): {
       if (st.isSymbolicLink()) {
         return { status: "skipped", reason: "symlink" };
       }
+      const measuredBytes = await dirSizeNoSymlinks(resolved);
+      if (hooks?.beforeRecheck) {
+        await hooks.beforeRecheck(resolved);
+      }
+      const finalStat = fs.lstatSync(resolved);
+      if (finalStat.isSymbolicLink()) {
+        return { status: "skipped", reason: "symlink" };
+      }
+      if (options?.recheck) {
+        const skipped = options.recheck({
+          measuredBytes: finalStat.isDirectory() ? measuredBytes : finalStat.size,
+          maxMtimeMs: finalStat.mtimeMs,
+          measurementIncomplete: false,
+        });
+        if (skipped !== undefined) {
+          return skipped;
+        }
+      }
       await fs.promises.unlink(resolved);
       removedPaths.push(resolved);
-      return { status: "removed", freedBytes: st.size };
+      return { status: "removed", freedBytes: finalStat.size };
     },
   };
 
@@ -106,8 +133,11 @@ function makeCtx(options: {
   readonly now?: number;
   readonly olderThanMs?: number;
   readonly sessionState: (ref: StorageSessionRef) => StorageSessionState;
+  readonly beforeRecheck?: (resolvedPath: string) => Promise<void> | void;
 }): { readonly ctx: StorageContext; readonly removedPaths: string[] } {
-  const { fs: storageFs, removedPaths } = createTestFs(options.root);
+  const { fs: storageFs, removedPaths } = createTestFs(options.root, {
+    beforeRecheck: options.beforeRecheck,
+  });
   const controller = new AbortController();
   return {
     removedPaths,
@@ -691,6 +721,139 @@ describe("runtime-pi StorageArea", () => {
       await resumed.dispose();
       await freshRuntime.dispose();
       await runtime.dispose();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("re-checks active session, sessionState, and file mtime/size inside StorageFs.remove after async sizing (S2)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-storage-race-"));
+    try {
+      const agentDir = path.join(tmpDir, "pi");
+      const sessionsDir = path.join(agentDir, "sessions");
+      const oldMtime = NOW - 10 * DAY_MS;
+
+      // Case 1: category.remove — session becomes referenced during fs.remove sizing
+      const refFile = path.join(sessionsDir, "proj", "becomes-ref.jsonl");
+      writeSessionFile(refFile, `${makeSessionLine("sess-race-ref")}\n`, oldMtime);
+
+      // Case 2: category.remove — session becomes active in memory during fs.remove sizing
+      const activeFile = path.join(sessionsDir, "proj", "becomes-active.jsonl");
+      writeSessionFile(
+        activeFile,
+        `${makeSessionLine("sess-race-active")}\n`,
+        oldMtime,
+      );
+
+      // Case 3: category.remove — file is written during fs.remove sizing
+      const writtenFile = path.join(sessionsDir, "proj", "written-mid-rm.jsonl");
+      writeSessionFile(
+        writtenFile,
+        `${makeSessionLine("sess-race-written")}\n`,
+        oldMtime,
+      );
+
+      // Cases 4-6: releaseSession — referenced, active, and file written during fs.remove sizing
+      const relRefFile = path.join(sessionsDir, "proj", "rel-ref.jsonl");
+      writeSessionFile(relRefFile, `${makeSessionLine("rel-race-ref")}\n`, oldMtime);
+      const relActiveFile = path.join(sessionsDir, "proj", "rel-active.jsonl");
+      writeSessionFile(
+        relActiveFile,
+        `${makeSessionLine("rel-race-active")}\n`,
+        oldMtime,
+      );
+      const relWrittenFile = path.join(sessionsDir, "proj", "rel-written.jsonl");
+      writeSessionFile(
+        relWrittenFile,
+        `${makeSessionLine("rel-race-written")}\n`,
+        oldMtime,
+      );
+
+      const referencedIds = new Set<string>();
+      const activeIds = new Set<string>();
+      const area = createPiStorageArea({
+        agentDir,
+        isActiveSession: (id) => activeIds.has(id),
+      });
+      const cat = area.categories[0]!;
+
+      const { ctx: refCtx } = makeCtx({
+        root: sessionsDir,
+        sessionState: (ref) =>
+          referencedIds.has(ref.runtimeSessionId) ? "referenced" : "unreferenced",
+        beforeRecheck: () => {
+          referencedIds.add("sess-race-ref");
+        },
+      });
+      const rRef = await cat.remove("proj/becomes-ref.jsonl", refCtx);
+      expect(rRef).toMatchObject({ status: "skipped", reason: "has_session" });
+      expect(fs.existsSync(refFile)).toBe(true);
+
+      const { ctx: activeCtx } = makeCtx({
+        root: sessionsDir,
+        sessionState: () => "unreferenced",
+        beforeRecheck: () => {
+          activeIds.add("sess-race-active");
+        },
+      });
+      const rActive = await cat.remove("proj/becomes-active.jsonl", activeCtx);
+      expect(rActive).toMatchObject({ status: "skipped", reason: "in_use" });
+      expect(fs.existsSync(activeFile)).toBe(true);
+
+      const { ctx: writeCtx } = makeCtx({
+        root: sessionsDir,
+        sessionState: () => "unreferenced",
+        beforeRecheck: (resolved) => {
+          fs.appendFileSync(resolved, '{"type":"message","role":"user"}\n', "utf8");
+        },
+      });
+      const rWritten = await cat.remove("proj/written-mid-rm.jsonl", writeCtx);
+      expect(rWritten).toMatchObject({ status: "skipped", reason: "changed" });
+      expect(fs.existsSync(writtenFile)).toBe(true);
+
+      // releaseSession mid-remove races
+      const { ctx: relRefCtx } = makeCtx({
+        root: sessionsDir,
+        sessionState: (ref) =>
+          referencedIds.has(ref.runtimeSessionId) ? "referenced" : "unreferenced",
+        beforeRecheck: () => {
+          referencedIds.add("rel-race-ref");
+        },
+      });
+      const rrRef = await area.releaseSession!(
+        { runtimeId: "pi", runtimeSessionId: "rel-race-ref" },
+        relRefCtx,
+      );
+      expect(rrRef).toMatchObject({ status: "skipped", reason: "has_session" });
+      expect(fs.existsSync(relRefFile)).toBe(true);
+
+      const { ctx: relActiveCtx } = makeCtx({
+        root: sessionsDir,
+        sessionState: () => "unreferenced",
+        beforeRecheck: () => {
+          activeIds.add("rel-race-active");
+        },
+      });
+      const rrActive = await area.releaseSession!(
+        { runtimeId: "pi", runtimeSessionId: "rel-race-active" },
+        relActiveCtx,
+      );
+      expect(rrActive).toMatchObject({ status: "skipped", reason: "in_use" });
+      expect(fs.existsSync(relActiveFile)).toBe(true);
+
+      const { ctx: relWriteCtx } = makeCtx({
+        root: sessionsDir,
+        sessionState: () => "unreferenced",
+        beforeRecheck: (resolved) => {
+          fs.appendFileSync(resolved, '{"type":"message","role":"assistant"}\n', "utf8");
+        },
+      });
+      const rrWritten = await area.releaseSession!(
+        { runtimeId: "pi", runtimeSessionId: "rel-race-written" },
+        relWriteCtx,
+      );
+      expect(rrWritten).toMatchObject({ status: "skipped", reason: "changed" });
+      expect(fs.existsSync(relWrittenFile)).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

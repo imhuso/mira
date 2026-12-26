@@ -6,7 +6,9 @@ import type {
   StorageItem,
   StorageKeepReason,
   StorageKeptItem,
+  StorageRemoveRecheckInfo,
   StorageRemoveResult,
+  StorageRemoveSkipped,
   StorageSessionRef,
 } from "@mira/storage-api";
 import type { Store } from "@mira/store-api";
@@ -639,31 +641,91 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
           if (!isSafeSingleSegment(itemId)) {
             return { status: "skipped", reason: "outside_root" };
           }
-          const selection = selectPrunableVersions(miraHome, {
-            keepRecent: 0,
-            now: Date.now(),
-            stagingMinAgeMs: ONE_DAY_MS,
+          const targetPath = path.join(versionsRoot, itemId);
+          const checkCoreVersionSync = (
+            info?: StorageRemoveRecheckInfo,
+            initialStagingMaxMtimeMs?: number,
+          ): StorageRemoveSkipped | undefined => {
+            const selection = selectPrunableVersions(miraHome, {
+              keepRecent: 0,
+              now: Date.now(),
+              stagingMinAgeMs: ONE_DAY_MS,
+            });
+            const keptVersion = selection.kept.find((e) => e.id === itemId);
+            if (keptVersion) {
+              return {
+                status: "skipped",
+                reason: keptVersion.reason ?? "in_use",
+              };
+            }
+            const keptStaging = selection.stagingKept.find(
+              (e) => e.name === itemId,
+            );
+            if (keptStaging) {
+              return { status: "skipped", reason: "too_recent" };
+            }
+            const stagingEntry = selection.stagingRemovable.find(
+              (e) => e.name === itemId,
+            );
+            const isRemovable =
+              selection.removable.some((e) => e.id === itemId) ||
+              stagingEntry !== undefined;
+            if (!isRemovable) {
+              return { status: "skipped", reason: "already_gone" };
+            }
+            if (stagingEntry && info && initialStagingMaxMtimeMs !== undefined) {
+              if (info.measurementIncomplete) {
+                return {
+                  status: "skipped",
+                  reason: "changed",
+                  detail: "Could not verify staging directory modification times",
+                };
+              }
+              if (
+                info.maxMtimeMs !== undefined &&
+                info.maxMtimeMs > initialStagingMaxMtimeMs
+              ) {
+                return {
+                  status: "skipped",
+                  reason: "changed",
+                  detail: "Staging directory was modified before removal",
+                };
+              }
+            }
+            return undefined;
+          };
+
+          const preSkip = checkCoreVersionSync();
+          if (preSkip) {
+            return preSkip;
+          }
+
+          let initialStagingMaxMtimeMs: number | undefined;
+          if (itemId.includes(".staging-")) {
+            let st: fs.Stats;
+            try {
+              st = await fs.promises.lstat(targetPath);
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+                return { status: "skipped", reason: "already_gone" };
+              }
+              throw err;
+            }
+            if (st.isSymbolicLink()) {
+              return { status: "skipped", reason: "symlink" };
+            }
+            initialStagingMaxMtimeMs = await measureTreeMaxMtimeMs(
+              targetPath,
+              st,
+              Date.now(),
+              ctx.signal,
+            );
+          }
+
+          return ctx.fs.remove(targetPath, {
+            recheck: (info) =>
+              checkCoreVersionSync(info, initialStagingMaxMtimeMs),
           });
-          const keptVersion = selection.kept.find((e) => e.id === itemId);
-          if (keptVersion) {
-            return {
-              status: "skipped",
-              reason: keptVersion.reason ?? "in_use",
-            };
-          }
-          const keptStaging = selection.stagingKept.find(
-            (e) => e.name === itemId,
-          );
-          if (keptStaging) {
-            return { status: "skipped", reason: "too_recent" };
-          }
-          const isRemovable =
-            selection.removable.some((e) => e.id === itemId) ||
-            selection.stagingRemovable.some((e) => e.name === itemId);
-          if (!isRemovable) {
-            return { status: "skipped", reason: "already_gone" };
-          }
-          return ctx.fs.remove(path.join(versionsRoot, itemId));
         },
       },
     ],
@@ -825,10 +887,60 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
           if (st.isSymbolicLink()) {
             return { status: "skipped", reason: "symlink" };
           }
+          const initialMaxMtimeMs = await measureTreeMaxMtimeMs(
+            fullPath,
+            st,
+            Date.now(),
+            ctx.signal,
+          );
           if (Date.now() - st.mtimeMs < ONE_DAY_MS) {
             return { status: "skipped", reason: "too_recent" };
           }
-          return ctx.fs.remove(fullPath);
+          return ctx.fs.remove(fullPath, {
+            recheck: (info) => {
+              let curStat: fs.Stats;
+              try {
+                curStat = fs.lstatSync(fullPath);
+              } catch (err) {
+                if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+                  return { status: "skipped", reason: "already_gone" };
+                }
+                throw err;
+              }
+              if (curStat.isSymbolicLink()) {
+                return { status: "skipped", reason: "symlink" };
+              }
+              if (Date.now() - curStat.mtimeMs < ONE_DAY_MS) {
+                return { status: "skipped", reason: "too_recent" };
+              }
+              if (info.measurementIncomplete) {
+                return {
+                  status: "skipped",
+                  reason: "changed",
+                  detail: "Could not verify directory modification times",
+                };
+              }
+              const newestMtime = Math.max(
+                curStat.mtimeMs,
+                info.maxMtimeMs ?? 0,
+              );
+              if (newestMtime > initialMaxMtimeMs) {
+                return {
+                  status: "skipped",
+                  reason: "changed",
+                  detail: "Directory was modified before removal",
+                };
+              }
+              if (!st.isDirectory() && info.measuredBytes !== st.size) {
+                return {
+                  status: "skipped",
+                  reason: "changed",
+                  detail: "File was modified before removal",
+                };
+              }
+              return undefined;
+            },
+          });
         },
       },
     ],
@@ -1007,18 +1119,28 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
           if (!full) {
             return { status: "skipped", reason: "protected" };
           }
-          // Synchronous re-check right before removal: never touch a running or leased profile,
-          // and conservatively treat a missing browser service as busy (S3).
-          if (!deps.browser || deps.browser.profiles.isProfileBusy(profileId)) {
-            return {
-              status: "skipped",
-              reason: "in_use",
-              detail: deps.browser
-                ? "Browser profile is running or leased"
-                : "Browser service unavailable",
-            };
+          const checkProfileBusySync = (): StorageRemoveSkipped | undefined => {
+            if (
+              !deps.browser ||
+              deps.browser.profiles.isProfileBusy(profileId)
+            ) {
+              return {
+                status: "skipped",
+                reason: "in_use",
+                detail: deps.browser
+                  ? "Browser profile is running or leased"
+                  : "Browser service unavailable",
+              };
+            }
+            return undefined;
+          };
+          const preSkip = checkProfileBusySync();
+          if (preSkip) {
+            return preSkip;
           }
-          return ctx.fs.remove(full);
+          return ctx.fs.remove(full, {
+            recheck: () => checkProfileBusySync(),
+          });
         },
       },
       {
@@ -1074,15 +1196,24 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
           if (!isSafeSingleSegment(version)) {
             return { status: "skipped", reason: "outside_root" };
           }
-          const activeVersions = resolveActiveBrowserEngineVersions();
-          if (activeVersions.has(version)) {
-            return {
-              status: "skipped",
-              reason: "in_use",
-              detail: "Current managed browser engine version",
-            };
+          const checkEngineSync = (): StorageRemoveSkipped | undefined => {
+            const activeVersions = resolveActiveBrowserEngineVersions();
+            if (activeVersions.has(version)) {
+              return {
+                status: "skipped",
+                reason: "in_use",
+                detail: "Current managed browser engine version",
+              };
+            }
+            return undefined;
+          };
+          const preSkip = checkEngineSync();
+          if (preSkip) {
+            return preSkip;
           }
-          return ctx.fs.remove(path.join(browserChromeRoot, version));
+          return ctx.fs.remove(path.join(browserChromeRoot, version), {
+            recheck: () => checkEngineSync(),
+          });
         },
       },
     ],
@@ -1298,7 +1429,6 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
           if (ctx.now - maxMtimeMs < effectiveAgeMs) {
             return { status: "skipped", reason: "too_recent" };
           }
-          // Synchronous re-check right before starting removal (S2).
           if (
             bashOutputSessionId !== undefined &&
             deps.sessions.hasPersistedOrLiveSession(bashOutputSessionId)
@@ -1309,7 +1439,46 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
               detail: "Session still exists",
             };
           }
-          return ctx.fs.remove(full);
+          return ctx.fs.remove(full, {
+            recheck: (info) => {
+              if (
+                bashOutputSessionId !== undefined &&
+                deps.sessions.hasPersistedOrLiveSession(bashOutputSessionId)
+              ) {
+                return {
+                  status: "skipped",
+                  reason: "in_use",
+                  detail: "Session still exists",
+                };
+              }
+              if (info.measurementIncomplete) {
+                return {
+                  status: "skipped",
+                  reason: "too_recent",
+                  detail: "Could not verify file modification times",
+                };
+              }
+              const latestMtime = info.maxMtimeMs ?? maxMtimeMs;
+              if (ctx.now - latestMtime < effectiveAgeMs) {
+                return { status: "skipped", reason: "too_recent" };
+              }
+              if (latestMtime > maxMtimeMs) {
+                return {
+                  status: "skipped",
+                  reason: "changed",
+                  detail: "Modified before removal",
+                };
+              }
+              if (!st.isDirectory() && info.measuredBytes !== st.size) {
+                return {
+                  status: "skipped",
+                  reason: "changed",
+                  detail: "Modified before removal",
+                };
+              }
+              return undefined;
+            },
+          });
         },
       },
     ],
@@ -1434,7 +1603,44 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
           if (ctx.now - maxMtimeMs < ctx.olderThanMs) {
             return { status: "skipped", reason: "too_recent" };
           }
-          return ctx.fs.remove(full);
+          return ctx.fs.remove(full, {
+            recheck: (info) => {
+              const latestActivePaths = deps.getActiveLogPaths();
+              if (info.measurementIncomplete) {
+                return {
+                  status: "skipped",
+                  reason: "in_use",
+                  detail: "Could not verify log file state",
+                };
+              }
+              const latestMtime = info.maxMtimeMs ?? maxMtimeMs;
+              if (isActiveLogFile(full, latestMtime, ctx.now, latestActivePaths)) {
+                return {
+                  status: "skipped",
+                  reason: "in_use",
+                  detail: "Log file is currently active",
+                };
+              }
+              if (ctx.now - latestMtime < ctx.olderThanMs) {
+                return { status: "skipped", reason: "too_recent" };
+              }
+              if (latestMtime > maxMtimeMs) {
+                return {
+                  status: "skipped",
+                  reason: "changed",
+                  detail: "Log file was modified before removal",
+                };
+              }
+              if (!st.isDirectory() && info.measuredBytes !== st.size) {
+                return {
+                  status: "skipped",
+                  reason: "changed",
+                  detail: "Log file was modified before removal",
+                };
+              }
+              return undefined;
+            },
+          });
         },
       },
     ],

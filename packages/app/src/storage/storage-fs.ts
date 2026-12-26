@@ -1,6 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { StorageFs, StorageRemoveResult } from "@mira/storage-api";
+import type {
+  StorageFs,
+  StorageRemoveOptions,
+  StorageRemoveResult,
+} from "@mira/storage-api";
 
 const YIELD_BATCH_SIZE = 64;
 
@@ -185,6 +189,37 @@ async function hasSymlinkBelowBase(
 }
 
 /**
+ * Synchronously checks whether any path segment strictly below `realBaseDir`
+ * down to `anchoredTarget` is a symlink.
+ */
+function hasSymlinkBelowBaseSync(
+  realBaseDir: string,
+  anchoredTarget: string,
+): boolean {
+  const rel = path.relative(realBaseDir, anchoredTarget);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return false;
+  }
+  const parts = rel.split(path.sep).filter(Boolean);
+  let cur = realBaseDir;
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    try {
+      const st = fs.lstatSync(cur);
+      if (st.isSymbolicLink()) {
+        return true;
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        return false;
+      }
+      throw err;
+    }
+  }
+  return false;
+}
+
+/**
  * Rewrites `candidate` onto `realMiraHome` if it starts with `absMiraHome` (handles macOS `/var` -> `/private/var`).
  */
 function anchorToRealMiraHome(
@@ -208,55 +243,69 @@ export interface MeasurePathSizeOptions {
   readonly excludePaths?: ReadonlySet<string>;
 }
 
-/**
- * Asynchronous, non-blocking, non-symlink-following path size measurement.
- * Periodically yields to the event loop so scanning large directories never stalls Core (C11).
- */
-export async function measurePathSize(
+interface PathMeasurement {
+  readonly bytes: number;
+  readonly maxMtimeMs?: number;
+  readonly incomplete: boolean;
+}
+
+async function measurePathStats(
   targetPath: string,
   signal?: AbortSignal,
   options?: MeasurePathSizeOptions,
-): Promise<number> {
+): Promise<PathMeasurement> {
   if (signal?.aborted) {
-    return 0;
+    return { bytes: 0, incomplete: false };
   }
   const normalizedExclude = options?.excludePaths;
   const absStart = path.resolve(targetPath);
   if (normalizedExclude?.has(normalizeForCompare(absStart))) {
-    return 0;
+    return { bytes: 0, incomplete: false };
   }
 
   let rootStat: fs.Stats;
   try {
     rootStat = await fs.promises.lstat(absStart);
-  } catch {
-    return 0;
+  } catch (err) {
+    return {
+      bytes: 0,
+      incomplete: (err as NodeJS.ErrnoException).code !== "ENOENT",
+    };
   }
   if (rootStat.isSymbolicLink()) {
-    return 0;
+    return { bytes: 0, incomplete: false };
   }
   if (!rootStat.isDirectory()) {
-    return rootStat.size;
+    return {
+      bytes: rootStat.size,
+      maxMtimeMs: rootStat.mtimeMs,
+      incomplete: false,
+    };
   }
 
   let total = 0;
+  let maxMtimeMs = rootStat.mtimeMs;
+  let incomplete = false;
   let visited = 0;
   const stack: string[] = [absStart];
 
   while (stack.length > 0) {
     if (signal?.aborted) {
-      return total;
+      return { bytes: total, maxMtimeMs, incomplete };
     }
     const dir = stack.pop()!;
     let entries: fs.Dirent[];
     try {
       entries = await fs.promises.readdir(dir, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        incomplete = true;
+      }
       continue;
     }
     for (const entry of entries) {
       if (signal?.aborted) {
-        return total;
+        return { bytes: total, maxMtimeMs, incomplete };
       }
       visited++;
       if (visited % YIELD_BATCH_SIZE === 0) {
@@ -269,21 +318,40 @@ export async function measurePathSize(
       if (normalizedExclude?.has(normalizeForCompare(full))) {
         continue;
       }
-      if (entry.isDirectory()) {
-        stack.push(full);
-      } else {
-        try {
-          const st = await fs.promises.lstat(full);
-          if (!st.isSymbolicLink() && !st.isDirectory()) {
-            total += st.size;
-          }
-        } catch {
-          // Ignore vanished or unreadable files during scan.
+      try {
+        const st = await fs.promises.lstat(full);
+        if (st.isSymbolicLink()) {
+          continue;
+        }
+        if (st.mtimeMs > maxMtimeMs) {
+          maxMtimeMs = st.mtimeMs;
+        }
+        if (st.isDirectory()) {
+          stack.push(full);
+        } else {
+          total += st.size;
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+          incomplete = true;
         }
       }
     }
   }
-  return total;
+  return { bytes: total, maxMtimeMs, incomplete };
+}
+
+/**
+ * Asynchronous, non-blocking, non-symlink-following path size measurement.
+ * Periodically yields to the event loop so scanning large directories never stalls Core (C11).
+ */
+export async function measurePathSize(
+  targetPath: string,
+  signal?: AbortSignal,
+  options?: MeasurePathSizeOptions,
+): Promise<number> {
+  const result = await measurePathStats(targetPath, signal, options);
+  return result.bytes;
 }
 
 export interface CreateStorageFsOptions {
@@ -306,7 +374,10 @@ export function createStorageFs(options: CreateStorageFsOptions): StorageFs {
       return measurePathSize(targetPath, signal);
     },
 
-    async remove(targetPath: string): Promise<StorageRemoveResult> {
+    async remove(
+      targetPath: string,
+      removeOptions?: StorageRemoveOptions,
+    ): Promise<StorageRemoveResult> {
       const absTarget = path.resolve(targetPath);
 
       let realMiraHome: string;
@@ -380,7 +451,8 @@ export function createStorageFs(options: CreateStorageFsOptions): StorageFs {
       }
 
       // Validate against declared area roots (must be strictly inside a non-symlinked root inside MIRA_HOME).
-      let matchedValidRoot = false;
+      let matchedDeclaredRoot: string | undefined;
+      let matchedRealRoot: string | undefined;
       let matchedSymlinkedRoot = false;
       for (const declaredRoot of declaredRoots) {
         const anchoredRoot = anchorToRealMiraHome(
@@ -408,12 +480,13 @@ export function createStorageFs(options: CreateStorageFsOptions): StorageFs {
           continue;
         }
         if (isStrictlyInside(realRoot, effectiveRealTarget)) {
-          matchedValidRoot = true;
+          matchedDeclaredRoot = declaredRoot;
+          matchedRealRoot = realRoot;
           break;
         }
       }
 
-      if (!matchedValidRoot) {
+      if (!matchedDeclaredRoot || !matchedRealRoot) {
         if (matchedSymlinkedRoot) {
           return {
             status: "skipped",
@@ -447,23 +520,155 @@ export function createStorageFs(options: CreateStorageFsOptions): StorageFs {
         };
       }
 
-      const freedBytes = await measurePathSize(effectiveRealTarget);
+      const measurement = await measurePathStats(effectiveRealTarget);
 
-      // Final synchronous re-check right before removal so a symlink swap cannot slip in.
+      // Final synchronous verification block right before removal starts (zero awaits until `rm`):
+      // 1. Re-verify MIRA_HOME real path, no parent/root below real MIRA_HOME became a symlink,
+      //    and real parent path is still identical.
+      let finalRealMiraHome: string;
       try {
-        const finalStat = fs.lstatSync(effectiveRealTarget);
-        if (finalStat.isSymbolicLink()) {
-          return {
-            status: "skipped",
-            reason: "symlink",
-            detail: "Target became a symbolic link before removal",
-          };
-        }
+        finalRealMiraHome = fs.realpathSync(absMiraHome);
+      } catch {
+        return {
+          status: "skipped",
+          reason: "outside_root",
+          detail: "MIRA_HOME does not exist",
+        };
+      }
+      if (
+        normalizeForCompare(finalRealMiraHome) !==
+        normalizeForCompare(realMiraHome)
+      ) {
+        return {
+          status: "skipped",
+          reason: "outside_root",
+          detail: "MIRA_HOME path changed before removal",
+        };
+      }
+
+      const anchoredParent = path.dirname(anchoredTarget);
+      if (
+        isSameOrInside(realMiraHome, anchoredParent) &&
+        hasSymlinkBelowBaseSync(realMiraHome, anchoredParent)
+      ) {
+        return {
+          status: "skipped",
+          reason: "symlink",
+          detail: "Parent path became a symbolic link before removal",
+        };
+      }
+      const effectiveParent = path.dirname(effectiveRealTarget);
+      if (
+        isSameOrInside(realMiraHome, effectiveParent) &&
+        hasSymlinkBelowBaseSync(realMiraHome, effectiveParent)
+      ) {
+        return {
+          status: "skipped",
+          reason: "symlink",
+          detail: "Parent path became a symbolic link before removal",
+        };
+      }
+
+      const anchoredMatchedRoot = anchorToRealMiraHome(
+        matchedDeclaredRoot,
+        absMiraHome,
+        realMiraHome,
+      );
+      if (
+        isSameOrInside(realMiraHome, anchoredMatchedRoot) &&
+        hasSymlinkBelowBaseSync(realMiraHome, anchoredMatchedRoot)
+      ) {
+        return {
+          status: "skipped",
+          reason: "symlink",
+          detail: "Declared area root became a symbolic link before removal",
+        };
+      }
+      let finalRealRoot: string;
+      try {
+        finalRealRoot = fs.realpathSync(matchedDeclaredRoot);
+      } catch {
+        return {
+          status: "skipped",
+          reason: "outside_root",
+          detail: "Declared area root no longer exists",
+        };
+      }
+      if (
+        normalizeForCompare(finalRealRoot) !==
+          normalizeForCompare(matchedRealRoot) ||
+        !isStrictlyInside(finalRealRoot, effectiveRealTarget)
+      ) {
+        return {
+          status: "skipped",
+          reason: "outside_root",
+          detail: "Declared area root changed before removal",
+        };
+      }
+
+      let finalRealParent: string;
+      try {
+        finalRealParent = fs.realpathSync(path.dirname(absTarget));
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === "ENOENT") {
           return { status: "skipped", reason: "already_gone" };
         }
         throw err;
+      }
+      if (
+        normalizeForCompare(finalRealParent) !== normalizeForCompare(realParent)
+      ) {
+        return {
+          status: "skipped",
+          reason: "symlink",
+          detail: "Real parent path changed before removal",
+        };
+      }
+
+      // 2. Final synchronous target lstat so a symlink swap cannot slip in.
+      let finalStat: fs.Stats;
+      try {
+        finalStat = fs.lstatSync(effectiveRealTarget);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+          return { status: "skipped", reason: "already_gone" };
+        }
+        throw err;
+      }
+      if (finalStat.isSymbolicLink()) {
+        return {
+          status: "skipped",
+          reason: "symlink",
+          detail: "Target became a symbolic link before removal",
+        };
+      }
+
+      // 3. Final synchronous active-in-use guard.
+      if (options.isPathCurrentlyInUse?.(effectiveRealTarget)) {
+        return {
+          status: "skipped",
+          reason: "in_use",
+          detail: "File is currently in use",
+        };
+      }
+
+      // 4. Final synchronous category recheck (returning skipped keeps item; throwing keeps & fails item).
+      const freedBytes = finalStat.isDirectory()
+        ? measurement.bytes
+        : finalStat.size;
+      const finalMaxMtimeMs =
+        measurement.maxMtimeMs === undefined
+          ? finalStat.mtimeMs
+          : Math.max(measurement.maxMtimeMs, finalStat.mtimeMs);
+      if (removeOptions?.recheck) {
+        const recheckSkipped = removeOptions.recheck({
+          measuredBytes: freedBytes,
+          maxMtimeMs: finalMaxMtimeMs,
+          measurementIncomplete: measurement.incomplete,
+        });
+        if (recheckSkipped !== undefined) {
+          return recheckSkipped;
+        }
       }
 
       try {

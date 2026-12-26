@@ -101,12 +101,19 @@ export interface GitWorktreeRemoveOptions {
   readonly branch?: string;
   readonly inspected?: GitWorktreeInspectResult;
   readonly defaultBranch?: { readonly ref: string; readonly localName: string };
+  /**
+   * Synchronous final safety check invoked after any async preparation and
+   * immediately before worktree removal starts, with no `await` in between (S2).
+   * Returning a non-empty reason aborts removal without deleting the worktree.
+   */
+  readonly recheck?: () => string | undefined;
 }
 
 export interface GitWorktreeRemoveResult {
   readonly removed: boolean;
   readonly branchDeleted: boolean;
   readonly branch?: string;
+  readonly skippedReason?: string;
   readonly error?: string;
 }
 
@@ -3291,6 +3298,17 @@ export class GitService {
           );
         }
       }
+    }
+
+    // Final synchronous recheck right before removal starts (zero awaits until renameSync/runGit).
+    const skippedReason = options?.recheck?.();
+    if (skippedReason) {
+      return {
+        removed: false,
+        branchDeleted: false,
+        ...(targetBranch ? { branch: targetBranch } : {}),
+        skippedReason,
+      };
     }
 
     if (this.canUseFastTrashRemove(repoRoot, worktreePath)) {

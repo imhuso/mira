@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1225,6 +1226,200 @@ describe("SessionService storage safety (items 3, 4, 11, 12)", () => {
           }),
         ).toBe("referenced");
         expect(h.sessions.hasPersistedOrLiveSession(s.id)).toBe(true);
+      }
+    });
+  });
+
+  describe("Fix 6 + Fix 1 (session-service): getSessionStateForStorage health gating, cleanSessions descendant claim, and pruneWorktrees recheck", () => {
+    it("Fix 6: getSessionStateForStorage returns unknown until checkPersistedSessionsHealthy succeeds", async () => {
+      const h = createHarness();
+      h.kvMap.set(
+        "session:persisted-only",
+        makePersistedSummary("persisted-only", h.cwd, {
+          runtimeId: "pi",
+          runtimeSessionId: "rt-persisted-only",
+        }),
+      );
+      await h.sessions.hydrateFromStore();
+
+      // Before checkPersistedSessionsHealthy has run (lastPersistedCheckHealthy === undefined):
+      // MUST return "unknown" (S3), never "unreferenced" or "referenced".
+      expect(
+        h.sessions.getSessionStateForStorage({
+          runtimeId: "pi",
+          runtimeSessionId: "rt-persisted-only",
+        }),
+      ).toBe("unknown");
+      expect(
+        h.sessions.getSessionStateForStorage({
+          runtimeId: "pi",
+          runtimeSessionId: "never-existed",
+        }),
+      ).toBe("unknown");
+
+      // Once health check passes, state resolves accurately.
+      expect(await h.sessions.checkPersistedSessionsHealthy()).toBe(true);
+      expect(
+        h.sessions.getSessionStateForStorage({
+          runtimeId: "pi",
+          runtimeSessionId: "rt-persisted-only",
+        }),
+      ).toBe("referenced");
+      expect(
+        h.sessions.getSessionStateForStorage({
+          runtimeId: "pi",
+          runtimeSessionId: "never-existed",
+        }),
+      ).toBe("unreferenced");
+    });
+
+    it("Fix 1 (cleanSessions): claims descendants disposed synchronously before disposeSession awaits", async () => {
+      const h = createHarness();
+      const oldMs = Date.now() - 45 * 24 * 60 * 60 * 1000;
+
+      const root = await h.sessions.createSession({ cwd: h.cwd });
+      const child = await h.sessions.createSession({
+        cwd: h.cwd,
+        metadata: { parentSessionId: root.id },
+      });
+      await h.sessions.archiveSession(root.id, { force: true });
+      const internalMap = (
+        h.sessions as unknown as { sessions: Map<string, Record<string, unknown>> }
+      ).sessions;
+      for (const sid of [root.id, child.id]) {
+        const m = internalMap.get(sid)!;
+        m.archivedAt = oldMs;
+        m.lastActiveAt = oldMs;
+        m.createdAt = oldMs;
+      }
+
+      let notifyKillStarted!: () => void;
+      const killStarted = new Promise<void>((r) => {
+        notifyKillStarted = r;
+      });
+      let releaseKill!: () => void;
+      const killGate = new Promise<void>((r) => {
+        releaseKill = r;
+      });
+      h.kernel.services.register("agents", {
+        listAgents: () => [
+          {
+            id: "ag_child",
+            parentSessionId: root.id,
+            childSessionId: child.id,
+            status: "expired",
+            endedAt: oldMs,
+          },
+        ],
+        async killAll() {
+          notifyKillStarted();
+          await killGate;
+        },
+        async purgeBySession() {},
+      });
+
+      const cleanPromise = h.sessions.cleanSessions({
+        mode: "dispose",
+        dryRun: false,
+        archivedOnly: true,
+        includeArchived: true,
+        olderThanMs: 30 * 24 * 60 * 60 * 1000,
+      });
+
+      await killStarted;
+      // While disposeSession(root) is paused at agents.killAll, descendant child is ALREADY
+      // claimed disposed synchronously and cannot be pinned or prompted.
+      await expect(
+        h.sessions.updateSession(child.id, { pinned: true }),
+      ).rejects.toMatchObject({ code: "SESSION_DISPOSED" });
+
+      releaseKill();
+      const res = await cleanPromise;
+      expect(res.sessionIds).toEqual([root.id]);
+      expect(h.sessions.getSession(root.id)).toBeUndefined();
+      expect(h.sessions.getSession(child.id)).toBeUndefined();
+    });
+
+    it("Fix 1 (pruneWorktrees): re-checks live session attachment synchronously inside worktreeRemove after resolveDefaultBranchRef await", async () => {
+      const h = createHarness();
+      const repoDir = makeTempDir("mira-wt-recheck-repo-");
+      const remoteDir = makeTempDir("mira-wt-recheck-remote-");
+      const gitRun = (cwd: string, args: string[]) =>
+        execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+
+      gitRun(remoteDir, ["init", "--bare", "-b", "custom-base"]);
+      gitRun(repoDir, ["init", "-b", "custom-base"]);
+      gitRun(repoDir, ["config", "user.email", "t@example.com"]);
+      gitRun(repoDir, ["config", "user.name", "T"]);
+      fs.writeFileSync(path.join(repoDir, "README.md"), "# hi\n", "utf8");
+      gitRun(repoDir, ["add", "README.md"]);
+      gitRun(repoDir, ["commit", "-m", "init"]);
+      gitRun(repoDir, ["remote", "add", "origin", remoteDir]);
+      gitRun(repoDir, ["push", "-u", "origin", "custom-base"]);
+      // Detach main checkout HEAD so resolveDefaultBranchRef returns undefined
+      // (no origin/HEAD, no main/master, no main-worktree branch).
+      gitRun(repoDir, ["checkout", "--detach"]);
+
+      // Create a managed worktree pushed to origin so unpushedCommits === 0, while no
+      // origin/HEAD or main/master exists so inspected.defaultBranchRef is undefined and
+      // git.worktreeRemove awaits resolveDefaultBranchRef right before removal.
+      const managedBase = path.join(
+        h.miraHome,
+        "worktrees",
+        path.basename(repoDir),
+      );
+      fs.mkdirSync(managedBase, { recursive: true });
+      const wtPath = path.join(managedBase, "race-wt");
+      gitRun(repoDir, ["worktree", "add", "-b", "mira/race-wt", wtPath, "HEAD"]);
+      gitRun(wtPath, ["push", "-u", "origin", "mira/race-wt"]);
+
+      // Seed an archived session pointing at repoDir so pruneWorktrees discovers repoDir
+      const seed = await h.sessions.createSession({ cwd: repoDir });
+      await h.sessions.archiveSession(seed.id, { force: true });
+
+      const gitSvc = (
+        h.sessions as unknown as {
+          getGitService(): {
+            resolveDefaultBranchRef(
+              repoRoot: string,
+            ): Promise<{ readonly ref: string; readonly localName: string } | undefined>;
+          };
+        }
+      ).getGitService();
+      h.kernel.services.register("git", gitSvc, "test");
+      const origResolve = gitSvc.resolveDefaultBranchRef.bind(gitSvc);
+      let resolveCalls = 0;
+      let injected = false;
+      const resolveSpy = vi
+        .spyOn(gitSvc, "resolveDefaultBranchRef")
+        .mockImplementation(async (root: string) => {
+          resolveCalls++;
+          const result = await origResolve(root);
+          // Call 1 is inside worktreeInspect; call 2 is inside git.worktreeRemove
+          // AFTER pruneWorktrees' pre-removal checkWorktreeLiveReferencesSync!
+          if (resolveCalls === 2 && !injected) {
+            injected = true;
+            // Attach a new live session to the worktree during worktreeRemove's async prep!
+            await h.sessions.createSession({ cwd: wtPath });
+          }
+          return result;
+        });
+
+      try {
+        const res = await h.sessions.pruneWorktrees({
+          dryRun: false,
+          paths: [wtPath],
+        });
+        expect(injected).toBe(true);
+        expect(res.removed).toBe(0);
+        expect(res.retained).toBe(1);
+        expect(res.items[0]).toMatchObject({
+          action: "retained",
+          retainReason: "in_use",
+        });
+        expect(fs.existsSync(path.join(wtPath, "README.md"))).toBe(true);
+      } finally {
+        resolveSpy.mockRestore();
       }
     });
   });

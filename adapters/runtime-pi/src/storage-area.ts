@@ -9,6 +9,7 @@ import type {
   StorageKeepReason,
   StorageKeptItem,
   StorageRemoveResult,
+  StorageRemoveSkipped,
   StorageSessionRef,
 } from "@mira/storage-api";
 
@@ -768,40 +769,96 @@ export function createPiStorageArea(options: PiStorageAreaOptions): StorageArea 
           ...(keptEntry.detail ? { detail: keptEntry.detail } : {}),
         };
       }
-      if (!classified.candidateById.has(checked.itemId)) {
+      const classifiedEntry = classified.candidateById.get(checked.itemId);
+      if (!classifiedEntry) {
         return { status: "skipped", reason: "already_gone" };
       }
-
-      // Final synchronous re-checks immediately before removal (zero awaits in between).
-      if (
-        options.isActiveSession?.(
-          header.id,
-          checked.fullPath,
-          checked.realPath,
-        )
-      ) {
+      if (classifiedEntry.header?.id !== header.id) {
         return {
           status: "skipped",
-          reason: "in_use",
-          detail: "Session is active in memory",
+          reason: "changed",
+          detail: "Session header changed during classification",
         };
       }
-      const state = ctx.sessionState({
-        runtimeId,
-        runtimeSessionId: header.id,
+
+      const recheckBeforeRemove = (): StorageRemoveSkipped | undefined => {
+        if (
+          options.isActiveSession?.(
+            header.id,
+            checked.fullPath,
+            checked.realPath,
+          )
+        ) {
+          return {
+            status: "skipped",
+            reason: "in_use",
+            detail: "Session is active in memory",
+          };
+        }
+        const state = ctx.sessionState({
+          runtimeId,
+          runtimeSessionId: header.id,
+        });
+        if (state === "referenced") {
+          return { status: "skipped", reason: "has_session" };
+        }
+        if (state !== "unreferenced") {
+          return {
+            status: "skipped",
+            reason: "unknown",
+            detail: "Session reference state is unknown",
+          };
+        }
+        let st: fs.Stats;
+        try {
+          st = fs.lstatSync(checked.realPath);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+            return { status: "skipped", reason: "already_gone" };
+          }
+          return {
+            status: "skipped",
+            reason: "unknown",
+            detail: "Cannot verify session file before removal",
+          };
+        }
+        if (st.isSymbolicLink()) {
+          return {
+            status: "skipped",
+            reason: "symlink",
+            detail: "Symbolic link is never followed or removed",
+          };
+        }
+        if (!st.isFile()) {
+          return {
+            status: "skipped",
+            reason: "changed",
+            detail: "Session file type changed before removal",
+          };
+        }
+        if (
+          st.mtimeMs !== classifiedEntry.mtimeMs ||
+          st.size !== classifiedEntry.size
+        ) {
+          return {
+            status: "skipped",
+            reason: "changed",
+            detail: "Session file changed after classification",
+          };
+        }
+        return undefined;
+      };
+
+      // Pre-check before entering StorageFs.remove, and pass the same synchronous
+      // recheck to execute right before rm with zero awaits in between (S2).
+      const preSkip = recheckBeforeRemove();
+      if (preSkip) {
+        return preSkip;
+      }
+
+      const result = await ctx.fs.remove(checked.fullPath, {
+        recheck: recheckBeforeRemove,
       });
-      if (state === "referenced") {
-        return { status: "skipped", reason: "has_session" };
-      }
-      if (state !== "unreferenced") {
-        return {
-          status: "skipped",
-          reason: "unknown",
-          detail: "Session reference state is unknown",
-        };
-      }
-
-      const result = await ctx.fs.remove(checked.fullPath);
       if (result.status === "removed") {
         options.clearSessionFileCache?.(header.id, checked.fullPath);
       }
@@ -1011,39 +1068,92 @@ export function createPiStorageArea(options: PiStorageAreaOptions): StorageArea 
           continue;
         }
 
-        // Synchronous final checks with zero awaits before ctx.fs.remove.
-        if (
-          options.isActiveSession?.(
-            ref.runtimeSessionId,
-            checked.fullPath,
-            checked.realPath,
-          )
-        ) {
-          lastSkip = {
-            status: "skipped",
-            reason: "in_use",
-            detail: "Session is active in memory",
-          };
+        const recheckReleaseBeforeRemove = ():
+          | StorageRemoveSkipped
+          | undefined => {
+          if (
+            options.isActiveSession?.(
+              ref.runtimeSessionId,
+              checked.fullPath,
+              checked.realPath,
+            )
+          ) {
+            return {
+              status: "skipped",
+              reason: "in_use",
+              detail: "Session is active in memory",
+            };
+          }
+          const stateNow = ctx.sessionState(ref);
+          if (stateNow === "referenced") {
+            return { status: "skipped", reason: "has_session" };
+          }
+          if (stateNow !== "unreferenced") {
+            return {
+              status: "skipped",
+              reason: "unknown",
+              detail: "Session reference state is unknown",
+            };
+          }
+          let st: fs.Stats;
+          try {
+            st = fs.lstatSync(checked.realPath);
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+              return { status: "skipped", reason: "already_gone" };
+            }
+            return {
+              status: "skipped",
+              reason: "unknown",
+              detail: "Cannot verify session file before removal",
+            };
+          }
+          if (st.isSymbolicLink()) {
+            return {
+              status: "skipped",
+              reason: "symlink",
+              detail: "Symbolic link is never followed or removed",
+            };
+          }
+          if (!st.isFile()) {
+            return {
+              status: "skipped",
+              reason: "changed",
+              detail: "Session file type changed before removal",
+            };
+          }
+          if (st.mtimeMs !== target.mtimeMs || st.size !== target.size) {
+            return {
+              status: "skipped",
+              reason: "changed",
+              detail: "Session file changed after classification",
+            };
+          }
+          return undefined;
+        };
+
+        // Pre-check before entering StorageFs.remove, and pass the same synchronous
+        // recheck to execute right before rm with zero awaits in between (S2).
+        const preSkip = recheckReleaseBeforeRemove();
+        if (preSkip) {
+          if (preSkip.reason === "has_session" || preSkip.reason === "unknown") {
+            return preSkip;
+          }
+          lastSkip = preSkip;
           continue;
         }
-        const stateNow = ctx.sessionState(ref);
-        if (stateNow === "referenced") {
-          return { status: "skipped", reason: "has_session" };
-        }
-        if (stateNow !== "unreferenced") {
-          return {
-            status: "skipped",
-            reason: "unknown",
-            detail: "Session reference state is unknown",
-          };
-        }
 
-        const removed = await ctx.fs.remove(checked.fullPath);
+        const removed = await ctx.fs.remove(checked.fullPath, {
+          recheck: recheckReleaseBeforeRemove,
+        });
         if (removed.status === "removed") {
           removedAny = true;
           freedBytes += removed.freedBytes;
           options.clearSessionFileCache?.(ref.runtimeSessionId, checked.fullPath);
         } else {
+          if (removed.reason === "has_session" || removed.reason === "unknown") {
+            return removed;
+          }
           lastSkip = removed;
         }
       }

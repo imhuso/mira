@@ -5393,7 +5393,23 @@ export class SqliteStore implements Store {
         agentsDeleted = Number(r2.changes ?? 0);
 
         if (staleAgentChildren.length > 0) {
+          const isProtectedArchivedChildStmt = !subagentTranscriptsRule.enabled
+            ? this.db.prepare(
+                `SELECT 1
+                 FROM kv_entries
+                 WHERE key = ?
+                   AND json_extract(value_json, '$.archived') = 1
+                   AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM event_log e WHERE e.stream_id = ?)`,
+              )
+            : undefined;
           for (const cid of staleAgentChildren) {
+            if (isProtectedArchivedChildStmt?.get(`session:${cid}`, cid)) {
+              // Preserve the archived child's KV summary while `subagentTranscripts`
+              // is disabled so its `event_log` stream is never swept as an orphan
+              // on this run or any subsequent prune pass.
+              continue;
+            }
             if (delKvStmt.run(`session:${cid}`).changes > 0) {
               kvMutated = true;
               subagentSessionsDeleted += 1;
@@ -5405,9 +5421,10 @@ export class SqliteStore implements Store {
 
         // Also clean up historical leaked subagent child KV summaries (>24h old) whose
         // `agents` row was previously pruned or whose parent session no longer exists.
-        const orphanChildRows = this.db
-          .prepare(
-            `SELECT substr(key, 9) AS sid
+        // When `subagentTranscripts` is disabled, skip archived child summaries that
+        // still own `event_log` rows so those transcripts are never swept as orphans.
+        const orphanChildSql = subagentTranscriptsRule.enabled
+          ? `SELECT substr(key, 9) AS sid
              FROM kv_entries
              WHERE key >= 'session:' AND key < 'session;'
                AND updated_at < ?
@@ -5421,8 +5438,31 @@ export class SqliteStore implements Store {
                    SELECT 1 FROM agents a
                    WHERE a.child_session_id = substr(kv_entries.key, 9)
                  )
-               )`,
-          )
+               )`
+          : `SELECT substr(key, 9) AS sid
+             FROM kv_entries
+             WHERE key >= 'session:' AND key < 'session;'
+               AND updated_at < ?
+               AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+               AND NOT (
+                 json_extract(value_json, '$.archived') = 1
+                 AND EXISTS (
+                   SELECT 1 FROM event_log e
+                   WHERE e.stream_id = substr(kv_entries.key, 9)
+                 )
+               )
+               AND (
+                 NOT EXISTS (
+                   SELECT 1 FROM kv_entries p
+                   WHERE p.key = 'session:' || json_extract(kv_entries.value_json, '$.parentSessionId')
+                 )
+                 OR NOT EXISTS (
+                   SELECT 1 FROM agents a
+                   WHERE a.child_session_id = substr(kv_entries.key, 9)
+                 )
+               )`;
+        const orphanChildRows = this.db
+          .prepare(orphanChildSql)
           .all(orphanCutoff)
           .map((row) => (typeof row.sid === "string" ? row.sid : ""))
           .filter(Boolean);
@@ -5595,18 +5635,37 @@ export class SqliteStore implements Store {
         }
       }
 
-      // Strip legacy inline `$.systemPrompt` from all archived sessions (root + child).
-      const stripPromptRes = this.db
-        .prepare(
-          `UPDATE kv_entries
-           SET value_json = json_remove(value_json, '$.systemPrompt')
-           WHERE key >= 'session:' AND key < 'session;'
-             AND json_extract(value_json, '$.archived') = 1
-             AND json_type(value_json, '$.systemPrompt') IS NOT NULL`,
-        )
-        .run();
-      if (Number(stripPromptRes.changes ?? 0) > 0) {
-        kvMutated = true;
+      // Strip legacy inline `$.systemPrompt` from archived sessions only when the
+      // corresponding archived-transcript retention rule is enabled.
+      if (archivedTranscriptsRule.enabled) {
+        const stripRootPromptRes = this.db
+          .prepare(
+            `UPDATE kv_entries
+             SET value_json = json_remove(value_json, '$.systemPrompt')
+             WHERE key >= 'session:' AND key < 'session;'
+               AND json_extract(value_json, '$.archived') = 1
+               AND json_extract(value_json, '$.parentSessionId') IS NULL
+               AND json_type(value_json, '$.systemPrompt') IS NOT NULL`,
+          )
+          .run();
+        if (Number(stripRootPromptRes.changes ?? 0) > 0) {
+          kvMutated = true;
+        }
+      }
+      if (subagentTranscriptsRule.enabled) {
+        const stripChildPromptRes = this.db
+          .prepare(
+            `UPDATE kv_entries
+             SET value_json = json_remove(value_json, '$.systemPrompt')
+             WHERE key >= 'session:' AND key < 'session;'
+               AND json_extract(value_json, '$.archived') = 1
+               AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+               AND json_type(value_json, '$.systemPrompt') IS NOT NULL`,
+          )
+          .run();
+        if (Number(stripChildPromptRes.changes ?? 0) > 0) {
+          kvMutated = true;
+        }
       }
 
       // Collect existing session IDs once for both orphan stream cleanup and prompt_blob GC.

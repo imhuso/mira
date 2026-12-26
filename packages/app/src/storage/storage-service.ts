@@ -90,8 +90,10 @@ export const MAX_RUN_ISSUES = 200;
 export const DEFAULT_PREVIEW_OLDER_THAN_DAYS = 30;
 const DEFAULT_PLAN_TTL_MS = 15 * 60 * 1000;
 const PROGRESS_PERSIST_INTERVAL_MS = 2_000;
-const MAX_CACHED_PLANS = 20;
+const MAX_CACHED_PLANS_PER_GROUP = 20;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+type PlanCallerGroup = "user" | "non_user";
 
 export const STORAGE_FIXED_RETENTION_RULES: readonly StoragePolicyFixedRule[] = [
   { id: "deliveredInbox", days: 7 },
@@ -142,6 +144,7 @@ interface StoredPlanCategory {
 
 interface StoredCleanPlan {
   readonly planId: string;
+  readonly callerGroup: PlanCallerGroup;
   readonly createdAt: number;
   readonly expiresAt: number;
   readonly olderThanDays: number;
@@ -164,6 +167,23 @@ function stripPendingItems(run: StorageRun): StorageRun {
   }
   const { pendingItems: _dropped, ...rest } = run;
   return rest;
+}
+
+function isAbortError(err: unknown, signal: AbortSignal): boolean {
+  if (!signal.aborted) {
+    return false;
+  }
+  if (err !== undefined && err === signal.reason) {
+    return true;
+  }
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    (err as { readonly name?: unknown }).name === "AbortError"
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function isUserOnlyCaller(
@@ -729,6 +749,8 @@ export class StorageService {
   async preview(options: {
     readonly categories: readonly string[];
     readonly olderThanDays?: number;
+    readonly caller?: CallerContext;
+    readonly invokerSessionId?: string;
   }): Promise<StoragePreview> {
     const olderThanDays =
       options.olderThanDays ?? DEFAULT_PREVIEW_OLDER_THAN_DAYS;
@@ -849,10 +871,17 @@ export class StorageService {
     }
 
     this.pruneExpiredPlans(now);
+    const callerGroup: PlanCallerGroup = isUserOnlyCaller(
+      options.caller,
+      options.invokerSessionId,
+    )
+      ? "user"
+      : "non_user";
     const planId = `plan_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const expiresAt = now + this.planTtlMs;
     const plan: StoredCleanPlan = {
       planId,
+      callerGroup,
       createdAt: now,
       expiresAt,
       olderThanDays,
@@ -860,10 +889,19 @@ export class StorageService {
       categories: planCategories,
     };
     this.plans.set(planId, plan);
-    while (this.plans.size > MAX_CACHED_PLANS) {
-      const oldest = this.plans.keys().next().value;
-      if (oldest === undefined) break;
-      this.plans.delete(oldest);
+    let groupCount = 0;
+    for (const existing of this.plans.values()) {
+      if (existing.callerGroup === callerGroup) {
+        groupCount++;
+      }
+    }
+    if (groupCount > MAX_CACHED_PLANS_PER_GROUP) {
+      for (const [id, existing] of this.plans) {
+        if (existing.callerGroup !== callerGroup) continue;
+        this.plans.delete(id);
+        groupCount--;
+        if (groupCount <= MAX_CACHED_PLANS_PER_GROUP) break;
+      }
     }
 
     return {
@@ -1355,6 +1393,14 @@ export class StorageService {
               });
             }
           } catch (err) {
+            // An abort triggered by cancel or Core shutdown ends the run cleanly
+            // without counting the aborted item as failed or removed.
+            if (
+              (state.cancelRequested || this.disposed) &&
+              isAbortError(err, signal)
+            ) {
+              break outer;
+            }
             // S7 / C4: One failure never stops the rest of the run.
             failed++;
             catSummary.failed++;
@@ -1370,31 +1416,39 @@ export class StorageService {
         }
       }
     } catch (err) {
-      unexpectedFailure = true;
-      const errMsg = err instanceof Error ? err.message : String(err);
-      const remaining = Math.max(1, state.run.total - processed);
-      failed += remaining;
-      for (let ci = 0; ci < plan.categories.length; ci++) {
-        const catSummary = catSummaries[ci]!;
-        const catDone =
-          catSummary.removed + catSummary.skipped + catSummary.failed;
-        const catRem = Math.max(0, catSummary.total - catDone);
-        if (catRem > 0) {
-          catSummary.failed += catRem;
+      if (
+        (state.cancelRequested || this.disposed) &&
+        isAbortError(err, signal)
+      ) {
+        // Run aborted by cancel or Core shutdown; final state handled in finally.
+      } else {
+        unexpectedFailure = true;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const remaining = Math.max(1, state.run.total - processed);
+        failed += remaining;
+        for (let ci = 0; ci < plan.categories.length; ci++) {
+          const catSummary = catSummaries[ci]!;
+          const catDone =
+            catSummary.removed + catSummary.skipped + catSummary.failed;
+          const catRem = Math.max(0, catSummary.total - catDone);
+          if (catRem > 0) {
+            catSummary.failed += catRem;
+          }
         }
+        pushIssue({
+          categoryId: plan.categories[0]?.id ?? "storage",
+          label: "Storage cleanup",
+          outcome: "failed",
+          reason: errMsg,
+        });
       }
-      pushIssue({
-        categoryId: plan.categories[0]?.id ?? "storage",
-        label: "Storage cleanup",
-        outcome: "failed",
-        reason: errMsg,
-      });
     } finally {
-      const finalState =
-        state.cancelRequested || signal.aborted
-          ? "cancelled"
-          : this.disposed
-            ? "interrupted"
+      const finalState = state.cancelRequested
+        ? "cancelled"
+        : this.disposed
+          ? "interrupted"
+          : signal.aborted
+            ? "cancelled"
             : "done";
 
       state.run = {

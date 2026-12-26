@@ -60,9 +60,41 @@ export type StorageRemoveResult =
       readonly detail?: string;
     };
 
+export type StorageRemoveSkipped = Extract<
+  StorageRemoveResult,
+  { readonly status: "skipped" }
+>;
+
+export interface StorageRemoveRecheckInfo {
+  /** Measured size in bytes of the target immediately before removal. */
+  readonly measuredBytes: number;
+  /**
+   * Maximum `mtimeMs` observed across the target file or directory tree during measurement
+   * (without following symlinks).
+   */
+  readonly maxMtimeMs?: number;
+  /** True when a non-ENOENT error occurred while traversing the tree during measurement. */
+  readonly measurementIncomplete?: boolean;
+}
+
+export interface StorageRemoveOptions {
+  /**
+   * Synchronous final safety check invoked inside `StorageFs.remove` after size measurement
+   * and immediately before `rm` starts, with no `await` in between (S2).
+   * Returning a skipped result keeps the item and reports that reason; throwing keeps
+   * the item and reports it as failed.
+   */
+  readonly recheck?: (
+    info: StorageRemoveRecheckInfo,
+  ) => StorageRemoveSkipped | undefined;
+}
+
 export interface StorageFs {
   size(path: string, signal?: AbortSignal): Promise<number>;
-  remove(path: string): Promise<StorageRemoveResult>;
+  remove(
+    path: string,
+    options?: StorageRemoveOptions,
+  ): Promise<StorageRemoveResult>;
 }
 
 export interface StorageContext {

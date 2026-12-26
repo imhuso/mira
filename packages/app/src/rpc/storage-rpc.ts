@@ -154,10 +154,14 @@ export function registerStorageRpcCommands(ctx: RpcContext): void {
           description:
             "Minimum age in days for age-based categories (default: 30)",
         },
+        invokerSessionId: {
+          type: "string",
+          description: "Invoker session ID when called from an agent shell",
+        },
       },
     },
     outputSchema: { type: "object" },
-    handler: async (p) => {
+    handler: async (p, caller) => {
       const categories = parseCategoriesParam(p.categories);
       const olderThanDays = parseOptionalIntRange(
         p.olderThanDays,
@@ -165,7 +169,16 @@ export function registerStorageRpcCommands(ctx: RpcContext): void {
         0,
         3650,
       );
-      return ctx.storage.preview({ categories, olderThanDays });
+      const invokerSessionId = parseOptionalString(
+        p.invokerSessionId,
+        "invokerSessionId",
+      );
+      return ctx.storage.preview({
+        categories,
+        olderThanDays,
+        caller,
+        invokerSessionId,
+      });
     },
   });
 

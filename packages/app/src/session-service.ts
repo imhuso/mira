@@ -12445,10 +12445,14 @@ export class SessionService {
     return [...new Set([...mentioned, ...changed])].map((s) => this.toSummary(s));
   }
 
-  private collectDescendantSessions(rootSessionId: string): ManagedSession[] {
+  private collectDescendantSessions(
+    rootSessionId: string,
+    options?: { readonly includeDisposed?: boolean },
+  ): ManagedSession[] {
     const descendants: ManagedSession[] = [];
     const seen = new Set<string>([rootSessionId]);
     const queue: string[] = [rootSessionId];
+    const includeDisposed = options?.includeDisposed === true;
     for (let head = 0; head < queue.length; head++) {
       const parentId = queue[head]!;
       const childIds = this.childSessionIdsByParent.get(parentId);
@@ -12456,7 +12460,9 @@ export class SessionService {
       for (const childId of childIds) {
         if (seen.has(childId)) continue;
         const candidate = this.sessions.get(childId);
-        if (!candidate || candidate.status === "disposed") continue;
+        if (!candidate || (!includeDisposed && candidate.status === "disposed")) {
+          continue;
+        }
         seen.add(candidate.id);
         descendants.push(candidate);
         queue.push(candidate.id);
@@ -14035,10 +14041,11 @@ export class SessionService {
    * Determines whether a runtime session file is still referenced by any non-disposed session,
    * persisted-only session record, live runtime handle, rollback undo stash, or in-flight
    * runtime disposal/rebind.
-   * Returns `"unknown"` if startup hydration or the latest persisted-session health check failed (S3).
+   * Returns `"unknown"` unless startup hydration succeeded and the latest persisted-session
+   * health check passed (`lastPersistedCheckHealthy === true`) (S3).
    */
   getSessionStateForStorage(ref: StorageSessionRef): StorageSessionState {
-    if (this.sessionHydrationFailed || this.lastPersistedCheckHealthy === false) {
+    if (this.sessionHydrationFailed || this.lastPersistedCheckHealthy !== true) {
       return "unknown";
     }
     const runtimeId = ref.runtimeId;
@@ -14792,15 +14799,29 @@ export class SessionService {
             });
             continue;
           }
-          // Claim disposed synchronously before any await inside disposeSession.
-          const prevStatus = syncCheck.managed.status;
-          syncCheck.managed.status = "disposed";
+          // Claim disposed synchronously on the target and its descendants before any await
+          // inside disposeSession so neither root nor child can be pinned/prompted mid-dispose.
+          const claimed: Array<{
+            readonly managed: ManagedSession;
+            readonly prevStatus: ManagedSession["status"];
+          }> = [
+            { managed: syncCheck.managed, prevStatus: syncCheck.managed.status },
+            ...this.collectDescendantSessions(target.id).map((child) => ({
+              managed: child,
+              prevStatus: child.status,
+            })),
+          ];
+          for (const entry of claimed) {
+            entry.managed.status = "disposed";
+          }
           try {
             await this.disposeSession(target.id);
             sessionIds.push(target.id);
           } catch (err) {
-            if (this.sessions.get(target.id) === syncCheck.managed) {
-              syncCheck.managed.status = prevStatus;
+            for (const entry of claimed) {
+              if (this.sessions.get(entry.managed.id) === entry.managed) {
+                entry.managed.status = entry.prevStatus;
+              }
             }
             failedItems.push({
               sessionId: target.id,
@@ -20411,7 +20432,9 @@ export class SessionService {
       if (agents?.purgeBySession) {
         await agents.purgeBySession(sessionId).catch(() => {});
       }
-      const descendants = this.collectDescendantSessions(sessionId);
+      const descendants = this.collectDescendantSessions(sessionId, {
+        includeDisposed: true,
+      });
       for (const child of [...descendants].reverse()) {
         const childRes = await this.disposeSession(child.id, options);
         releasedRuntimeBytes += childRes.releasedRuntimeBytes ?? 0;
@@ -21302,6 +21325,15 @@ export class SessionService {
             branch: entry.branch ?? inspected.branch,
             inspected,
             ...(defaultBranch ? { defaultBranch } : {}),
+            recheck: () => {
+              const latest = this.checkWorktreeLiveReferencesSync(
+                entry,
+                policy,
+                now,
+                respectArchivedAge,
+              );
+              return latest.retainReason;
+            },
           });
           if (!rmRes.removed) {
             retained += 1;
@@ -21313,7 +21345,9 @@ export class SessionService {
               managed: true,
               orphan,
               action: "retained",
-              retainReason: "remove_failed",
+              retainReason:
+                (rmRes.skippedReason as WorktreeRetainReason | undefined) ??
+                "remove_failed",
               ...(rmRes.error ? { error: rmRes.error } : {}),
             });
             continue;
