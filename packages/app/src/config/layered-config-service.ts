@@ -21,6 +21,8 @@ import {
 } from "../mira-config.ts";
 import {
   detectModelRedirectCycles,
+  normalizeModelRedirectRule,
+  parseModelRedirectTo,
   validateModelRedirectRule,
   type StoredModelRedirectRule,
 } from "../model-redirects.ts";
@@ -1206,26 +1208,27 @@ export class LayeredConfigService {
 
     for (let i = 0; i < rawRedirects.length; i++) {
       const item = rawRedirects[i];
-      if (!isPlainObject(item) || typeof item.from !== "string" || typeof item.to !== "string") {
+      const to = isPlainObject(item) ? parseModelRedirectTo(item.to) : undefined;
+      if (!isPlainObject(item) || typeof item.from !== "string" || to === undefined) {
         issues.push({
           key: `models.redirects[${i}]`,
           layer: "global",
           filePath: this.globalConfigPath,
-          reason: `models.redirects[${i}] must be an object with string "from" and "to" fields.`,
+          reason: `models.redirects[${i}] must be an object with a string "from" and a "to" that is a string or a list of strings.`,
           severity: "error",
           category: "invalid",
           fixable: false,
         });
         continue;
       }
-      const rule: StoredModelRedirectRule = {
-        from: item.from.trim(),
-        to: item.to.trim(),
+      const rule = normalizeModelRedirectRule({
+        from: item.from,
+        to,
         ...(typeof item.enabled === "boolean" ? { enabled: item.enabled } : {}),
         ...(typeof item.fallbackOnUnavailable === "boolean"
           ? { fallbackOnUnavailable: item.fallbackOnUnavailable }
           : {}),
-      };
+      });
       const check = validateModelRedirectRule(rule);
       if (!check.ok) {
         issues.push({

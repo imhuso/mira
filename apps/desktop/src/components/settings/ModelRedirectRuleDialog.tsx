@@ -1,5 +1,5 @@
 import type { ModelRef } from "@mira/runtime-api";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, Plus, Trash2 } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatUserError } from "../../lib/humanize-error.ts";
@@ -10,6 +10,7 @@ import { buildRedirectPrefixSuggestions } from "../models/model-redirect-match.t
 import { parseRefString } from "../models/presets.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog, DialogFooter, DialogHeader } from "../ui/dialog.tsx";
+import { IconButton } from "../ui/icon-button.tsx";
 import { Input } from "../ui/input.tsx";
 import { Switch } from "../ui/switch.tsx";
 
@@ -29,6 +30,7 @@ interface PatternFieldProps {
   readonly suggestions: readonly string[];
   readonly listId: string;
   readonly onSubmit: () => void;
+  readonly onRemove?: () => void;
 }
 
 /** Exact model via the picker, or a typed `provider/*` wildcard (suggestions via datalist). */
@@ -39,13 +41,19 @@ function PatternField({
   suggestions,
   listId,
   onSubmit,
+  onRemove,
 }: PatternFieldProps) {
   const { t } = useTranslation();
   const picked = value.includes("*") ? null : parseRefString(value);
   return (
     <div className="space-y-1.5">
-      <div className="text-[12px] font-medium text-[var(--fg-muted)]">
+      <div className="flex min-h-6 items-center justify-between gap-2 text-[12px] font-medium text-[var(--fg-muted)]">
         {label}
+        {onRemove && (
+          <IconButton small label={t("models.redirectsRemoveTarget")} onClick={onRemove}>
+            <Trash2 className="size-3.5" strokeWidth={1.5} />
+          </IconButton>
+        )}
       </div>
       <ModelPicker
         triggerVariant="select"
@@ -100,7 +108,7 @@ export function ModelRedirectRuleDialog({
   const toListId = useId();
 
   const [fromDraft, setFromDraft] = useState("");
-  const [toDraft, setToDraft] = useState("");
+  const [toDrafts, setToDrafts] = useState<readonly string[]>([""]);
   const [fallbackOnUnavailable, setFallbackOnUnavailable] = useState(true);
   const [busy, setBusy] = useState(false);
 
@@ -112,15 +120,15 @@ export function ModelRedirectRuleDialog({
   useEffect(() => {
     if (!open) {
       setFromDraft("");
-      setToDraft("");
+      setToDrafts([""]);
       setFallbackOnUnavailable(true);
       setBusy(false);
     }
   }, [open]);
 
   const from = fromDraft.trim();
-  const to = toDraft.trim();
-  const canSubmit = Boolean(from && to) && !busy;
+  const to = toDrafts.map((d) => d.trim()).filter(Boolean);
+  const canSubmit = Boolean(from) && to.length > 0 && !busy;
 
   const submit = async () => {
     if (!canSubmit) return;
@@ -166,14 +174,38 @@ export function ModelRedirectRuleDialog({
         <div className="flex justify-center text-[var(--fg-subtle)]">
           <ArrowDown className="size-3.5" strokeWidth={1.5} />
         </div>
-        <PatternField
-          label={t("models.redirectsToLabel")}
-          value={toDraft}
-          onChange={setToDraft}
-          suggestions={toSuggestions}
-          listId={toListId}
-          onSubmit={() => void submit()}
-        />
+        {toDrafts.map((draft, index) => (
+          <PatternField
+            key={index}
+            label={
+              index === 0
+                ? t("models.redirectsToLabel")
+                : t("models.redirectsFallbackTargetLabel", { index })
+            }
+            value={draft}
+            onChange={(next) =>
+              setToDrafts((prev) => prev.map((d, i) => (i === index ? next : d)))
+            }
+            suggestions={toSuggestions}
+            listId={`${toListId}-${index}`}
+            onSubmit={() => void submit()}
+            {...(toDrafts.length > 1
+              ? {
+                  onRemove: () =>
+                    setToDrafts((prev) => prev.filter((_, i) => i !== index)),
+                }
+              : {})}
+          />
+        ))}
+        <Button
+          variant="ghost"
+          size="sm"
+          className="gap-1"
+          onClick={() => setToDrafts((prev) => [...prev, ""])}
+        >
+          <Plus className="size-3.5" strokeWidth={1.5} />
+          <span>{t("models.redirectsAddTarget")}</span>
+        </Button>
         <div className="flex items-center justify-between gap-3 border-t border-[var(--border)] pt-3">
           <span className="text-[12px] leading-4 text-[var(--fg-muted)]">
             {t("models.redirectsFallbackOnUnavailableLabel")}

@@ -51,6 +51,8 @@ import {
   resolveRedirectChain,
   validateModelRedirectRule,
   type ModelExecutionPlan,
+  type ModelRedirectChainResult,
+  type ModelRedirectTarget,
   type StoredModelRedirectRule,
 } from "./model-redirects.ts";
 import {
@@ -3094,7 +3096,8 @@ export class ModelService {
 
   /**
    * Like `matchAvailableModel`, but also accepts a configured logical model whose
-   * enabled direct redirect rule maps to an available target model.
+   * enabled direct redirect rule maps to an available target model. Targets in health
+   * cooldown are only used when no other target is available.
    */
   private matchAvailableModelWithRedirects(
     ref: ModelRef,
@@ -3106,8 +3109,14 @@ export class ModelService {
     const enabledRules = this.listRedirects().filter((r) => r.enabled !== false);
     if (enabledRules.length === 0) return undefined;
     const chain = resolveRedirectChain(formatModelRefString(ref), enabledRules);
-    if (!chain.matched) return undefined;
-    return this.matchAvailableModel(parseModelRefString(chain.target), available);
+    let firstAvailable: ModelListEntry | undefined;
+    for (const { target } of chain.targets) {
+      const matched = this.matchAvailableModel(parseModelRefString(target), available);
+      if (!matched) continue;
+      if (!this.isModelBlocked(matched.provider, matched.id)) return matched;
+      firstAvailable ??= matched;
+    }
+    return firstAvailable;
   }
 
   async listModelRoles(
@@ -4404,6 +4413,21 @@ export class ModelService {
     return matched;
   }
 
+  /** Pairs every redirect target of `chain` with its usable model entry, in declared order. */
+  private checkRedirectTargets(
+    chain: ModelRedirectChainResult,
+    availableModels: readonly ModelListEntry[],
+    options?: {
+      readonly ignoreHealth?: boolean;
+      readonly excludeTargets?: ReadonlySet<string>;
+    },
+  ): readonly (ModelRedirectTarget & { readonly entry: ModelListEntry | undefined })[] {
+    return chain.targets.map((t) => ({
+      ...t,
+      entry: this.isCandidateUsable(parseModelRefString(t.target), availableModels, options),
+    }));
+  }
+
   /**
    * Resolves a configured/logical `ModelRef` into a concrete execution plan using
    * `models.redirects` and optional provider-supplied `resolveModelCandidates`.
@@ -4475,14 +4499,28 @@ export class ModelService {
     }
     if (direct.matched) {
       const targetRef = parseModelRefString(direct.target);
-      const usableTarget = this.isCandidateUsable(targetRef, availableModels, options);
-      if (usableTarget) {
+      const targets = this.checkRedirectTargets(direct, availableModels, options);
+      const targetNames = targets.map((t) => `"${t.target}"`).join(", ");
+      const selectedTarget = targets.find((t) => t.entry);
+      const usableTarget = selectedTarget?.entry;
+      if (selectedTarget && usableTarget) {
         const normalizedTarget: ModelRef = {
           provider: usableTarget.provider,
           id: usableTarget.id,
         };
-        trace.push(`direct redirect: ${configuredStr} → ${direct.target}`);
         const expandedFallbacks: ModelRef[] = [];
+        for (const t of targets) {
+          if (t === selectedTarget) {
+            trace.push(`direct redirect: ${configuredStr} → ${t.target} (selected)`);
+          } else if (t.entry) {
+            trace.push(`direct redirect: ${configuredStr} → ${t.target} (fallback)`);
+            expandedFallbacks.push({ provider: t.entry.provider, id: t.entry.id });
+          } else {
+            trace.push(
+              `direct redirect: ${configuredStr} → ${t.target} (unavailable/cooling down, skipped)`,
+            );
+          }
+        }
         if (direct.fallbackOnUnavailable) {
           const usableOriginal = this.isCandidateUsable(configured, availableModels, options);
           if (
@@ -4504,7 +4542,7 @@ export class ModelService {
             options?.preferredRuntimeId,
           ),
           redirected: true,
-          matchedRules: direct.matchedRules,
+          matchedRules: selectedTarget.matchedRules,
           expandedFallbacks,
           strategy: "direct",
           trace,
@@ -4513,7 +4551,7 @@ export class ModelService {
 
       if (direct.fallbackOnUnavailable) {
         trace.push(
-          `direct redirect target "${direct.target}" unavailable or cooling down; falling back to "${configuredStr}"`,
+          `direct redirect target ${targetNames} unavailable or cooling down; falling back to "${configuredStr}"`,
         );
         return {
           configured,
@@ -4528,7 +4566,7 @@ export class ModelService {
       }
 
       trace.push(
-        `direct redirect target "${direct.target}" unavailable (fallbackOnUnavailable=false)`,
+        `direct redirect target ${targetNames} unavailable (fallbackOnUnavailable=false)`,
       );
       return {
         configured,
@@ -4605,6 +4643,8 @@ export class ModelService {
           let selectedIndex = -1;
           let selectedRef: ModelRef | undefined;
           let selectedRules: readonly StoredModelRedirectRule[] = [];
+          // Usable targets left in the selected candidate's own redirect rule.
+          let selectedRemainingTargets: readonly ModelListEntry[] = [];
           let selectedWasRedirected = false;
           let skippedEarlierCandidate = false;
 
@@ -4616,25 +4656,26 @@ export class ModelService {
               continue;
             }
             if (item.chain.matched) {
-              const redirRef = parseModelRefString(item.chain.target);
-              const usableRedir = this.isCandidateUsable(
-                redirRef,
-                availableModels,
-                options,
-              );
-              if (usableRedir) {
-                selectedIndex = i;
-                selectedRef = { provider: usableRedir.provider, id: usableRedir.id };
-                selectedRules = item.chain.matchedRules;
-                selectedWasRedirected = true;
-                trace.push(
-                  `candidate #${i + 1}: ${item.candRefStr} → ${item.chain.target} (selected)`,
-                );
+              const remaining: ModelListEntry[] = [];
+              for (const t of this.checkRedirectTargets(item.chain, availableModels, options)) {
+                const label = `candidate #${i + 1}: ${item.candRefStr} → ${t.target}`;
+                if (!t.entry) {
+                  trace.push(`${label} (unavailable/cooling down, skipped)`);
+                } else if (selectedRef) {
+                  trace.push(`${label} (fallback)`);
+                  remaining.push(t.entry);
+                } else {
+                  selectedIndex = i;
+                  selectedRef = { provider: t.entry.provider, id: t.entry.id };
+                  selectedRules = t.matchedRules;
+                  selectedWasRedirected = true;
+                  trace.push(`${label} (selected)`);
+                }
+              }
+              if (selectedRef) {
+                selectedRemainingTargets = remaining;
                 break;
               }
-              trace.push(
-                `candidate #${i + 1}: ${item.candRefStr} → ${item.chain.target} (unavailable/cooling down, skipped)`,
-              );
               skippedEarlierCandidate = true;
               continue;
             }
@@ -4689,7 +4730,10 @@ export class ModelService {
               expandedFallbacks.push({ provider: entry.provider, id: entry.id });
             };
 
-            // Add remaining usable candidates after selectedIndex first so failover
+            // Remaining targets of the selected redirect rule come before other candidates.
+            for (const entry of selectedRemainingTargets) pushFallback(entry);
+
+            // Then add remaining usable candidates after selectedIndex so failover
             // moves cleanly to the next upstream rather than retrying an exhausted one.
             for (let j = selectedIndex + 1; j < mapped.length; j++) {
               const rem = mapped[j]!;
@@ -4697,13 +4741,13 @@ export class ModelService {
                 continue;
               }
               if (rem.chain.matched) {
-                const usableRedir = this.isCandidateUsable(
-                  parseModelRefString(rem.chain.target),
+                const usableTargets = this.checkRedirectTargets(
+                  rem.chain,
                   availableModels,
                   options,
-                );
-                if (usableRedir) {
-                  pushFallback(usableRedir);
+                ).filter((t) => t.entry);
+                if (usableTargets.length > 0) {
+                  for (const t of usableTargets) pushFallback(t.entry);
                 } else if (rem.chain.fallbackOnUnavailable) {
                   pushFallback(
                     this.isCandidateUsable(rem.candRef, availableModels, options),

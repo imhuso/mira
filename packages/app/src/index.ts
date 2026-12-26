@@ -576,11 +576,13 @@ export {
   detectModelRedirectCycles,
   findBestModelRedirectMatch,
   MAX_MODEL_REDIRECT_HOPS,
+  modelRedirectTargets,
   normalizeModelRedirectRule,
   resolveRedirectChain,
   validateModelRedirectRule,
   type ModelExecutionPlan,
   type ModelRedirectChainResult,
+  type ModelRedirectTarget,
   type ModelRedirectValidationResult,
   type StoredModelRedirectRule,
 } from "./model-redirects.ts";

@@ -7,6 +7,7 @@ import type { ModelInfo, ModelTier, ModelTierMap } from "@mira/model-api";
 import type { PermissionMode, ThinkingLevel } from "@mira/runtime-api";
 import {
   normalizeModelRedirectRule,
+  parseModelRedirectTo,
   type StoredModelRedirectRule,
 } from "./model-redirects.ts";
 import type { CustomHardGateRule } from "./tool-permissions.ts";
@@ -2190,16 +2191,17 @@ export function parseMiraConfig(raw: string): MiraConfig {
           for (const item of models.redirects) {
             if (!item || typeof item !== "object" || Array.isArray(item)) continue;
             const rec = item as Record<string, unknown>;
-            if (typeof rec.from !== "string" || typeof rec.to !== "string") continue;
+            const to = parseModelRedirectTo(rec.to);
+            if (typeof rec.from !== "string" || to === undefined) continue;
             const normalized = normalizeModelRedirectRule({
               from: rec.from,
-              to: rec.to,
+              to,
               ...(typeof rec.enabled === "boolean" ? { enabled: rec.enabled } : {}),
               ...(typeof rec.fallbackOnUnavailable === "boolean"
                 ? { fallbackOnUnavailable: rec.fallbackOnUnavailable }
                 : {}),
             });
-            if (!normalized.from || !normalized.to) continue;
+            if (!normalized.from || normalized.to.length === 0) continue;
             if (seenFrom.has(normalized.from)) continue;
             seenFrom.add(normalized.from);
             cleanedRedirects.push(normalized);

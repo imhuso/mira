@@ -4,6 +4,7 @@ import {
   isValidThinkingLevel,
   VALID_THINKING_LEVELS,
 } from "../mira-config.ts";
+import { parseModelRedirectTo } from "../model-redirects.ts";
 import { AppError } from "../session-service.ts";
 import {
   parseModelHealthTarget,
@@ -1566,8 +1567,10 @@ export function registerModelRpcCommands(ctx: RpcContext): void {
           description: 'Source model pattern (e.g. "magpie/native-agy/*")',
         },
         to: {
-          type: "string",
-          description: 'Target model pattern (e.g. "antigravity/*")',
+          type: "array",
+          items: { type: "string" },
+          description:
+            'Target model pattern (e.g. "antigravity/*"), or several tried in order (separate with spaces or commas)',
         },
         enabled: {
           type: "boolean",
@@ -1576,14 +1579,14 @@ export function registerModelRpcCommands(ctx: RpcContext): void {
         fallbackOnUnavailable: {
           type: "boolean",
           description:
-            "Fall back to the next candidate or original model when target is unavailable/cooling down (default true)",
+            "Fall back to the original model when no target is available (default true); listed targets are always tried in order",
         },
       },
     },
     outputSchema: { type: "object" },
     handler: (p) => {
       const from = requireString(p, "from");
-      const to = requireString(p, "to");
+      const to = parseModelRedirectTo(p.to) ?? requireString(p, "to");
       const redirects = ctx.models.setRedirect({
         from,
         to,

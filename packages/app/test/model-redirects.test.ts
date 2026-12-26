@@ -152,6 +152,8 @@ function setupRedirectHarness(options?: {
   readonly disabledModels?: readonly string[];
   readonly disabledProviders?: readonly string[];
   readonly agyAvailable?: boolean;
+  /** Registers a second target provider (`ultra`) that only serves these model ids. */
+  readonly ultraModels?: readonly string[];
 }) {
   const dir = makeTempDir("mira-redirects-");
   const configPath = path.join(dir, "config.yml");
@@ -161,9 +163,11 @@ function setupRedirectHarness(options?: {
   configStore.write({
     runtime: "pi",
     models: {
-      addedProviders: agyAvailable
-        ? ["magpie", "runtime:agy/antigravity"]
-        : ["magpie"],
+      addedProviders: [
+        "magpie",
+        ...(agyAvailable ? ["runtime:agy/antigravity"] : []),
+        ...(options?.ultraModels ? ["ultra"] : []),
+      ],
       ...(options?.disabledModels ? { disabledModels: options.disabledModels } : {}),
       ...(options?.disabledProviders
         ? { disabledProviders: options.disabledProviders }
@@ -195,10 +199,16 @@ function setupRedirectHarness(options?: {
       ]
     : [];
 
+  const ultraModels: ModelInfo[] = (options?.ultraModels ?? []).map((id) => ({
+    id,
+    provider: "ultra",
+    name: id,
+  }));
+
   const piRuntime = makeStubRuntime({
     id: "pi",
     capabilities: PI_CAPS,
-    models: piModels,
+    models: [...piModels, ...ultraModels],
     onCreate: (s) => createdOnPi.push(s),
   });
   const agyRuntime = makeStubRuntime({
@@ -270,6 +280,22 @@ function setupRedirectHarness(options?: {
   kernel.contributions.add(MODEL_PROVIDER_EXTENSION_POINT, magpieProvider, "models-magpie");
   if (agyAvailable) {
     kernel.contributions.add(MODEL_PROVIDER_EXTENSION_POINT, agyProvider, "runtime-agy");
+  }
+
+  if (options?.ultraModels) {
+    kernel.contributions.add(
+      MODEL_PROVIDER_EXTENSION_POINT,
+      {
+        id: "ultra",
+        label: "Ultra",
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:3426/v1",
+        source: "plugin",
+        apiKey: async () => "test",
+        models: ultraModels,
+      } satisfies ModelProvider,
+      "models-ultra",
+    );
   }
 
   const runtimeService = new RuntimeService(kernel, { configStore });
@@ -790,6 +816,143 @@ describe("generic model route redirects & candidate expansion", () => {
     expect(hydrated?.routedFromModel).toEqual({
       provider: "magpie",
       id: "group/team-coder-pro",
+    });
+  });
+
+  describe("several targets per rule", () => {
+    const from = "magpie/native-agy/*";
+    const multi: StoredModelRedirectRule = { from, to: ["ultra/*", "antigravity/*"] };
+    const neon = { provider: "magpie", id: "native-agy/gemini-4-neon" };
+    const ultraNeon = { provider: "ultra", id: "gemini-4-neon" };
+    const agyNeon = { provider: "antigravity", id: "gemini-4-neon" };
+    const coolDown = (h: ReturnType<typeof setupRedirectHarness>, provider: string) =>
+      h.modelService.markProviderQuotaExhausted(provider, "quota", Date.now() + 60_000, {
+        modelId: "gemini-4-neon",
+        scope: "model",
+      });
+
+    it("validates every target", () => {
+      expect(validateModelRedirectRule(multi)).toEqual({ ok: true });
+      for (const to of [[], ["b/*", "b/*"], ["b/*", from], ["b/*", "bare"], ["b/*", " "]]) {
+        expect(validateModelRedirectRule({ from, to }).ok).toBe(false);
+      }
+      expect(validateModelRedirectRule({ from: "a/x", to: ["b/x", "c/*"] }).ok).toBe(false);
+    });
+
+    it("follows every branch in order, deduplicates, and reports a cycle in any branch", () => {
+      const rules: StoredModelRedirectRule[] = [
+        { from: "a/*", to: ["b/*", "c/*", "d/*"] },
+        { from: "b/*", to: ["d/*", "e/*"] },
+      ];
+      expect(resolveRedirectChain("a/x", rules).targets.map((t) => t.target)).toEqual([
+        "d/x",
+        "e/x",
+        "c/x",
+      ]);
+      const cyclic: StoredModelRedirectRule[] = [...rules, { from: "c/*", to: ["f/*", "a/*"] }];
+      expect(resolveRedirectChain("a/x", cyclic).cycleDetected).toBe(true);
+      expect(detectModelRedirectCycles(cyclic).length).toBeGreaterThan(0);
+    });
+
+    it("keeps the list through config round trips and config doctor", () => {
+      const parsed = parseMiraConfig(JSON.stringify({ models: { redirects: [multi] } }));
+      expect(parsed.models?.redirects).toEqual([multi]);
+      expect(parseMiraConfig(serializeMiraConfig(parsed)).models?.redirects).toEqual([multi]);
+
+      const file = path.join(makeTempDir("mira-doctor-multi-"), "config.json");
+      const redirectIssues = (to: unknown) => {
+        fs.writeFileSync(file, JSON.stringify({ models: { redirects: [{ from, to }] } }));
+        return new LayeredConfigService({ globalConfigPath: file })
+          .doctor()
+          .issues.filter((i) => i.key.startsWith("models.redirects"));
+      };
+      expect(redirectIssues(multi.to)).toEqual([]);
+      expect(redirectIssues([])).toHaveLength(1);
+      expect(redirectIssues(["ultra/*", 1])).toHaveLength(1);
+    });
+
+    it("selects the first usable target and falls back through the rest, then the original", async () => {
+      const h = setupRedirectHarness({
+        initialRedirects: [multi],
+        ultraModels: ["gemini-4-neon"],
+      });
+      const plan = await h.modelService.resolveExecutionPlan(neon);
+      expect(plan.target).toEqual(ultraNeon);
+      expect(plan.expandedFallbacks).toEqual([agyNeon, neon]);
+
+      // `ultra` does not serve this model.
+      const missing = await h.modelService.resolveExecutionPlan({
+        provider: "magpie",
+        id: "native-agy/gemini-4-hydrogen",
+      });
+      expect(missing.target).toEqual({ provider: "antigravity", id: "gemini-4-hydrogen" });
+      expect(missing.trace.some((l) => l.includes("ultra/gemini-4-hydrogen") && l.includes("skipped"))).toBe(true);
+
+      coolDown(h, "ultra");
+      expect((await h.modelService.resolveExecutionPlan(neon)).target).toEqual(agyNeon);
+      coolDown(h, "antigravity");
+      expect((await h.modelService.resolveExecutionPlan(neon)).target).toEqual(neon);
+    });
+
+    it("skips a disabled target", async () => {
+      const h = setupRedirectHarness({
+        initialRedirects: [multi],
+        ultraModels: ["gemini-4-neon"],
+        disabledModels: ["ultra/gemini-4-neon"],
+      });
+      expect((await h.modelService.resolveExecutionPlan(neon)).target).toEqual(agyNeon);
+    });
+
+    it("still tries every target when falling back to the original is off", async () => {
+      const h = setupRedirectHarness({
+        initialRedirects: [{ ...multi, fallbackOnUnavailable: false }],
+        ultraModels: ["gemini-4-neon"],
+      });
+      expect((await h.modelService.resolveExecutionPlan(neon)).expandedFallbacks).toEqual([
+        agyNeon,
+      ]);
+      coolDown(h, "ultra");
+      const plan = await h.modelService.resolveExecutionPlan(neon);
+      expect(plan.target).toEqual(agyNeon);
+      expect(plan.expandedFallbacks).toEqual([]);
+    });
+
+    it("puts remaining targets before the next group candidate", async () => {
+      const h = setupRedirectHarness({
+        initialRedirects: [multi],
+        ultraModels: ["gemini-4-neon"],
+      });
+      const group = { provider: "magpie", id: "group/team-coder-pro" };
+      const plan = await h.modelService.resolveExecutionPlan(group);
+      expect(plan.target).toEqual(ultraNeon);
+      expect(plan.expandedFallbacks.slice(0, 2)).toEqual([
+        agyNeon,
+        { provider: "magpie", id: "devin/gemini-4-neon" },
+      ]);
+
+      // What a session asks for after the first target failed.
+      const retry = await h.modelService.resolveExecutionPlan(group, {
+        excludeTargets: new Set(["ultra/gemini-4-neon"]),
+      });
+      expect(retry.target).toEqual(agyNeon);
+    });
+
+    it("accepts a list or a single string through model.redirect.set", async () => {
+      const h = setupRedirectHarness();
+      const commands = new CoreCommandRegistry(h.kernel);
+      registerModelRpcCommands({
+        commands,
+        models: h.modelService,
+        sessions: h.sessionService,
+      } as unknown as RpcContext);
+      const set = (to: unknown) =>
+        commands.get("model.redirect.set")!.handler({ from, to });
+      expect(await set(multi.to)).toEqual({ redirects: [multi] });
+      // The CLI always sends a list; one target is stored as a plain string.
+      expect(await set(["antigravity/*"])).toEqual({
+        redirects: [{ from, to: "antigravity/*" }],
+      });
+      await expect((async () => set([]))()).rejects.toThrow(/at least one target/);
     });
   });
 });

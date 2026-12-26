@@ -1,9 +1,11 @@
 import type {
   DesktopModelEntry,
+  DesktopModelHealthEntry,
   DesktopModelRedirectRule,
   DesktopProviderView,
 } from "../../store/session/types.ts";
 import { findModelEntryByRef, getModelDisplayName } from "./model-display.ts";
+import { findModelHealthEntry } from "./model-health-format.ts";
 
 const MAX_REDIRECT_HOPS = 4;
 
@@ -16,51 +18,71 @@ export interface DirectRedirectMatch {
   readonly rule: DesktopModelRedirectRule;
 }
 
-function findSingleMatch(
-  modelRef: string,
-  rules: readonly DesktopModelRedirectRule[],
-): { readonly rule: DesktopModelRedirectRule; readonly target: string } | undefined {
-  const input = modelRef.trim();
-  if (!input) return undefined;
+/** Target patterns of a rule in the order they are tried. */
+export function redirectRuleTargets(rule: DesktopModelRedirectRule): readonly string[] {
+  return typeof rule.to === "string" ? [rule.to] : rule.to;
+}
 
-  let bestWildcard:
-    | {
-        readonly rule: DesktopModelRedirectRule;
-        readonly prefixLen: number;
-        readonly target: string;
-      }
+function findSingleMatch(
+  input: string,
+  rules: readonly DesktopModelRedirectRule[],
+): { readonly rule: DesktopModelRedirectRule; readonly targets: readonly string[] } | undefined {
+  let best:
+    | { readonly rule: DesktopModelRedirectRule; readonly prefixLen: number }
     | undefined;
 
   for (const rule of rules) {
     if (rule.enabled === false) continue;
-    const from = rule.from.trim();
-    const to = rule.to.trim();
-    if (!from || !to) continue;
-
+    const { from } = rule;
     if (!from.endsWith("*")) {
-      if (from === input) return { rule, target: to };
+      if (from === input) {
+        best = { rule, prefixLen: from.length };
+        break;
+      }
       continue;
     }
 
-    const prefix = from.slice(0, -1);
-    if (!input.startsWith(prefix)) continue;
-    const captured = input.slice(prefix.length);
-    if (prefix.endsWith("/") && captured.length === 0) continue;
-
-    const target = to.endsWith("*") ? `${to.slice(0, -1)}${captured}` : to;
-    if (!bestWildcard || prefix.length > bestWildcard.prefixLen) {
-      bestWildcard = { rule, prefixLen: prefix.length, target };
-    }
+    const prefixLen = from.length - 1;
+    if (!input.startsWith(from.slice(0, -1))) continue;
+    if (from.endsWith("/*") && input.length === prefixLen) continue;
+    if (!best || prefixLen > best.prefixLen) best = { rule, prefixLen };
   }
 
-  return bestWildcard
-    ? { rule: bestWildcard.rule, target: bestWildcard.target }
-    : undefined;
+  if (!best) return undefined;
+  const captured = input.slice(best.prefixLen);
+  return {
+    rule: best.rule,
+    targets: redirectRuleTargets(best.rule).map((to) =>
+      to.endsWith("*") ? `${to.slice(0, -1)}${captured}` : to,
+    ),
+  };
+}
+
+/** Final targets of `input` in the order they are tried; `null` on a cycle or hop overflow. */
+function resolveTargets(
+  input: string,
+  rules: readonly DesktopModelRedirectRule[],
+): { readonly rule: DesktopModelRedirectRule; readonly targets: readonly string[] } | null {
+  const first = findSingleMatch(input, rules);
+  if (!first) return null;
+  const targets = new Set<string>();
+  const walk = (current: string, visited: readonly string[]): boolean => {
+    const hit = visited.length === 1 ? first : findSingleMatch(current, rules);
+    if (!hit) {
+      targets.add(current);
+      return true;
+    }
+    if (visited.length > MAX_REDIRECT_HOPS) return false;
+    return hit.targets.every(
+      (target) => !visited.includes(target) && walk(target, [...visited, target]),
+    );
+  };
+  return walk(input, [input]) ? { rule: first.rule, targets: [...targets] } : null;
 }
 
 /**
  * Synchronous client-side direct redirect matcher (mirrors Core's exact > longest
- * prefix wildcard > declaration order semantics with cycle guard) for displaying
+ * prefix wildcard > declaration order semantics, first usable target and cycle guard) for displaying
  * subtle route badges in virtualized model lists and pickers at 60fps.
  */
 export function matchDirectModelRedirect(
@@ -68,24 +90,23 @@ export function matchDirectModelRedirect(
   rules: readonly DesktopModelRedirectRule[],
   entries: readonly DesktopModelEntry[],
   providers: readonly DesktopProviderView[],
+  healthEntries: readonly DesktopModelHealthEntry[] = [],
 ): DirectRedirectMatch | null {
   const input = modelRef.trim();
   if (!input || rules.length === 0) return null;
 
-  let current = input;
-  const visited = new Set<string>([current]);
-  let firstRule: DesktopModelRedirectRule | undefined;
+  const resolved = resolveTargets(input, rules);
+  if (!resolved) return null;
 
-  for (let hop = 0; hop < MAX_REDIRECT_HOPS; hop++) {
-    const hit = findSingleMatch(current, rules);
-    if (!hit) break;
-    if (hit.target === current || visited.has(hit.target)) return null;
-    firstRule ??= hit.rule;
-    visited.add(hit.target);
-    current = hit.target;
-  }
-
-  if (!firstRule || current === input) return null;
+  const isUsable = (target: string): boolean => {
+    const entry = findModelEntryByRef(target, entries);
+    if (!entry?.available || entry.disabled) return false;
+    const health = findModelHealthEntry(healthEntries, entry.provider, entry.id);
+    return !health || (health.state === "half-open" && !health.probing);
+  };
+  // With no usable target, show the preferred one.
+  const current = resolved.targets.find(isUsable) ?? resolved.targets[0];
+  if (!current) return null;
 
   const slashIdx = current.indexOf("/");
   const targetProviderId = slashIdx > 0 ? current.slice(0, slashIdx) : undefined;
@@ -105,7 +126,7 @@ export function matchDirectModelRedirect(
     ...(targetProviderLabel ? { targetProviderLabel } : {}),
     ...(targetEntry ? { targetEntry } : {}),
     targetDisplayLabel,
-    rule: firstRule,
+    rule: resolved.rule,
   };
 }
 
