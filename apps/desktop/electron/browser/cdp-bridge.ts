@@ -1,0 +1,1022 @@
+import { randomUUID } from "node:crypto";
+import * as path from "node:path";
+import { BaseWindow, type BrowserWindow, type Session, session, WebContentsView } from "electron";
+
+export interface BrowserViewBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface CdpBridgeEvent {
+  readonly method: string;
+  readonly params?: Record<string, unknown>;
+  readonly sessionId?: string;
+}
+
+interface ContextRecord {
+  readonly browserContextId: string;
+  readonly partition: string;
+  readonly ses: Session;
+  readonly ephemeral: boolean;
+  downloadBehavior: "allow" | "deny" | "default";
+  downloadDir: string | null;
+  downloadEvents: boolean;
+  downloadHooked: boolean;
+}
+
+interface TargetRecord {
+  readonly targetId: string;
+  readonly browserContextId: string;
+  readonly view: WebContentsView;
+  hostWindow: BaseWindow | BrowserWindow | null;
+  cdpSessionId: string | null;
+  attached: boolean;
+  needsInputWarmup: boolean;
+  mountedInMain: boolean;
+  /** Core's last `Emulation.setDeviceMetricsOverride`, without the display scale. */
+  metrics: Record<string, unknown> | null;
+  appliedScale: number;
+  /** CDP-injected input also raises `input-event`; anything until then is not the user. */
+  injectedUntil: number;
+  lastUserInputAt: number;
+}
+
+export type BrowserViewEvent =
+  | { readonly type: "input"; readonly targetId: string }
+  | { readonly type: "context-menu"; readonly targetId: string; readonly x: number; readonly y: number };
+
+interface MountedEntry {
+  readonly targetId: string;
+  bounds: BrowserViewBounds;
+  zoom: number;
+}
+
+interface OverlayState {
+  window: BrowserWindow | null;
+  visible: boolean;
+  zoom: number;
+  cleanupListeners: (() => void) | null;
+}
+
+/**
+ * Reports whether a transparent click-through overlay child window can be
+ * displayed safely without painting an opaque rectangle over the real page.
+ */
+export function isTransparentOverlaySupported(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (platform === "darwin" || platform === "win32") return true;
+  if (platform === "linux") {
+    return Boolean(env.WAYLAND_DISPLAY?.trim());
+  }
+  return false;
+}
+
+const USER_INPUT_TYPES = new Set(["mouseDown", "mouseWheel", "keyDown", "rawKeyDown"]);
+
+type ElectronStorageType =
+  | "cachestorage"
+  | "cookies"
+  | "filesystem"
+  | "indexdb"
+  | "localstorage"
+  | "serviceworkers"
+  | "shadercache";
+
+const STORAGE_TYPE_MAP: Readonly<Record<string, ElectronStorageType>> = {
+  cookies: "cookies",
+  local_storage: "localstorage",
+  indexeddb: "indexdb",
+  service_workers: "serviceworkers",
+  cache_storage: "cachestorage",
+  shader_cache: "shadercache",
+  filesystem: "filesystem",
+};
+
+const SAME_SITE_TO_CDP: Readonly<Record<string, string>> = {
+  strict: "Strict",
+  lax: "Lax",
+  no_restriction: "None",
+};
+
+const SAME_SITE_TO_ELECTRON: Readonly<Record<string, "strict" | "lax" | "no_restriction">> = {
+  Strict: "strict",
+  Lax: "lax",
+  None: "no_restriction",
+};
+
+/**
+ * Bridges Core's CDP commands (both browser-level `Target.*`/`Browser.*`/`Storage.*`
+ * shims and page-level `webContents.debugger` commands) onto isolated Electron
+ * `WebContentsView` instances. Remote pages never receive a preload or Node access.
+ */
+export class ElectronCdpBridge {
+  private readonly contexts = new Map<string, ContextRecord>();
+  private readonly targets = new Map<string, TargetRecord>();
+  private readonly sessionToTarget = new Map<string, string>();
+  private readonly childSessionToTarget = new Map<string, string>();
+  private readonly defaultContextId = "default";
+  private parkedWindow: BaseWindow | null = null;
+  /** Target shown in each shell window (main window and browser pop-out). */
+  private readonly mounted = new Map<BrowserWindow, MountedEntry>();
+  /** Transparent click-through overlay child window per shell window. */
+  private readonly overlays = new Map<BrowserWindow, OverlayState>();
+  private readonly overlayWindowSet = new WeakSet<BrowserWindow>();
+
+  constructor(
+    private readonly options: {
+      readonly getMainWindow: () => BrowserWindow | null;
+      readonly emitEvent: (ev: CdpBridgeEvent) => void;
+      readonly emitViewEvent?: (window: BrowserWindow, ev: BrowserViewEvent) => void;
+      readonly supportsTransparentOverlay?: () => boolean;
+    },
+  ) {}
+
+  private canUseTransparentOverlay(): boolean {
+    return this.options.supportsTransparentOverlay
+      ? this.options.supportsTransparentOverlay()
+      : isTransparentOverlaySupported();
+  }
+
+  isOverlayWindow(window: BrowserWindow): boolean {
+    return this.overlayWindowSet.has(window);
+  }
+
+  /**
+   * Registers a transparent click-through child window created for `owner`'s
+   * portal overlay. Keeps it hidden until a real page is mounted, `owner` is
+   * visible and unminimized, and the renderer reports overlay effects active.
+   */
+  attachOverlayWindow(owner: BrowserWindow, overlay: BrowserWindow): boolean {
+    if (!this.canUseTransparentOverlay() || owner.isDestroyed() || overlay.isDestroyed()) {
+      if (!overlay.isDestroyed()) {
+        try {
+          overlay.destroy();
+        } catch {
+          // ignore
+        }
+      }
+      return false;
+    }
+
+    const existing = this.overlays.get(owner);
+    const keepVisible = existing?.visible ?? false;
+    if (existing?.window && existing.window !== overlay) {
+      this.destroyOverlay(owner);
+    } else if (existing?.cleanupListeners) {
+      existing.cleanupListeners();
+    }
+
+    this.overlayWindowSet.add(overlay);
+    overlay.setIgnoreMouseEvents(true);
+    if (typeof overlay.setFocusable === "function") {
+      overlay.setFocusable(false);
+    }
+
+    const onSync = () => this.syncOverlay(owner);
+    const onShow = () => this.syncOverlay(owner, true);
+    const onHide = () => {
+      const current = this.overlays.get(owner);
+      if (current?.window && !current.window.isDestroyed() && current.window.isVisible()) {
+        current.window.hide();
+      }
+    };
+    const onDestroy = () => this.destroyOverlay(owner);
+    const onOverlayClosed = () => {
+      const current = this.overlays.get(owner);
+      if (!current || current.window !== overlay) return;
+      this.destroyOverlay(owner);
+    };
+
+    const ownerEvents = [
+      ["move", onSync],
+      ["moved", onSync],
+      ["resize", onSync],
+      ["resized", onSync],
+      ["enter-full-screen", onSync],
+      ["leave-full-screen", onSync],
+      ["show", onShow],
+      ["focus", onSync],
+      ["restore", onShow],
+      ["hide", onHide],
+      ["minimize", onHide],
+      ["close", onHide],
+      ["closed", onDestroy],
+    ] as const;
+
+    for (const [ev, handler] of ownerEvents) {
+      owner.on(ev as never, handler);
+    }
+    overlay.on("closed", onOverlayClosed);
+    overlay.webContents.on("render-process-gone", onOverlayClosed);
+
+    const cleanupListeners = () => {
+      for (const [ev, handler] of ownerEvents) {
+        if (!owner.isDestroyed()) {
+          owner.removeListener(ev as never, handler);
+        }
+      }
+      if (!overlay.isDestroyed()) {
+        overlay.removeListener("closed", onOverlayClosed);
+        if (!overlay.webContents.isDestroyed()) {
+          overlay.webContents.removeListener("render-process-gone", onOverlayClosed);
+        }
+      }
+    };
+
+    this.overlays.set(owner, {
+      window: overlay,
+      visible: keepVisible,
+      // Sentinel forces the first syncOverlay to apply the owner's current zoom factor.
+      zoom: -1,
+      cleanupListeners,
+    });
+    this.syncOverlay(owner);
+    return true;
+  }
+
+  setOverlayVisible(owner: BrowserWindow, visible: boolean): boolean {
+    if (!this.canUseTransparentOverlay()) {
+      this.destroyOverlay(owner);
+      return false;
+    }
+    const existing = this.overlays.get(owner);
+    if (!existing) {
+      if (!visible) return true;
+      this.overlays.set(owner, {
+        window: null,
+        visible: true,
+        zoom: -1,
+        cleanupListeners: null,
+      });
+      return false;
+    }
+    existing.visible = visible;
+    this.syncOverlay(owner);
+    return Boolean(existing.window && !existing.window.isDestroyed());
+  }
+
+  destroyOverlay(owner: BrowserWindow): void {
+    const state = this.overlays.get(owner);
+    if (!state) return;
+    this.overlays.delete(owner);
+    state.cleanupListeners?.();
+    if (state.window && !state.window.isDestroyed()) {
+      try {
+        state.window.destroy();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private syncOverlay(owner: BrowserWindow, assumeOwnerVisible = false): void {
+    const state = this.overlays.get(owner);
+    if (!state?.window || state.window.isDestroyed()) return;
+    const overlay = state.window;
+    const entry = this.mounted.get(owner);
+    const rec = entry ? this.targets.get(entry.targetId) : undefined;
+    const shouldShow =
+      this.canUseTransparentOverlay() &&
+      state.visible &&
+      entry !== undefined &&
+      rec !== undefined &&
+      rec.mountedInMain &&
+      !owner.isDestroyed() &&
+      (assumeOwnerVisible || owner.isVisible()) &&
+      !owner.isMinimized();
+
+    if (!shouldShow) {
+      if (overlay.isVisible()) {
+        overlay.hide();
+      }
+      return;
+    }
+
+    const content = owner.getContentBounds();
+    const nextBounds = {
+      x: Math.round(content.x + entry.bounds.x),
+      y: Math.round(content.y + entry.bounds.y),
+      width: Math.max(1, Math.round(entry.bounds.width)),
+      height: Math.max(1, Math.round(entry.bounds.height)),
+    };
+    overlay.setBounds(nextBounds, false);
+    if (Math.abs(state.zoom - entry.zoom) > 0.001) {
+      state.zoom = entry.zoom;
+      if (!overlay.webContents.isDestroyed()) {
+        overlay.webContents.setZoomFactor(entry.zoom);
+      }
+    }
+    overlay.setIgnoreMouseEvents(true);
+    if (!overlay.isVisible()) {
+      overlay.showInactive();
+    }
+  }
+
+  private ensureParkedWindow(): BaseWindow {
+    if (!this.parkedWindow || this.parkedWindow.isDestroyed()) {
+      // Keep the parked container compositor active (`opacity: 0`, non-focusable,
+      // click-through, off-screen) so background tabs still tick `requestAnimationFrame`,
+      // accept CDP mouse events, and stream frames to mobile viewers without reload
+      // when later reparented into the main window.
+      const win = new BaseWindow({
+        width: 1280,
+        height: 800,
+        x: -32000,
+        y: -32000,
+        show: false,
+        frame: false,
+        hasShadow: false,
+        focusable: false,
+        skipTaskbar: true,
+      });
+      win.setIgnoreMouseEvents(true);
+      win.setOpacity(0);
+      win.showInactive();
+      this.parkedWindow = win;
+    }
+    return this.parkedWindow;
+  }
+
+  private getDefaultContext(): ContextRecord {
+    const existing = this.contexts.get(this.defaultContextId);
+    if (existing) return existing;
+    const partition = "persist:mira-browser-default";
+    const ses = session.fromPartition(partition);
+    const rec: ContextRecord = {
+      browserContextId: this.defaultContextId,
+      partition,
+      ses,
+      ephemeral: false,
+      downloadBehavior: "default",
+      downloadDir: null,
+      downloadEvents: false,
+      downloadHooked: false,
+    };
+    this.contexts.set(this.defaultContextId, rec);
+    return rec;
+  }
+
+  private resolveContext(browserContextId: unknown): ContextRecord {
+    if (typeof browserContextId === "string" && browserContextId.length > 0) {
+      const found = this.contexts.get(browserContextId);
+      if (found) return found;
+    }
+    return this.getDefaultContext();
+  }
+
+  private hookDownloads(ctx: ContextRecord): void {
+    if (ctx.downloadHooked) return;
+    ctx.downloadHooked = true;
+    ctx.ses.on("will-download", (_event, item) => {
+      if (ctx.downloadBehavior === "deny") {
+        item.cancel();
+        return;
+      }
+      const guid = randomUUID();
+      const rawName = item.getFilename();
+      const safeName = path.basename(rawName || "download");
+      const savePath = ctx.downloadDir ? path.join(ctx.downloadDir, safeName) : undefined;
+      if (savePath) {
+        item.setSavePath(savePath);
+      }
+      if (ctx.downloadEvents) {
+        this.options.emitEvent({
+          method: "Browser.downloadWillBegin",
+          params: {
+            guid,
+            suggestedFilename: safeName,
+            url: item.getURL(),
+          },
+        });
+      }
+      item.on("done", (_ev, state) => {
+        if (!ctx.downloadEvents) return;
+        this.options.emitEvent({
+          method: "Browser.downloadProgress",
+          params: {
+            guid,
+            state: state === "completed" ? "completed" : "canceled",
+            filePath: savePath ?? item.getSavePath(),
+            totalBytes: item.getTotalBytes(),
+            receivedBytes: item.getReceivedBytes(),
+          },
+        });
+      });
+    });
+  }
+
+  private attachViewToWindow(
+    rec: TargetRecord,
+    targetWin: BaseWindow | BrowserWindow,
+    bounds: BrowserViewBounds,
+    mountedInMain: boolean,
+  ): void {
+    if (rec.hostWindow && !rec.hostWindow.isDestroyed() && rec.hostWindow !== targetWin) {
+      try {
+        rec.hostWindow.contentView.removeChildView(rec.view);
+      } catch {
+        // ignore if already detached
+      }
+    }
+    rec.view.setBounds({
+      x: Math.round(bounds.x),
+      y: Math.round(bounds.y),
+      width: Math.max(1, Math.round(bounds.width)),
+      height: Math.max(1, Math.round(bounds.height)),
+    });
+    if (rec.hostWindow !== targetWin) {
+      targetWin.contentView.addChildView(rec.view);
+      rec.hostWindow = targetWin;
+    }
+    rec.mountedInMain = mountedInMain;
+  }
+
+  /**
+   * Mounts the selected target's `WebContentsView` inside a shell window at the
+   * requested bounds, or parks that window's view when `targetId` is null.
+   */
+  setMountedView(
+    targetId: string | null,
+    bounds?: BrowserViewBounds,
+    window: BrowserWindow | null = this.options.getMainWindow(),
+    zoom = 1,
+  ): boolean {
+    if (!window) return false;
+    const current = this.mounted.get(window);
+    if (current && current.targetId !== targetId) this.parkView(window, current.targetId);
+    if (!targetId) {
+      this.syncOverlay(window);
+      return true;
+    }
+    const rec = this.targets.get(targetId);
+    if (!rec || window.isDestroyed()) {
+      this.syncOverlay(window);
+      return false;
+    }
+    for (const [other, entry] of [...this.mounted.entries()]) {
+      if (other !== window && entry.targetId === targetId) {
+        this.mounted.delete(other);
+        this.syncOverlay(other);
+      }
+    }
+    const rawBounds = bounds ?? { x: 0, y: 0, width: 1280, height: 800 };
+    const roundedBounds: BrowserViewBounds = {
+      x: Math.round(rawBounds.x),
+      y: Math.round(rawBounds.y),
+      width: Math.max(1, Math.round(rawBounds.width)),
+      height: Math.max(1, Math.round(rawBounds.height)),
+    };
+    const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+    this.attachViewToWindow(rec, window, roundedBounds, true);
+    rec.view.setVisible(true);
+    this.mounted.set(window, { targetId, bounds: roundedBounds, zoom: safeZoom });
+    this.applyDisplayScale(rec);
+    this.syncOverlay(window);
+    return true;
+  }
+
+  private parkView(window: BrowserWindow, targetId: string): void {
+    this.mounted.delete(window);
+    this.syncOverlay(window);
+    const rec = this.targets.get(targetId);
+    if (!rec) return;
+    this.attachViewToWindow(
+      rec,
+      this.ensureParkedWindow(),
+      { x: 0, y: 0, width: 1280, height: 800 },
+      false,
+    );
+    this.applyDisplayScale(rec);
+  }
+
+  async captureView(targetId: string): Promise<string | null> {
+    const wc = this.targets.get(targetId)?.view.webContents;
+    if (!wc || wc.isDestroyed()) return null;
+    const image = await wc.capturePage();
+    return image.isEmpty() ? null : `data:image/jpeg;base64,${image.toJPEG(85).toString("base64")}`;
+  }
+
+  /** Scale that fits the emulated viewport into the mounted bounds; 1 while parked. */
+  private displayScale(rec: TargetRecord): number {
+    const width = Number(rec.metrics?.width);
+    const height = Number(rec.metrics?.height);
+    if (!rec.mountedInMain || !(width > 0) || !(height > 0)) return 1;
+    const bounds = rec.view.getBounds();
+    const scale = Math.min(bounds.width / width, bounds.height / height);
+    // Sub-pixel rounding of the panel is not a reason to resample the page.
+    return Math.abs(scale - 1) < 0.01 ? 1 : scale;
+  }
+
+  private applyDisplayScale(rec: TargetRecord): void {
+    const scale = this.displayScale(rec);
+    if (!rec.metrics || Math.abs(scale - rec.appliedScale) < 0.002) return;
+    rec.appliedScale = scale;
+    const wc = rec.view.webContents;
+    if (wc.isDestroyed()) return;
+    void wc.debugger
+      .sendCommand("Emulation.setDeviceMetricsOverride", { ...rec.metrics, scale })
+      .catch(() => {});
+  }
+
+  private resolveSessionTarget(sessionId?: string): {
+    readonly rec: TargetRecord;
+    readonly childSessionId?: string;
+  } | null {
+    if (!sessionId) return null;
+    const directTid = this.sessionToTarget.get(sessionId);
+    if (directTid) {
+      const rec = this.targets.get(directTid);
+      return rec ? { rec } : null;
+    }
+    const parentTid = this.childSessionToTarget.get(sessionId);
+    if (parentTid) {
+      const rec = this.targets.get(parentTid);
+      return rec ? { rec, childSessionId: sessionId } : null;
+    }
+    return null;
+  }
+
+  async handleCommand(
+    method: string,
+    params: Record<string, unknown> = {},
+    sessionId?: string,
+  ): Promise<Record<string, unknown>> {
+    // 1. Browser-level Target.* shims
+    if (method === "Target.createBrowserContext") {
+      const browserContextId = `ctx_${randomUUID().slice(0, 12)}`;
+      const partition = `mira-ephemeral-${browserContextId}`;
+      const ses = session.fromPartition(partition, { cache: false });
+      if (typeof params.proxyServer === "string" && params.proxyServer.trim()) {
+        await ses.setProxy({
+          proxyRules: params.proxyServer.trim(),
+          proxyBypassRules:
+            typeof params.proxyBypassList === "string" ? params.proxyBypassList : "<-loopback>",
+        });
+      }
+      this.contexts.set(browserContextId, {
+        browserContextId,
+        partition,
+        ses,
+        ephemeral: true,
+        downloadBehavior: "default",
+        downloadDir: null,
+        downloadEvents: false,
+        downloadHooked: false,
+      });
+      return { browserContextId };
+    }
+
+    if (method === "Target.disposeBrowserContext") {
+      const ctxId = typeof params.browserContextId === "string" ? params.browserContextId : "";
+      const ctx = this.contexts.get(ctxId);
+      if (!ctx) return {};
+      for (const [tid, rec] of [...this.targets.entries()]) {
+        if (rec.browserContextId === ctxId) {
+          await this.closeTarget(tid);
+        }
+      }
+      if (ctx.ephemeral) {
+        await ctx.ses.clearStorageData().catch(() => {});
+      }
+      this.contexts.delete(ctxId);
+      return {};
+    }
+
+    if (method === "Target.createTarget") {
+      return await this.createTarget(params);
+    }
+
+    if (method === "Target.attachToTarget") {
+      const targetId = typeof params.targetId === "string" ? params.targetId : "";
+      const rec = this.targets.get(targetId);
+      if (!rec) throw new Error(`Target not found: ${targetId}`);
+      if (!rec.cdpSessionId) {
+        rec.cdpSessionId = `sid_${randomUUID().slice(0, 12)}`;
+        this.sessionToTarget.set(rec.cdpSessionId, rec.targetId);
+      }
+      rec.attached = true;
+      return { sessionId: rec.cdpSessionId };
+    }
+
+    if (method === "Target.detachFromTarget") {
+      const sid = typeof params.sessionId === "string" ? params.sessionId : "";
+      const resolved = this.resolveSessionTarget(sid);
+      if (resolved && !resolved.childSessionId) {
+        resolved.rec.attached = false;
+      } else if (resolved?.childSessionId) {
+        this.childSessionToTarget.delete(resolved.childSessionId);
+      }
+      return {};
+    }
+
+    if (method === "Target.activateTarget") {
+      const targetId = typeof params.targetId === "string" ? params.targetId : "";
+      const rec = this.targets.get(targetId);
+      if (rec?.hostWindow && !rec.hostWindow.isDestroyed()) {
+        try {
+          rec.hostWindow.contentView.removeChildView(rec.view);
+          rec.hostWindow.contentView.addChildView(rec.view);
+        } catch {
+          // ignore
+        }
+      }
+      return {};
+    }
+
+    if (method === "Target.getTargets") {
+      const targetInfos = [...this.targets.values()].map((rec) => ({
+        targetId: rec.targetId,
+        type: "page",
+        title: rec.view.webContents.isDestroyed() ? "" : rec.view.webContents.getTitle(),
+        url: rec.view.webContents.isDestroyed() ? "" : rec.view.webContents.getURL(),
+        attached: rec.attached,
+        browserContextId: rec.browserContextId,
+      }));
+      return { targetInfos };
+    }
+
+    if (method === "Target.closeTarget") {
+      const targetId = typeof params.targetId === "string" ? params.targetId : "";
+      const success = await this.closeTarget(targetId);
+      return { success };
+    }
+
+    // 2. Browser-level Browser.* shims
+    if (method === "Browser.setDownloadBehavior") {
+      const ctx = this.resolveContext(params.browserContextId);
+      const rawBehavior = params.behavior;
+      ctx.downloadBehavior =
+        rawBehavior === "allow" || rawBehavior === "deny" ? rawBehavior : "default";
+      ctx.downloadDir = typeof params.downloadPath === "string" ? params.downloadPath : null;
+      ctx.downloadEvents = Boolean(params.eventsEnabled);
+      this.hookDownloads(ctx);
+      return {};
+    }
+
+    if (method === "Browser.getWindowForTarget") {
+      const targetId = typeof params.targetId === "string" ? params.targetId : "";
+      const rec = this.targets.get(targetId);
+      const win = rec?.hostWindow ?? this.options.getMainWindow();
+      if (!win || win.isDestroyed()) {
+        throw new Error("No host window available for target.");
+      }
+      const b = win.getBounds();
+      return {
+        windowId: win.id,
+        bounds: { left: b.x, top: b.y, width: b.width, height: b.height, windowState: "normal" },
+      };
+    }
+
+    if (method === "Browser.setWindowBounds") {
+      // Never resize or move Mira's main desktop window from CDP commands.
+      return {};
+    }
+
+    if (method === "Browser.close") {
+      // Close only bridge-owned targets; never quit the Electron desktop app.
+      await this.closeAllTargets();
+      return {};
+    }
+
+    // 3. Browser-level Storage.* / Network.clearBrowserCookies shims (no sessionId)
+    if (!sessionId && method === "Storage.getCookies") {
+      const ctx = this.resolveContext(params.browserContextId);
+      const list = await ctx.ses.cookies.get({});
+      return {
+        cookies: list.map((c) => ({
+          name: c.name,
+          value: c.value,
+          domain: c.domain ?? "",
+          path: c.path ?? "/",
+          expires: typeof c.expirationDate === "number" ? c.expirationDate : -1,
+          httpOnly: Boolean(c.httpOnly),
+          secure: Boolean(c.secure),
+          ...(c.sameSite && SAME_SITE_TO_CDP[c.sameSite]
+            ? { sameSite: SAME_SITE_TO_CDP[c.sameSite] }
+            : {}),
+        })),
+      };
+    }
+
+    if (!sessionId && method === "Storage.setCookies") {
+      const ctx = this.resolveContext(params.browserContextId);
+      const cookies = Array.isArray(params.cookies) ? params.cookies : [];
+      for (const raw of cookies) {
+        if (!raw || typeof raw !== "object") continue;
+        const c = raw as Record<string, unknown>;
+        const name = typeof c.name === "string" ? c.name : "";
+        const value = typeof c.value === "string" ? c.value : "";
+        if (!name) continue;
+        const domain = typeof c.domain === "string" ? c.domain : undefined;
+        const cleanDom = (domain ?? "").replace(/^\./, "");
+        const cookiePath = typeof c.path === "string" && c.path ? c.path : "/";
+        const secure = Boolean(c.secure);
+        const url =
+          typeof c.url === "string" && c.url
+            ? c.url
+            : `${secure ? "https" : "http"}://${cleanDom}${cookiePath}`;
+        const sameSite =
+          typeof c.sameSite === "string" ? SAME_SITE_TO_ELECTRON[c.sameSite] : undefined;
+        await ctx.ses.cookies.set({
+          url,
+          name,
+          value,
+          ...(domain ? { domain } : {}),
+          path: cookiePath,
+          httpOnly: Boolean(c.httpOnly),
+          secure,
+          ...(sameSite ? { sameSite } : {}),
+          ...(typeof c.expires === "number" && c.expires > 0 ? { expirationDate: c.expires } : {}),
+        });
+      }
+      return {};
+    }
+
+    if (
+      !sessionId &&
+      (method === "Storage.clearCookies" || method === "Network.clearBrowserCookies")
+    ) {
+      const ctx = this.resolveContext(params.browserContextId);
+      await ctx.ses.clearStorageData({ storages: ["cookies"] });
+      return {};
+    }
+
+    if (!sessionId && method === "Storage.clearDataForOrigin") {
+      const ctx = this.resolveContext(params.browserContextId);
+      const origin = typeof params.origin === "string" ? params.origin : undefined;
+      const rawTypes = typeof params.storageTypes === "string" ? params.storageTypes : "";
+      const storages = rawTypes
+        .split(",")
+        .map((t) => STORAGE_TYPE_MAP[t.trim()])
+        .filter((s): s is ElectronStorageType => Boolean(s));
+      await ctx.ses.clearStorageData({
+        ...(origin ? { origin } : {}),
+        ...(storages.length > 0 ? { storages } : {}),
+      });
+      return {};
+    }
+
+    // 4. Page-level (and child OOPIF session) CDP commands via webContents.debugger
+    const resolved = this.resolveSessionTarget(sessionId);
+    if (!resolved) {
+      throw new Error(`Unsupported CDP command or unknown sessionId: ${method}`);
+    }
+    const { rec, childSessionId } = resolved;
+    const wc = rec.view.webContents;
+    if (wc.isDestroyed()) {
+      throw new Error(`Target "${rec.targetId}" has been destroyed`);
+    }
+
+    // On macOS Electron 45, hidden WebContentsViews drop mouse events after an HTTP
+    // navigation until a compositor surface frame has been committed at least once.
+    if (
+      !childSessionId &&
+      method === "Input.dispatchMouseEvent" &&
+      rec.needsInputWarmup &&
+      !(
+        rec.hostWindow &&
+        !rec.hostWindow.isDestroyed() &&
+        rec.hostWindow.isVisible() &&
+        rec.mountedInMain
+      )
+    ) {
+      rec.needsInputWarmup = false;
+      await wc.debugger
+        .sendCommand("Page.captureScreenshot", { format: "jpeg", quality: 1 })
+        .catch(() => {});
+    }
+    if (!childSessionId && method === "Page.captureScreenshot") {
+      rec.needsInputWarmup = false;
+    }
+
+    if (method.startsWith("Input.")) rec.injectedUntil = Date.now() + 250;
+    if (!childSessionId && method === "Emulation.setDeviceMetricsOverride") {
+      rec.metrics = params;
+      rec.appliedScale = this.displayScale(rec);
+      if (rec.appliedScale !== 1) params = { ...params, scale: rec.appliedScale };
+    } else if (!childSessionId && method === "Emulation.clearDeviceMetricsOverride") {
+      rec.metrics = null;
+      rec.appliedScale = 1;
+    }
+
+    const res = childSessionId
+      ? await wc.debugger.sendCommand(method, params, childSessionId)
+      : await wc.debugger.sendCommand(method, params);
+    return (res ?? {}) as Record<string, unknown>;
+  }
+
+  private async createTarget(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const ctx = this.resolveContext(params.browserContextId);
+    const view = new WebContentsView({
+      webPreferences: {
+        session: ctx.ses,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        backgroundThrottling: false,
+      },
+    });
+    const hostWin = this.ensureParkedWindow();
+    view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
+    hostWin.contentView.addChildView(view);
+
+    const wc = view.webContents;
+    wc.setAudioMuted(true);
+    wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+
+    // Electron requires an initial document load before `Page.enable` resolves.
+    const initialUrl =
+      typeof params.url === "string" && params.url.trim() ? params.url.trim() : "about:blank";
+    await wc.loadURL("about:blank");
+    wc.debugger.attach("1.3");
+
+    let targetId = `tgt_${randomUUID().slice(0, 12)}`;
+    try {
+      const tree = (await wc.debugger.sendCommand("Page.getFrameTree")) as {
+        frameTree?: { frame?: { id?: string } };
+      };
+      if (typeof tree.frameTree?.frame?.id === "string" && tree.frameTree.frame.id) {
+        targetId = tree.frameTree.frame.id;
+      }
+    } catch {
+      // fall back to synthetic targetId
+    }
+
+    const rec: TargetRecord = {
+      targetId,
+      browserContextId: ctx.browserContextId,
+      view,
+      hostWindow: hostWin,
+      cdpSessionId: null,
+      attached: false,
+      needsInputWarmup: true,
+      mountedInMain: false,
+      metrics: null,
+      appliedScale: 1,
+      injectedUntil: 0,
+      lastUserInputAt: 0,
+    };
+    this.targets.set(targetId, rec);
+
+    const owner = (): BrowserWindow | null => {
+      for (const [window, entry] of this.mounted) {
+        if (entry.targetId === targetId && !window.isDestroyed()) return window;
+      }
+      return null;
+    };
+    wc.on("input-event", (_ev, input) => {
+      if (!USER_INPUT_TYPES.has(input.type)) return;
+      const now = Date.now();
+      if (now < rec.injectedUntil || now - rec.lastUserInputAt < 200) return;
+      const window = owner();
+      if (!window) return;
+      rec.lastUserInputAt = now;
+      this.options.emitViewEvent?.(window, { type: "input", targetId });
+    });
+    wc.on("context-menu", (_ev, menu) => {
+      const window = owner();
+      if (!window) return;
+      this.options.emitViewEvent?.(window, {
+        type: "context-menu",
+        targetId,
+        x: menu.x,
+        y: menu.y,
+      });
+    });
+
+    wc.setWindowOpenHandler(({ url }) => {
+      if (rec.cdpSessionId) {
+        this.options.emitEvent({
+          method: "Page.windowOpen",
+          params: { url, windowName: "", windowFeatures: [], userGesture: false },
+          sessionId: rec.cdpSessionId,
+        });
+      }
+      return { action: "deny" };
+    });
+
+    wc.on("did-start-navigation", (_ev, _url, _isInPlace, isMainFrame) => {
+      if (isMainFrame) {
+        rec.needsInputWarmup = true;
+      }
+    });
+
+    wc.debugger.on("message", (_ev, evMethod, evParams, childSessionId) => {
+      const cur = this.targets.get(targetId);
+      if (!cur) return;
+      if (
+        evMethod === "Target.attachedToTarget" &&
+        evParams &&
+        typeof (evParams as Record<string, unknown>).sessionId === "string"
+      ) {
+        this.childSessionToTarget.set(
+          (evParams as Record<string, unknown>).sessionId as string,
+          targetId,
+        );
+      } else if (
+        evMethod === "Target.detachedFromTarget" &&
+        evParams &&
+        typeof (evParams as Record<string, unknown>).sessionId === "string"
+      ) {
+        this.childSessionToTarget.delete((evParams as Record<string, unknown>).sessionId as string);
+      }
+      const effectiveSessionId = childSessionId || cur.cdpSessionId || undefined;
+      this.options.emitEvent({
+        method: evMethod,
+        ...(evParams && typeof evParams === "object"
+          ? { params: evParams as Record<string, unknown> }
+          : {}),
+        ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+      });
+    });
+
+    wc.debugger.on("detach", (_ev, reason) => {
+      const cur = this.targets.get(targetId);
+      if (!cur) return;
+      if (cur.cdpSessionId) {
+        this.options.emitEvent({
+          method: "Target.detachedFromTarget",
+          params: { sessionId: cur.cdpSessionId, targetId, reason },
+        });
+      }
+    });
+
+    if (initialUrl !== "about:blank") {
+      await wc.loadURL(initialUrl);
+    }
+
+    return { targetId };
+  }
+
+  async closeTarget(targetId: string): Promise<boolean> {
+    const rec = this.targets.get(targetId);
+    if (!rec) return false;
+    this.targets.delete(targetId);
+    for (const [win, entry] of [...this.mounted.entries()]) {
+      if (entry.targetId === targetId) {
+        this.mounted.delete(win);
+        this.syncOverlay(win);
+      }
+    }
+    if (rec.cdpSessionId) {
+      this.sessionToTarget.delete(rec.cdpSessionId);
+    }
+    for (const [childSid, ownerTid] of [...this.childSessionToTarget.entries()]) {
+      if (ownerTid === targetId) {
+        this.childSessionToTarget.delete(childSid);
+      }
+    }
+    try {
+      if (!rec.view.webContents.isDestroyed() && rec.view.webContents.debugger.isAttached()) {
+        rec.view.webContents.debugger.detach();
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      if (rec.hostWindow && !rec.hostWindow.isDestroyed()) {
+        rec.hostWindow.contentView.removeChildView(rec.view);
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      if (!rec.view.webContents.isDestroyed()) {
+        rec.view.webContents.close();
+      }
+    } catch {
+      // ignore
+    }
+    return true;
+  }
+
+  async closeAllTargets(): Promise<void> {
+    for (const targetId of [...this.targets.keys()]) {
+      await this.closeTarget(targetId);
+    }
+    for (const [ctxId, ctx] of [...this.contexts.entries()]) {
+      if (ctx.ephemeral) {
+        await ctx.ses.clearStorageData().catch(() => {});
+        this.contexts.delete(ctxId);
+      }
+    }
+  }
+
+  async dispose(): Promise<void> {
+    for (const owner of [...this.overlays.keys()]) {
+      this.destroyOverlay(owner);
+    }
+    await this.closeAllTargets();
+    if (this.parkedWindow && !this.parkedWindow.isDestroyed()) {
+      this.parkedWindow.destroy();
+    }
+    this.parkedWindow = null;
+  }
+}

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f3efe9"/></linearGradient>
+<linearGradient id="st" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e8906f"/><stop offset="1" stop-color="#c8623f"/></linearGradient>
+<radialGradient id="gl" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#d97757" stop-opacity=".22"/><stop offset="1" stop-color="#d97757" stop-opacity="0"/></radialGradient>
+</defs>
+<rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+<rect x="100.5" y="100.5" width="823" height="823" rx="185.5" fill="none" stroke="#000" stroke-opacity=".07"/>
+<circle cx="618" cy="414" r="250" fill="url(#gl)"/>
+<path d="M330 694 C340 560 420 460 540 430" fill="none" stroke="#1d1d1f" stroke-opacity=".28" stroke-width="20" stroke-linecap="round" stroke-dasharray="0.1 46"/>
+<circle cx="330" cy="694" r="44" fill="#1d1d1f"/>
+<path d="M618 218 C641.52 390.48 641.52 390.48 814 414 C641.52 437.52 641.52 437.52 618 610 C594.48 437.52 594.48 437.52 422 414 C594.48 390.48 594.48 390.48 618 218 Z" fill="url(#st)"/>
+</svg>

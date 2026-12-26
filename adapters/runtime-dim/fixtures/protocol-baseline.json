@@ -1,0 +1,537 @@
+{
+  "recordedVersion": "0.1.0-alpha.31",
+  "protocolVersion": 4,
+  "calls": {
+    "hello": {
+      "instanceId": "3b066ea7-50b8-41cc-a638-a50b51f3c675",
+      "serverVersion": "0.1.0-alpha.31",
+      "buildId": "66dc8f92-befb-4b4c-9a84-5680c7e5439c",
+      "protocolVersion": 4,
+      "daemonProfile": {
+        "kind": "configured",
+        "modelConfigSha256": "ad8315ca632ac6014ec91845bdc049e4b53f681cec46cf2797327f259c488e60"
+      },
+      "features": [
+        "session.summaries",
+        "session.summaries.attention",
+        "session.attention.list",
+        "session.attention.watch",
+        "session.active",
+        "daemon.shutdown.completed",
+        "daemon.shutdown.ifIdle",
+        "session.catalog",
+        "session.catalog.cancel",
+        "session.catalog.origins",
+        "session.catalog.workspaces",
+        "session.catalog.includeClosed",
+        "session.catalog.acpHistory",
+        "session.catalog.automation",
+        "session.catalog.sessionIds",
+        "session.workspace.summaries",
+        "session.history",
+        "session.branches",
+        "session.branch.get",
+        "session.model.get",
+        "session.turn.get",
+        "session.turn.get.inputId",
+        "session.input.pending.blockPresence",
+        "session.submit",
+        "session.stop",
+        "session.keys",
+        "session.input_lookup",
+        "session.create",
+        "session.delete",
+        "session.model.progress",
+        "session.methods",
+        "session.branch_create",
+        "session.branch_end",
+        "session.branch_set_default",
+        "session.create.origin",
+        "session.language",
+        "session.tool_mode",
+        "session.create.toolMode",
+        "session.attach.expectedCwd",
+        "session.attach.expectedConfig",
+        "session.history.display",
+        "session.history.detail",
+        "session.model.preview",
+        "session.fork",
+        "session.fork.expectedConfig",
+        "session.history.latestTurn",
+        "session.history.display.tail",
+        "session.history.display.transcript",
+        "session.tool_mode.codemode",
+        "session.tool_mode.shell",
+        "session.permission.get",
+        "session.permission.update",
+        "session.exec.stop",
+        "session.skills",
+        "session.model.update",
+        "session.prompt.refresh",
+        "session.mcp",
+        "session.mcp.refresh",
+        "session.mcp.app.widget",
+        "session.mcp.app.call",
+        "native.uploadSessionFile",
+        "web.open",
+        "web.toggle",
+        "web.disable",
+        "web.status",
+        "ui.open",
+        "ui.close",
+        "ui.attach",
+        "ui.status",
+        "ui.shutdown",
+        "ui.replace",
+        "ui.leaf.2",
+        "collaboration.model_policy",
+        "collaboration.set_model_policy",
+        "eventhub.sources",
+        "eventhub.subscribe",
+        "eventhub.subscriptions",
+        "eventhub.unsubscribe",
+        "hooks.catalog",
+        "hooks.save",
+        "hooks.set_enabled",
+        "host.exec_shell.get",
+        "host.exec_shell.update",
+        "host.execution.backend",
+        "mcp.auth.cancel",
+        "mcp.auth.complete",
+        "mcp.auth.logout",
+        "mcp.auth.start",
+        "mcp.catalog",
+        "mcp.configuration",
+        "mcp.disconnect",
+        "mcp.import.apply",
+        "mcp.import.preview",
+        "mcp.import.sources",
+        "mcp.inspect",
+        "mcp.move",
+        "mcp.remove",
+        "mcp.save",
+        "mcp.set_enabled",
+        "mcp.temporary.capabilities",
+        "mcp.test",
+        "mcp.update",
+        "modality.capabilities",
+        "modality.configure",
+        "modality.realtime.close",
+        "modality.realtime.open",
+        "modality.realtime.send",
+        "modality.task.cancel",
+        "modality.task.export",
+        "modality.task.list",
+        "modality.task.result",
+        "modality.task.status",
+        "modality.task.submit",
+        "modality.task.wait",
+        "permission.rules",
+        "permission.set_rules",
+        "plugin.disable",
+        "plugin.enable",
+        "plugin.install",
+        "plugin.list",
+        "plugin.reload",
+        "plugin.remove",
+        "plugin.update",
+        "report.cancel",
+        "report.generate",
+        "report.plan",
+        "report.prepare",
+        "schedule.delete",
+        "schedule.history",
+        "schedule.list",
+        "schedule.run_now",
+        "schedule.save",
+        "schedule.set_enabled",
+        "schedule.watch",
+        "settings.projects",
+        "settings.read",
+        "settings.sources",
+        "settings.update",
+        "skills.catalog",
+        "skills.install",
+        "skills.installations",
+        "skills.preview",
+        "skills.refresh",
+        "skills.remove",
+        "skills.set_enabled",
+        "skills.update",
+        "storage.report",
+        "ui.extensions.list",
+        "ui.extensions.read",
+        "workflow.list",
+        "workflow.save",
+        "workflow.start",
+        "workflow.status",
+        "workflow.stop",
+        "workspace.files.complete",
+        "workspace.files.directories",
+        "workspace.files.search",
+        "workspace.files.worktrees"
+      ]
+    },
+    "session.create": {
+      "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+      "model": {
+        "providerId": "magpie",
+        "modelId": "group/team-coder-low"
+      },
+      "sequence": 14
+    },
+    "session.attach": {
+      "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+      "cwd": "<WORKSPACE_CWD>",
+      "model": {
+        "providerId": "magpie",
+        "modelId": "group/team-coder-low"
+      },
+      "createdAt": 1796286082103,
+      "running": false,
+      "sequence": 14,
+      "attachedClients": 1,
+      "agentId": "0d10e47e-2a01-4645-b549-57cfe80a3ac1",
+      "origin": "client",
+      "title": null,
+      "titleSource": null,
+      "titleRevision": 0,
+      "defaultBranch": {
+        "branchId": "main",
+        "sequence": 14
+      }
+    },
+    "session.permission.get": {
+      "version": 0,
+      "policy": {
+        "preset": "workspace-write",
+        "allowedTools": [],
+        "disallowedTools": []
+      }
+    },
+    "session.permission.update": {
+      "version": 16,
+      "policy": {
+        "preset": "read-only",
+        "allowedTools": [],
+        "disallowedTools": []
+      }
+    },
+    "session.model.update": {
+      "model": {
+        "providerId": "magpie",
+        "modelId": "group/team-coder-low"
+      },
+      "outcome": "unchanged"
+    },
+    "session.submit": {
+      "event": {
+        "id": "eb617eb2-fa9a-4819-927a-2670b461d29a",
+        "sequence": 20,
+        "create_at": 1796286082143,
+        "type": "input",
+        "name": "message",
+        "data": {
+          "user": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Reply with exactly: BASELINE_OK"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "session.history": {
+      "through": 38,
+      "nextAfter": 38,
+      "done": true,
+      "eventCount": 30,
+      "sampleEventTypes": [
+        "branch/start",
+        "input/message",
+        "context/configured",
+        "input/applied",
+        "permission/changed",
+        "turn/start",
+        "input/consumed",
+        "step/model-start",
+        "step/text",
+        "model/usage",
+        "step/model-output-end",
+        "turn/end"
+      ]
+    },
+    "session.fork": {
+      "sessionId": "8f9ded62-ba12-4991-821b-02c93ce2714a",
+      "sequence": 44
+    },
+    "session.stop": {
+      "sequence": 41
+    },
+    "session.detach": {}
+  },
+  "notifications": {
+    "session.state": {
+      "jsonrpc": "2.0",
+      "method": "session.state",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "branchId": "main",
+        "running": false,
+        "stopping": false
+      }
+    },
+    "session.model.progress": {
+      "jsonrpc": "2.0",
+      "method": "session.model.progress",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "branchId": "main",
+        "turnId": null,
+        "requestId": null,
+        "text": "",
+        "textOffset": 0,
+        "thinking": "",
+        "thinkingOffset": 0,
+        "tools": []
+      }
+    },
+    "session.mcp.state": {
+      "jsonrpc": "2.0",
+      "method": "session.mcp.state",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "servers": [],
+        "catalogError": null,
+        "closed": false
+      }
+    },
+    "session.event:input/message": {
+      "jsonrpc": "2.0",
+      "method": "session.event",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "branchId": "main",
+        "event": {
+          "id": "46805631-4447-4028-8bb6-96ae8d8a4298",
+          "sequence": 15,
+          "create_at": 1796286082105,
+          "type": "input",
+          "name": "message",
+          "data": {
+            "blocks": [
+              {
+                "type": "raw",
+                "text": "<dim-state source=\"dim/environment/clients\">1 client connection attached:\n- unknown \"mira\" (claimed)</dim-state>"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "session.event:permission/changed": {
+      "jsonrpc": "2.0",
+      "method": "session.event",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "branchId": "main",
+        "event": {
+          "id": "a90c4dac-6d98-4c38-bac0-a782bcf5c86f",
+          "sequence": 16,
+          "create_at": 1796286082105,
+          "type": "permission",
+          "name": "changed",
+          "data": {
+            "policy": {
+              "preset": "read-only",
+              "allowedTools": [],
+              "disallowedTools": []
+            }
+          }
+        }
+      }
+    },
+    "session.event:input/applied": {
+      "jsonrpc": "2.0",
+      "method": "session.event",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "branchId": "main",
+        "event": {
+          "id": "510cbef0-bd28-4760-8ee4-51c262323c4a",
+          "sequence": 17,
+          "create_at": 1796286082116,
+          "type": "input",
+          "name": "applied",
+          "data": {
+            "input_id": "46805631-4447-4028-8bb6-96ae8d8a4298",
+            "mode": "append"
+          }
+        }
+      }
+    },
+    "session.event:turn/start": {
+      "jsonrpc": "2.0",
+      "method": "session.event",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "branchId": "main",
+        "event": {
+          "id": "3b3be6a6-80bc-4f04-b7bc-7c76c347a5b8",
+          "sequence": 22,
+          "create_at": 1796286082153,
+          "type": "turn",
+          "name": "start",
+          "data": {
+            "turn_id": "bcc3ae0a-6915-42fd-949b-7a81b66bafaf"
+          }
+        }
+      }
+    },
+    "session.event:input/consumed": {
+      "jsonrpc": "2.0",
+      "method": "session.event",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "branchId": "main",
+        "event": {
+          "id": "a39c4f09-fcf4-4424-84b9-4970731e3460",
+          "sequence": 23,
+          "create_at": 1796286082158,
+          "type": "input",
+          "name": "consumed",
+          "data": {
+            "input_id": "972f3842-724a-4039-9a9e-3d198a295b39"
+          }
+        }
+      }
+    },
+    "session.event:step/model-start": {
+      "jsonrpc": "2.0",
+      "method": "session.event",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "branchId": "main",
+        "event": {
+          "id": "d9cb79ae-b842-4205-8ca4-24385e0b29fc",
+          "sequence": 30,
+          "create_at": 1796286082158,
+          "type": "step",
+          "name": "model-start",
+          "data": {
+            "turn_id": "bcc3ae0a-6915-42fd-949b-7a81b66bafaf",
+            "request_id": "b8de81ff-8658-4b7c-8672-8a35d7302502"
+          }
+        }
+      }
+    },
+    "session.event:step/text": {
+      "jsonrpc": "2.0",
+      "method": "session.event",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "branchId": "main",
+        "event": {
+          "id": "5480aa32-a290-46d6-a26c-03d0c3424412",
+          "sequence": 35,
+          "create_at": 1796286083726,
+          "type": "step",
+          "name": "text",
+          "data": {
+            "turn_id": "bcc3ae0a-6915-42fd-949b-7a81b66bafaf",
+            "request_id": "b8de81ff-8658-4b7c-8672-8a35d7302502",
+            "delta": "BASELINE_OK"
+          }
+        }
+      }
+    },
+    "session.event:model/usage": {
+      "jsonrpc": "2.0",
+      "method": "session.event",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "branchId": "main",
+        "event": {
+          "id": "18170ded-55ac-479a-99db-b4dbc1c4aa83",
+          "sequence": 36,
+          "create_at": 1796286083726,
+          "type": "model",
+          "name": "usage",
+          "data": {
+            "turn_id": "bcc3ae0a-6915-42fd-949b-7a81b66bafaf",
+            "request_id": "b8de81ff-8658-4b7c-8672-8a35d7302502",
+            "usage": {
+              "promptTokens": 13225,
+              "completionTokens": 5,
+              "totalTokens": 13230,
+              "cacheReadTokens": 13184,
+              "reasoningTokens": 0
+            }
+          }
+        }
+      }
+    },
+    "session.event:step/model-output-end": {
+      "jsonrpc": "2.0",
+      "method": "session.event",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "branchId": "main",
+        "event": {
+          "id": "9a54f715-ff11-4551-8f1c-cf1923b6a268",
+          "sequence": 37,
+          "create_at": 1796286083726,
+          "type": "step",
+          "name": "model-output-end",
+          "data": {
+            "turn_id": "bcc3ae0a-6915-42fd-949b-7a81b66bafaf",
+            "request_id": "b8de81ff-8658-4b7c-8672-8a35d7302502",
+            "status": "completed",
+            "finish_reason": "end_turn"
+          }
+        }
+      }
+    },
+    "session.event:turn/end": {
+      "jsonrpc": "2.0",
+      "method": "session.event",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "branchId": "main",
+        "event": {
+          "id": "36dd8d70-386b-4d4e-9311-c7362b23f3d4",
+          "sequence": 38,
+          "create_at": 1796286083742,
+          "type": "turn",
+          "name": "end",
+          "data": {
+            "turn_id": "bcc3ae0a-6915-42fd-949b-7a81b66bafaf",
+            "status": "completed",
+            "reason": "end_turn"
+          }
+        }
+      }
+    },
+    "session.event:stop/interrupt": {
+      "jsonrpc": "2.0",
+      "method": "session.event",
+      "params": {
+        "sessionId": "505e0684-babb-467b-a466-2026ecd1c6f7",
+        "branchId": "main",
+        "event": {
+          "id": "13dace8b-84f3-4dcc-a81b-360821598a2c",
+          "sequence": 41,
+          "create_at": 1796286083859,
+          "type": "stop",
+          "name": "interrupt",
+          "data": {
+            "reason": "User requested stop",
+            "scope": "turn"
+          }
+        }
+      }
+    }
+  }
+}

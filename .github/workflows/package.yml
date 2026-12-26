@@ -1,0 +1,198 @@
+# Builds and checks the desktop packages of every platform. `release.yml` calls it for a tag, and
+# `pr.yml` for a pull request that touches packaging. It publishes nothing. Only a release passes the
+# macOS signing certificate; a pull request build is signed ad hoc.
+name: Package
+
+on:
+  workflow_call:
+    inputs:
+      signed:
+        description: Sign the macOS app with the release certificate, and fail without it
+        type: boolean
+        default: false
+    secrets:
+      MACOS_SIGNING_P12:
+        required: false
+      MACOS_SIGNING_P12_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package-electron:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos-arm64, runner: macos-15 }
+          - { platform: windows-x64, runner: windows-2025 }
+          # The oldest hosted Ubuntu: the glibc it links against is the minimum the packages need.
+          - { platform: linux-x64, runner: ubuntu-22.04 }
+    name: electron-${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - run: bun install --frozen-lockfile
+      - name: Import the macOS signing certificate
+        if: runner.os == 'macOS' && inputs.signed
+        env:
+          P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+        run: |
+          test -n "$P12" && test -n "$P12_PASSWORD"
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(openssl rand -hex 16)
+          base64 -d <<<"$P12" > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          # Self-signed, so it is selected by hash: it is not a trusted identity on the runner.
+          hash=$(security find-certificate -c Mira -Z "$keychain" | awk '/SHA-1 hash:/ {print $3}')
+          test -n "$hash"
+          echo "MIRA_CODESIGN_IDENTITY=$hash" >> "$GITHUB_ENV"
+      - run: bun run build:electron
+      - name: Collect Electron artifacts
+        run: |
+          mkdir -p release-electron
+          out=apps/desktop/dist/electron-release
+          case "$RUNNER_OS" in
+            macOS)
+              cp "$out"/Mira-v*-macos-arm64.zip release-electron/
+              ;;
+            Windows)
+              cp "$out"/Mira-v*-windows-x64.exe release-electron/
+              ;;
+            Linux)
+              cp "$out"/Mira-v*-linux-x64.AppImage release-electron/
+              cp "$out"/Mira-v*-linux-x64.deb release-electron/
+              ;;
+          esac
+          ls -l release-electron
+      - name: Verify the macOS Electron package
+        if: runner.os == 'macOS'
+        run: |
+          ditto -x -k release-electron/*.zip "$RUNNER_TEMP/zip-electron"
+          app="$RUNNER_TEMP/zip-electron/Mira.app"
+          codesign --verify --deep --strict "$app"
+          test -x "$app/Contents/MacOS/mira-desktop"
+          test -x "$app/Contents/MacOS/mira-core"
+          helper="$app/Contents/Helpers/Mira Core.app"
+          codesign --verify --strict "$helper"
+          test "$(plutil -extract CFBundleIdentifier raw -o - "$helper/Contents/Info.plist")" = "dev.mira.core"
+          if [ "${{ inputs.signed }}" = true ]; then
+            for bundle in "$app" "$helper"; do
+              codesign -dvv "$bundle" 2>&1 | grep -x "Authority=Mira"
+            done
+          fi
+          test -f "$app/Contents/MacOS/desktop-dist/index.html"
+          test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = "dev.mira.desktop"
+          test "$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")" = "mira-desktop"
+          test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw -o - "$app/Contents/Info.plist")" = "mira"
+          test "$(plutil -extract LSMinimumSystemVersion raw -o - "$app/Contents/Info.plist")" = "13.0"
+          bun scripts/verify-package.ts "$RUNNER_TEMP/zip-electron"
+      - name: Verify the Windows Electron installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = (Get-Item release-electron/*.exe).FullName
+          $target = Join-Path $env:RUNNER_TEMP 'installed-electron'
+          # NSIS requires /D to be last and unquoted.
+          $process = Start-Process -FilePath $installer -ArgumentList '/S', "/D=$target" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
+          bun scripts/verify-package.ts $target
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # v0.1.8 is the last release with the Tauri shell and its different installer.
+      - name: Verify the upgrade from the Tauri release on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Install($file) {
+            $process = Start-Process -FilePath $file -ArgumentList '/S' -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "$file exited with $($process.ExitCode)" }
+          }
+          # Forget the copy installed by the previous step.
+          $uninstaller = (Get-Item "$env:RUNNER_TEMP/installed-electron/Uninstall*.exe").FullName
+          Start-Process -FilePath $uninstaller -ArgumentList '/S', "_?=$env:RUNNER_TEMP\installed-electron" -Wait
+          $old = Join-Path $env:RUNNER_TEMP 'mira-old.exe'
+          Invoke-WebRequest 'https://github.com/imhuso/mira/releases/download/v0.1.8/Mira-v0.1.8-windows-x64.exe' -OutFile $old
+          Install $old
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Mira'
+          $oldDir = (Get-ItemProperty $key).InstallLocation.Trim('"')
+          if (-not (Test-Path "$oldDir\mira-core.exe")) { throw "The old release is not in $oldDir" }
+          Install (Get-Item release-electron/*.exe).FullName
+          if (Test-Path $key) { throw 'The old uninstall entry is still there' }
+          if (Test-Path "$oldDir\mira-core.exe") { throw "The old release is still in $oldDir" }
+          $link = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Mira.lnk'
+          if (@($link).Count -ne 1) { throw "Expected one start menu entry, found $(@($link).Count)" }
+          $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link.FullName).TargetPath
+          if (-not (Test-Path $target)) { throw "The start menu entry points to a missing file: $target" }
+          bun scripts/verify-package.ts (Split-Path $target)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the upgrade from the Tauri release on Linux
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/mira-old.deb" https://github.com/imhuso/mira/releases/download/v0.1.8/Mira-v0.1.8-linux-x64.deb
+          docker run --rm -e DEBIAN_FRONTEND=noninteractive \
+            -v "$PWD:/w:ro" -v "$RUNNER_TEMP/mira-old.deb:/tmp/mira-old.deb:ro" \
+            -v "$(command -v bun):/usr/local/bin/bun:ro" -w /w \
+            ubuntu:22.04 bash -euo pipefail -c '
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends /tmp/mira-old.deb >/tmp/apt.log || { cat /tmp/apt.log; exit 1; }
+              test -x /usr/bin/mira-core
+              # A pull request still carries the version of the old release.
+              apt-get install -y -qq --no-install-recommends --reinstall --allow-downgrades "./$1" >/tmp/apt.log || { cat /tmp/apt.log; exit 1; }
+              test ! -e /usr/bin/mira-core
+              test "$(readlink -f /usr/bin/mira-desktop)" = /opt/Mira/mira-desktop
+              bun scripts/verify-package.ts /opt/Mira
+            ' _ release-electron/*.deb
+      - name: Verify the Linux Electron packages
+        if: runner.os == 'Linux'
+        run: |
+          dpkg-deb --info release-electron/*.deb
+          # A clean container: the runner's build libraries would hide a missing dependency.
+          docker run --rm -e DEBIAN_FRONTEND=noninteractive \
+            -v "$PWD:/w:ro" -v "$(command -v bun):/usr/local/bin/bun:ro" -w /w \
+            ubuntu:22.04 bash -euo pipefail -c '
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends "./$1" >/tmp/apt.log || { cat /tmp/apt.log; exit 1; }
+              dpkg -s mira
+              command -v secret-tool
+              test -x /usr/bin/mira-desktop
+              test -x /opt/Mira/mira-desktop
+              test -x /opt/Mira/mira-core
+              if ldd /opt/Mira/mira-desktop /opt/Mira/mira-core | grep "not found"; then exit 1; fi
+              bun scripts/verify-package.ts /opt/Mira
+            ' _ release-electron/*.deb
+          appimage=$(realpath release-electron/*.AppImage)
+          chmod +x "$appimage"
+          mkdir "$RUNNER_TEMP/appimage-electron"
+          (cd "$RUNNER_TEMP/appimage-electron" && "$appimage" --appimage-extract >/dev/null)
+          bun scripts/verify-package.ts "$RUNNER_TEMP/appimage-electron/squashfs-root"
+      # `release.yml` publishes every artifact named `package-*`.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.platform }}
+          path: release-electron/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

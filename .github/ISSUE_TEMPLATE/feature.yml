@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest a change or a new capability
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the problem before the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Who needs this?
+      options:
+        - Most Mira users
+        - Users of a specific tool or service (belongs in an optional plugin)
+        - Not sure
+    validations:
+      required: true

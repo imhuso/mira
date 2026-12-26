@@ -1,0 +1,694 @@
+/* Design tokens. Built-in dual-mode themes via html.{dark,light}[data-theme]. */
+:root,
+html.dark {
+  color-scheme: dark;
+  --font-sans:
+    -apple-system,
+    BlinkMacSystemFont,
+    "SF Pro Text",
+    "Inter",
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    "Segoe UI",
+    sans-serif;
+  --font-mono:
+    "SF Mono",
+    "Geist Mono",
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace;
+  --bg: #141416;
+  --bg-sidebar: #0f0f11;
+  --composer-tray: #19191d;
+  --surface: #1c1c20;
+  --surface-raised: #212126;
+  --user-bubble: #222228;
+  --hover: rgb(255 255 255 / 5%);
+  --selected: rgb(255 255 255 / 8%);
+  --border: rgb(255 255 255 / 7%);
+  --border-strong: rgb(255 255 255 / 12.5%);
+  --fg: #ededf0;
+  --fg-muted: #a0a0ab;
+  --fg-subtle: #71717c;
+  --accent: #ededf0;
+  --accent-fg: #141416;
+  --send-bg: #ededf0;
+  --send-fg: #141416;
+  --accent-ring: rgb(107 147 246 / 30%);
+  --accent-soft: rgb(107 147 246 / 10%);
+  --brand: #6b93f6;
+  --brand-fg: #0f1422;
+  --brand-soft: rgb(107 147 246 / 14%);
+  --success: #45c48e;
+  --warning: #dfa348;
+  --danger: #eb6a63;
+  --info: #5ca6f5;
+  --tone-bash: #3fc48e;
+  --tone-edit: #e2a246;
+  --tone-read: #5ca6f5;
+  --tone-search: #a484f7;
+  --tone-web: #42c2d0;
+  --tone-agent: #df77c0;
+  --tone-mcp: #7b8ff9;
+  --tone-rust: #e07c58;
+  --code-bg: #101012;
+  --code-inline-bg: rgb(255 255 255 / 6%);
+  --code-inline-border: rgb(255 255 255 / 7%);
+  --code-inline-fg: #e2e4ea;
+  --file-link-fg: #7ca2ff;
+  --cm-keyword: #ff7b72;
+  --cm-fn: #d2a8ff;
+  --cm-string: #a5d6ff;
+  --cm-type: #ffa657;
+  --cm-constant: #79c0ff;
+  --cm-property: #79c0ff;
+  --cm-comment: #8b949e;
+  --cm-tag: #7ee787;
+  --cm-operator: #ff7b72;
+  --cm-punctuation: #a3a9b5;
+  --avatar-fg: #ffffff;
+  --c1: #c46849;
+  --c2: #4b8f74;
+  --c3: #5b78a8;
+  --c4: #8c6ba8;
+  --c5: #a88346;
+  --c6: #5c6670;
+  --switch-track-off: rgb(255 255 255 / 14%);
+  --switch-thumb-off: #d2d6df;
+  --slider-track: color-mix(in srgb, var(--fg) 7.5%, transparent);
+  --slider-track-border: color-mix(in srgb, var(--fg) 8.5%, transparent);
+  --slider-fill: color-mix(in srgb, var(--brand) 22%, color-mix(in srgb, var(--fg) 8%, transparent));
+  --slider-dot: color-mix(in srgb, var(--fg) 26%, transparent);
+  --slider-dot-passed: color-mix(in srgb, var(--brand) 78%, var(--fg));
+  --slider-thumb: #ffffff;
+  --slider-thumb-shadow: 0 1.5px 6px rgb(0 0 0 / 44%), 0 0.5px 1.5px rgb(0 0 0 / 28%);
+  --backdrop: rgb(6 7 10 / 54%);
+  --control-bg: color-mix(in srgb, var(--surface) 70%, var(--bg));
+  --menu-bg: color-mix(in srgb, var(--surface-raised) 96%, transparent);
+  --shadow-control:
+    inset 0 0.5px 0 0 rgb(255 255 255 / 7%),
+    0 1px 1.5px 0 rgb(0 0 0 / 24%);
+  --shadow-primary: none;
+  --shadow-field: inset 0 1px 1.5px 0 rgb(0 0 0 / 22%);
+  --shadow-card: inset 0 0.5px 0 0 rgb(255 255 255 / 3.5%);
+  --shadow-pop: 0 20px 48px -12px rgb(0 0 0 / 72%), 0 4px 14px -2px rgb(0 0 0 / 40%);
+  --shadow-menu:
+    inset 0 0.5px 0 0 rgb(255 255 255 / 8%),
+    0 14px 34px -8px rgb(0 0 0 / 64%),
+    0 3px 10px -2px rgb(0 0 0 / 38%);
+  --shadow-composer:
+    inset 0 0.5px 0 0 rgb(255 255 255 / 5%),
+    0 8px 26px -8px rgb(0 0 0 / 52%),
+    0 1px 2px 0 rgb(0 0 0 / 28%);
+  --thread-max-width: 1200px;
+}
+
+html.light {
+  color-scheme: light;
+  --bg: #fcfcfd;
+  --bg-sidebar: #f4f5f7;
+  --composer-tray: #f4f5f7;
+  --surface: #f0f1f4;
+  --surface-raised: #ffffff;
+  --user-bubble: #eff0f4;
+  --hover: rgb(24 24 27 / 3.8%);
+  --selected: rgb(24 24 27 / 6.2%);
+  --border: rgb(24 24 27 / 7%);
+  --border-strong: rgb(24 24 27 / 11.5%);
+  --fg: #18181b;
+  --fg-muted: #52525b;
+  --fg-subtle: #86868f;
+  --accent: #18181b;
+  --accent-fg: #fafafa;
+  --send-bg: #18181b;
+  --send-fg: #fafafa;
+  --accent-ring: rgb(59 99 212 / 22%);
+  --accent-soft: rgb(59 99 212 / 8%);
+  --brand: #3b63d4;
+  --brand-fg: #ffffff;
+  --brand-soft: rgb(59 99 212 / 10%);
+  --success: #1b8759;
+  --warning: #c2781a;
+  --danger: #cf3b34;
+  --info: #2d65c2;
+  --tone-bash: #1b8457;
+  --tone-edit: #bc7418;
+  --tone-read: #2d65c2;
+  --tone-search: #6e46d6;
+  --tone-web: #147d8b;
+  --tone-agent: #a83586;
+  --tone-mcp: #4858ce;
+  --tone-rust: #ba5432;
+  --code-bg: #f6f6f8;
+  --code-inline-bg: rgb(24 24 27 / 5%);
+  --code-inline-border: rgb(24 24 27 / 7%);
+  --code-inline-fg: #202024;
+  --file-link-fg: #3258c4;
+  --cm-keyword: #cf222e;
+  --cm-fn: #8250df;
+  --cm-string: #0a3069;
+  --cm-type: #953800;
+  --cm-constant: #0550ae;
+  --cm-property: #0550ae;
+  --cm-comment: #6e7781;
+  --cm-tag: #116329;
+  --cm-operator: #cf222e;
+  --cm-punctuation: #57606a;
+  --avatar-fg: #ffffff;
+  --c1: #b85c3e;
+  --c2: #2f7a5e;
+  --c3: #3e6094;
+  --c4: #745292;
+  --c5: #946d2e;
+  --c6: #56606b;
+  --switch-track-off: rgb(24 24 27 / 13%);
+  --switch-thumb-off: #ffffff;
+  --slider-track: color-mix(in srgb, var(--fg) 5.5%, transparent);
+  --slider-track-border: color-mix(in srgb, var(--fg) 7.5%, transparent);
+  --slider-fill: color-mix(in srgb, var(--brand) 15%, transparent);
+  --slider-dot: color-mix(in srgb, var(--fg) 20%, transparent);
+  --slider-dot-passed: color-mix(in srgb, var(--brand) 65%, transparent);
+  --slider-thumb: #ffffff;
+  --slider-thumb-shadow: 0 1.5px 5px rgb(15 17 21 / 15%), 0 0.5px 1.5px rgb(15 17 21 / 8%), 0 0 0 0.5px rgb(15 17 21 / 9%);
+  --backdrop: rgb(15 17 21 / 24%);
+  --control-bg: color-mix(in srgb, var(--surface) 44%, var(--surface-raised));
+  --menu-bg: color-mix(in srgb, var(--surface-raised) 98%, transparent);
+  --shadow-control:
+    0 1px 2px 0 rgb(15 17 21 / 4%),
+    0 0.5px 1px 0 rgb(15 17 21 / 2.5%);
+  --shadow-primary: none;
+  --shadow-field: inset 0 1px 1.5px 0 rgb(15 17 21 / 3%);
+  --shadow-card: 0 1px 2px 0 rgb(15 17 21 / 2.5%);
+  --shadow-pop: 0 20px 48px -12px rgb(15 17 21 / 14%), 0 4px 12px -2px rgb(15 17 21 / 5%);
+  --shadow-menu:
+    inset 0 0.5px 0 0 rgb(255 255 255 / 92%),
+    0 14px 34px -8px rgb(15 17 21 / 13%),
+    0 3px 10px -2px rgb(15 17 21 / 5%);
+  --shadow-composer:
+    0 1px 2px 0 rgb(15 17 21 / 3%),
+    0 8px 24px -6px rgb(15 17 21 / 5.5%);
+}
+
+/* ------------------------------------------------------------------ */
+/* Built-in Theme Presets                                             */
+/* ------------------------------------------------------------------ */
+
+/* Celadon Mint (Fresh spring celadon mist & jade leaf) */
+html.light[data-theme="mint"] {
+  --bg: #f2f9f5;
+  --bg-sidebar: #e6f3eb;
+  --composer-tray: #eaf5ee;
+  --surface: #e0f0e6;
+  --surface-raised: #fcfefd;
+  --user-bubble: #ddf0e5;
+  --hover: rgb(20 82 50 / 5%);
+  --selected: rgb(26 116 70 / 9%);
+  --border: rgb(22 86 53 / 8%);
+  --border-strong: rgb(22 86 53 / 13.5%);
+  --fg: #132a1e;
+  --fg-muted: #3b5d4b;
+  --fg-subtle: #668a76;
+  --accent: #173626;
+  --accent-fg: #f4fbf6;
+  --send-bg: #227e51;
+  --send-fg: #ffffff;
+  --accent-ring: rgb(36 133 86 / 26%);
+  --accent-soft: rgb(36 133 86 / 9.5%);
+  --brand: #248556;
+  --brand-fg: #ffffff;
+  --brand-soft: rgb(36 133 86 / 13%);
+  --code-bg: #e3f2e9;
+  --code-inline-bg: rgb(24 94 58 / 7.5%);
+  --code-inline-border: rgb(24 94 58 / 11%);
+  --code-inline-fg: #153524;
+  --file-link-fg: #1b7549;
+}
+
+html.dark[data-theme="mint"] {
+  --bg: #111d16;
+  --bg-sidebar: #0c1510;
+  --composer-tray: #16251c;
+  --surface: #192b21;
+  --surface-raised: #1f3428;
+  --user-bubble: #223b2d;
+  --hover: rgb(186 242 211 / 6.5%);
+  --selected: rgb(186 242 211 / 10.5%);
+  --border: rgb(186 242 211 / 9%);
+  --border-strong: rgb(186 242 211 / 16%);
+  --fg: #e2f4e9;
+  --fg-muted: #93b8a2;
+  --fg-subtle: #648773;
+  --accent: #e2f4e9;
+  --accent-fg: #0c1510;
+  --send-bg: #369e6a;
+  --send-fg: #0c1510;
+  --accent-ring: rgb(95 209 150 / 30%);
+  --accent-soft: rgb(95 209 150 / 11%);
+  --brand: #5fd196;
+  --brand-fg: #0c1510;
+  --brand-soft: rgb(95 209 150 / 16%);
+  --code-bg: #0c1510;
+  --code-inline-bg: rgb(186 242 211 / 7.5%);
+  --code-inline-border: rgb(186 242 211 / 10%);
+  --code-inline-fg: #dcf2e5;
+  --file-link-fg: #6cd9a0;
+}
+
+/* Matcha Bamboo (Warm matcha tea leaf & bamboo moss) */
+html.light[data-theme="sage"] {
+  --bg: #f5f9f0;
+  --bg-sidebar: #ebf2e2;
+  --composer-tray: #eef4e6;
+  --surface: #e4eed9;
+  --surface-raised: #fdfefb;
+  --user-bubble: #e3eed8;
+  --hover: rgb(42 66 28 / 5%);
+  --selected: rgb(58 96 38 / 9%);
+  --border: rgb(44 70 30 / 8%);
+  --border-strong: rgb(44 70 30 / 13.5%);
+  --fg: #1d2816;
+  --fg-muted: #4a5940;
+  --fg-subtle: #748668;
+  --accent: #223019;
+  --accent-fg: #f7faf2;
+  --send-bg: #497b36;
+  --send-fg: #ffffff;
+  --accent-ring: rgb(75 125 56 / 26%);
+  --accent-soft: rgb(75 125 56 / 9.5%);
+  --brand: #4b7d38;
+  --brand-fg: #ffffff;
+  --brand-soft: rgb(75 125 56 / 13%);
+  --code-bg: #e7f0dc;
+  --code-inline-bg: rgb(44 70 30 / 7%);
+  --code-inline-border: rgb(44 70 30 / 11%);
+  --code-inline-fg: #213018;
+  --file-link-fg: #3f6e2d;
+}
+
+html.dark[data-theme="sage"] {
+  --bg: #161c13;
+  --bg-sidebar: #10150e;
+  --composer-tray: #1c2418;
+  --surface: #20291b;
+  --surface-raised: #263121;
+  --user-bubble: #2a3724;
+  --hover: rgb(214 236 198 / 6.5%);
+  --selected: rgb(214 236 198 / 10%);
+  --border: rgb(214 236 198 / 8.5%);
+  --border-strong: rgb(214 236 198 / 15.5%);
+  --fg: #e8f0e2;
+  --fg-muted: #9eb094;
+  --fg-subtle: #708266;
+  --accent: #e8f0e2;
+  --accent-fg: #10150e;
+  --send-bg: #5e9947;
+  --send-fg: #10150e;
+  --accent-ring: rgb(140 201 115 / 30%);
+  --accent-soft: rgb(140 201 115 / 11%);
+  --brand: #8cc973;
+  --brand-fg: #10150e;
+  --brand-soft: rgb(140 201 115 / 16%);
+  --code-bg: #10150e;
+  --code-inline-bg: rgb(214 236 198 / 7%);
+  --code-inline-border: rgb(214 236 198 / 10%);
+  --code-inline-fg: #e4eedd;
+  --file-link-fg: #97d17f;
+}
+
+/* Warm Paper (Artisanal cream parchment & terracotta) */
+html.light[data-theme="paper"] {
+  --bg: #faf6ee;
+  --bg-sidebar: #f2ecdf;
+  --composer-tray: #f4efe4;
+  --surface: #ece4d5;
+  --surface-raised: #fffdf9;
+  --user-bubble: #efe7d8;
+  --hover: rgb(58 42 24 / 4.8%);
+  --selected: rgb(92 58 30 / 8.5%);
+  --border: rgb(58 42 24 / 8%);
+  --border-strong: rgb(58 42 24 / 13.5%);
+  --fg: #261e16;
+  --fg-muted: #635545;
+  --fg-subtle: #8d7e6c;
+  --accent: #2e241b;
+  --accent-fg: #fcf9f2;
+  --send-bg: #b8522c;
+  --send-fg: #ffffff;
+  --accent-ring: rgb(192 86 47 / 26%);
+  --accent-soft: rgb(192 86 47 / 9.5%);
+  --brand: #c0562f;
+  --brand-fg: #ffffff;
+  --brand-soft: rgb(192 86 47 / 13%);
+  --code-bg: #efe6d6;
+  --code-inline-bg: rgb(58 42 24 / 6.5%);
+  --code-inline-border: rgb(58 42 24 / 10%);
+  --code-inline-fg: #2c2219;
+  --file-link-fg: #ab4824;
+}
+
+html.dark[data-theme="paper"] {
+  --bg: #1e1914;
+  --bg-sidebar: #16120e;
+  --composer-tray: #251f19;
+  --surface: #29221b;
+  --surface-raised: #302820;
+  --user-bubble: #352c23;
+  --hover: rgb(255 236 214 / 6.5%);
+  --selected: rgb(255 236 214 / 10%);
+  --border: rgb(255 236 214 / 8.5%);
+  --border-strong: rgb(255 236 214 / 15.5%);
+  --fg: #f0e9df;
+  --fg-muted: #afa394;
+  --fg-subtle: #7f7467;
+  --accent: #f0e9df;
+  --accent-fg: #16120e;
+  --send-bg: #cc6b43;
+  --send-fg: #16120e;
+  --accent-ring: rgb(229 133 92 / 30%);
+  --accent-soft: rgb(229 133 92 / 11%);
+  --brand: #e5855c;
+  --brand-fg: #16120e;
+  --brand-soft: rgb(229 133 92 / 16%);
+  --code-bg: #16120e;
+  --code-inline-bg: rgb(255 236 214 / 7%);
+  --code-inline-border: rgb(255 236 214 / 10%);
+  --code-inline-fg: #ede5da;
+  --file-link-fg: #eb936d;
+}
+
+/* Golden Amber (Sunlit honey oat & warm ochre) */
+html.light[data-theme="amber"] {
+  --bg: #fcf7eb;
+  --bg-sidebar: #f5ecd8;
+  --composer-tray: #f7efde;
+  --surface: #efe4cc;
+  --surface-raised: #fffefa;
+  --user-bubble: #f3e8cf;
+  --hover: rgb(68 48 16 / 4.8%);
+  --selected: rgb(120 80 18 / 8.5%);
+  --border: rgb(68 48 16 / 8%);
+  --border-strong: rgb(68 48 16 / 13.5%);
+  --fg: #292010;
+  --fg-muted: #66563a;
+  --fg-subtle: #928060;
+  --accent: #332713;
+  --accent-fg: #fffdf6;
+  --send-bg: #a1620e;
+  --send-fg: #ffffff;
+  --accent-ring: rgb(158 95 12 / 26%);
+  --accent-soft: rgb(158 95 12 / 9.5%);
+  --brand: #9e5f0c;
+  --brand-fg: #ffffff;
+  --brand-soft: rgb(158 95 12 / 13%);
+  --code-bg: #f3e8d0;
+  --code-inline-bg: rgb(68 48 16 / 6.5%);
+  --code-inline-border: rgb(68 48 16 / 10%);
+  --code-inline-fg: #302512;
+  --file-link-fg: #9c5e0c;
+}
+
+html.dark[data-theme="amber"] {
+  --bg: #1f1a11;
+  --bg-sidebar: #17130c;
+  --composer-tray: #262015;
+  --surface: #2b2418;
+  --surface-raised: #332b1d;
+  --user-bubble: #382f20;
+  --hover: rgb(255 235 196 / 6.5%);
+  --selected: rgb(255 235 196 / 10%);
+  --border: rgb(255 235 196 / 8.5%);
+  --border-strong: rgb(255 235 196 / 15.5%);
+  --fg: #f3ead8;
+  --fg-muted: #b3a488;
+  --fg-subtle: #82755c;
+  --accent: #f3ead8;
+  --accent-fg: #17130c;
+  --send-bg: #c28524;
+  --send-fg: #17130c;
+  --accent-ring: rgb(235 176 77 / 30%);
+  --accent-soft: rgb(235 176 77 / 11%);
+  --brand: #ebb04d;
+  --brand-fg: #17130c;
+  --brand-soft: rgb(235 176 77 / 16%);
+  --code-bg: #17130c;
+  --code-inline-bg: rgb(255 235 196 / 7%);
+  --code-inline-border: rgb(255 235 196 / 10%);
+  --code-inline-fg: #f0e6d2;
+  --file-link-fg: #f0ba5d;
+}
+
+/* Nord Frost (Glacial fjord ice cyan & polar slate) */
+html.light[data-theme="nord"] {
+  --bg: #f2f7fb;
+  --bg-sidebar: #e5eff6;
+  --composer-tray: #e8f1f7;
+  --surface: #dde9f2;
+  --surface-raised: #fbfdff;
+  --user-bubble: #dfebf4;
+  --hover: rgb(26 62 88 / 5%);
+  --selected: rgb(32 96 132 / 9%);
+  --border: rgb(26 62 88 / 8%);
+  --border-strong: rgb(26 62 88 / 13.5%);
+  --fg: #1b2a36;
+  --fg-muted: #455c6e;
+  --fg-subtle: #6f889c;
+  --accent: #1f3342;
+  --accent-fg: #f5fafd;
+  --send-bg: #2b779c;
+  --send-fg: #ffffff;
+  --accent-ring: rgb(38 112 148 / 26%);
+  --accent-soft: rgb(38 112 148 / 9.5%);
+  --brand: #267094;
+  --brand-fg: #ffffff;
+  --brand-soft: rgb(38 112 148 / 13%);
+  --code-bg: #e1edf5;
+  --code-inline-bg: rgb(26 62 88 / 7%);
+  --code-inline-border: rgb(26 62 88 / 11%);
+  --code-inline-fg: #1d3140;
+  --file-link-fg: #1e6285;
+}
+
+html.dark[data-theme="nord"] {
+  --bg: #1b242e;
+  --bg-sidebar: #141b23;
+  --composer-tray: #212c38;
+  --surface: #263240;
+  --surface-raised: #2c3a4a;
+  --user-bubble: #304052;
+  --hover: rgb(206 230 247 / 6.5%);
+  --selected: rgb(206 230 247 / 10.5%);
+  --border: rgb(206 230 247 / 9%);
+  --border-strong: rgb(206 230 247 / 16%);
+  --fg: #e6f0f7;
+  --fg-muted: #9eb4c7;
+  --fg-subtle: #6e8599;
+  --accent: #e6f0f7;
+  --accent-fg: #141b23;
+  --send-bg: #337393;
+  --send-fg: #ffffff;
+  --accent-ring: rgb(126 199 224 / 30%);
+  --accent-soft: rgb(126 199 224 / 11%);
+  --brand: #7ec7e0;
+  --brand-fg: #141b23;
+  --brand-soft: rgb(126 199 224 / 16%);
+  --code-bg: #141b23;
+  --code-inline-bg: rgb(206 230 247 / 7.5%);
+  --code-inline-border: rgb(206 230 247 / 10%);
+  --code-inline-fg: #e1edf5;
+  --file-link-fg: #8ad0e8;
+}
+
+/* Tokyo Indigo (Moonlight periwinkle & deep cobalt) */
+html.light[data-theme="tokyo"] {
+  --bg: #f3f5fc;
+  --bg-sidebar: #e7eaf8;
+  --composer-tray: #eaedfa;
+  --surface: #dfe4f6;
+  --surface-raised: #fcfdff;
+  --user-bubble: #e1e6f7;
+  --hover: rgb(28 38 92 / 5%);
+  --selected: rgb(46 68 168 / 9%);
+  --border: rgb(28 38 92 / 8%);
+  --border-strong: rgb(28 38 92 / 13.5%);
+  --fg: #1a2038;
+  --fg-muted: #49527a;
+  --fg-subtle: #757fa8;
+  --accent: #1f2642;
+  --accent-fg: #f8f9fe;
+  --send-bg: #3f5fe0;
+  --send-fg: #ffffff;
+  --accent-ring: rgb(59 91 219 / 26%);
+  --accent-soft: rgb(59 91 219 / 9.5%);
+  --brand: #3b5bdb;
+  --brand-fg: #ffffff;
+  --brand-soft: rgb(59 91 219 / 13%);
+  --code-bg: #e3e7f7;
+  --code-inline-bg: rgb(28 38 92 / 7%);
+  --code-inline-border: rgb(28 38 92 / 11%);
+  --code-inline-fg: #1d2542;
+  --file-link-fg: #304fc7;
+}
+
+html.dark[data-theme="tokyo"] {
+  --bg: #161826;
+  --bg-sidebar: #10121d;
+  --composer-tray: #1c1f30;
+  --surface: #202338;
+  --surface-raised: #262a42;
+  --user-bubble: #2b304b;
+  --hover: rgb(196 208 255 / 6.5%);
+  --selected: rgb(196 208 255 / 10.5%);
+  --border: rgb(196 208 255 / 8.5%);
+  --border-strong: rgb(196 208 255 / 15.5%);
+  --fg: #d2daf8;
+  --fg-muted: #96a2cf;
+  --fg-subtle: #68739e;
+  --accent: #d2daf8;
+  --accent-fg: #10121d;
+  --send-bg: #4768d6;
+  --send-fg: #ffffff;
+  --accent-ring: rgb(122 162 247 / 32%);
+  --accent-soft: rgb(122 162 247 / 11%);
+  --brand: #7aa2f7;
+  --brand-fg: #10121d;
+  --brand-soft: rgb(122 162 247 / 16%);
+  --code-bg: #10121d;
+  --code-inline-bg: rgb(196 208 255 / 7.5%);
+  --code-inline-border: rgb(196 208 255 / 10%);
+  --code-inline-fg: #d2daf8;
+  --file-link-fg: #89adfa;
+}
+
+/* Wisteria Mauve (Dreamy pastel lavender & mocha plum) */
+html.light[data-theme="catppuccin"] {
+  --bg: #f7f4fc;
+  --bg-sidebar: #eee7f8;
+  --composer-tray: #f1ebfa;
+  --surface: #e7def5;
+  --surface-raised: #fdfcff;
+  --user-bubble: #e9e0f6;
+  --hover: rgb(58 34 98 / 5%);
+  --selected: rgb(96 58 172 / 9%);
+  --border: rgb(58 34 98 / 8%);
+  --border-strong: rgb(58 34 98 / 13.5%);
+  --fg: #261c38;
+  --fg-muted: #5a4b75;
+  --fg-subtle: #8676a3;
+  --accent: #2f2245;
+  --accent-fg: #fbf9fe;
+  --send-bg: #7b4fd9;
+  --send-fg: #ffffff;
+  --accent-ring: rgb(118 73 212 / 26%);
+  --accent-soft: rgb(118 73 212 / 9.5%);
+  --brand: #7649d4;
+  --brand-fg: #ffffff;
+  --brand-soft: rgb(118 73 212 / 13%);
+  --code-bg: #ece4f7;
+  --code-inline-bg: rgb(58 34 98 / 7%);
+  --code-inline-border: rgb(58 34 98 / 11%);
+  --code-inline-fg: #2c2042;
+  --file-link-fg: #673bc4;
+}
+
+html.dark[data-theme="catppuccin"] {
+  --bg: #1d182b;
+  --bg-sidebar: #151120;
+  --composer-tray: #231d34;
+  --surface: #28213b;
+  --surface-raised: #2f2745;
+  --user-bubble: #352c4e;
+  --hover: rgb(222 208 255 / 6.5%);
+  --selected: rgb(222 208 255 / 10.5%);
+  --border: rgb(222 208 255 / 8.5%);
+  --border-strong: rgb(222 208 255 / 15.5%);
+  --fg: #e6def7;
+  --fg-muted: #aba0c9;
+  --fg-subtle: #7c719c;
+  --accent: #e6def7;
+  --accent-fg: #151120;
+  --send-bg: #7c56d4;
+  --send-fg: #ffffff;
+  --accent-ring: rgb(194 166 255 / 32%);
+  --accent-soft: rgb(194 166 255 / 11%);
+  --brand: #c2a6ff;
+  --brand-fg: #151120;
+  --brand-soft: rgb(194 166 255 / 16%);
+  --code-bg: #151120;
+  --code-inline-bg: rgb(222 208 255 / 7.5%);
+  --code-inline-border: rgb(222 208 255 / 10%);
+  --code-inline-fg: #e6def7;
+  --file-link-fg: #cab2ff;
+}
+
+/* Sakura Mist (Delicate dusty blossom & rosewood) */
+html.light[data-theme="sakura"] {
+  --bg: #fcf4f6;
+  --bg-sidebar: #f7e8ed;
+  --composer-tray: #f9ecef;
+  --surface: #f2dfe5;
+  --surface-raised: #fffcfd;
+  --user-bubble: #f5e3e9;
+  --hover: rgb(92 32 52 / 4.8%);
+  --selected: rgb(156 54 86 / 8.5%);
+  --border: rgb(92 32 52 / 8%);
+  --border-strong: rgb(92 32 52 / 13.5%);
+  --fg: #2d171e;
+  --fg-muted: #6b4954;
+  --fg-subtle: #96737f;
+  --accent: #381c25;
+  --accent-fg: #fff9fb;
+  --send-bg: #be486a;
+  --send-fg: #ffffff;
+  --accent-ring: rgb(191 73 107 / 26%);
+  --accent-soft: rgb(191 73 107 / 9.5%);
+  --brand: #bf496b;
+  --brand-fg: #ffffff;
+  --brand-soft: rgb(191 73 107 / 13%);
+  --code-bg: #f6e4ea;
+  --code-inline-bg: rgb(92 32 52 / 6.5%);
+  --code-inline-border: rgb(92 32 52 / 10.5%);
+  --code-inline-fg: #361b23;
+  --file-link-fg: #ab3b5b;
+}
+
+html.dark[data-theme="sakura"] {
+  --bg: #22161a;
+  --bg-sidebar: #191013;
+  --composer-tray: #2a1b20;
+  --surface: #301f25;
+  --surface-raised: #38252c;
+  --user-bubble: #3f2a32;
+  --hover: rgb(255 214 226 / 6.5%);
+  --selected: rgb(255 214 226 / 10.5%);
+  --border: rgb(255 214 226 / 8.5%);
+  --border-strong: rgb(255 214 226 / 15.5%);
+  --fg: #f5e3e9;
+  --fg-muted: #b898a3;
+  --fg-subtle: #92727d;
+  --accent: #f5e3e9;
+  --accent-fg: #191013;
+  --send-bg: #b84a6b;
+  --send-fg: #ffffff;
+  --accent-ring: rgb(239 140 169 / 30%);
+  --accent-soft: rgb(239 140 169 / 11%);
+  --brand: #ef8ca9;
+  --brand-fg: #191013;
+  --brand-soft: rgb(239 140 169 / 16%);
+  --code-bg: #191013;
+  --code-inline-bg: rgb(255 214 226 / 7.5%);
+  --code-inline-border: rgb(255 214 226 / 10%);
+  --code-inline-fg: #f3dfe6;
+  --file-link-fg: #f29ab4;
+}
+
+:root {
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  /* Disclosure (expand / collapse) motion: balanced in-out curve so the height
+     change stays perceptible instead of landing within the first 2–3 frames. */
+  --ease-disclosure: cubic-bezier(0.4, 0, 0.2, 1);
+  --disclosure-ms: 260ms;
+}

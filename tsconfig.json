@@ -1,0 +1,42 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@mira/issue-api": ["./packages/issue-api/src/index.ts"],
+      "@mira/memory-api": ["./packages/memory-api/src/index.ts"],
+      "@mira/privacy-api": ["./packages/privacy-api/src/index.ts"],
+      "@mira/model-api": ["./packages/model-api/src/index.ts"],
+      "@mira/runtime-api": ["./packages/runtime-api/src/index.ts"],
+      "@mira/tool-api": ["./packages/tool-api/src/index.ts"],
+      "@mira/ui-api": ["./packages/ui-api/src/index.ts"],
+      "@mira/store-api": ["./packages/store-api/src/index.ts"],
+      "@mira/supervisor-api": ["./packages/supervisor-api/src/index.ts"],
+      "@mira/kernel": ["./packages/kernel/src/index.ts"],
+      "@mira/app": ["./packages/app/src/index.ts"],
+      "@mira/runtime-agy": ["./adapters/runtime-agy/src/index.ts"],
+      "@mira/runtime-pi": ["./adapters/runtime-pi/src/index.ts"],
+      "@mira/store-sqlite": ["./adapters/store-sqlite/src/index.ts"],
+      "@mira/supervisor-launchd": ["./adapters/supervisor-launchd/src/index.ts"],
+      "@mira/plugin-github-issues": ["./plugins/github-issues/src/index.ts"],
+      "@mira/plugin-issue-board": ["./plugins/issue-board/src/index.ts"],
+      "@mira/plugin-issue-local": ["./plugins/issue-local/src/index.ts"],
+      "@mira/plugin-memory-file": ["./plugins/memory-file/src/index.ts"],
+      "@mira/plugin-privacy-rules": ["./plugins/privacy-rules/src/index.ts"],
+      "@mira/plugin-models-custom": ["./plugins/models-custom/src/index.ts"],
+      "@mira/plugin-models-pi": ["./plugins/models-pi/src/index.ts"],
+      "@mira/plugin-ecosystem-discovery": ["./plugins/ecosystem-discovery/src/index.ts"],
+      "@mira/plugin-web-search": ["./plugins/web-search/src/index.ts"],
+      "@mira/plugins-all": ["./plugins/all/src/index.ts"],
+      "@mira/cli": ["./apps/cli/src/index.ts"]
+    }
+  },
+  "include": [
+    "apps/*/src/**/*.ts",
+    "apps/*/test/**/*.ts",
+    "packages/*/src/**/*.ts",
+    "packages/*/test/**/*.ts",
+    "adapters/*/src/**/*.ts",
+    "plugins/*/src/**/*.ts"
+  ]
+}

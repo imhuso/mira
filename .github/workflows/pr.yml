@@ -1,0 +1,126 @@
+# Kept apart from architecture.yml, which also runs on "edited": a job skipped on that event would count as a passed required check.
+# The branch rules require only `verify`, which checks the result of every other job here.
+name: PR
+
+on:
+  pull_request:
+    branches: [main]
+  # Two pull requests can each pass and still break together.
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # Verified locally while the repository is private; runs on its own once public.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+
+  test:
+    # Verified locally while the repository is private; runs on its own once public.
+    if: ${{ !github.event.repository.private }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y ripgrep gnome-keyring libsecret-tools dbus-x11
+      - run: bun install --frozen-lockfile
+      # With a throwaway Secret Service, so the platform tests use a real one.
+      - run: |
+          dbus-run-session -- bash -ec '
+            echo ci-throwaway | gnome-keyring-daemon --unlock --components=secrets
+            bun run test --shard=${{ matrix.shard }}/3
+          '
+        env:
+          MIRA_PLATFORM_CI: "1"
+
+  changes:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      package: ${{ steps.paths.outputs.package }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, the base branch: their diff is the pull request.
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        run: |
+          package=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD -- \
+              .github/workflows/package.yml \
+              .github/workflows/pr.yml \
+              .github/workflows/release.yml \
+              apps/desktop/electron \
+              apps/desktop/icons \
+              apps/desktop/electron-builder.yml \
+              apps/desktop/package.json \
+              package.json \
+              bun.lock \
+              scripts/build-sidecar.ts \
+              scripts/build-electron.ts \
+              scripts/third-party-notices.ts \
+              scripts/licenses \
+              scripts/verify-package.ts)
+            if [ -n "$files" ]; then echo "$files"; package=true; fi
+          fi
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: changes
+    if: ${{ needs.changes.outputs.package == 'true' }}
+    uses: ./.github/workflows/package.yml
+
+  verify:
+    # Without always(), a failed dependency would skip this job, and a skipped required check counts as passed.
+    if: ${{ always() && !github.event.repository.private }}
+    needs: [check, test, changes, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          test "$CHECK" = success
+          test "$TEST" = success
+          test "$CHANGES" = success
+          # Skipped is fine only when the pull request does not touch packaging.
+          if [ "$PACKAGE_NEEDED" = true ]; then test "$PACKAGE" = success; fi
+        env:
+          CHECK: ${{ needs.check.result }}
+          TEST: ${{ needs.test.result }}
+          CHANGES: ${{ needs.changes.result }}
+          PACKAGE_NEEDED: ${{ needs.changes.outputs.package }}
+          PACKAGE: ${{ needs.package.result }}

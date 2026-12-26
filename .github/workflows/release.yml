@@ -1,0 +1,112 @@
+# `bun run release` pushes the tag after the maintainer confirms (see CONTRIBUTING.md).
+# This workflow only builds that tag for every platform, writes the macOS update manifest, and
+# attaches both to its GitHub Release, which becomes public as a prerelease. Only the release script
+# marks a version stable; the files stay as they are.
+# Updates are not signed: the manifest only carries the size and SHA-256 of the download.
+# The Windows installer is not code-signed; in-app updates are macOS only.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that the tag matches the app version and comes from main
+        run: |
+          version_files="apps/cli/package.json apps/desktop/package.json bun.lock"
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "v$(jq -r .version apps/desktop/package.json)" = "$GITHUB_REF_NAME"
+          git merge-base --is-ancestor HEAD origin/main
+          # The tagged commit only sets the version: everything else was checked on main before it.
+          other=$(git diff --name-only HEAD^ HEAD | grep -vxF "$(tr ' ' '\n' <<<"$version_files")" || true)
+          if [ -n "$other" ]; then echo "Not a version file: $other"; exit 1; fi
+
+  package:
+    needs: check
+    uses: ./.github/workflows/package.yml
+    with:
+      signed: true
+    secrets:
+      MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+      MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+
+  # Runs only when every platform was built and verified.
+  attest:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: release
+      - run: cd release && sha256sum Mira-* > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/Mira-*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    needs: attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # No dependency install here: only code from this repository runs with write access.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Write the update manifest
+        run: bun scripts/write-update-manifest.ts "release/Mira-$TAG-macos-arm64.zip" "${TAG#v}" "$GITHUB_SHA"
+        env:
+          TAG: ${{ github.ref_name }}
+      # The release script creates the draft right after pushing the tag. It becomes public only
+      # with every file attached, so nobody is offered a release that cannot be downloaded.
+      # A rerun only continues a draft still marked as prerelease. A published release must keep its
+      # files and marks, and `bun run release withdraw` removes the mark so it stays withdrawn.
+      - run: |
+          if ! marks=$(gh release view "$TAG" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"' 2>/dev/null); then
+            gh release create "$TAG" --draft --prerelease --verify-tag --title "Mira $TAG" --generate-notes
+          elif [ "$marks" != "true true" ]; then
+            echo "$TAG was published before; nothing to change."
+            exit 0
+          fi
+          gh release upload "$TAG" release/Mira-* release/SHA256SUMS release/mira-update.json --clobber
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}

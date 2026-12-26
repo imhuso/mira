@@ -1,0 +1,14 @@
+node_modules
+.env.local
+dist/
+apps/desktop/binaries/
+apps/ios/.build/
+apps/ios/.swiftpm/
+apps/ios/*.xcodeproj/
+apps/ios/DerivedData/
+.DS_Store
+.omp/
+.mira/*.local.yml
+.mira/memory/
+.mira/release-progress.json
+temp/
