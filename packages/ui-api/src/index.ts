@@ -47,8 +47,8 @@ export const COMPOSER_COMPLETION_CONTRIBUTION_POINT = "composer.completion";
 export interface ComposerCompletionProvider {
   readonly id: string;
   /**
-   * Learn from prompts the user sent: the recent history in batches before the first
-   * `complete`, then each new prompt. Prompts excluded from the history never arrive here.
+   * Learn from prompts the user sent: the recent history in batches, oldest first,
+   * before the first `complete`, then each new prompt. Prompts excluded from the history never arrive here.
    */
   learn?(prompts: readonly ComposerCompletionPrompt[]): void;
   /** The characters to insert after `before` (the text up to the caret), or null for none. */

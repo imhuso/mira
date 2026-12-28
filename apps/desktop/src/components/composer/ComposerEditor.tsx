@@ -30,6 +30,8 @@ export interface ComposerEditorHandle {
   focus: () => void;
   setSelectionRange: (start: number, end: number) => void;
   getSelection: () => { readonly start: number; readonly end: number };
+  /** Edits the text like typing does and puts the caret after `insert`, before the next key. */
+  replaceRange: (from: number, to: number, insert: string) => void;
 }
 
 export interface ComposerEditorProps {
@@ -382,6 +384,13 @@ export const ComposerEditor = forwardRef<
         }
         const sel = view.state.selection.main;
         return { start: sel.from, end: sel.to };
+      },
+      replaceRange(from: number, to: number, insert: string) {
+        viewRef.current?.dispatch({
+          changes: { from, to, insert },
+          selection: EditorSelection.cursor(from + insert.length),
+          scrollIntoView: true,
+        });
       },
     }),
     [],

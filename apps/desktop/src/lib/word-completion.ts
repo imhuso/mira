@@ -29,6 +29,14 @@ export function needsTrailingSpace(suffix: string): boolean {
   return !/[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]$/.test(suffix);
 }
 
+/**
+ * Whether a key typed right after an accepted word takes the place of the space added there: a
+ * space, closing punctuation, or a hyphen.
+ */
+export function replacesAddedSpace(key: string): boolean {
+  return /^[-.,;:!?)\]} ]$/.test(key);
+}
+
 /** After a failure (e.g. a remote device without permission) do not ask on every keystroke. */
 const RETRY_AFTER_MS = 30_000;
 
