@@ -2,7 +2,11 @@ import { readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import type { AgentRuntime } from "@mira/runtime-api";
-import type { CommandMetadata, JsonSchema } from "@mira/ui-api";
+import type {
+  CommandMetadata,
+  JsonSchema,
+  StorageCompressionStatus,
+} from "@mira/ui-api";
 import { WebSocket } from "ws";
 import {
   defaultRunFilePath,
@@ -1600,6 +1604,17 @@ function formatStorageOverview(rec: Record<string, unknown>): string {
   lines.push(
     `Storage overview (${statusTag}): total ${formatStorageBytes(totalBytes)}, reclaimable ${formatStorageBytes(reclaimableBytes)}`,
   );
+  const compression = rec.compression as StorageCompressionStatus | undefined;
+  if (compression) {
+    const stateText = {
+      running: `running, ${Math.floor(compression.progress * 100)}%`,
+      waiting: "waiting for running sessions before freeing disk space",
+      done: "done",
+    }[compression.state];
+    lines.push(
+      `Record compression: ${stateText}, saved ${formatStorageBytes(compression.savedBytes)}`,
+    );
+  }
   if (areas.length > 0) {
     lines.push("Areas:");
     for (const a of areas) {

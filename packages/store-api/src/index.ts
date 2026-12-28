@@ -1375,7 +1375,11 @@ export interface StorageCompactResult {
 export interface EventCompressionProgress {
   /** True when every stored event has been looked at. */
   readonly done: boolean;
-  /** Bytes saved since the last full compaction; part of them only returns to the disk with the next one. */
+  /** Share of stored events looked at so far, from 0 to 1. */
+  readonly progress: number;
+  /** Bytes saved by compressing older events. */
+  readonly savedBytes: number;
+  /** Bytes a full compaction would return to the disk. Measured only when `done`, otherwise 0. */
   readonly looseBytes: number;
 }
 

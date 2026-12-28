@@ -30,6 +30,7 @@ import {
   type StorageHistoryResult,
   type StorageKeepReason as UiApiKeepReason,
   type StorageLabel as UiApiLabel,
+  type StorageCompressionStatus,
   type StorageOverview,
   type StoragePolicy,
   type StoragePolicyFixedRule,
@@ -98,7 +99,9 @@ const MAX_CACHED_PLANS_PER_GROUP = 20;
 const COMPRESSED_EVENTS_SINCE = "0.1.18";
 const COMPRESS_ROWS_PER_STEP = 100;
 const COMPRESS_STEP_PAUSE_MS = 20;
-const IDLE_CHECK_INTERVAL_MS = 60_000;
+const IDLE_CHECK_INTERVAL_MS = 5_000;
+/** Then compact anyway: the pause is short, and a busy Core may never be idle. */
+const IDLE_WAIT_LIMIT_MS = 30 * 60_000;
 /** Below this, a full compaction is not worth blocking Core for a moment. */
 const COMPACT_MIN_LOOSE_BYTES = 32 * 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -738,7 +741,9 @@ export class StorageService {
       0,
     );
 
+    const { compression } = this.cachedOverview;
     const snapshot: StorageOverview = {
+      ...(compression ? { compression } : {}),
       scanning: false,
       scannedAt: this.nowFn(),
       totalBytes,
@@ -1649,21 +1654,46 @@ export class StorageService {
     return this.compression;
   }
 
+  private setCompressionStatus(status: StorageCompressionStatus): void {
+    const previous = this.cachedOverview.compression;
+    const percent = (value: number) => Math.floor(value * 100);
+    if (
+      previous?.state === status.state &&
+      percent(previous.progress) === percent(status.progress)
+    ) {
+      return;
+    }
+    this.cachedOverview = { ...this.cachedOverview, compression: status };
+    this.kernel.events.emit(STORAGE_OVERVIEW_UPDATED_TOPIC, this.cachedOverview);
+  }
+
   private async compressEvents(): Promise<void> {
     const store = this.getStore();
     if (!store?.compressEvents || !this.canCompressEvents()) return;
     let progress = store.compressEvents(COMPRESS_ROWS_PER_STEP);
+    const report = (state: StorageCompressionStatus["state"]) =>
+      this.setCompressionStatus({
+        state,
+        progress: progress.progress,
+        savedBytes: progress.savedBytes,
+      });
     while (!progress.done) {
+      report("running");
       await sleep(COMPRESS_STEP_PAUSE_MS, undefined, { ref: false });
       if (this.disposed) return;
       progress = store.compressEvents(COMPRESS_ROWS_PER_STEP);
     }
-    if (progress.looseBytes < COMPACT_MIN_LOOSE_BYTES) return;
-    while (this.sessions.hasRunningTurns()) {
-      await sleep(IDLE_CHECK_INTERVAL_MS, undefined, { ref: false });
-      if (this.disposed) return;
+    if (progress.looseBytes >= COMPACT_MIN_LOOSE_BYTES) {
+      const waitUntil = this.nowFn() + IDLE_WAIT_LIMIT_MS;
+      while (this.sessions.hasRunningTurns() && this.nowFn() < waitUntil) {
+        report("waiting");
+        await sleep(IDLE_CHECK_INTERVAL_MS, undefined, { ref: false });
+        if (this.disposed) return;
+      }
+      this.runDbCompact({ vacuum: true });
+      if (this.cachedOverview.scannedAt !== null) this.getOverview({ refresh: true });
     }
-    this.runDbCompact({ vacuum: true });
+    report("done");
   }
 
   runDbCompact(options?: {

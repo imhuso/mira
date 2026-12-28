@@ -3097,7 +3097,17 @@ export interface StorageAreaView {
   readonly error?: string;
 }
 
+/** Background compression of older session records. `waiting` means it waits for running sessions. */
+export interface StorageCompressionStatus {
+  readonly state: "running" | "waiting" | "done";
+  /** From 0 to 1. */
+  readonly progress: number;
+  readonly savedBytes: number;
+}
+
 export interface StorageOverview {
+  /** Missing until compression has started. */
+  readonly compression?: StorageCompressionStatus;
   readonly scanning: boolean;
   readonly scannedAt: number | null;
   readonly totalBytes: number;

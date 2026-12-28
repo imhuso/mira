@@ -1400,7 +1400,13 @@
         "empty": "暂无数据",
         "rest_one": "其余 {{count}} 项",
         "rest_other": "其余 {{count}} 项",
-        "areaFailed": "无法统计"
+        "areaFailed": "无法统计",
+        "compressionSaved": "旧会话记录已压缩，省出 {{size}}",
+        "compression": {
+          "running": "正在压缩旧会话记录… {{percent}}%",
+          "waiting": "旧会话记录已压缩，等运行中的会话结束后释放磁盘空间，最多等 30 分钟",
+          "done": "旧会话记录已压缩"
+        }
       },
       "cleanup": {
         "title": "清理",

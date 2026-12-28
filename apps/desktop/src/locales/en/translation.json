@@ -1400,7 +1400,13 @@
         "empty": "Nothing to show yet",
         "rest_one": "{{count}} more",
         "rest_other": "{{count}} more",
-        "areaFailed": "Could not be measured"
+        "areaFailed": "Could not be measured",
+        "compressionSaved": "Older session records are compressed, {{size}} saved",
+        "compression": {
+          "running": "Compressing older session records… {{percent}}%",
+          "waiting": "Older session records are compressed. Disk space is freed once running sessions finish, or within 30 minutes.",
+          "done": "Older session records are compressed"
+        }
       },
       "cleanup": {
         "title": "Clean up",

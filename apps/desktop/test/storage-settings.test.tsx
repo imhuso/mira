@@ -554,6 +554,20 @@ describe("storage settings", () => {
     expect(screen.getByText("Browser data")).toBeTruthy();
   });
 
+  it("shows how far record compression is", async () => {
+    await renderPage();
+    const at = (compression: StorageOverview["compression"]) =>
+      emit("storage.overview.updated", { ...OVERVIEW, compression });
+    at({ state: "running", progress: 0.456, savedBytes: 0 });
+    expect(screen.getByText("Compressing older session records… 45%")).toBeTruthy();
+    at({ state: "waiting", progress: 1, savedBytes: 1024 ** 2 });
+    expect(screen.getByText(/once running sessions finish/)).toBeTruthy();
+    at({ state: "done", progress: 1, savedBytes: 0 });
+    expect(screen.getByText("Older session records are compressed")).toBeTruthy();
+    at({ state: "done", progress: 1, savedBytes: 100 * 1024 ** 2 });
+    expect(screen.getByText(/compressed, 100.* saved/)).toBeTruthy();
+  });
+
   it("reports a failed load with a retry, and being offline", async () => {
     core.replies["storage.overview"] = () => {
       throw new Error("EIO {raw}");

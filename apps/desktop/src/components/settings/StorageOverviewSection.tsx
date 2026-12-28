@@ -35,6 +35,17 @@ export function StorageOverviewSection({
           })
         : t("settings.storage.overview.never");
 
+  const compression = overview?.compression;
+  const compressionText = !compression
+    ? ""
+    : compression.state === "done" && compression.savedBytes > 0
+      ? t("settings.storage.overview.compressionSaved", {
+          size: formatBytesCompact(compression.savedBytes),
+        })
+      : t(`settings.storage.overview.compression.${compression.state}`, {
+          percent: Math.floor(compression.progress * 100),
+        });
+
   const areas = overview?.areas ?? [];
   const measured = areas
     .filter((area) => !area.error && area.bytes !== null && area.bytes > 0)
@@ -119,6 +130,11 @@ export function StorageOverviewSection({
               </dd>
             </div>
           </dl>
+          {compressionText && (
+            <p className="mt-1 text-[11.5px] tabular-nums text-[var(--fg-subtle)]">
+              {compressionText}
+            </p>
+          )}
           {areas.length === 0 ? (
             <p className="mt-2 text-[12px] text-[var(--fg-subtle)]">
               {t("settings.storage.overview.empty")}

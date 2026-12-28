@@ -6050,9 +6050,20 @@ export class SqliteStore implements Store {
       .run(key, String(value));
   }
 
+  /** Free space inside and between pages, whichever build left it there. */
+  private measureUnusedBytes(): number {
+    try {
+      const row = this.db.prepare("SELECT sum(unused) AS bytes FROM dbstat").get();
+      return Number(row?.bytes ?? 0) + this.reclaimableBytes();
+    } catch {
+      // Some SQLite builds have no dbstat table.
+      return this.reclaimableBytes();
+    }
+  }
+
   compressEvents(maxRows: number): EventCompressionProgress {
     if (this.closed) {
-      return { done: true, looseBytes: 0 };
+      return { done: true, progress: 1, savedBytes: 0, looseBytes: 0 };
     }
     if (!this.eventLog.compressPayloads) {
       this.db.exec(
@@ -6066,7 +6077,7 @@ export class SqliteStore implements Store {
         "SELECT seq, payload_json FROM event_log WHERE seq > ? ORDER BY seq LIMIT ?",
       )
       .all(this.readMetaNumber("compressed_through_seq"), maxRows);
-    let looseBytes = this.readMetaNumber("loose_bytes");
+    let savedBytes = this.readMetaNumber("saved_bytes");
     if (rows.length > 0) {
       const update = this.db.prepare(
         "UPDATE event_log SET payload_json = ? WHERE seq = ?",
@@ -6078,10 +6089,10 @@ export class SqliteStore implements Store {
           const packed = encodeEventPayloadJson(row.payload_json);
           if (typeof packed === "string") continue;
           update.run(packed, Number(row.seq));
-          looseBytes += Buffer.byteLength(row.payload_json) - packed.byteLength;
+          savedBytes += Buffer.byteLength(row.payload_json) - packed.byteLength;
         }
         this.writeMetaNumber("compressed_through_seq", Number(rows.at(-1)!.seq));
-        this.writeMetaNumber("loose_bytes", looseBytes);
+        this.writeMetaNumber("saved_bytes", savedBytes);
         this.db.exec("COMMIT");
       } catch (err) {
         this.db.exec("ROLLBACK");
@@ -6089,7 +6100,19 @@ export class SqliteStore implements Store {
       }
       this.db.prepare("PRAGMA incremental_vacuum(256)").all();
     }
-    return { done: rows.length < maxRows, looseBytes };
+    if (rows.length < maxRows) {
+      // Even a freshly compacted database has some unused space; only count what came after.
+      const looseBytes = Math.max(
+        0,
+        this.measureUnusedBytes() - this.readMetaNumber("unused_after_compaction"),
+      );
+      return { done: true, progress: 1, savedBytes, looseBytes };
+    }
+    const lastSeq = Number(
+      this.db.prepare("SELECT max(seq) AS seq FROM event_log").get()?.seq ?? 0,
+    );
+    const progress = lastSeq > 0 ? Number(rows.at(-1)!.seq) / lastSeq : 1;
+    return { done: false, progress, savedBytes, looseBytes: 0 };
   }
 
   reclaimableBytes(): number {
@@ -6162,7 +6185,7 @@ export class SqliteStore implements Store {
         this.db.exec("VACUUM;");
         vacuumed = true;
         if (this.eventLog.compressPayloads) {
-          this.writeMetaNumber("loose_bytes", 0);
+          this.writeMetaNumber("unused_after_compaction", this.measureUnusedBytes());
         }
       } else {
         const avRow = this.db.prepare("PRAGMA auto_vacuum").get();

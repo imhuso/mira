@@ -69,8 +69,8 @@ describe("event compression", () => {
     await store.events.append({ type: "session.event", streamId: "s", payload: short });
 
     const first = store.compressEvents(2);
-    expect(first.done).toBe(false);
-    expect(first.looseBytes).toBeGreaterThan(0);
+    expect(first).toMatchObject({ done: false, progress: 0.4 });
+    expect(first.savedBytes).toBeGreaterThan(0);
     expect(storedTypes()).toEqual(["blob", "blob", "text", "text", "text"]);
     await store.close();
 
@@ -78,7 +78,7 @@ describe("event compression", () => {
     expect(store.compressEvents(2).done).toBe(false);
     const last = store.compressEvents(2);
     expect(last.done).toBe(true);
-    expect(last.looseBytes).toBeGreaterThan(first.looseBytes);
+    expect(last.savedBytes).toBeGreaterThan(first.savedBytes);
     await store.events.appendBatch!([
       { type: "session.event", streamId: "s", payload: payload(5) },
       { type: "session.event", streamId: "s", payload: short },
@@ -90,7 +90,28 @@ describe("event compression", () => {
     ]);
 
     store.compactStorage({ vacuum: true, prune: false });
-    expect(store.compressEvents(10).looseBytes).toBe(0);
+    expect(store.compressEvents(10)).toMatchObject({
+      looseBytes: 0,
+      savedBytes: last.savedBytes,
+    });
+    await store.close();
+  });
+
+  it("notices space left behind by a build that compressed events before", async () => {
+    const raw = createSqliteStore({ filename: dbPath });
+    await raw.close();
+    for (let i = 0; i < 200; i++) insertCompressed("s", `kind${i}`, payload(i));
+    const db = new DatabaseSync(dbPath);
+    db.exec("UPDATE event_log SET payload_json = zeroblob(3000)");
+    db.exec("UPDATE event_log SET payload_json = zeroblob(300)");
+    db.close();
+
+    const store = createSqliteStore({ filename: dbPath });
+    const before = store.compressEvents(1000);
+    expect(before.savedBytes).toBe(0);
+    expect(before.looseBytes).toBeGreaterThan(200_000);
+    store.compactStorage({ vacuum: true, prune: false });
+    expect(store.compressEvents(1000).looseBytes).toBe(0);
     await store.close();
   });
 });

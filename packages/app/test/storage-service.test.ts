@@ -355,19 +355,35 @@ describe("Background event compression", () => {
     const progress = { looseBytes: 64 * 1024 * 1024 };
     h.store.compressEvents = () => {
       steps.push(steps.length === 2);
-      return { done: steps.length === 3, looseBytes: progress.looseBytes };
+      return {
+        done: steps.length === 3,
+        progress: steps.length / 3,
+        savedBytes: 10,
+        looseBytes: progress.looseBytes,
+      };
     };
     return { h, steps, compactCalls, progress };
   }
 
   it("runs to the end and compacts once", async () => {
     const { h, steps, compactCalls } = await setup("0.1.18");
+    const states: Array<string | undefined> = [];
+    h.kernel.events.on("storage.overview.updated", (o) => {
+      states.push((o as StorageOverview).compression?.state);
+    });
     await Promise.all([
       h.storage.compressEventsInBackground(),
       h.storage.compressEventsInBackground(),
     ]);
     expect(steps).toHaveLength(3);
     expect(compactCalls).toEqual([true]);
+    expect(states).toEqual(["running", "running", "done"]);
+    h.storage.getOverview({ refresh: true });
+    expect((await h.storage.waitForOverviewScan()).compression).toEqual({
+      state: "done",
+      progress: 1,
+      savedBytes: 10,
+    });
   });
 
   it("does nothing while a rollback could land on a build that cannot read the result", async () => {
@@ -391,6 +407,20 @@ describe("Background event compression", () => {
     void h.storage.compressEventsInBackground();
     await vi.waitFor(() => expect(running).toHaveBeenCalled());
     expect(compactCalls).toEqual([]);
+    expect(h.storage.getOverview().compression?.state).toBe("waiting");
+  });
+
+  it("compacts anyway when sessions never stop running", async () => {
+    const { h, compactCalls } = await setup();
+    const start = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(start);
+    vi.spyOn(h.sessions, "hasRunningTurns").mockImplementation(() => {
+      now.mockReturnValue(start + 31 * 60_000);
+      return true;
+    });
+    await h.storage.compressEventsInBackground();
+    now.mockRestore();
+    expect(compactCalls).toEqual([true]);
   });
 });
 
