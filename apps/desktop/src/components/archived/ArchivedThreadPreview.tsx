@@ -261,7 +261,6 @@ export function ArchivedThreadPreview({
               }
               effort={session.thinkingLevel}
               iconSize={12}
-              mono
               detail
               className="max-w-[220px] text-[var(--fg-subtle)]"
               nameClassName="truncate text-[11px]"

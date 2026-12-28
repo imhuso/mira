@@ -17,7 +17,7 @@ import { useTranslation } from "react-i18next";
 import { i18n } from "../../i18n/index.ts";
 import { cn } from "../../lib/cn.ts";
 import { ModelDisplay } from "../models/ModelDisplay.tsx";
-import { resolveSessionDisplayModel } from "../models/model-display.ts";
+import { resolveModelRefIdentity, resolveSessionDisplayModel } from "../models/model-display.ts";
 import {
   getLocalizedRoleLabel,
   type RoleLabelLookup,
@@ -181,6 +181,36 @@ function servedChain(agent: AgentModelInfo): readonly string[] {
   return agent.servedModel ? [agent.servedModel] : [];
 }
 
+/**
+ * Member row label: only the current model, with the full card on hover. A role's own
+ * routing group repeats the role name, so it is left out until a model has answered.
+ */
+function MemberRowModel({
+  agent,
+  roleLabel,
+}: {
+  readonly agent: AgentModelInfo;
+  readonly roleLabel: string;
+}) {
+  const modelEntries = useSessionStore((s) => s.modelEntries);
+  const served = servedChain(agent).at(-1);
+  const model = served ?? agent.model;
+  if (!model) return null;
+  if (!served && resolveModelRefIdentity(model, modelEntries)?.name === roleLabel) return null;
+  return (
+    <>
+      <span aria-hidden className="shrink-0 opacity-50">·</span>
+      <ModelDisplay
+        model={model}
+        effort={agent.thinkingLevel}
+        iconSize={12}
+        detail={{ touchPopover: false }}
+        className="min-w-0 text-[10.5px]"
+      />
+    </>
+  );
+}
+
 /** Inline label: earlier served models muted and struck through, current model last. */
 function ServedModelLabel({ agent }: { readonly agent: AgentModelInfo }) {
   const chain = servedChain(agent);
@@ -189,7 +219,7 @@ function ServedModelLabel({ agent }: { readonly agent: AgentModelInfo }) {
     <span className="inline-flex min-w-0 items-center gap-1 truncate">
       {chain.slice(0, -1).map((m, i) => (
         <span key={`${m}-${i}`} className="inline-flex shrink-0 items-center gap-1 opacity-60">
-          <ModelDisplay model={m} iconSize={11} strikethrough mono className="shrink-0" />
+          <ModelDisplay model={m} iconSize={11} strikethrough className="shrink-0" />
           <span aria-hidden="true">→</span>
         </span>
       ))}
@@ -198,7 +228,6 @@ function ServedModelLabel({ agent }: { readonly agent: AgentModelInfo }) {
           model={current}
           effort={agent.thinkingLevel}
           iconSize={12}
-          mono
           className="min-w-0"
         />
       ) : null}
@@ -616,7 +645,6 @@ export const SessionAgentTabs = memo(function SessionAgentTabs({
             model={parentModel}
             effort={parentSession?.thinkingLevel}
             iconSize={12}
-            mono
             className="min-w-0 shrink-0 text-[10.5px] text-[var(--fg-muted)]"
           />
         )}
@@ -1172,7 +1200,6 @@ export const SessionAgentTabs = memo(function SessionAgentTabs({
                                 model={parentModel}
                                 effort={parentSession?.thinkingLevel}
                                 iconSize={12}
-                                mono
                                 detail
                                 className="min-w-0 text-[10.5px]"
                               />
@@ -1266,7 +1293,7 @@ export const SessionAgentTabs = memo(function SessionAgentTabs({
                                 {tab.shortLabel}
                               </div>
                               <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] leading-[15px] text-[var(--fg-subtle)]">
-                                <span className="min-w-0 shrink truncate text-[var(--fg-muted)]">
+                                <span className="max-w-[45%] shrink-0 truncate text-[var(--fg-muted)]">
                                   {tab.roleLabel}
                                 </span>
                                 {terminated && (
@@ -1275,13 +1302,8 @@ export const SessionAgentTabs = memo(function SessionAgentTabs({
                                     <span className="min-w-0 flex-1 truncate">{terminated}</span>
                                   </>
                                 )}
-                                {!terminated && tab.agent?.model && (
-                                  <>
-                                    <span aria-hidden className="shrink-0 opacity-50">·</span>
-                                    <span className="inline-flex min-w-0 shrink items-center gap-1 text-[10.5px]">
-                                      <ServedModelLabel agent={tab.agent} />
-                                    </span>
-                                  </>
+                                {!terminated && tab.agent && (
+                                  <MemberRowModel agent={tab.agent} roleLabel={tab.roleLabel} />
                                 )}
                               </div>
                             </div>

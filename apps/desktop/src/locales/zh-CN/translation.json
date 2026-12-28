@@ -3533,7 +3533,7 @@
   "models": {
     "identity": {
       "model": "模型",
-      "vendor": "供应商",
+      "vendor": "上游",
       "channel": "提供方",
       "via": "路由自",
       "lastServed": "最近应答",

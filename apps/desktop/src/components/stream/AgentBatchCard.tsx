@@ -1016,7 +1016,6 @@ export const AgentBatchCard = memo(function AgentBatchCard({
                                   model={modelName}
                                   effort={live?.thinkingLevel}
                                   iconSize={12}
-                                  mono
                                   detail
                                   className="min-w-0 text-[11px]"
                                 />

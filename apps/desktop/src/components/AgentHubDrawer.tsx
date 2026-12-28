@@ -2458,7 +2458,6 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
                                 name={modelLabel}
                                 effort={agent.thinkingLevel}
                                 iconSize={12}
-                                mono
                                 detail
                                 className="min-w-0"
                               />

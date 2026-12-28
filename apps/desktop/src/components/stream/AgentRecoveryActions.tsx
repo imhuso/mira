@@ -544,7 +544,6 @@ export const AgentRecoveryActions = memo(function AgentRecoveryActions({
                       model={opt.modelRef}
                       name={opt.modelRef ? opt.modelLabel : opt.modelDisplay}
                       iconSize={11}
-                      mono
                       className="max-w-[140px] shrink-0 text-[10.5px] text-[var(--fg-subtle)]"
                     />
                   )}

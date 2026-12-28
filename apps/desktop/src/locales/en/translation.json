@@ -3533,7 +3533,7 @@
   "models": {
     "identity": {
       "model": "Model",
-      "vendor": "Supplier",
+      "vendor": "Upstream",
       "channel": "Provider",
       "via": "Routed via",
       "lastServed": "Last served by",

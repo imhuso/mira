@@ -335,7 +335,6 @@ function ReportBodyContent({
               <ModelDisplay
                 model={model ?? shortModel}
                 iconSize={12}
-                mono
                 detail
                 className="min-w-0"
               />

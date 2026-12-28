@@ -8,7 +8,7 @@ export interface ModelChainChip {
   readonly name: string;
   /** Channel or vendor shown after the name when the name alone is ambiguous. */
   readonly qualifier?: string;
-  /** Provider the model is reached through; its icon leads the chip. */
+  /** Provider the model is reached through; identifies the model when no entry matches. */
   readonly provider?: ProviderIconLookup;
   readonly available: boolean;
   /** Accessible label of the "in use" mark; the chip is unmarked without it. */

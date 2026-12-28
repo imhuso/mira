@@ -67,34 +67,28 @@ const ENTRIES: readonly EnrichedModelEntry[] = [
 ];
 
 describe("resolveModelDisplay", () => {
-  it("leads with the provider icon by default (inline, chip, trigger) and keeps model brand icon in row mode", () => {
+  it("leads with the model brand icon in every mode", () => {
     const entry = ENTRIES[0]!;
-    for (const mode of ["inline", "chip", "trigger"] as const) {
+    for (const mode of ["inline", "chip", "trigger", "row"] as const) {
       const resolved = resolveModelDisplay({ mode, entry }, ENTRIES, PROVIDERS);
       expect(resolved?.name).toBe("Claude Sonnet 4");
-      expect(resolved?.icon).toEqual({ kind: "brand", brand: "magpie" });
+      expect(resolved?.icon).toEqual({ kind: "brand", brand: "claude" });
     }
-
-    const row = resolveModelDisplay({ mode: "row", entry }, ENTRIES, PROVIDERS);
-    expect(row?.name).toBe("Claude Sonnet 4");
-    expect(row?.icon).toEqual({ kind: "brand", brand: "claude" });
   });
 
-  it("renders provider icon initial tile for custom configured providers", () => {
-    const entry = ENTRIES[2]!;
-    const resolved = resolveModelDisplay({ mode: "inline", entry }, ENTRIES, PROVIDERS);
+  it("falls back to the provider initial, not the API protocol's brand, for unknown models", () => {
+    const resolved = resolveModelDisplay(
+      { model: "my-relay/mystery-model" },
+      ENTRIES,
+      PROVIDERS,
+    );
     expect(resolved?.icon).toEqual({
       kind: "provider",
-      lookup: {
-        id: "my-relay",
-        label: "My Relay",
-        api: "openai-completions",
-        baseUrl: undefined,
-      },
+      lookup: { id: "my-relay", label: "My Relay" },
     });
   });
 
-  it("uses the provider icon for wildcard redirect patterns just like exact rules", () => {
+  it("uses the provider icon only for wildcard redirect patterns", () => {
     const exact = resolveModelDisplay(
       { mode: "inline", model: "magpie/anthropic/claude-sonnet-4" },
       ENTRIES,
@@ -105,15 +99,15 @@ describe("resolveModelDisplay", () => {
       ENTRIES,
       PROVIDERS,
     );
-    expect(exact?.icon).toEqual({ kind: "brand", brand: "magpie" });
+    expect(exact?.icon).toEqual({ kind: "brand", brand: "claude" });
     expect(wildcard?.icon).toEqual({ kind: "brand", brand: "magpie" });
     expect(wildcard?.isWildcard).toBe(true);
     expect(wildcard?.name).toBe("magpie/*");
   });
 
-  it("falls back for unconfigured upstream names: ownerIcon -> upstream brand -> model brand -> cpu", () => {
+  it("falls back when the model brand is unknown: ownerIcon -> upstream brand -> cpu", () => {
     const customImg = resolveModelDisplay(
-      { mode: "inline", model: "opendesign/deepseek-v4.1-flash" },
+      { mode: "inline", model: "opendesign/mystery-model" },
       ENTRIES,
       PROVIDERS,
     );
@@ -145,15 +139,15 @@ describe("resolveModelDisplay", () => {
     expect(cpuFallback?.icon).toEqual({ kind: "cpu" });
   });
 
-  it("shows routing icon for generic routing buckets in row mode and provider icon in inline mode", () => {
-    const entry = ENTRIES[1]!;
-    expect(resolveModelDisplay({ mode: "row", entry }, ENTRIES, PROVIDERS)?.icon).toEqual({
-      kind: "routing",
-    });
-    expect(resolveModelDisplay({ mode: "inline", entry }, ENTRIES, PROVIDERS)?.icon).toEqual({
-      kind: "brand",
-      brand: "magpie",
-    });
+  it("shows the routing icon for groups, with or without a catalogue entry", () => {
+    for (const mode of ["row", "inline"] as const) {
+      expect(
+        resolveModelDisplay({ mode, entry: ENTRIES[1]! }, ENTRIES, PROVIDERS)?.icon,
+      ).toEqual({ kind: "routing" });
+    }
+    expect(
+      resolveModelDisplay({ model: "magpie/group/team-coder" }, [], PROVIDERS)?.icon,
+    ).toEqual({ kind: "routing" });
   });
 
   it("parses optional :effort suffixes on model specs", () => {
@@ -165,7 +159,7 @@ describe("resolveModelDisplay", () => {
     expect(resolved?.name).toBe("Claude Sonnet 4");
     expect(resolved?.modelRef).toBe("magpie/anthropic/claude-sonnet-4");
     expect(resolved?.effort).toBe("high");
-    expect(resolved?.icon).toEqual({ kind: "brand", brand: "magpie" });
+    expect(resolved?.icon).toEqual({ kind: "brand", brand: "claude" });
   });
 });
 

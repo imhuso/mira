@@ -19,7 +19,6 @@ import { extractPatternProviderId } from "./model-redirect-match.ts";
 import { ModelVendorBadge } from "./ModelVendorBadge.tsx";
 import {
   isCustomIconUrl,
-  matchBrandIconKey,
   matchModelVendorIconKey,
   ProviderIcon,
   type ProviderBrandIconKey,
@@ -99,15 +98,12 @@ const DEFAULT_ICON_SIZE: Record<ModelDisplayMode, number> = {
 /**
  * Pure resolver behind `<ModelDisplay />`.
  *
- * - Default modes (`inline`, `chip`, `trigger`) lead with the **provider** icon:
- *   1. Configured provider (from `entry`, explicit `provider`/`providerId`, or store match on the leading ref prefix).
- *   2. Unconfigured upstream fallback: catalogue `ownerIcon` image -> brand matching `ownerIcon`/`owner`/prefix
- *      -> underlying model brand icon -> neutral `<Cpu />`.
- * - Grouped-list mode (`row`) leads with the **model brand** icon so rows under one provider header stay distinguishable:
- *   1. Unresolved generic routing bucket -> `<Layers />`.
- *   2. Model brand icon via `resolveModelBrandIcon`.
- *   3. Custom `ownerIcon` image.
- *   4. Neutral `<Cpu />`.
+ * The icon always stands for the model, in every mode:
+ * 1. Routing group not resolved to a concrete model -> `<Layers />`.
+ * 2. Wildcard pattern (`provider/*`) -> provider icon, as it names no model.
+ * 3. Model brand -> custom upstream image -> gateway/provider brand -> provider initial -> `<Cpu />`.
+ *
+ * The provider is shown as text through `qualifier`, or in the hover card.
  */
 export function resolveModelDisplay(
   input: ModelDisplayResolveInput,
@@ -170,14 +166,17 @@ export function resolveModelDisplay(
       })
     : identity?.vendor;
 
-  const isGenericRoutingBucket = Boolean(
-    matchedEntry &&
-      isRoutingBucketLabel(matchedEntry.group) &&
-      !matchModelVendorIconKey(matchedEntry.id) &&
-      !matchModelVendorIconKey(shownName),
-  );
+  const isRoutingGroup =
+    !isWildcard &&
+    (matchedEntry
+      ? isRoutingBucketLabel(matchedEntry.group)
+      : Boolean(trimmedModel?.split("/").slice(0, -1).some((part) => isRoutingBucketLabel(part)))) &&
+    !matchModelVendorIconKey(matchedEntry?.id ?? trimmedModel) &&
+    !matchModelVendorIconKey(shownName);
 
-  const modelBrand = isGenericRoutingBucket
+  // The provider's API protocol is left out: an OpenAI-compatible endpoint says nothing about
+  // who made the model.
+  const modelBrand = isRoutingGroup
     ? null
     : resolveModelBrandIcon({
         model: trimmedModel,
@@ -187,57 +186,32 @@ export function resolveModelDisplay(
         owner,
         providerId: providerLookup.id,
         providerLabel: providerLookup.label,
-        providerApi: providerLookup.api,
         providerBaseUrl: providerLookup.baseUrl,
       });
+  const isVendorBrand = [matchedEntry?.id, trimmedModel, shownName, matchedEntry?.name, owner].some(
+    (text) => matchModelVendorIconKey(text),
+  );
 
   let icon: ResolvedModelDisplayIcon;
-  if (mode === "row") {
-    if (isGenericRoutingBucket) {
-      icon = { kind: "routing" };
-    } else if (modelBrand) {
-      icon = { kind: "brand", brand: modelBrand };
-    } else if (isCustomIconUrl(ownerIcon)) {
-      icon = { kind: "image", src: ownerIcon, label: vendor ?? shownName };
-    } else {
-      icon = { kind: "cpu" };
-    }
-  } else if (hasConfiguredProvider) {
-    const providerBrand = resolveProviderBrandIcon(providerLookup);
-    if (providerBrand) {
-      icon = { kind: "brand", brand: providerBrand };
-    } else if (providerLookup.id || providerLookup.label) {
-      icon = { kind: "provider", lookup: providerLookup };
-    } else {
-      icon = { kind: "cpu" };
-    }
+  if (isRoutingGroup) {
+    icon = { kind: "routing" };
   } else if (isWildcard) {
-    const wildcardBrand = resolveProviderBrandIcon({
-      id: refPrefix ?? trimmedModel,
-      label: providerLookup.label,
-      api: providerLookup.api,
-      baseUrl: providerLookup.baseUrl,
-    });
+    const wildcardLookup = { ...providerLookup, id: providerLookup.id ?? refPrefix };
+    const wildcardBrand = resolveProviderBrandIcon(wildcardLookup);
     icon = wildcardBrand
       ? { kind: "brand", brand: wildcardBrand }
-      : refPrefix
-        ? { kind: "provider", lookup: { id: refPrefix } }
+      : wildcardLookup.id
+        ? { kind: "provider", lookup: wildcardLookup }
         : { kind: "cpu" };
+  } else if (isCustomIconUrl(ownerIcon) && !isVendorBrand) {
+    icon = { kind: "image", src: ownerIcon, label: vendor ?? shownName };
+  } else if (modelBrand) {
+    icon = { kind: "brand", brand: modelBrand };
+  } else if (hasConfiguredProvider && (providerLookup.id || providerLookup.label)) {
+    // Without `api`, so an unknown model is not given the protocol's brand.
+    icon = { kind: "provider", lookup: { id: providerLookup.id, label: providerLookup.label } };
   } else {
-    // Unconfigured upstream fallback (e.g. `cursor/composer-2.5` or `opendesign/deepseek-v4.1-flash`).
-    const upstreamBrand =
-      (ownerIcon && !isCustomIconUrl(ownerIcon) ? matchBrandIconKey(ownerIcon) : null) ??
-      matchBrandIconKey(owner) ??
-      matchBrandIconKey(refPrefix);
-    if (isCustomIconUrl(ownerIcon)) {
-      icon = { kind: "image", src: ownerIcon, label: vendor ?? refPrefix ?? shownName };
-    } else if (upstreamBrand) {
-      icon = { kind: "brand", brand: upstreamBrand };
-    } else if (modelBrand) {
-      icon = { kind: "brand", brand: modelBrand };
-    } else {
-      icon = { kind: "cpu" };
-    }
+    icon = { kind: "cpu" };
   }
 
   let qualifierKind: "text" | "vendor" | undefined;
@@ -353,8 +327,6 @@ export interface ModelDisplayProps {
   readonly className?: string;
   readonly nameClassName?: string;
   readonly qualifierClassName?: string;
-  /** Monospace treatment for the model name (wildcards always render in mono). */
-  readonly mono?: boolean;
   /** Mark a chip as available (false = warning tint, dimmed icon, strikethrough). Defaults to true. */
   readonly available?: boolean;
   /** Mark a row/label as disabled (dimmed icon, muted name). */
@@ -367,7 +339,7 @@ export interface ModelDisplayProps {
   readonly truncateQualifier?: boolean;
   /** Attach `data-pick-title=""` directly onto the name span for picker row accessibility/tests. */
   readonly pickTitle?: boolean;
-  /** Show the full Model / Supplier / Provider card on hover. Do not use inside another tooltip. */
+  /** Show the full Model / Upstream / Provider card on hover. Do not use inside another tooltip. */
   readonly detail?: boolean | ModelDisplayDetailOptions;
   /** Simple tooltip override (mutually exclusive with `detail`). */
   readonly tooltip?: ReactNode;
@@ -376,8 +348,7 @@ export interface ModelDisplayProps {
 
 /**
  * Single shared component for displaying a model anywhere in the app.
- * Modes differ only in layout and icon policy: default (`inline`, `chip`, `trigger`)
- * leads with the provider icon; `row` (provider-grouped lists) keeps the model brand icon.
+ * Modes differ only in layout; the icon always stands for the model.
  */
 export function ModelDisplay({
   mode = "inline",
@@ -395,7 +366,6 @@ export function ModelDisplay({
   className,
   nameClassName,
   qualifierClassName,
-  mono = false,
   available = true,
   disabled = false,
   strikethrough = false,
@@ -427,7 +397,6 @@ export function ModelDisplay({
   const effortLabel = effectiveEffort
     ? getLocalizedReasoningLabel(effectiveEffort, t, mode === "trigger")
     : "";
-  const isMono = mono || resolved.isWildcard;
   const struck = strikethrough || (mode === "chip" && !available);
   const dimIcon = disabled || (mode === "chip" && !available);
   const detailOpts: ModelDisplayDetailOptions | null =
@@ -460,7 +429,7 @@ export function ModelDisplay({
       className={cn(
         mode === "chip" ? "truncate" : "min-w-0 truncate",
         mode === "chip" && truncateQualifier && "shrink-[99]",
-        isMono && "font-mono",
+        resolved.isWildcard && "font-mono",
         struck && "line-through",
         disabled && "text-[var(--fg-subtle)]",
         nameClassName,
@@ -480,7 +449,7 @@ export function ModelDisplay({
         providerLabel={resolved.providerLookup.label}
         providerApi={resolved.providerLookup.api}
         providerBaseUrl={resolved.providerLookup.baseUrl}
-        modelBrand={mode === "row" ? resolved.modelBrand : null}
+        modelBrand={resolved.modelBrand}
         size={resolvedIconSize === false ? 12 : Math.min(13, resolvedIconSize)}
         showTooltip={!hasWrappingTooltip && mode !== "trigger"}
         showTextDot={showVendorTextDot}

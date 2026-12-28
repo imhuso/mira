@@ -77,6 +77,7 @@ export function ModelRedirectsSection() {
   const renderEndpoint = (pattern: string) => (
     <ModelDisplay
       model={pattern}
+      qualifier={pattern.endsWith("*") ? undefined : "provider"}
       iconSize={13}
       detail={!pattern.endsWith("*")}
       className="min-w-0 text-[12px] font-medium"
