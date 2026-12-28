@@ -4,17 +4,24 @@ import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import { EffortMeterIcon } from "./EffortMeterIcon.tsx";
 import { EffortSlider } from "./EffortSlider.tsx";
-import { getLocalizedReasoningDescription, getLocalizedReasoningLabel } from "./model-display.ts";
+import {
+  type EnrichedModelEntry,
+  getLocalizedReasoningDescription,
+  getLocalizedReasoningLabel,
+} from "./model-display.ts";
+import { ModelDisplay } from "./ModelDisplay.tsx";
 
 export interface ThinkingEffortPanelBodyProps {
   /** Adjustable reasoning levels of the target model, ordered low → high (>= 2). */
   readonly levels: readonly string[];
   /** Currently committed level; must be one of `levels`. */
   readonly activeLevel: string;
+  /** Catalogue entry of the target model, when known. */
+  readonly modelEntry?: EnrichedModelEntry | null;
+  /** Raw model ref fallback when `modelEntry` is unavailable. */
+  readonly modelRef?: string | null;
   /** Display name of the target model shown under the title; omit to hide the badge. */
   readonly modelDisplayName?: string | null;
-  /** Supplier/upstream label shown after the model name. */
-  readonly modelVendor?: string | null;
   /** When given, the model badge becomes a `{model} ›` button that jumps to model switching. */
   readonly onOpenModelPicker?: () => void;
   /** Invoked with the level index the user settled on (drag release, tap or arrow keys). */
@@ -32,8 +39,9 @@ export interface ThinkingEffortPanelBodyProps {
 export function ThinkingEffortPanelBody({
   levels,
   activeLevel,
+  modelEntry,
+  modelRef,
   modelDisplayName,
-  modelVendor,
   onOpenModelPicker,
   onCommitIndex,
   compactLayout = false,
@@ -71,7 +79,7 @@ export function ThinkingEffortPanelBody({
           />
           <span className="truncate">{displayedFullLabel}</span>
         </span>
-        {modelDisplayName &&
+        {(modelEntry || modelRef || modelDisplayName) &&
           (onOpenModelPicker ? (
             <button
               type="button"
@@ -81,12 +89,13 @@ export function ThinkingEffortPanelBody({
                 compactLayout ? "touch-target text-[13px] leading-5" : "text-[11px] leading-4",
               )}
             >
-              <span className="truncate">{modelDisplayName}</span>
-              {modelVendor && (
-                <span data-model-vendor="" className="shrink-0">
-                  · {modelVendor}
-                </span>
-              )}
+              <ModelDisplay
+                entry={modelEntry ?? null}
+                model={modelRef ?? undefined}
+                name={modelDisplayName ?? undefined}
+                iconSize={compactLayout ? 13 : 11}
+                className="min-w-0"
+              />
               <ChevronRight className="size-3 shrink-0" strokeWidth={1.5} />
             </button>
           ) : (
@@ -96,12 +105,13 @@ export function ThinkingEffortPanelBody({
                 compactLayout ? "text-[13px] leading-5" : "text-[11px] leading-4",
               )}
             >
-              <span className="truncate">{modelDisplayName}</span>
-              {modelVendor && (
-                <span data-model-vendor="" className="shrink-0">
-                  · {modelVendor}
-                </span>
-              )}
+              <ModelDisplay
+                entry={modelEntry ?? null}
+                model={modelRef ?? undefined}
+                name={modelDisplayName ?? undefined}
+                iconSize={compactLayout ? 13 : 11}
+                className="min-w-0"
+              />
             </span>
           ))}
       </div>

@@ -89,8 +89,8 @@ describe("ModelHealthBanner", () => {
 
     const list = container.querySelector(".divide-y");
     expect(list).not.toBeNull();
-    expect(screen.getByText("magpie/claude-opus-4-5")).toBeTruthy();
-    expect(screen.getByText("magpie/gpt-5")).toBeTruthy();
+    expect(screen.getByText("claude-opus-4-5").closest("[data-model-display='inline']")).toBeTruthy();
+    expect(screen.getByText("gpt-5").closest("[data-model-display='inline']")).toBeTruthy();
   });
 });
 

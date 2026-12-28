@@ -3,10 +3,10 @@ import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import { Tooltip } from "../ui/tooltip.tsx";
 import { type ModelChainChip, ModelChainChips } from "./ModelChainChips.tsx";
+import { ModelDisplay } from "./ModelDisplay.tsx";
 import { CopyRefButton } from "./ModelIdentityCard.tsx";
 import { formatHealthKindLabel, formatHealthRemaining } from "./model-health-format.ts";
 import type { DirectRedirectMatch, RedirectChainModel } from "./model-redirect-match.ts";
-import { ProviderIcon } from "./ProviderIcon.tsx";
 
 function RedirectChainDetails({
   match,
@@ -36,16 +36,21 @@ function RedirectChainDetails({
     const state = stateLabel(model);
     return (
       <li key={model.ref} className="flex items-start gap-2">
-        <ProviderIcon {...model.channel} size={12} className="mt-0.5 shrink-0" />
         <span className="min-w-0 flex-1">
-          <span className="block break-words text-[var(--fg)]">
-            {model.name}
-            {model.providerLabel && (
-              <span className="text-[var(--fg-muted)]"> · {model.providerLabel}</span>
-            )}
-            {note && <span className="text-[var(--fg-subtle)]"> ({note})</span>}
+          <span className="flex flex-wrap items-center gap-x-1 text-[var(--fg)]">
+            <ModelDisplay
+              entry={model.entry ?? null}
+              model={model.ref}
+              name={model.name}
+              provider={model.channel}
+              qualifier={model.providerLabel}
+              iconSize={12}
+              className="min-w-0 text-[var(--fg)]"
+              qualifierClassName="text-[var(--fg-muted)]"
+            />
+            {note && <span className="text-[var(--fg-subtle)]">({note})</span>}
           </span>
-          <span className="block select-text break-all font-mono text-[10.5px] text-[var(--fg-subtle)]">
+          <span className="block select-text break-all pl-4 font-mono text-[10.5px] text-[var(--fg-subtle)]">
             {model.ref}
           </span>
         </span>
@@ -113,8 +118,10 @@ export function RedirectChain({ match, now = Date.now(), touchDetails = true }: 
 
   const chips = targets.map(
     (target): ModelChainChip => ({
+      model: target.ref,
+      entry: target.entry ?? null,
       name: target.name,
-      channel: target.channel,
+      provider: target.channel,
       available: target.state === "available",
       ...(target.qualifier ? { qualifier: target.qualifier } : {}),
       ...(target.inUse ? { inUseLabel: t("models.inUse") } : {}),

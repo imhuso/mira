@@ -16,8 +16,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { i18n } from "../../i18n/index.ts";
 import { cn } from "../../lib/cn.ts";
-import { ModelIcon } from "../models/ModelIcon.tsx";
-import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import { resolveSessionDisplayModel } from "../models/model-display.ts";
 import {
   getLocalizedRoleLabel,
@@ -169,12 +168,6 @@ function formatAgentStatusLabel(
   return formatAgentStatus(t, status, options);
 }
 
-function shortModelLabel(model?: string): string | undefined {
-  if (!model) return undefined;
-  const parts = model.split("/");
-  return parts[parts.length - 1] || model;
-}
-
 type AgentModelInfo = {
   readonly model?: string;
   readonly servedModel?: string;
@@ -195,29 +188,22 @@ function ServedModelLabel({ agent }: { readonly agent: AgentModelInfo }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1 truncate">
       {chain.slice(0, -1).map((m, i) => (
-        <span key={`${m}-${i}`} className="shrink-0 opacity-60">
-          <span className="line-through">{shortModelLabel(m)}</span>
-          {" → "}
+        <span key={`${m}-${i}`} className="inline-flex shrink-0 items-center gap-1 opacity-60">
+          <ModelDisplay model={m} iconSize={11} strikethrough mono className="shrink-0" />
+          <span aria-hidden="true">→</span>
         </span>
       ))}
       {current ? (
-        <ModelIdentityLabel
+        <ModelDisplay
           model={current}
           effort={agent.thinkingLevel}
-          iconSize={false}
-          hideVendor
+          iconSize={12}
+          mono
           className="min-w-0"
-          nameClassName="truncate"
-          vendorClassName="max-w-[76px] truncate"
         />
       ) : null}
     </span>
   );
-}
-
-/** Model brand glyph (e.g. Claude, Gemini) with a neutral chip fallback for routing groups. */
-function ModelGlyph({ model }: { readonly model: string }) {
-  return <ModelIcon model={model} size={12} />;
 }
 
 export function formatRoleDisplayLabel(
@@ -626,17 +612,13 @@ export const SessionAgentTabs = memo(function SessionAgentTabs({
           </span>
         )}
         {parentModel && (
-          <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10.5px] text-[var(--fg-muted)]">
-            <ModelIdentityLabel
-              model={parentModel}
-              effort={parentSession?.thinkingLevel}
-              iconSize={12}
-              hideVendor
-              className="min-w-0"
-              nameClassName="truncate"
-              vendorClassName="max-w-[76px] truncate"
-            />
-          </span>
+          <ModelDisplay
+            model={parentModel}
+            effort={parentSession?.thinkingLevel}
+            iconSize={12}
+            mono
+            className="min-w-0 shrink-0 text-[10.5px] text-[var(--fg-muted)]"
+          />
         )}
       </span>
     ) : undefined;
@@ -727,8 +709,7 @@ export const SessionAgentTabs = memo(function SessionAgentTabs({
                     <span>{tab.roleLabel}</span>
                   </span>
                   {tab.agent?.model && (
-                    <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-[var(--fg-muted)]">
-                      <ModelGlyph model={tab.agent.servedModel ?? tab.agent.model} />
+                    <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--fg-muted)]">
                       <ServedModelLabel agent={tab.agent} />
                     </span>
                   )}
@@ -923,10 +904,7 @@ export const SessionAgentTabs = memo(function SessionAgentTabs({
                           <span className="text-[var(--fg-muted)]">
                             {t("agentHub.activeMeta.modelLabel")}
                           </span>
-                          <span className="inline-flex min-w-0 items-center gap-1 truncate font-mono text-[11px] text-[var(--fg)]">
-                            <ModelGlyph
-                              model={activeAgent.servedModel ?? activeAgent.model}
-                            />
+                          <span className="inline-flex min-w-0 items-center gap-1 truncate text-[11px] text-[var(--fg)]">
                             <ServedModelLabel agent={activeAgent} />
                           </span>
                         </div>
@@ -1190,17 +1168,14 @@ export const SessionAgentTabs = memo(function SessionAgentTabs({
                           {parentModel && (
                             <>
                               <span aria-hidden className="shrink-0 opacity-50">·</span>
-                              <span className="inline-flex min-w-0 items-center gap-1 font-mono text-[10.5px]">
-                                <ModelIdentityLabel
-                                  model={parentModel}
-                                  effort={parentSession?.thinkingLevel}
-                                  iconSize={12}
-                                  detailOnHover
-                                  className="min-w-0"
-                                  nameClassName="truncate"
-                                  vendorClassName="max-w-[76px] truncate"
-                                />
-                              </span>
+                              <ModelDisplay
+                                model={parentModel}
+                                effort={parentSession?.thinkingLevel}
+                                iconSize={12}
+                                mono
+                                detail
+                                className="min-w-0 text-[10.5px]"
+                              />
                             </>
                           )}
                         </div>
@@ -1303,8 +1278,7 @@ export const SessionAgentTabs = memo(function SessionAgentTabs({
                                 {!terminated && tab.agent?.model && (
                                   <>
                                     <span aria-hidden className="shrink-0 opacity-50">·</span>
-                                    <span className="inline-flex min-w-0 shrink items-center gap-1 font-mono text-[10.5px]">
-                                      <ModelGlyph model={tab.agent.servedModel ?? tab.agent.model} />
+                                    <span className="inline-flex min-w-0 shrink items-center gap-1 text-[10.5px]">
                                       <ServedModelLabel agent={tab.agent} />
                                     </span>
                                   </>

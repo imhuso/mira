@@ -19,6 +19,7 @@ import {
   isRoleLimitFailure,
 } from "../agent-hub/agent-hub-format.ts";
 import { TakenOverRedispatchDialog } from "../agent-hub/TakenOverRedispatchDialog.tsx";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import { parseRefString } from "../models/presets.ts";
 import { UnifiedModelEffortControl } from "../UnifiedModelEffortControl.tsx";
 import { Button } from "../ui/button.tsx";
@@ -91,6 +92,8 @@ export interface ReassignRoleOption {
   readonly name: string;
   readonly label: string;
   readonly modelDisplay?: string | undefined;
+  readonly modelLabel?: string | undefined;
+  readonly modelRef?: string | undefined;
 }
 
 /** Roles a teammate's work can be redispatched to; `excludeRole` drops the current one. */
@@ -105,6 +108,8 @@ export function useReassignRoles(excludeRole?: string): readonly ReassignRoleOpt
         name: r.name,
         label: getLocalizedRoleLabel(r, t, roleLabels),
         modelDisplay: r.resolvedModelLabel?.trim() || r.resolvedModelRef?.trim() || undefined,
+        modelLabel: r.resolvedModelLabel?.trim() || undefined,
+        modelRef: r.resolvedModelRef?.trim() || undefined,
       });
     }
     for (const fallback of FALLBACK_ROLES) {
@@ -534,12 +539,14 @@ export const AgentRecoveryActions = memo(function AgentRecoveryActions({
                 >
                   <span className="min-w-0 flex-1 truncate">{opt.label}</span>
                   {opt.modelDisplay && (
-                    <span
+                    <ModelDisplay
                       data-testid={`role-option-model-${opt.name}`}
-                      className="max-w-[110px] shrink-0 truncate font-mono text-[10.5px] text-[var(--fg-subtle)]"
-                    >
-                      {opt.modelDisplay}
-                    </span>
+                      model={opt.modelRef}
+                      name={opt.modelRef ? opt.modelLabel : opt.modelDisplay}
+                      iconSize={11}
+                      mono
+                      className="max-w-[140px] shrink-0 text-[10.5px] text-[var(--fg-subtle)]"
+                    />
                   )}
                   {role && opt.name.toLowerCase() === role.toLowerCase() && (
                     <span className="shrink-0 text-[10.5px] text-[var(--fg-subtle)]">

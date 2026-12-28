@@ -24,7 +24,7 @@ import { Button } from "../ui/button.tsx";
 import { Checkbox } from "../ui/checkbox.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { Select } from "../ui/select.tsx";
-import { ModelIcon } from "./ModelIcon.tsx";
+import { ModelDisplay } from "./ModelDisplay.tsx";
 import { classifyValidationError, type ProviderPreset } from "./presets.ts";
 
 export interface AddProviderFormProps {
@@ -544,18 +544,19 @@ export function AddProviderForm({
                               key={m.id}
                               className="flex h-8 items-center justify-between gap-2 px-2.5 text-[12px]"
                             >
-                              <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-[var(--fg)]">
-                                <ModelIcon
-                                  modelId={m.id}
-                                  modelName={m.name}
-                                  providerId={effectiveId || id}
-                                  providerLabel={label}
-                                  providerApi={api}
-                                  providerBaseUrl={baseUrl}
-                                  size={13}
-                                />
-                                <span className="min-w-0 truncate">{m.name}</span>
-                              </span>
+                              <ModelDisplay
+                                mode="row"
+                                model={m.id}
+                                name={m.name}
+                                provider={{
+                                  id: effectiveId || id,
+                                  label,
+                                  api,
+                                  baseUrl,
+                                }}
+                                iconSize={13}
+                                className="min-w-0 flex-1 text-[var(--fg)]"
+                              />
                               <div className="flex shrink-0 items-center gap-1">
                                 <button
                                   type="button"

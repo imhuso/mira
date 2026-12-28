@@ -36,8 +36,7 @@ import { useTranslation } from "react-i18next";
 import { cn } from "../lib/cn.ts";
 import { useLayoutMode } from "../lib/layout-mode.ts";
 import { AdaptivePanel } from "./ui/adaptive-panel.tsx";
-import { ModelIdentityLabel } from "./models/ModelIdentityLabel.tsx";
-import { ConnectedModelIdentityCard } from "./models/ModelIdentityCard.tsx";
+import { ModelDisplay } from "./models/ModelDisplay.tsx";
 import {
   getLocalizedRoleLabel,
   stripRedundantRolePrefix,
@@ -2454,30 +2453,15 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
                           </HubFact>
                           {modelLabel && (
                             <HubFact label={t("agentHub.facts.model")}>
-                              <Tooltip
-                                rich
-                                touchPopover
-                                contentClassName="px-2.5 py-2"
-                                content={
-                                  <ConnectedModelIdentityCard
-                                    model={displayModelRaw || modelLabel}
-                                    name={modelLabel}
-                                  />
-                                }
-                                side="top"
-                              >
-                                <ModelIdentityLabel
-                                  model={displayModelRaw || modelLabel}
-                                  name={modelLabel}
-                                  effort={agent.thinkingLevel}
-                                  iconSize={12}
-                                  hideVendor
-                                  mono
-                                  className="min-w-0"
-                                  nameClassName="truncate"
-                                  vendorClassName="max-w-[96px] truncate"
-                                />
-                              </Tooltip>
+                              <ModelDisplay
+                                model={displayModelRaw || modelLabel}
+                                name={modelLabel}
+                                effort={agent.thinkingLevel}
+                                iconSize={12}
+                                mono
+                                detail
+                                className="min-w-0"
+                              />
                               {agent.verdict?.vendor &&
                                 agent.verdict.servedModel &&
                                 displayModelRaw &&

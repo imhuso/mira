@@ -34,7 +34,7 @@ import {
   type SessionSummary,
 } from "../../store/session-store.ts";
 import { Button } from "../ui/button.tsx";
-import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { ListSkeleton } from "../ui/skeleton.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
@@ -250,16 +250,21 @@ export function ArchivedThreadPreview({
           )}
 
           {modelLabel && (
-            <ModelIdentityLabel
-              model={session.servedModel?.id ?? session.model?.id ?? modelLabel}
-              name={modelLabel}
+            <ModelDisplay
+              model={
+                session.servedModel?.id ??
+                (session.model?.id
+                  ? session.model.provider
+                    ? `${session.model.provider}/${session.model.id}`
+                    : session.model.id
+                  : modelLabel)
+              }
               effort={session.thinkingLevel}
               iconSize={12}
               mono
-              detailOnHover
+              detail
               className="max-w-[220px] text-[var(--fg-subtle)]"
               nameClassName="truncate text-[11px]"
-              vendorClassName="max-w-[88px] truncate"
             />
           )}
 

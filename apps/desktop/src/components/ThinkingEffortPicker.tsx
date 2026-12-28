@@ -12,7 +12,6 @@ import {
   getEffectiveReasoningLevels,
   getLocalizedReasoningLabel,
   getModelDisplayName,
-  getModelVendorLabel,
   resolveDefaultReasoningLevel,
 } from "./models/model-display.ts";
 import { useReasoningLevelsStore } from "./models/picker/storage.ts";
@@ -130,11 +129,6 @@ export const ThinkingEffortPicker = memo(function ThinkingEffortPicker({
   }
 
   const modelDisplayName = effectiveEntry ? getModelDisplayName(effectiveEntry) : null;
-  const modelVendor = effectiveEntry
-    ? getModelVendorLabel(effectiveEntry, {
-        providerLabel: effectiveEntry.providerLabel,
-      })
-    : null;
   const savedForModel = effectiveEntry ? reasoningLevelsMap[effectiveEntry.ref] : undefined;
   const rawCandidate = isControlled
     ? (value ?? savedForModel ?? defaultThinkingLevel)
@@ -217,8 +211,9 @@ export const ThinkingEffortPicker = memo(function ThinkingEffortPicker({
     <ThinkingEffortPanelBody
       levels={levels}
       activeLevel={activeLevel}
+      modelEntry={effectiveEntry}
+      modelRef={effectiveEntry?.ref ?? null}
       modelDisplayName={modelDisplayName}
-      modelVendor={modelVendor}
       onOpenModelPicker={handleOpenModelPicker}
       onCommitIndex={commitAtIndex}
       compactLayout={compactLayout}

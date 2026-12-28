@@ -15,7 +15,7 @@ import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 import { cn } from "../../lib/cn.ts";
 import { useLayoutMode } from "../../lib/layout-mode.ts";
-import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import {
   getLocalizedRoleLabel,
   stripRedundantRolePrefix,
@@ -1012,15 +1012,13 @@ export const AgentBatchCard = memo(function AgentBatchCard({
                                 </span>
                               )}
                               {modelName && (
-                                <ModelIdentityLabel
+                                <ModelDisplay
                                   model={modelName}
                                   effort={live?.thinkingLevel}
                                   iconSize={12}
                                   mono
-                                  detailOnHover
+                                  detail
                                   className="min-w-0 text-[11px]"
-                                  nameClassName="truncate"
-                                  vendorClassName="max-w-[88px] truncate"
                                 />
                               )}
                               {verdictModelDiverged && live?.verdict?.vendor && (

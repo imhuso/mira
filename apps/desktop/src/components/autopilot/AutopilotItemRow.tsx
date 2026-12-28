@@ -6,7 +6,7 @@ import { type AutopilotItemView, autopilotUserWait } from "../../store/autopilot
 import { useSessionStore } from "../../store/session-store.ts";
 import { QueueWaited } from "../agent-hub/AgentQueueDetails.tsx";
 import { IssueOriginIcon } from "../issues/IssueOriginIcon.tsx";
-import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import { StatusDot, type StatusTone } from "../ui/status-dot.tsx";
 import {
   HostingItemDetails,
@@ -119,11 +119,11 @@ export function AutopilotItemRow({
           )}
           {!skipped && effectiveModel && (
             <span className="relative z-[1] inline-flex min-w-0 max-w-[60%] shrink-0 items-center gap-1">
-              <ModelIdentityLabel
+              <ModelDisplay
                 model={effectiveModel}
                 effort={effort}
                 iconSize={12}
-                detailOnHover
+                detail
                 className="text-[11px] text-[var(--fg-muted)]"
               />
             </span>
