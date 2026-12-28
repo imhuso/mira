@@ -85,7 +85,11 @@ import {
   readComposerDraft,
   saveComposerDraft,
 } from "../lib/session-drafts.ts";
-import { needsTrailingSpace, useWordCompletion } from "../lib/word-completion.ts";
+import {
+  needsTrailingSpace,
+  replacesAddedSpace,
+  useWordCompletion,
+} from "../lib/word-completion.ts";
 import { takeComposerExtras, trackComposerExtras } from "../lib/update-relaunch.ts";
 import {
   formatReferencedSessionsPrompt,
@@ -811,6 +815,8 @@ export const Composer = memo(function Composer() {
   const activeTrigger =
     rawTrigger && triggerKey !== dismissedTriggerKey ? rawTrigger : null;
 
+  /** Text and caret right after an accepted word got a space, until the next key. */
+  const addedSpaceRef = useRef<{ readonly text: string; readonly caret: number } | null>(null);
   const wordCompletion = useWordCompletion(
     text,
     cursorPos,
@@ -1984,6 +1990,25 @@ export const Composer = memo(function Composer() {
       }
     }
 
+    if (e.key !== "Shift") {
+      const added = addedSpaceRef.current;
+      addedSpaceRef.current = null;
+      const selection = editorRef.current?.getSelection();
+      if (
+        added?.text === text &&
+        selection?.start === added.caret &&
+        selection.end === added.caret &&
+        !e.altKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        replacesAddedSpace(e.key)
+      ) {
+        e.preventDefault();
+        editorRef.current?.replaceRange(added.caret - 1, added.caret, e.key);
+        return true;
+      }
+    }
+
     if (
       wordCompletion &&
       !e.altKey &&
@@ -1995,15 +2020,16 @@ export const Composer = memo(function Composer() {
       const selection = editorRef.current?.getSelection();
       if (selection?.start === cursorPos && selection.end === cursorPos) {
         e.preventDefault();
-        const inserted =
-          e.key === "Tab" && needsTrailingSpace(wordCompletion)
-            ? `${wordCompletion} `
-            : wordCompletion;
-        const caret = cursorPos + inserted.length;
+        const addSpace = e.key === "Tab" && needsTrailingSpace(wordCompletion);
+        const inserted = addSpace ? `${wordCompletion} ` : wordCompletion;
+        if (addSpace) {
+          addedSpaceRef.current = {
+            text: text.slice(0, cursorPos) + inserted + text.slice(cursorPos),
+            caret: cursorPos + inserted.length,
+          };
+        }
         setHistoryCursor(-1);
-        setText(text.slice(0, cursorPos) + inserted + text.slice(cursorPos));
-        setCursorPos(caret);
-        focusAt(caret);
+        editorRef.current?.replaceRange(cursorPos, cursorPos, inserted);
         return true;
       }
     }

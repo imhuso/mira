@@ -3,6 +3,7 @@ import {
   completionContext,
   needsTrailingSpace,
   remainingSuffix,
+  replacesAddedSpace,
 } from "../src/lib/word-completion.ts";
 
 describe("word completion in the composer", () => {
@@ -28,5 +29,12 @@ describe("word completion in the composer", () => {
   it("adds a space only for languages that use them", () => {
     expect(needsTrailingSpace("tinue")).toBe(true);
     expect(needsTrailingSpace("查")).toBe(false);
+  });
+
+  it("lets a space or closing punctuation take the place of the added space", () => {
+    for (const key of [" ", ",", ".", "!", ")", "-"]) expect(replacesAddedSpace(key), key).toBe(true);
+    for (const key of ["a", "(", '"', "Enter", "Backspace"]) {
+      expect(replacesAddedSpace(key), key).toBe(false);
+    }
   });
 });

@@ -1,6 +1,7 @@
 import type { Kernel } from "@mira/kernel";
 import {
   COMPOSER_COMPLETION_CONTRIBUTION_POINT,
+  type ComposerCompletionPrompt,
   type ComposerCompletionProvider,
   type ComposerCompletionResult,
 } from "@mira/ui-api";
@@ -9,7 +10,7 @@ import type { PromptHistoryService } from "./prompt-history-service.ts";
 const HISTORY_PAGE = 500;
 const HISTORY_LIMIT = 5_000;
 /** Text before the caret passed to providers. */
-const BEFORE_LIMIT = 2_000;
+const BEFORE_LIMIT = 20_000;
 
 /** Asks the contributed completion providers and feeds them the prompt history. */
 export class ComposerCompletionService {
@@ -57,10 +58,15 @@ export class ComposerCompletionService {
 
   private async feedHistory(provider: ComposerCompletionProvider): Promise<void> {
     if (!provider.learn) return;
+    const pages: (readonly ComposerCompletionPrompt[])[] = [];
     for (let offset = 0; offset < HISTORY_LIMIT; offset += HISTORY_PAGE) {
       const page = await this.history.search({ limit: HISTORY_PAGE, offset });
-      provider.learn(page);
-      if (page.length < HISTORY_PAGE) return;
+      pages.push(page);
+      if (page.length < HISTORY_PAGE) break;
+    }
+    // The search returns the newest first.
+    for (const page of pages.reverse()) {
+      provider.learn([...page].reverse());
       // Let other requests run between batches.
       await new Promise<void>((resolve) => setImmediate(resolve));
     }

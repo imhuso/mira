@@ -12,8 +12,18 @@ const markdownTextModule: Plugin = {
   },
 };
 
+/** Matches Bun's `import path from "./a.zst" with { type: "file" }`. */
+const filePathModule: Plugin = {
+  name: "file-path-module",
+  enforce: "pre",
+  load(id) {
+    const file = id.split("?")[0] ?? id;
+    return file.endsWith(".zst") ? `export default ${JSON.stringify(file)};` : null;
+  },
+};
+
 export default defineConfig({
-  plugins: [markdownTextModule],
+  plugins: [markdownTextModule, filePathModule],
   test: {
     globalSetup: ["./scripts/vitest-global-setup.ts"],
     env: {
