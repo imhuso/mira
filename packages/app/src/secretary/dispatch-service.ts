@@ -1220,7 +1220,10 @@ export class DispatchService {
       };
     }
 
-    await this.deps.sessions.abort(targetId, { cascade: true });
+    await this.deps.sessions.abort(targetId, {
+      cascade: true,
+      interruptedBy: { kind: "secretary" },
+    });
     const existingDispatch = await this.getStore().getDispatch(targetId);
     if (existingDispatch) {
       await this.getStore().upsertDispatch({

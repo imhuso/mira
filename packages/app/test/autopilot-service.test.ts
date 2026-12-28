@@ -3041,6 +3041,48 @@ describe("AutopilotService external start suggestions", () => {
     service.dispose();
   });
 
+  it("reports who stopped a session and does not suggest a blind resume", async () => {
+    let clock = 10_000;
+    const harness = createHarness({
+      pollItems: [{ number: 1, title: "Stopped by the driver" }],
+      now: () => clock,
+      stallThresholdMs: 5_000,
+      stallCheckIntervalMs: 60_000,
+    });
+    const { cwd, kernel, service } = harness;
+    registerBuiltinAutopilotDrivers(kernel, {
+      unattended: { set: harness.unattendedSet } as unknown as UnattendedService,
+    });
+    await service.start({ cwd, batchSize: 1, driver: "external" });
+    await harness.flush();
+
+    const interruptedBy = { kind: "external", label: "Antigravity", reason: "Wrong model" } as const;
+    const stopped = {
+      ...harness.sessions.get("sess-1"),
+      id: "sess-1",
+      status: "idle",
+      interrupted: true,
+      interruptReason: "user",
+      interruptedBy,
+      activity: { state: "interrupted", detail: "user", since: 10_000, lastEventAt: 10_000 },
+    };
+    harness.sessions.set("sess-1", stopped);
+    kernel.events.emit(SESSION_UPDATED_TOPIC, stopped);
+    clock = 16_000;
+    service.checkStalledSessions();
+    await harness.flush();
+
+    const { events } = await service.events({ cwd, after: 0, kinds: ["session_stalled"] });
+    expect(events).toHaveLength(1);
+    expect(events[0]?.payload).toMatchObject({
+      interruptedBy,
+      hint: expect.stringContaining("stopped on purpose"),
+    });
+    const status = (await service.status({ cwd })) as AutopilotStatus;
+    expect(status.items[0]?.currentActivity).toContain("Wrong model");
+    service.dispose();
+  });
+
   it("excludes non-temporary skip reasons like branch_or_pr_exists from subsequent plans and batches", async () => {
     const harness = createHarness({
       pollItems: [

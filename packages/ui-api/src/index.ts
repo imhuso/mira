@@ -1397,6 +1397,25 @@ export interface SessionActivity {
   readonly detail?: string;
 }
 
+export type SessionInterruptedByKind =
+  | "user"
+  | "secretary"
+  | "external"
+  | "session"
+  | "automation"
+  | "plugin"
+  | "system";
+
+/** Who deliberately stopped a session's turn, and why. */
+export interface SessionInterruptedBy {
+  readonly kind: SessionInterruptedByKind;
+  /** Session, driver or automation id, when known. */
+  readonly id?: string;
+  /** Display name, such as the external driver's label. */
+  readonly label?: string;
+  readonly reason?: string;
+}
+
 export type SessionOutcomeState =
   | "done"
   | "needs_user"

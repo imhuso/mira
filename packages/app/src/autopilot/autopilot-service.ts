@@ -46,6 +46,7 @@ import {
   SESSION_ASK_REQUEST_TOPIC,
   SESSION_ASK_RESOLVED_TOPIC,
 } from "../session-activity.ts";
+import { describeInterruptedBy } from "../session-interrupt.ts";
 import {
   isUserOnlyApprovalDetail,
   SESSION_APPROVAL_RESOLVED_TOPIC,
@@ -468,6 +469,7 @@ export interface AutopilotItemSessionSnapshot {
   readonly status: SessionSummary["status"];
   readonly activityState?: string;
   readonly activityDetail?: string;
+  readonly interruptedBy?: SessionSummary["interruptedBy"];
   readonly outcomeState?: string;
   readonly outcomeSummary?: string;
   readonly lastError?: string;
@@ -1018,7 +1020,9 @@ function activityText(
     case "stalled":
       return text("No progress for a while", "较长时间没有进展");
     case "interrupted":
-      return text("Interrupted", "已中断");
+      return summary?.interruptedBy
+        ? describeInterruptedBy(summary.interruptedBy, text)
+        : text("Interrupted", "已中断");
     default:
       return undefined;
   }
@@ -1065,6 +1069,7 @@ function buildSessionSnapshot(
     status: summary.status,
     ...(activityState ? { activityState } : {}),
     ...(activityDetail ? { activityDetail } : {}),
+    ...(summary.interruptedBy ? { interruptedBy: summary.interruptedBy } : {}),
     ...(outcomeState ? { outcomeState } : {}),
     ...(outcomeSummary ? { outcomeSummary } : {}),
     ...(lastError ? { lastError } : {}),
@@ -10493,6 +10498,7 @@ export class AutopilotService {
           currentBinding.idleSince = undefined;
           return;
         }
+        const stoppedBy = latest?.interruptedBy;
         await this.recordEvent(currentState, {
           kind: "session_stalled",
           actionable: true,
@@ -10505,9 +10511,12 @@ export class AutopilotService {
             ...(latest?.activity ? { activity: latest.activity } : {}),
             ...(latest?.outcome ? { outcome: latest.outcome } : {}),
             ...(latest?.lastError ? { lastError: latest.lastError } : {}),
+            ...(stoppedBy ? { interruptedBy: stoppedBy } : {}),
             hint: isUnattendedDriver
               ? `Session idle for ${Math.round(idleMs / 1000)}s without progress (unattended driver handles continuation automatically).`
-              : `Session idle for ${Math.round(idleMs / 1000)}s without progress; nudge via \`mira autopilot prompt ${sessionId} "..."\`.`,
+              : stoppedBy
+                ? `${describeInterruptedBy(stoppedBy, (en) => en)}. It was stopped on purpose: resolve the cause or ask the user before resuming via \`mira autopilot prompt ${sessionId} "..."\`.`
+                : `Session idle for ${Math.round(idleMs / 1000)}s without progress; nudge via \`mira autopilot prompt ${sessionId} "..."\`.`,
           },
         });
       });

@@ -58,6 +58,7 @@ import {
   mergePinnedOrder,
   resolvePinToTop,
   type SessionActivity,
+  type SessionInterruptedBy,
   type SessionDeliveryChangedPayload,
   type SessionDeliveryPrChecker,
   type SessionDeliveryPrInfo,
@@ -361,6 +362,7 @@ import {
   transitionSessionActivity,
   type SessionInterruptReason,
 } from "./session-activity.ts";
+import { parseInterruptedBy } from "./session-interrupt.ts";
 import {
   buildExtractiveRecap,
   buildSearchableContent,
@@ -1093,6 +1095,8 @@ export interface SessionSummary {
   readonly lastError?: string;
   readonly interrupted?: boolean;
   readonly interruptReason?: SessionInterruptReason;
+  /** Set only with `interruptReason: "user"`, when the caller that stopped it is known. */
+  readonly interruptedBy?: SessionInterruptedBy;
   readonly activity?: SessionActivity;
   readonly outcome?: SessionOutcome;
   /** Last fact-based delivery check; refreshed on turn end and before archive. */
@@ -1968,6 +1972,8 @@ interface ManagedSession {
   lastError?: string;
   interrupted?: boolean;
   interruptReason?: SessionInterruptReason;
+  /** Source of the latest abort; meaningful only while `interruptReason` is `"user"`. */
+  interruptedBy?: SessionInterruptedBy;
   activity: SessionActivity;
   outcome?: SessionOutcome;
   /**
@@ -3331,6 +3337,7 @@ export class SessionService {
     readonly outcome?: SessionOutcome;
     readonly interrupted: boolean;
     readonly interruptReason?: SessionInterruptReason;
+    readonly interruptedBy?: SessionInterruptedBy;
     readonly parentSessionId?: string;
     readonly agentQueue?: SessionAgentQueueSummary;
   } {
@@ -3345,6 +3352,9 @@ export class SessionService {
       interrupted: Boolean(managed.interrupted),
       ...(managed.interruptReason
         ? { interruptReason: managed.interruptReason }
+        : {}),
+      ...(managed.interruptReason === "user" && managed.interruptedBy
+        ? { interruptedBy: managed.interruptedBy }
         : {}),
       ...(managed.parentSessionId
         ? { parentSessionId: managed.parentSessionId }
@@ -7024,6 +7034,9 @@ export class SessionService {
       ...(managed.interruptReason
         ? { interruptReason: managed.interruptReason }
         : {}),
+      ...(managed.interruptReason === "user" && managed.interruptedBy
+        ? { interruptedBy: managed.interruptedBy }
+        : {}),
       activity: managed.activity,
       ...(managed.outcome ? { outcome: managed.outcome } : {}),
       ...(managed.delivery ? { delivery: managed.delivery } : {}),
@@ -7391,6 +7404,8 @@ export class SessionService {
                 summary.interruptReason === "system"
               ? summary.interruptReason
               : undefined;
+      const interruptedBy =
+        interruptReason === "user" ? parseInterruptedBy(summary.interruptedBy) : undefined;
       const initialActivity: SessionActivity =
         interrupted
           ? {
@@ -7491,6 +7506,7 @@ export class SessionService {
         lastError: wasRunning ? undefined : summary.lastError,
         ...(interrupted ? { interrupted: true } : {}),
         ...(interruptReason ? { interruptReason } : {}),
+        ...(interruptedBy ? { interruptedBy } : {}),
         activity: initialActivity,
         ...(summary.outcome ? { outcome: summary.outcome } : {}),
         ...(summary.delivery ? { delivery: summary.delivery } : {}),
@@ -17024,6 +17040,8 @@ export class SessionService {
       readonly jobs?: boolean;
       readonly wait?: boolean;
       readonly waitTimeoutMs?: number;
+      /** Who stopped the session; omit when unknown. */
+      readonly interruptedBy?: SessionInterruptedBy;
       readonly cascadeTermination?: {
         readonly by?: "user" | "lead" | "watch" | "system";
         readonly trigger?: string;
@@ -17048,6 +17066,10 @@ export class SessionService {
       hadPendingRetry ||
       hadHandoff;
     if (wasRunning) {
+      // A follow-up abort without a source must not erase who stopped the turn first.
+      if (options?.interruptedBy || !managed.manualAbort) {
+        managed.interruptedBy = options?.interruptedBy;
+      }
       managed.manualAbort = true;
       managed.interrupted = true;
       managed.interruptReason = "user";
@@ -21745,6 +21767,9 @@ export class SessionService {
       ...(managed.interrupted ? { interrupted: true } : {}),
       ...(managed.interruptReason
         ? { interruptReason: managed.interruptReason }
+        : {}),
+      ...(managed.interruptReason === "user" && managed.interruptedBy
+        ? { interruptedBy: managed.interruptedBy }
         : {}),
       activity: managed.activity,
       ...(managed.outcome ? { outcome: managed.outcome } : {}),

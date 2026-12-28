@@ -81,6 +81,8 @@ import { ChangedFilesCard } from "./ChangedFilesCard.tsx";
 import { ErrorCard } from "./ErrorCard.tsx";
 import { InboxReportCard } from "./InboxReportCard.tsx";
 import { useStreamDisclosureItem } from "./stream-disclosure-context.tsx";
+import type { SessionInterruptedBy } from "@mira/ui-api";
+import { stoppedLabel } from "../../lib/stopped-label.ts";
 import { InterruptedCard } from "./InterruptedCard.tsx";
 import { MessageImageGallery } from "./MessageImageGallery.tsx";
 import type { TurnModelInfo } from "../../lib/turn-metrics.ts";
@@ -216,6 +218,7 @@ export interface MessageBodyProps {
   showTurnMetrics?: boolean;
   modelInfo?: TurnModelInfo;
   interruptReason?: "user" | "restart" | "system";
+  interruptedBy?: SessionInterruptedBy;
   interruptedRollbackUserMessageId?: string;
   onContinueInterrupted?: () => void;
   onRetry?: (messageId: string) => void;
@@ -819,6 +822,7 @@ export function MessageBody({
   showTurnMetrics = true,
   modelInfo,
   interruptReason,
+  interruptedBy,
   interruptedRollbackUserMessageId,
   onContinueInterrupted,
   onRetry,
@@ -1283,7 +1287,7 @@ export function MessageBody({
       {message.status === "aborted" && (
         <div className="inline-flex items-center gap-1.5 text-[12px] text-[var(--fg-subtle)]">
           <Square className="size-2.5 fill-current" />
-          <span>{t("stream.stopped")}</span>
+          <span>{stoppedLabel(interruptedBy, t)}</span>
         </div>
       )}
 

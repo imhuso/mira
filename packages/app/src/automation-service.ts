@@ -1469,7 +1469,10 @@ export class AutomationService {
 
     for (const sid of rootSessionsToAbort) {
       try {
-        await this.sessions.abort(sid, { cascade: true });
+        await this.sessions.abort(sid, {
+          cascade: true,
+          interruptedBy: { kind: "automation" },
+        });
       } catch {
         // Best-effort abort
       }
@@ -1477,7 +1480,10 @@ export class AutomationService {
     for (const childSid of extraAttributedSessions) {
       try {
         if (this.sessions.getSession(childSid)?.status === "running") {
-          await this.sessions.abort(childSid, { cascade: false });
+          await this.sessions.abort(childSid, {
+            cascade: false,
+            interruptedBy: { kind: "automation" },
+          });
         }
       } catch {
         // Best-effort child abort
@@ -4108,7 +4114,7 @@ export class AutomationService {
     );
     for (const sid of sessionIdsToAbort) {
       try {
-        await this.sessions.abort(sid);
+        await this.sessions.abort(sid, { interruptedBy: { kind: "automation" } });
       } catch {
         // Best-effort abort
       }
@@ -4135,7 +4141,7 @@ export class AutomationService {
       if (existing.status === "running") {
         for (const sid of existing.sessionIds) {
           try {
-            await this.sessions.abort(sid);
+            await this.sessions.abort(sid, { interruptedBy: { kind: "automation" } });
           } catch {
             // Best-effort abort
           }
@@ -4159,7 +4165,7 @@ export class AutomationService {
     const finalized = this.finalizeRun(tracker, "cancelled");
     for (const sid of sessionIdsToAbort) {
       try {
-        await this.sessions.abort(sid);
+        await this.sessions.abort(sid, { interruptedBy: { kind: "automation" } });
       } catch {
         // Best-effort abort
       }

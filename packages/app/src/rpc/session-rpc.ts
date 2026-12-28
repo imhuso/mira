@@ -12,7 +12,11 @@ import {
   TOOL_EXTENSION_POINT,
   type ToolProvider,
 } from "@mira/tool-api";
-import type { UserPromptDisplay } from "@mira/ui-api";
+import type {
+  CallerContext,
+  SessionInterruptedBy,
+  UserPromptDisplay,
+} from "@mira/ui-api";
 import type { AskManager } from "../tools/ask-tool.ts";
 import {
   MAX_BACKGROUND_JOB_MS,
@@ -35,6 +39,8 @@ import {
   type PromptTurnOrigin,
 } from "../session-service.ts";
 import { isCliSurfaceCaller } from "../autopilot/autopilot-service.ts";
+import { normalizeInterruptNote } from "../session-interrupt.ts";
+import { attributeDecision } from "../unattended-attribution.ts";
 import { isUserOnlyRequest } from "../user-only-guard.ts";
 import {
   DRIVER_EPOCH_SCHEMA,
@@ -49,6 +55,57 @@ import {
   requireString,
 } from "./params.ts";
 import { RpcParamError, type RpcContext } from "./types.ts";
+
+function rootSessionIdOf(ctx: RpcContext, sessionId: string): string {
+  const seen = new Set<string>();
+  let current = sessionId;
+  while (!seen.has(current)) {
+    seen.add(current);
+    const parent = ctx.sessions.getSession(current)?.parentSessionId;
+    if (!parent) break;
+    current = parent;
+  }
+  return current;
+}
+
+/** Identifies who issued `session.abort`, with the same rules as delegated decisions. */
+function resolveAbortSource(
+  ctx: RpcContext,
+  sessionId: string,
+  p: Record<string, unknown>,
+  caller?: CallerContext,
+): SessionInterruptedBy {
+  const reason = normalizeInterruptNote(p.reason);
+  const invokerSessionId = optionalString(p, "invokerSessionId");
+  const driverEpoch = parseOptionalDriverEpoch(p.driverEpoch);
+  const attribution = attributeDecision({
+    targetSessionId: sessionId,
+    ...(caller ? { caller } : {}),
+    ...(invokerSessionId ? { invokerSessionId } : {}),
+    ...(driverEpoch !== undefined ? { driverEpoch } : {}),
+    ...(p.cliInteractive === true ? { cliInteractive: true } : {}),
+    getSession: (id) => ctx.sessions.getSession(id),
+    getRootSessionId: (id) => rootSessionIdOf(ctx, id),
+  });
+  if (!attribution.record) return { kind: "user", ...(reason ? { reason } : {}) };
+  const { kind, id } = attribution.decider;
+  // Only real names are stored; clients localize the generic ones by `kind`.
+  const driver = ctx.autopilot?.getSessionDriverContext?.(sessionId)?.driver;
+  const label =
+    kind !== "external"
+      ? undefined
+      : driver?.id === "external" && driver.label
+        ? driver.label
+        : invokerSessionId
+          ? ctx.sessions.getSession(invokerSessionId)?.title
+          : undefined;
+  return {
+    kind,
+    ...(id ? { id } : {}),
+    ...(label ? { label } : {}),
+    ...(reason ? { reason } : {}),
+  };
+}
 
 function normalizeRetryPromptText(text: string): string {
   return stripSubagentAssignmentBoilerplate(text).trim();
@@ -1455,6 +1512,18 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
             "Also kill running non-service background jobs in the session tree (default: false)",
           default: false,
         },
+        reason: {
+          type: "string",
+          description: "Why the session is being stopped; shown to the user",
+        },
+        invokerSessionId: {
+          type: "string",
+          description: "Internal caller session ID injected automatically by CLI inside agent shells",
+        },
+        cliInteractive: {
+          type: "boolean",
+          description: "Internal interactive TTY signal injected by CLI for attribution only (never relaxes permission checks)",
+        },
         driverEpoch: DRIVER_EPOCH_SCHEMA,
       },
     },
@@ -1470,7 +1539,11 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
         p.jobs === true ||
         p.jobs === "true" ||
         p.jobs === "1";
-      const res = await ctx.sessions.abort(sessionId, { cascade, jobs });
+      const res = await ctx.sessions.abort(sessionId, {
+        cascade,
+        jobs,
+        interruptedBy: resolveAbortSource(ctx, sessionId, p, caller),
+      });
       return {
         ok: true,
         ...(res && res.stoppedAgentsCount > 0

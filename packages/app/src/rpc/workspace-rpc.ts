@@ -621,7 +621,9 @@ export function registerWorkspaceRpcCommands(ctx: RpcContext): void {
             continue;
           }
           try {
-            await ctx.sessions.abort(sess.id);
+            await ctx.sessions.abort(sess.id, {
+              interruptedBy: { kind: "system", reason: "Project removed" },
+            });
             abortedSessionIds.push(sess.id);
           } catch {
             // Ignore individual abort failures so workspace removal still completes.

@@ -1499,6 +1499,7 @@ export const MessageStream = memo(function MessageStream() {
                         showTurnMetrics={showTurnMetrics}
                         modelInfo={resolveModelInfoCached(msg)}
                         interruptReason={activeSession?.interruptReason}
+                        interruptedBy={isLastAsst ? activeSession?.interruptedBy : undefined}
                         interruptedRollbackUserMessageId={interruptedRollbackUserMessageId}
                         onContinueInterrupted={handleContinueInterrupted}
                         onRetry={handleRetry}
