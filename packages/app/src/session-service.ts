@@ -600,9 +600,28 @@ export type SessionStatus = "idle" | "running" | "error" | "disposed";
 export type PermissionSource = "settings" | "session";
 export type ThinkingSource = "settings" | "session";
 
+const IGNORED_ERROR_REPEAT_LOG_MS = 10_000;
+let lastIgnoredError = { line: "", loggedAt: 0, suppressed: 0 };
+
+/** Logs a tolerated error; an identical line repeated in a row is logged at most once per 10s. */
 function logIgnoredError(op: string, err: unknown): void {
   const detail = err instanceof Error ? err.message : String(err);
-  console.debug(`[session-service] ignored error in ${op}: ${detail}`);
+  const line = `[session-service] ignored error in ${op}: ${detail}`;
+  const now = Date.now();
+  if (
+    line === lastIgnoredError.line &&
+    now - lastIgnoredError.loggedAt < IGNORED_ERROR_REPEAT_LOG_MS
+  ) {
+    lastIgnoredError.suppressed += 1;
+    return;
+  }
+  if (lastIgnoredError.suppressed > 0) {
+    console.debug(
+      `${lastIgnoredError.line} (repeated ${lastIgnoredError.suppressed} more times)`,
+    );
+  }
+  lastIgnoredError = { line, loggedAt: now, suppressed: 0 };
+  console.debug(line);
 }
 
 function ignoreError(op: string): (err: unknown) => void {
@@ -14970,10 +14989,17 @@ export class SessionService {
     if (!store || managed.checkpoints.length > 0) {
       return;
     }
-    const rows = await store.events.read<SessionUserPromptPayload>({
-      streamId: managed.id,
-      type: SESSION_USER_PROMPT_TOPIC,
-    });
+    let rows: readonly StoredEvent<SessionUserPromptPayload>[];
+    try {
+      rows = await store.events.read<SessionUserPromptPayload>({
+        streamId: managed.id,
+        type: SESSION_USER_PROMPT_TOPIC,
+      });
+    } catch (err: unknown) {
+      // Retry on the next turn instead of numbering turns from an empty history.
+      managed.checkpointsLoaded = false;
+      throw err;
+    }
     rows.forEach((row, idx) => {
       const payload = row.payload;
       const persisted = payload?.checkpoint;
@@ -16685,6 +16711,22 @@ export class SessionService {
     managed.manualAbort = false;
     managed.activePrompt = run;
     managed.activePromptSource = turnSource;
+    // A failure while preparing the turn skips the turn's own cleanup. Without this,
+    // everything waiting for `activePrompt` to clear would spin on the rejected promise.
+    run.catch((err: unknown) => {
+      if (managed.activePrompt !== run) return;
+      managed.activePrompt = undefined;
+      managed.activePromptSource = undefined;
+      if (managed.status === "running") {
+        managed.status = "error";
+        managed.lastError =
+          (err instanceof Error ? err.message : String(err)) || "Turn failed";
+      }
+      this.refreshActivity(managed, Date.now(), true);
+      this.persistSessionSummary(managed);
+      this.emitActivityChanged(sessionId);
+      this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(managed));
+    });
     this.emitActivityChanged(sessionId);
     return run;
   }

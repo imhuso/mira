@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
+import { inflateRawSync } from "node:zlib";
 import {
   DEFAULT_STORAGE_RETENTION_POLICY,
   isAgentFailureReason,
@@ -102,6 +103,42 @@ import {
   type UnattendedStateRecord,
   type UnattendedStore,
 } from "@mira/store-api";
+
+/**
+ * Newest data format this build can read. A build that writes data older builds cannot
+ * read must store its own format number as `min_reader_version` in `store_meta`.
+ * Additive schema changes must not, so that rolling back to an older build keeps working.
+ */
+const STORE_READER_VERSION = 26;
+
+/** Marks an event payload stored as raw-deflate compressed JSON. */
+const COMPRESSED_PAYLOAD_MAGIC = [0x4d, 0x5a, 0x01] as const;
+
+function decodeEventPayloadJson(raw: unknown): string {
+  if (!(raw instanceof Uint8Array)) {
+    return String(raw);
+  }
+  return COMPRESSED_PAYLOAD_MAGIC.every((byte, i) => raw[i] === byte)
+    ? inflateRawSync(raw.subarray(COMPRESSED_PAYLOAD_MAGIC.length)).toString("utf8")
+    : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8");
+}
+
+/** Refuses a database whose data this build cannot read, before anything is changed in it. */
+function assertReadableStore(db: LowLevelDatabase, filename: string): void {
+  const hasMeta = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_meta'")
+    .get();
+  if (!hasMeta) return;
+  const required = Number(
+    db.prepare("SELECT value FROM store_meta WHERE key = 'min_reader_version'").get()
+      ?.value ?? 0,
+  );
+  if (required > STORE_READER_VERSION) {
+    throw new Error(
+      `${filename} was written by a newer version of Mira (data format ${required}, this version reads up to ${STORE_READER_VERSION}). Update Mira to open it.`,
+    );
+  }
+}
 
 export function defaultMiraSqlitePath(): string {
   const explicit = process.env.MIRA_STORE_PATH?.trim();
@@ -635,7 +672,7 @@ class SqliteEventLog implements EventLog {
         type: String(r.type),
         timestamp: Number(r.timestamp),
         ...(streamId !== undefined ? { streamId } : {}),
-        payload: JSON.parse(String(r.payload_json)) as TPayload,
+        payload: JSON.parse(decodeEventPayloadJson(r.payload_json)) as TPayload,
       };
     });
   }
@@ -4480,6 +4517,12 @@ export class SqliteStore implements Store {
   constructor(options: SqliteStoreOptions = {}) {
     this.filename = options.filename ?? defaultMiraSqlitePath();
     this.db = openLowLevelDatabase(this.filename);
+    try {
+      assertReadableStore(this.db, this.filename);
+    } catch (err) {
+      this.db.close();
+      throw err;
+    }
     this.db.exec(`
       PRAGMA auto_vacuum = INCREMENTAL;
       PRAGMA journal_mode = WAL;
@@ -5593,7 +5636,7 @@ export class SqliteStore implements Store {
             `DELETE FROM event_log
              WHERE stream_id = ?
                AND type = 'session.event'
-               AND json_extract(payload_json, '$.event.type') IN (
+               AND event_kind IN (
                  'thinking.delta', 'usage', 'model.resolved', 'status.update'
                )`,
           );
@@ -5602,8 +5645,8 @@ export class SqliteStore implements Store {
              FROM event_log
              WHERE stream_id = ?
                AND type = 'session.event'
-               AND length(payload_json) > 2500
-               AND json_extract(payload_json, '$.event.type') IN ('tool.start', 'tool.end')`,
+               AND event_kind IN ('tool.start', 'tool.end')
+               AND (typeof(payload_json) = 'blob' OR length(payload_json) > 2500)`,
           );
           const updatePayloadStmt = this.db.prepare(
             "UPDATE event_log SET payload_json = ? WHERE seq = ?",
@@ -5635,9 +5678,10 @@ export class SqliteStore implements Store {
               );
               const heavyRows = selectHeavyToolStmt.all(rid);
               for (const row of heavyRows) {
-                if (typeof row.payload_json !== "string") continue;
                 try {
-                  const parsed = JSON.parse(row.payload_json) as {
+                  const json = decodeEventPayloadJson(row.payload_json);
+                  if (json.length <= 2500) continue;
+                  const parsed = JSON.parse(json) as {
                     event?: Record<string, unknown>;
                   };
                   const ev = parsed?.event;

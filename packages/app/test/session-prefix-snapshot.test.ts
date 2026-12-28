@@ -268,6 +268,44 @@ class RecordingRuntime implements AgentRuntime {
   }
 }
 
+describe("Unreadable session history", () => {
+  it("fails the turn without leaving the session stuck, and recovers once history is readable", async () => {
+    const dir = makeTempDir();
+    const store = createMemoryStore();
+    const boot = async () => {
+      const kernel = createKernel();
+      kernel.services.register("store", store, "test");
+      kernel.services.register("runtime", new RecordingRuntime(), "test");
+      const sessions = new SessionService(kernel);
+      await sessions.hydrateFromStore();
+      return sessions;
+    };
+    const first = await boot();
+    const { id } = await first.createSession({ cwd: dir });
+    await first.prompt(id, { text: "turn 1" });
+
+    const sessions = await boot();
+    const read = store.events.read;
+    store.events.read = async () => {
+      throw new Error("unreadable history");
+    };
+    await expect(sessions.prompt(id, { text: "turn 2" })).rejects.toThrow(
+      "unreadable history",
+    );
+    expect(sessions.getSession(id)?.status).toBe("error");
+    await sessions.releaseRuntimeSession(id);
+
+    store.events.read = read;
+    await sessions.prompt(id, { text: "turn 2 again" });
+    expect(sessions.getSession(id)?.status).toBe("idle");
+    const prompts = await store.events.read<{ checkpoint: { turnIndex: number } }>({
+      streamId: id,
+      type: SESSION_USER_PROMPT_TOPIC,
+    });
+    expect(prompts.map((p) => p.payload.checkpoint.turnIndex)).toEqual([0, 1]);
+  });
+});
+
 describe("Session prefix snapshot, change notices, tools & cache invalidations", () => {
   it("pins contextFiles & skills across idle eviction and Core restart, appends one-time English update notice (hidden from UI), and retries notice on send failure", async () => {
     const dir = makeTempDir();
