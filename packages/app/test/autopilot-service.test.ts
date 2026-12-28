@@ -5190,7 +5190,10 @@ describe("AutopilotService running issue changes", () => {
     await h.change(patch);
     await h.change({});
     expect(h.abort).toHaveBeenCalledTimes(1);
-    expect(h.abort).toHaveBeenCalledWith("sess-1", { cascade: true });
+    expect(h.abort).toHaveBeenCalledWith("sess-1", {
+      cascade: true,
+      interruptedBy: { kind: "system", reason: expect.any(String) },
+    });
     const events = await h.holds();
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ actionable: true, payload: { reason } });

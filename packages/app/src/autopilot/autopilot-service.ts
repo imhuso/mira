@@ -10272,7 +10272,16 @@ export class AutopilotService {
       binding.waitingForDriver = true;
       await this.persistItem(item);
       try {
-        await this.options.sessions.abort?.(sessionId, { cascade: true });
+        await this.options.sessions.abort?.(sessionId, {
+          cascade: true,
+          interruptedBy: {
+            kind: "system",
+            reason:
+              change.status === "closed"
+                ? this.text("The issue was closed", "Issue 已关闭")
+                : this.text("The issue was marked as blocked", "Issue 被标为阻塞"),
+          },
+        });
       } catch (err) {
         console.error(`[autopilot] failed to pause session ${sessionId}:`, err);
       }

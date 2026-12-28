@@ -905,7 +905,15 @@ export class AppPluginHost {
             .tryGet<MiraConfigStore>("mira.config.store")
             ?.read().language,
         ),
-      sessions: this.sessions,
+      sessions: {
+        ...this.sessions,
+        abort: async (sessionId, options) => {
+          await this.sessionService.abort(sessionId, {
+            ...options,
+            interruptedBy: { kind: "plugin", id: pluginId },
+          });
+        },
+      },
       workspaces: this.workspaces,
       channels: this.channels,
       views: this.views,
