@@ -11,7 +11,8 @@ import { Button } from "../ui/button.tsx";
 import { StorageConfirmDialog } from "./StorageConfirmDialog.tsx";
 import { StorageItemList } from "./StorageItemList.tsx";
 import { StorageRunDetails } from "./StorageRunDetails.tsx";
-import { STORAGE_CARD, storageLabel } from "./storage-view.ts";
+import { SettingsCard } from "./settings-layout.tsx";
+import { storageLabel, storageRunSummary } from "./storage-view.ts";
 
 /** The cleanup that needs attention now: waiting for the user, running, or just finished. */
 export function StorageRunCard({
@@ -64,134 +65,128 @@ export function StorageRunCard({
     .reduce((sum, category) => sum + category.total, 0);
 
   return (
-    <section
-      aria-label={t(`settings.storage.run.state.${run.state}`)}
-      className={`${STORAGE_CARD} space-y-3 px-4 py-3`}
-    >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div role="status" className="min-w-0 flex-1 text-[13px] font-medium text-[var(--fg)]">
-          {t(`settings.storage.run.state.${run.state}`)}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {(waiting || running) && canCancel && (
-            <Button
-              variant="secondary"
-              size="sm"
-              className="touch-target"
-              disabled={!connected || busy}
-              onClick={() => void act(() => cancelStorageRun(run.id))}
-            >
-              {t(waiting ? "settings.storage.run.reject" : "settings.storage.run.stop")}
-            </Button>
-          )}
-          {waiting && canConfirm && (
-            <Button
-              variant="danger"
-              size="sm"
-              className="touch-target"
-              disabled={!connected || busy}
-              onClick={() => setConfirming(true)}
-            >
-              {t("settings.storage.run.review")}
-            </Button>
-          )}
-          {!waiting && !running && (
-            <Button variant="ghost" size="sm" className="touch-target" onClick={onDismiss}>
-              {t("common.close")}
-            </Button>
-          )}
-        </div>
-      </div>
-      {lapsed && (
-        <p role="alert" className="text-[12px] text-[var(--fg-muted)]">
-          {t("settings.storage.run.lapsed")}
-        </p>
-      )}
-
-      {waiting && (
-        <>
-          <p className="text-[12px] text-[var(--fg-muted)]">
-            {t(
-              canConfirm
-                ? "settings.storage.run.waitingHint"
-                : "settings.storage.run.waitingElsewhere",
+    <section aria-label={t(`settings.storage.run.state.${run.state}`)}>
+      <SettingsCard className="space-y-3 px-4 py-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div role="status" className="min-w-0 flex-1 text-[13px] font-medium text-[var(--fg)]">
+            {t(`settings.storage.run.state.${run.state}`)}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {(waiting || running) && canCancel && (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="touch-target"
+                disabled={!connected || busy}
+                onClick={() => void act(() => cancelStorageRun(run.id))}
+              >
+                {t(waiting ? "settings.storage.run.reject" : "settings.storage.run.stop")}
+              </Button>
             )}
-          </p>
-          <div className="text-[12.5px] tabular-nums text-[var(--fg)]">
-            <p>
-              {t("settings.storage.preview.summary", {
-                count: run.total,
-                size: formatBytesCompact(run.estimatedBytes),
-              })}
-            </p>
-            {run.olderThanDays !== undefined && (
-              <p className="text-[12px] text-[var(--fg-muted)]">
-                {run.olderThanDays > 0
-                  ? t("settings.storage.run.age", { count: run.olderThanDays })
-                  : t("settings.storage.run.ageAny")}
-              </p>
+            {waiting && canConfirm && (
+              <Button
+                variant="danger"
+                size="sm"
+                className="touch-target"
+                disabled={!connected || busy}
+                onClick={() => setConfirming(true)}
+              >
+                {t("settings.storage.run.review")}
+              </Button>
+            )}
+            {!waiting && !running && (
+              <Button variant="ghost" size="sm" className="touch-target" onClick={onDismiss}>
+                {t("common.close")}
+              </Button>
             )}
           </div>
-          {run.categories.map((category) => (
-            <div key={category.id}>
-              <h4 className="flex flex-wrap items-center gap-2 text-[12px] font-medium text-[var(--fg)]">
-                <span className="min-w-0 break-words">
-                  {storageLabel(category.label, i18n.language)}
-                </span>
-                <span className="font-normal tabular-nums text-[var(--fg-muted)]">
-                  {t("settings.storage.items", { count: category.total })}
-                </span>
-                {isContent(category.id) && (
-                  <Badge variant="danger">{t("settings.storage.permanent")}</Badge>
-                )}
-              </h4>
-              <StorageItemList
-                items={(run.pendingItems ?? []).filter((item) => item.categoryId === category.id)}
-                total={category.total}
+        </div>
+        {lapsed && (
+          <p role="alert" className="text-[12px] text-[var(--fg-muted)]">
+            {t("settings.storage.run.lapsed")}
+          </p>
+        )}
+
+        {waiting && (
+          <>
+            <p className="text-[12px] text-[var(--fg-muted)]">
+              {t(
+                canConfirm
+                  ? "settings.storage.run.waitingHint"
+                  : "settings.storage.run.waitingElsewhere",
+              )}
+            </p>
+            <div className="text-[12.5px] tabular-nums text-[var(--fg)]">
+              <p>
+                {t("settings.storage.preview.summary", {
+                  count: run.total,
+                  size: formatBytesCompact(run.estimatedBytes),
+                })}
+              </p>
+              {run.olderThanDays !== undefined && (
+                <p className="text-[12px] text-[var(--fg-muted)]">
+                  {run.olderThanDays > 0
+                    ? t("settings.storage.run.age", { count: run.olderThanDays })
+                    : t("settings.storage.run.ageAny")}
+                </p>
+              )}
+            </div>
+            {run.categories.map((category) => (
+              <div key={category.id}>
+                <h4 className="flex flex-wrap items-center gap-2 text-[12px] font-medium text-[var(--fg)]">
+                  <span className="min-w-0 break-words">
+                    {storageLabel(category.label, i18n.language)}
+                  </span>
+                  <span className="font-normal tabular-nums text-[var(--fg-muted)]">
+                    {t("settings.storage.items", { count: category.total })}
+                  </span>
+                  {isContent(category.id) && (
+                    <Badge variant="danger">{t("settings.storage.permanent")}</Badge>
+                  )}
+                </h4>
+                <StorageItemList
+                  items={(run.pendingItems ?? []).filter((item) => item.categoryId === category.id)}
+                  total={category.total}
+                />
+              </div>
+            ))}
+          </>
+        )}
+
+        {running && (
+          <div className="space-y-1.5">
+            <div
+              role="progressbar"
+              aria-label={t("settings.storage.run.state.running")}
+              aria-valuemin={0}
+              aria-valuemax={run.total}
+              aria-valuenow={run.processed}
+              className="h-1.5 overflow-hidden rounded-full bg-[var(--hover)]"
+            >
+              <div
+                className="h-full rounded-full bg-[var(--brand)] transition-[width] duration-[160ms]"
+                style={{ width: `${run.total > 0 ? (run.processed / run.total) * 100 : 0}%` }}
               />
             </div>
-          ))}
-        </>
-      )}
-
-      {running && (
-        <div className="space-y-1.5">
-          <div
-            role="progressbar"
-            aria-label={t("settings.storage.run.state.running")}
-            aria-valuemin={0}
-            aria-valuemax={run.total}
-            aria-valuenow={run.processed}
-            className="h-1.5 overflow-hidden rounded-full bg-[var(--hover)]"
-          >
-            <div
-              className="h-full rounded-full bg-[var(--brand)] transition-[width] duration-[160ms]"
-              style={{ width: `${run.total > 0 ? (run.processed / run.total) * 100 : 0}%` }}
-            />
+            <p className="text-[12px] tabular-nums text-[var(--fg-muted)]">
+              {t("settings.storage.run.progress", {
+                processed: run.processed,
+                total: run.total,
+                size: formatBytesCompact(run.freedBytes),
+              })}
+            </p>
           </div>
-          <p className="text-[12px] tabular-nums text-[var(--fg-muted)]">
-            {t("settings.storage.run.progress", {
-              processed: run.processed,
-              total: run.total,
-              size: formatBytesCompact(run.freedBytes),
-            })}
-          </p>
-        </div>
-      )}
+        )}
 
-      {!waiting && !running && (
-        <>
-          <p className="text-[12.5px] tabular-nums text-[var(--fg)]">
-            {t("settings.storage.run.counts", {
-              removed: run.removed,
-              skipped: run.skipped,
-              failed: run.failed,
-              size: formatBytesCompact(run.freedBytes),
-            })}
-          </p>
-          <StorageRunDetails run={run} />
-        </>
-      )}
+        {!waiting && !running && (
+          <>
+            <p className="text-[12.5px] tabular-nums text-[var(--fg)]">
+              {storageRunSummary(run, t, i18n.language)}
+            </p>
+            <StorageRunDetails run={run} />
+          </>
+        )}
+      </SettingsCard>
 
       <StorageConfirmDialog
         open={confirming && waiting}

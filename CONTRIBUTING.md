@@ -52,6 +52,7 @@ The rules that most often affect a review (`bun run check` enforces the dependen
 - A feature for one specific tool, service or personal workflow is an optional plugin that is off by default. It does not add code to the core or the desktop app.
 - Every operation in the UI is also a command, so it works from the `mira` CLI.
 - A change to documented behavior updates the documentation in the same pull request.
+- Settings pages follow [docs/guidelines/settings-ui.md](docs/guidelines/settings-ui.md).
 
 ## Pull requests
 

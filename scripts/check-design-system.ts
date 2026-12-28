@@ -78,6 +78,51 @@ const SETTINGS_DIVIDE_Y_RE = /\bdivide-y\b/g;
 const SETTINGS_CARD_SURFACE_RE =
   /\brounded-(?:xl|\[(?:8|10|12)px\])\s+border\s+border-\[var\(--border\)\]\s+bg-\[var\(--(?:surface|control-bg|bg)\)\]/g;
 
+// Settings cards come from settings-layout.tsx (docs/guidelines/settings-ui.md).
+const SETTINGS_CARD_COPY_RE =
+  /rounded-\[12px\] border border-\[var\(--border\)\] bg-\[var\(--surface-raised\)\]/;
+// Pages written before settings-layout.tsx. Remove a file once it is migrated; never add one.
+const SETTINGS_CARD_LEGACY = new Set(
+  [
+    "DefaultModelsSettingsTab.tsx",
+    "MemorySettingsTab.tsx",
+    "PluginsSettingsTab.tsx",
+    "SettingsModal.tsx",
+    "capabilities/GlobalInstructionsSettingsTab.tsx",
+    "capabilities/GlobalMcpSettingsTab.tsx",
+    "capabilities/GlobalSkillsSettingsTab.tsx",
+    "capabilities/ProjectSections.tsx",
+    "plugins/GithubAppIdentitySection.tsx",
+    "plugins/GithubPreflightSection.tsx",
+    "plugins/PluginCard.tsx",
+    "plugins/PluginDetailView.tsx",
+    "ProjectSettingsModal.tsx",
+    "settings/AboutSettingsTab.tsx",
+    "settings/AutomationSettingsTab.tsx",
+    "settings/BrowserSettingsTab.tsx",
+    "settings/ChangeGateSettingsSection.tsx",
+    "settings/CliSettingsSection.tsx",
+    "settings/CompactionSettingsSection.tsx",
+    "settings/DaemonSettingsSection.tsx",
+    "settings/DriverTakeoverSection.tsx",
+    "settings/LayeredConfigTab.tsx",
+    "settings/ModelRedirectsSection.tsx",
+    "settings/NotificationChannelsSection.tsx",
+    "settings/PowerSettingsSection.tsx",
+    "settings/PrivacySettingsTab.tsx",
+    "settings/PromptCacheSettingsSection.tsx",
+    "settings/RemoteBindDialogs.tsx",
+    "settings/RemoteSettingsTab.tsx",
+    "settings/RetryFallbackSection.tsx",
+    "settings/RoleDetailEditor.tsx",
+    "settings/RuntimeSettingsTab.tsx",
+    "settings/ShortcutsSettingsTab.tsx",
+    "settings/TeamGuardAndProfileSection.tsx",
+    "settings/ToolsSettingsTab.tsx",
+    "settings/UpdateSettingsSection.tsx",
+  ].map((file) => `apps/desktop/src/components/${file}`),
+);
+
 const codeFiles = walkCodeFiles(DESKTOP_SRC);
 const fileContentByPath = new Map<string, string>();
 for (const file of codeFiles) {
@@ -161,6 +206,16 @@ for (const file of codeFiles) {
       SETTINGS_CARD_SURFACE_RE.lastIndex = 0;
       violations.push(
         `[SETTINGS_CARD_SURFACE] ${rel}:${idx + 1}: settings cards use bg-[var(--surface-raised)], not --surface / --control-bg`,
+      );
+    }
+    if (
+      isSettingsFile &&
+      !rel.endsWith("/settings-layout.tsx") &&
+      !SETTINGS_CARD_LEGACY.has(rel) &&
+      SETTINGS_CARD_COPY_RE.test(line)
+    ) {
+      violations.push(
+        `[SETTINGS_LAYOUT] ${rel}:${idx + 1}: use <SettingsCard> from components/settings/settings-layout.tsx (docs/guidelines/settings-ui.md)`,
       );
     }
     if (isSettingsFile && SETTINGS_DIVIDE_Y_RE.test(line)) {
@@ -256,6 +311,13 @@ for (const file of codeFiles) {
         `[STORE_SELECTOR] ${rel}:${lineNo}: Zustand selector returns an uncached literal (${unstableReturnMatch[0].trim()}) — return a module-level EMPTY_* constant or reset cache ref to avoid React #185`,
       );
     }
+  }
+}
+
+for (const rel of SETTINGS_CARD_LEGACY) {
+  const content = fileContentByPath.get(path.join(ROOT, rel));
+  if (content === undefined || !SETTINGS_CARD_COPY_RE.test(content)) {
+    violations.push(`[SETTINGS_LAYOUT] ${rel}: migrated or gone, remove it from SETTINGS_CARD_LEGACY`);
   }
 }
 
@@ -418,7 +480,7 @@ for (const [label, filePath] of [
   const templateSettingPrefixes = new Set<string>();
   for (const [f, src] of fileContentByPath.entries()) {
     if (f === searchSrcPath) continue;
-    for (const m of src.matchAll(/data-setting-id="([^"]+)"/g)) {
+    for (const m of src.matchAll(/(?:data-setting-id|<SettingsSection\s+id)="([^"]+)"/g)) {
       explicitSettingIds.add(m[1]!);
     }
     for (const m of src.matchAll(/\bkey:\s*"([^"]+)"/g)) {

@@ -179,9 +179,11 @@ const renderPage = async () => {
   await screen.findByRole("switch", { name: "Trim archived transcripts" });
 };
 
-const preview = async () => {
-  fireEvent.click(button("Preview"));
-  await screen.findByText(/will be removed, about/);
+const review = async () => {
+  fireEvent.click(button("Check and clean up…"));
+  const dialog = await screen.findByRole("dialog", { name: "Check and clean up" });
+  await within(dialog).findByText(/will be removed, about/);
+  return dialog;
 };
 
 describe("storage settings", () => {
@@ -221,7 +223,7 @@ describe("storage settings", () => {
     expect(sessions.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByText("Permanently deletes")).toBeTruthy();
 
-    await preview();
+    await review();
     expect(callsTo("storage.preview")).toEqual([
       { categories: ["browser.cache"], olderThanDays: 30 },
     ]);
@@ -229,7 +231,7 @@ describe("storage settings", () => {
 
   it("explains every reason for keeping an item", async () => {
     await renderPage();
-    await preview();
+    await review();
     fireEvent.click(button(/^Browser cache ?Remove 1/));
     expect(screen.getByText("GPU cache")).toBeTruthy();
     for (const reason of STORAGE_KEEP_REASONS) {
@@ -239,68 +241,124 @@ describe("storage settings", () => {
     }
   });
 
-  it("asks before a cleanup without content and sends no permanent approval", async () => {
+  it("lists what goes before a cleanup without content and sends no permanent approval", async () => {
     await renderPage();
-    await preview();
-    fireEvent.click(button("Clean up…"));
+    const dialog = await review();
     expect(callsTo("storage.clean")).toEqual([]);
-    const dialog = screen.getByRole("alertdialog", { name: "Clean up now?" });
+    expect(within(dialog).queryByRole("alert")).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Clean up" }));
     await waitFor(() => expect(callsTo("storage.clean")).toEqual([{ planId: "plan-1" }]));
     expect((await screen.findByRole("progressbar")).getAttribute("aria-valuenow")).toBe("1");
   });
 
-  it("sends permanent approval only from the destructive dialog", async () => {
+  it("sends permanent approval only from the dialog that warns about it", async () => {
     core.replies["storage.preview"] = () => CONTENT_PREVIEW;
     await renderPage();
     fireEvent.click(screen.getByRole("checkbox", { name: /Archived sessions/ }));
-    await preview();
-
-    fireEvent.click(button("Clean up…"));
-    let dialog = screen.getByRole("alertdialog", { name: "Permanently delete session content?" });
-    expect(dialog.textContent).toContain(
+    let dialog = await review();
+    expect(within(dialog).getByRole("alert").textContent).toBe(
       "2 items with session content will be permanently deleted. This cannot be undone.",
     );
-    expect(dialog.textContent).toContain("1 other item will also be removed.");
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(callsTo("storage.clean")).toEqual([]);
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    fireEvent.click(button("Clean up…"));
-    dialog = screen.getByRole("alertdialog");
+    dialog = await review();
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete permanently" }));
     await waitFor(() =>
       expect(callsTo("storage.clean")).toEqual([{ planId: "plan-2", confirmPermanent: true }]),
     );
   });
 
-  it("discards the preview when the selection changes, even one still loading", async () => {
+  it("can be closed while checking, and ignores that late result", async () => {
     await renderPage();
-    await preview();
-    fireEvent.click(screen.getByRole("checkbox", { name: /Archived sessions/ }));
-    expect(screen.queryByText(/will be removed, about/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Clean up…" })).toBeNull();
-
     let finish: (value: StoragePreview) => void = () => {};
     core.replies["storage.preview"] = () =>
       new Promise<StoragePreview>((resolve) => {
         finish = resolve;
       });
-    fireEvent.click(button("Preview"));
-    expect(button("Preparing preview…").disabled).toBe(true);
-    fireEvent.click(screen.getByRole("checkbox", { name: /Archived sessions/ }));
-    await act(async () => finish(CACHE_PREVIEW));
+    fireEvent.click(button("Check and clean up…"));
+    expect(screen.getByText("Checking what can be cleaned…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Clean up" })).toBeNull();
+    const finishFirst = finish;
+    fireEvent.click(button("Cancel"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    fireEvent.click(button("Check and clean up…"));
+    await act(async () => finishFirst(CACHE_PREVIEW));
     expect(screen.queryByText(/will be removed, about/)).toBeNull();
+    await act(async () => finish(CACHE_PREVIEW));
+    expect(screen.getByText(/will be removed, about/)).toBeTruthy();
   });
 
-  it("discards the preview when the age changes", async () => {
+  it("folds categories without anything to clean and does not select them", async () => {
+    core.replies["storage.overview"] = () => ({
+      ...OVERVIEW,
+      categories: [
+        ...OVERVIEW.categories,
+        { ...OVERVIEW.categories[0]!, id: "logs", label: text("Old logs"), reclaimableBytes: 0 },
+        { ...OVERVIEW.categories[0]!, id: "tmp", label: text("Temp"), reclaimableBytes: null },
+      ],
+    });
     await renderPage();
+    expect(screen.queryByRole("checkbox", { name: "Old logs" })).toBeNull();
+    // An unknown size is not the same as nothing to clean.
+    expect(screen.getByRole("checkbox", { name: "Temp" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(button("1 category has nothing to clean up"));
+    expect(screen.getByRole("checkbox", { name: "Old logs" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+  });
+
+  it("toggles a category once when its text is clicked", async () => {
+    await renderPage();
+    fireEvent.click(screen.getByText("Rebuilt when needed."));
+    expect(
+      screen.getByRole("checkbox", { name: "Browser cache" }).getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("folds small areas but never one that could not be measured", async () => {
+    const areas = Array.from({ length: 8 }, (_, index) => ({
+      id: `a${index}`,
+      label: text(`Area ${index}`),
+      bytes: (8 - index) * 1024 ** 2,
+    }));
+    core.replies["storage.overview"] = () => ({
+      ...OVERVIEW,
+      areas: [...areas, { id: "bad", label: text("Broken"), bytes: null, error: "EACCES" }],
+    });
+    await renderPage();
+    expect(screen.getByText("Area 4")).toBeTruthy();
+    expect(screen.queryByText("Area 5")).toBeNull();
+    expect(screen.getByText("3 more")).toBeTruthy();
+    expect(screen.getByText("Broken")).toBeTruthy();
+    fireEvent.click(button("Show all"));
+    expect(screen.getByText("Area 7")).toBeTruthy();
+  });
+
+  it("keeps routine cleanups that did nothing out of the short history", async () => {
+    const quiet: StorageRun = { ...RUN, trigger: "automatic", state: "done", removed: 0, skipped: 7, freedBytes: 0 };
+    core.replies["storage.history"] = () => ({
+      runs: [
+        { ...quiet, id: "q1" },
+        { ...quiet, id: "failed", failed: 2, skipped: 0 },
+      ],
+    });
+    await renderPage();
+    expect(await screen.findByText("2 failed")).toBeTruthy();
+    expect(screen.queryByText("7 skipped")).toBeNull();
+    fireEvent.click(button("Show all"));
+    expect(screen.getByText("7 skipped")).toBeTruthy();
+  });
+
+  it("offers the age only when it applies, and checks with it", async () => {
+    await renderPage();
+    expect(screen.queryByRole("button", { name: "Not used for at least" })).toBeNull();
     fireEvent.click(screen.getByRole("checkbox", { name: /Archived sessions/ }));
-    await preview();
     fireEvent.keyDown(button("Not used for at least"), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "90 days" }));
-    expect(screen.queryByText(/will be removed, about/)).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: "Preview" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Check and clean up…" }));
     await waitFor(() =>
       expect(callsTo("storage.preview").at(-1)).toEqual({
         categories: ["browser.cache", "sessions.archived"],
@@ -314,8 +372,7 @@ describe("storage settings", () => {
       throw new RpcError("plan expired", -32000, { code: "STORAGE_PLAN_EXPIRED" });
     };
     await renderPage();
-    await preview();
-    fireEvent.click(button("Clean up…"));
+    await review();
     fireEvent.click(button("Clean up"));
     expect(
       await screen.findByText(
@@ -323,6 +380,8 @@ describe("storage settings", () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/will be removed, about/)).toBeNull();
+    fireEvent.click(button("Retry"));
+    expect(await screen.findByText(/will be removed, about/)).toBeTruthy();
   });
 
   it("lets the user confirm a cleanup requested elsewhere, only through the dialog", async () => {
@@ -335,7 +394,7 @@ describe("storage settings", () => {
     expect(within(card).getByText(/Nothing is deleted until you confirm it here/)).toBeTruthy();
     expect(within(card).getByText("3 items")).toBeTruthy();
     expect(within(card).getByText("3 items will be removed, about 5.0 MB")).toBeTruthy();
-    expect(button("Preview").disabled).toBe(true);
+    expect(button("Check and clean up…").disabled).toBe(true);
 
     fireEvent.click(within(card).getByRole("button", { name: "Confirm…" }));
     expect(callsTo("storage.confirm")).toEqual([]);
@@ -435,7 +494,9 @@ describe("storage settings", () => {
     expect(within(card).queryByText("Pinned by user")).toBeNull();
     expect(within(card).getByText("The operation could not be completed")).toBeTruthy();
     expect(card.textContent).not.toContain("EACCES");
-    expect(within(card).getAllByText(/skipped 1 · failed 1 · 1 KB freed/).length).toBe(1);
+    expect(within(card).getAllByText("1 KB freed · 1 removed · 1 skipped · 1 failed")).toHaveLength(
+      1,
+    );
     // Space changed, so the overview is measured again.
     await waitFor(() => expect(callsTo("storage.overview")).toContainEqual({ refresh: true }));
 
@@ -467,6 +528,7 @@ describe("storage settings", () => {
   it("shows defaults and fixed rules, and links to the worktree setting", async () => {
     await renderPage();
     expect(button("Keep for: Trim archived transcripts").textContent).toBe("14 days (default)");
+    fireEvent.click(button("Also cleaned regularly"));
     expect(screen.getByText("Delivered session messages")).toBeTruthy();
     // A rule added by a newer Core still shows.
     expect(screen.getByText("somethingNew")).toBeTruthy();
@@ -526,7 +588,7 @@ describe("storage settings", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Automatic cleanup/ }));
     const row = screen.getByText("Subagent sessions").closest("li") as HTMLElement;
     expect(within(row).getByText("4")).toBeTruthy();
-    expect(screen.queryAllByText("Delivered session messages")).toHaveLength(1);
+    expect(screen.queryByText("Delivered session messages")).toBeNull();
   });
 
   it("says so when another cleanup is already active", async () => {
@@ -534,8 +596,7 @@ describe("storage settings", () => {
       throw new RpcError("busy", -32000, { code: "STORAGE_RUN_ACTIVE" });
     };
     await renderPage();
-    await preview();
-    fireEvent.click(button("Clean up…"));
+    await review();
     fireEvent.click(button("Clean up"));
     expect(await screen.findByText(/Another cleanup is already running or waiting/)).toBeTruthy();
   });

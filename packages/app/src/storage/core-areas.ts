@@ -271,8 +271,8 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
         id: "sessions.archived",
         label: { en: "Archived sessions", zh: "已归档会话" },
         description: {
-          en: "Permanently delete old archived sessions, their transcripts, and unreferenced runtime files. Cannot be undone.",
-          zh: "永久删除旧的已归档会话、对话记录以及不再被引用的运行时文件，删除后无法恢复。",
+          en: "Old archived sessions and their conversations. Cannot be undone.",
+          zh: "很久没用的已归档会话和对话内容，删除后无法恢复",
         },
         content: true,
         ageApplies: true,
@@ -353,8 +353,8 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
         id: "sessions.subagents",
         label: { en: "Finished subagent sessions", zh: "已结束的子代理会话" },
         description: {
-          en: "Permanently delete finished subagent sessions and their transcripts. Only terminal subagents without active isolation or pinned/busy ancestors are included.",
-          zh: "永久删除已结束的子代理会话及记录。仅包含已终止且无未处理隔离改动、无置顶或运行中父子会话的子代理。",
+          en: "Subagent sessions that are finished and have no pending changes. Cannot be undone.",
+          zh: "已结束且没有待处理改动的子代理会话，删除后无法恢复",
         },
         content: true,
         ageApplies: true,
@@ -431,10 +431,10 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
       },
       {
         id: "database.compact",
-        label: { en: "Database compaction", zh: "数据库整理" },
+        label: { en: "Unused database space", zh: "数据库空闲空间" },
         description: {
-          en: "Reclaim unused space inside state.sqlite without deleting session content. Prefers incremental compaction; a full VACUUM only runs when no session is running.",
-          zh: "回收 state.sqlite 内部空闲空间，不删除任何会话内容。优先使用增量整理；仅在没有运行中会话时才会执行完整 VACUUM。",
+          en: "Space left behind by deleted data. No session content is removed.",
+          zh: "数据删除后留下的空闲空间，不会删除会话内容",
         },
         content: false,
         ageApplies: false,
@@ -491,7 +491,7 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
   // -------------------------------------------------------------------------
   const worktreesArea: StorageArea = {
     id: "worktrees",
-    label: { en: "Git Worktrees", zh: "Git 工作树" },
+    label: { en: "Worktrees", zh: "Worktree" },
     // Worktrees are removed strictly via `git worktree remove` (S4), never `StorageFs.remove`.
     roots: [],
     async usage(ctx) {
@@ -500,10 +500,10 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
     categories: [
       {
         id: "worktrees.unused",
-        label: { en: "Unused managed worktrees", zh: "未使用的托管工作树" },
+        label: { en: "Unused worktrees", zh: "闲置的 Worktree" },
         description: {
-          en: "Remove clean, pushed managed worktrees that are no longer used by active sessions.",
-          zh: "清理不再被活跃会话使用、且无未提交或未推送改动的托管工作树。",
+          en: "No session uses them, and all their changes are committed and pushed.",
+          zh: "没有会话在用，且改动都已提交并推送",
         },
         content: false,
         ageApplies: false,
@@ -572,7 +572,7 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
   // -------------------------------------------------------------------------
   const coreVersionsArea: StorageArea = {
     id: "core-versions",
-    label: { en: "Core Versions", zh: "Core 版本" },
+    label: { en: "Background service", zh: "后台服务" },
     roots: [versionsRoot],
     async usage(ctx) {
       return { bytes: await ctx.fs.size(coreDir, ctx.signal) };
@@ -580,10 +580,10 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
     categories: [
       {
         id: "core.versions",
-        label: { en: "Old Core versions", zh: "旧版 Core" },
+        label: { en: "Old background service versions", zh: "旧版后台服务" },
         description: {
-          en: "Remove old Core version directories and leftover .staging-* folders older than 24 hours. Current, previous, and pending-upgrade versions are always kept.",
-          zh: "清理旧版 Core 目录以及超过 24 小时的 .staging-* 暂存残留。当前版本、上一版本与升级中涉及的版本始终保留。",
+          en: "Left over from updates. The current and previous versions are kept.",
+          zh: "更新后留下的旧版本，当前版本和上一个版本会保留",
         },
         content: false,
         ageApplies: false,
@@ -740,7 +740,7 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
   // -------------------------------------------------------------------------
   const runtimesInstallArea: StorageArea = {
     id: "runtimes-install",
-    label: { en: "Managed Runtimes", zh: "托管运行时" },
+    label: { en: "Installed runtimes", zh: "已安装的运行时" },
     roots: [runtimesRoot],
     async usage(ctx) {
       // Exclude any roots already claimed by contributed runtime storage areas so nothing is double-counted.
@@ -779,8 +779,8 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
         id: "runtimes.leftovers",
         label: { en: "Runtime install leftovers", zh: "运行时安装残留" },
         description: {
-          en: "Remove leftover temporary install and backup directories (.install-*, .bin-old-*) older than 24 hours. Installed runtime binaries (bin) are never removed.",
-          zh: "清理超过 24 小时的运行时临时安装与备份残留目录（.install-*、.bin-old-*）。已安装的运行时二进制目录（bin）绝不会被删除。",
+          en: "Temporary files from installing runtimes. Installed runtimes are kept.",
+          zh: "安装运行时留下的临时文件，已安装的运行时会保留",
         },
         content: false,
         ageApplies: false,
@@ -986,8 +986,8 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
         id: "browser.cache",
         label: { en: "Browser caches", zh: "浏览器缓存" },
         description: {
-          en: "Remove regenerable Chromium cache folders of idle browser profiles. Cookies, logins, local storage, downloads, screenshots, and snapshots are never removed.",
-          zh: "清理空闲浏览器配置中可重新生成的 Chromium 缓存目录。Cookie、登录态、本地存储、下载、截图与快照绝不会被删除。",
+          en: "Rebuilt when needed. Logins, downloads and screenshots are kept.",
+          zh: "需要时会自动重新生成，登录状态、下载和截图会保留",
         },
         content: false,
         ageApplies: false,
@@ -1151,8 +1151,8 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
         id: "browser.engines",
         label: { en: "Old browser engines", zh: "旧版浏览器内核" },
         description: {
-          en: "Remove unused managed Chrome for Testing versions. The engine version currently in use is always kept.",
-          zh: "清理不再使用的旧版 Chrome for Testing 内核，当前使用中的版本始终保留。",
+          en: "The version in use is kept.",
+          zh: "正在使用的版本会保留",
         },
         content: false,
         ageApplies: false,
@@ -1238,8 +1238,8 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
         id: "tmp.files",
         label: { en: "Temporary files", zh: "临时文件" },
         description: {
-          en: "Remove old temporary files and folders under tmp/. Recently modified files are kept.",
-          zh: "清理 tmp/ 目录下的旧临时文件和目录，近期修改的文件会保留。",
+          en: "Recently changed files are kept.",
+          zh: "最近修改过的文件会保留",
         },
         content: false,
         ageApplies: true,
@@ -1503,8 +1503,8 @@ export function createCoreStorageAreas(deps: CoreAreasDeps): CoreAreasResult {
         id: "logs.files",
         label: { en: "Old log files", zh: "旧日志文件" },
         description: {
-          en: "Remove rotated or old log files under logs/. Log files currently being written are always kept.",
-          zh: "清理 logs/ 目录下的历史日志文件，当前正在写入的日志文件始终保留。",
+          en: "Logs still being written are kept.",
+          zh: "正在写入的日志会保留",
         },
         content: false,
         ageApplies: true,

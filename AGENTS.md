@@ -18,4 +18,5 @@ bun run test
 - Send notifications through the shared notification service (`app.notify` in plugins, `NotificationService` in Core). Do not call a channel directly.
 - UI text goes through i18n, in both English and Chinese. Show errors through `apps/desktop/src/lib/humanize-error.ts`, never as raw output.
 - Reuse the components in `apps/desktop/src/components/ui/`.
+- Before adding or changing a settings page, read [docs/guidelines/settings-ui.md](docs/guidelines/settings-ui.md) and follow it.
 - Write prompts and tool descriptions for models in English only.
