@@ -1986,7 +1986,7 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
 
-        <UpdateIndicator placement="sidebar" />
+        <UpdateIndicator className="mx-2.5 mt-1.5" />
 
         {/* Bottom utility row: Settings + Archived threads modal button */}
         <div

@@ -19,7 +19,7 @@ const show = (extra: Partial<UpdateStatus>) => {
       ...extra,
     },
   });
-  render(<UpdateIndicator placement="sidebar" />);
+  render(<UpdateIndicator className="" />);
 };
 
 afterEach(() => {

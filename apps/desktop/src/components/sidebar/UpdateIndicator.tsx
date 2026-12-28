@@ -30,8 +30,11 @@ function describeUpdate(status: UpdateStatus, t: TFunction): string | undefined 
   }
 }
 
-/** Stays visible while a newer version can be installed; opens the update settings. */
-export function UpdateIndicator({ placement }: { readonly placement: "sidebar" | "topbar" }) {
+/**
+ * Stays visible while a newer version can be installed; opens the update settings.
+ * Looks the same everywhere: `className` only positions it.
+ */
+export function UpdateIndicator({ className }: { readonly className: string }) {
   const { t } = useTranslation();
   const allowed = useCommandsAllowed(REQUIRED_COMMANDS);
   const status = useUpdateStore((s) => s.status);
@@ -39,21 +42,19 @@ export function UpdateIndicator({ placement }: { readonly placement: "sidebar" |
   const label = allowed && status ? describeUpdate(status, t) : undefined;
   if (!status || !label) return null;
 
-  const sidebar = placement === "sidebar";
   const waiting = status.phase === "idle" || status.phase === "checking";
-  const button = (
+  return (
     <button
       type="button"
       onClick={() => openSettingsItem("general.update")}
       className={cn(
-        "ui-fade-in flex cursor-pointer items-center gap-2 rounded-[7.5px] bg-[var(--brand-soft)] font-medium text-[var(--brand)] transition-opacity duration-[120ms] ease-[var(--ease)] hover:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]",
-        sidebar ? "h-8 w-full min-w-0 px-2.5 text-[12.5px]" : "ml-1 h-7 shrink-0 px-2 text-[12px]",
+        "ui-fade-in flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-[7.5px] bg-[var(--brand-soft)] px-2.5 text-[12.5px] font-medium text-[var(--brand)] transition-opacity duration-[120ms] ease-[var(--ease)] hover:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]",
+        className,
       )}
     >
       <CircleArrowUp className="size-[15px] shrink-0" strokeWidth={1.5} />
       <span className="truncate tabular-nums">{label}</span>
-      {sidebar && waiting && <span className="ml-auto shrink-0">{t("sidebar.updateAction")}</span>}
+      {waiting && <span className="ml-auto shrink-0">{t("sidebar.updateAction")}</span>}
     </button>
   );
-  return sidebar ? <div className="px-2.5 pt-1.5">{button}</div> : button;
 }

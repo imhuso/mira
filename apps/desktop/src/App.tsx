@@ -2122,7 +2122,7 @@ export function App() {
                     >
                       <SquarePen strokeWidth={1.5} />
                     </IconButton>
-                    <UpdateIndicator placement="topbar" />
+                    <UpdateIndicator className="ml-1" />
                   </>
                 )}
                 {jumpReturnSession && jumpReturnTitle && (

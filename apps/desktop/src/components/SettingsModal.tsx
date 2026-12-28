@@ -106,6 +106,7 @@ import {
   resolveSidebarRatio,
   type SidebarDragPreview,
 } from "./SidebarResizer.tsx";
+import { UpdateIndicator } from "./sidebar/UpdateIndicator.tsx";
 import { AboutSettingsTab } from "./settings/AboutSettingsTab.tsx";
 import { AutomationSettingsTab } from "./settings/AutomationSettingsTab.tsx";
 import { BrowserSettingsTab } from "./settings/BrowserSettingsTab.tsx";
@@ -1260,6 +1261,7 @@ export function SettingsModal() {
               </>
             )}
           </div>
+          <UpdateIndicator className="mt-1.5" />
         </nav>
 
         {!compact && (
