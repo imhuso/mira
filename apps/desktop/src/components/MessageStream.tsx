@@ -31,7 +31,13 @@ import { cn } from "../lib/cn.ts";
 import { requestComposerDraft, requestComposerFocus } from "../lib/composer-focus.ts";
 import { formatUserError } from "../lib/humanize-error.ts";
 import { onRewindPickerRequest } from "../lib/rewind-picker.ts";
-import { resolveFollowAfterRender, resolveNearBottom } from "../lib/scroll-follow.ts";
+import {
+  FOLLOW_SETTLE_MS,
+  resolveFollowAfterRender,
+  resolveFollowOnScroll,
+  resolveNearBottom,
+  type ScrollMetrics,
+} from "../lib/scroll-follow.ts";
 import { useIsCoarsePointer, useLayoutMode } from "../lib/layout-mode.ts";
 import { foldSystemNotices } from "../lib/system-notice-fold.ts";
 import type { ModelRef } from "@mira/runtime-api";
@@ -402,7 +408,13 @@ export const MessageStream = memo(function MessageStream() {
   const activePending = pendingApprovals[0];
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const isNearBottomRef = useRef(true);
+  const followingRef = useRef(true);
+  /** Viewport as of the last scroll event or pin; the baseline for scroll direction. */
+  const lastMetricsRef = useRef<ScrollMetrics | null>(null);
+  const lastUserInputAtRef = useRef(0);
+  const streamingRef = useRef(false);
+  /** Late row measurements keep the thread pinned until then, even after streaming ends. */
+  const settleUntilRef = useRef(0);
   const scrollAnimRafRef = useRef<number | null>(null);
   const programmaticJumpAwayUntilRef = useRef(0);
   const selectedTurnLockRef = useRef<{
@@ -415,23 +427,75 @@ export const MessageStream = memo(function MessageStream() {
   const coarsePointer = useIsCoarsePointer();
   const keyboardAdaptive = compactLayout || coarsePointer;
 
-  // Soft keyboard: the composer grows by `--keyboard-inset`, shrinking this viewport.
-  // Keep the newest line anchored above the keyboard when the user was already at the bottom.
+  const readMetrics = useCallback(
+    (el: HTMLDivElement): ScrollMetrics => ({
+      scrollTop: el.scrollTop,
+      clientHeight: el.clientHeight,
+      scrollHeight: el.scrollHeight,
+    }),
+    [],
+  );
+
+  const isContentSettling = useCallback(
+    () => streamingRef.current || Date.now() < settleUntilRef.current,
+    [],
+  );
+
+  /**
+   * Evaluated synchronously: iOS WKWebView stops firing rAF mid-momentum, so
+   * anything deferred to rAF is stale exactly when the reader flicks the thread up.
+   */
+  const syncFollow = useCallback(
+    (el: HTMLDivElement): boolean => {
+      const metrics = readMetrics(el);
+      const following = resolveFollowOnScroll({
+        wasFollowing: followingRef.current,
+        previous: lastMetricsRef.current,
+        metrics,
+        contentSettling: isContentSettling(),
+        animating: scrollAnimRafRef.current !== null,
+        jumpAwayUntil: programmaticJumpAwayUntilRef.current,
+      });
+      lastMetricsRef.current = metrics;
+      followingRef.current = following;
+      return following;
+    },
+    [isContentSettling, readMetrics],
+  );
+
+  const pinToBottom = useCallback(
+    (el: HTMLDivElement) => {
+      el.scrollTop = el.scrollHeight;
+      lastMetricsRef.current = readMetrics(el);
+    },
+    [readMetrics],
+  );
+
+  // The viewport shrinks when the window, the composer or the soft keyboard resizes.
+  // Keep the newest line visible for a reader who was already there.
   useLayoutEffect(() => {
     const el = scrollContainerRef.current;
-    if (!keyboardAdaptive || !el || typeof ResizeObserver === "undefined") return;
-    let lastHeight = el.clientHeight;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let last = { width: el.clientWidth, height: el.clientHeight };
     const observer = new ResizeObserver(() => {
-      const height = el.clientHeight;
-      if (height === lastHeight) return;
-      lastHeight = height;
-      if (isNearBottomRef.current && scrollAnimRafRef.current === null) {
-        el.scrollTop = el.scrollHeight;
+      const next = { width: el.clientWidth, height: el.clientHeight };
+      if (next.width === last.width && next.height === last.height) return;
+      const wasAtBottom = resolveNearBottom({
+        metrics: { ...readMetrics(el), clientHeight: last.height },
+      });
+      last = next;
+      if (
+        followingRef.current &&
+        scrollAnimRafRef.current === null &&
+        (wasAtBottom || isContentSettling())
+      ) {
+        settleUntilRef.current = Date.now() + FOLLOW_SETTLE_MS;
+        pinToBottom(el);
       }
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [keyboardAdaptive]);
+  }, [isContentSettling, pinToBottom, readMetrics]);
 
   // Keep TurnAnchor[] referentially stable across assistant streaming deltas
   // (which never alter user turns), avoiding 30-60fps TurnRail re-renders.
@@ -488,7 +552,8 @@ export const MessageStream = memo(function MessageStream() {
   // Reset scroll tracking when switching active session
   useEffect(() => {
     cancelScrollAnim();
-    isNearBottomRef.current = true;
+    followingRef.current = true;
+    lastMetricsRef.current = null;
     programmaticJumpAwayUntilRef.current = 0;
     selectedTurnLockRef.current = null;
     setAwayFromBottom(false);
@@ -502,7 +567,7 @@ export const MessageStream = memo(function MessageStream() {
       }
       requestAnimationFrame(() => {
         const el2 = scrollContainerRef.current;
-        if (el2 && isNearBottomRef.current) {
+        if (el2 && followingRef.current) {
           el2.scrollTop = el2.scrollHeight;
         }
       });
@@ -616,55 +681,27 @@ export const MessageStream = memo(function MessageStream() {
     [turns, virtualizer],
   );
 
-  const streamScrollRafRef = useRef<number | null>(null);
-  const cancelStreamScrollRaf = useCallback(() => {
-    if (streamScrollRafRef.current !== null) {
-      cancelAnimationFrame(streamScrollRafRef.current);
-      streamScrollRafRef.current = null;
-    }
-  }, []);
-
   const handleUserScrollInterrupt = useCallback(() => {
     cancelScrollAnim();
-    cancelStreamScrollRaf();
+    lastUserInputAtRef.current = Date.now();
     selectedTurnLockRef.current = null;
     programmaticJumpAwayUntilRef.current = 0;
-  }, [cancelScrollAnim, cancelStreamScrollRaf]);
+  }, [cancelScrollAnim]);
 
   const scrollSyncRafRef = useRef<number | null>(null);
   useEffect(
     () => () => {
-      cancelStreamScrollRaf();
       if (scrollSyncRafRef.current !== null) {
         cancelAnimationFrame(scrollSyncRafRef.current);
       }
     },
-    [cancelStreamScrollRaf],
+    [],
   );
-
-  /**
-   * Authoritative "pinned to the newest line" read, evaluated synchronously:
-   * iOS WKWebView stops firing rAF mid-momentum, so anything deferred to rAF is
-   * stale exactly when the reader has just flicked the thread up.
-   */
-  const readNearBottom = useCallback((el: HTMLDivElement): boolean => {
-    const near = resolveNearBottom({
-      metrics: {
-        scrollTop: el.scrollTop,
-        clientHeight: el.clientHeight,
-        scrollHeight: el.scrollHeight,
-      },
-      jumpAwayUntil: programmaticJumpAwayUntilRef.current,
-    });
-    isNearBottomRef.current = near;
-    return near;
-  }, []);
 
   const handleScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    // Synchronous part: keep `isNearBottomRef` truthful even mid-momentum.
-    if (readNearBottom(el)) {
+    if (syncFollow(el)) {
       setHasNewContent((prev) => (prev ? false : prev));
     }
     if (scrollSyncRafRef.current !== null) return;
@@ -673,19 +710,19 @@ export const MessageStream = memo(function MessageStream() {
       scrollSyncRafRef.current = null;
       const current = scrollContainerRef.current;
       if (!current) return;
-      const near = readNearBottom(current);
-      setAwayFromBottom((prev) => (prev === !near ? prev : !near));
-      if (near) {
+      const following = followingRef.current;
+      setAwayFromBottom((prev) => (prev === !following ? prev : !following));
+      if (following) {
         setHasNewContent((prev) => (prev ? false : prev));
       }
       syncActiveTurnFromScroll(current);
     });
-  }, [readNearBottom, syncActiveTurnFromScroll]);
+  }, [syncActiveTurnFromScroll, syncFollow]);
 
   const jumpToBottom = useCallback(() => {
     selectedTurnLockRef.current = null;
     programmaticJumpAwayUntilRef.current = 0;
-    isNearBottomRef.current = true;
+    followingRef.current = true;
     setAwayFromBottom(false);
     setHasNewContent(false);
     setActiveTurnIndex(Math.max(0, turns.length - 1));
@@ -709,7 +746,7 @@ export const MessageStream = memo(function MessageStream() {
 
       if (turn.turnIndex < turns.length - 1) {
         programmaticJumpAwayUntilRef.current = now + 600;
-        isNearBottomRef.current = false;
+        followingRef.current = false;
         setAwayFromBottom(true);
       } else {
         programmaticJumpAwayUntilRef.current = 0;
@@ -766,7 +803,7 @@ export const MessageStream = memo(function MessageStream() {
     const el = scrollContainerRef.current;
     if (!el || prev.sessionId !== activeSessionId || prev.detailed === detailed) return;
     cancelScrollAnim();
-    const following = isNearBottomRef.current;
+    const following = followingRef.current;
     const anchor = following ? null : findReadingAnchor(el);
     // Step details keep loading after the animation: hold until heights stay
     // unchanged for a moment, with a hard stop.
@@ -810,7 +847,6 @@ export const MessageStream = memo(function MessageStream() {
 
   const prevContentSigRef = useRef<string>("");
   const prevMsgCountRef = useRef<number>(0);
-  const hydratePinUntilRef = useRef<number>(0);
   const olderPrependSnapRef = useRef<{
     readonly sessionId: string;
     readonly prevScrollHeight: number;
@@ -832,7 +868,7 @@ export const MessageStream = memo(function MessageStream() {
         prevScrollTop: el.scrollTop,
       };
     }
-    isNearBottomRef.current = false;
+    followingRef.current = false;
     setAwayFromBottom(true);
     void loadOlderHistory(activeSessionId);
   }, [activeSessionId, historyCursor?.hasMore, historyCursor?.loadingOlder, loadOlderHistory]);
@@ -868,15 +904,22 @@ export const MessageStream = memo(function MessageStream() {
       return;
     }
 
-    if (sessionChanged || hydratedFromEmpty) {
-      hydratePinUntilRef.current = Date.now() + 200;
+    streamingRef.current = lastStatus === "streaming";
+    if (sessionChanged || hydratedFromEmpty || contentChanged) {
+      settleUntilRef.current = Date.now() + FOLLOW_SETTLE_MS;
+    }
+
+    // A reader's scroll may not have dispatched its event yet; honour it before pinning.
+    const viewport = scrollContainerRef.current;
+    if (viewport && Date.now() - lastUserInputAtRef.current < FOLLOW_SETTLE_MS) {
+      syncFollow(viewport);
     }
 
     // Judge the state captured *before* this render: a render that grows the
     // thread by more than the threshold must not look like «reader scrolled away».
     if (
       !resolveFollowAfterRender({
-        wasFollowing: isNearBottomRef.current,
+        wasFollowing: followingRef.current,
         jumpAwayUntil: programmaticJumpAwayUntilRef.current,
       })
     ) {
@@ -895,42 +938,14 @@ export const MessageStream = memo(function MessageStream() {
     if (!autoScroll || scrollAnimRafRef.current !== null) {
       return;
     }
-    const isStreaming = lastStatus === "streaming";
-    const inHydrateWindow = Date.now() < hydratePinUntilRef.current;
-    if (!sessionChanged && !contentChanged && !isStreaming && !inHydrateWindow) {
-      return;
-    }
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    if (sessionChanged || hydratedFromEmpty || inHydrateWindow) {
-      cancelStreamScrollRaf();
-      el.scrollTop = el.scrollHeight;
-      return;
-    }
-    // Coalesce streaming scroll-to-bottom into a single rAF write so it does not
-    // force a synchronous layout pass right alongside virtualizer `measureElement`.
-    if (streamScrollRafRef.current === null) {
-      streamScrollRafRef.current = requestAnimationFrame(() => {
-        streamScrollRafRef.current = null;
-        if (
-          !resolveFollowAfterRender({
-            wasFollowing: isNearBottomRef.current,
-            jumpAwayUntil: programmaticJumpAwayUntilRef.current,
-          }) ||
-          scrollAnimRafRef.current !== null
-        ) {
-          return;
-        }
-        const current = scrollContainerRef.current;
-        if (current) {
-          current.scrollTop = current.scrollHeight;
-        }
-      });
-    }
+    // Pin before paint: a deferred write lets the thread outgrow the viewport first.
+    if (viewport && isContentSettling()) pinToBottom(viewport);
   }, [
     activeSessionId,
     autoScroll,
-    cancelStreamScrollRaf,
+    isContentSettling,
+    pinToBottom,
+    syncFollow,
     contentSig,
     totalSize,
     messages.length,
@@ -941,6 +956,32 @@ export const MessageStream = memo(function MessageStream() {
     lastToolDoneCount,
     lastStatus,
   ]);
+
+  // Rows are not measured while the window is hidden, so output that arrived meanwhile
+  // still has to settle once it is shown again.
+  useEffect(() => {
+    let hiddenSig = prevContentSigRef.current;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        hiddenSig = prevContentSigRef.current;
+        return;
+      }
+      const el = scrollContainerRef.current;
+      if (
+        !el ||
+        !autoScroll ||
+        !followingRef.current ||
+        scrollAnimRafRef.current !== null ||
+        hiddenSig === prevContentSigRef.current
+      ) {
+        return;
+      }
+      settleUntilRef.current = Date.now() + FOLLOW_SETTLE_MS;
+      pinToBottom(el);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [autoScroll, pinToBottom]);
 
   const lastAssistantId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
