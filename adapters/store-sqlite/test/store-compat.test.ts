@@ -40,6 +40,61 @@ function insertCompressed(streamId: string, kind: string, payload: unknown): voi
   raw.close();
 }
 
+describe("event compression", () => {
+  const payload = (i: number) => ({
+    event: { type: "tool.end", id: `t${i}`, output: `第 ${i} 行 repeated output `.repeat(100) },
+  });
+  const storedTypes = () => {
+    const raw = new DatabaseSync(dbPath);
+    const rows = raw
+      .prepare("SELECT typeof(payload_json) AS t FROM event_log ORDER BY seq")
+      .all() as Array<{ t: string }>;
+    raw.close();
+    return rows.map((r) => r.t);
+  };
+
+  it("writes plain JSON until it is turned on", async () => {
+    const store = createSqliteStore({ filename: dbPath });
+    await store.events.append({ type: "session.event", streamId: "s", payload: payload(0) });
+    await store.close();
+    expect(storedTypes()).toEqual(["text"]);
+  });
+
+  it("compresses old events step by step, continues after a restart, and keeps every payload", async () => {
+    let store = createSqliteStore({ filename: dbPath });
+    const short = { event: { type: "turn.end" } };
+    for (let i = 0; i < 4; i++) {
+      await store.events.append({ type: "session.event", streamId: "s", payload: payload(i) });
+    }
+    await store.events.append({ type: "session.event", streamId: "s", payload: short });
+
+    const first = store.compressEvents(2);
+    expect(first.done).toBe(false);
+    expect(first.looseBytes).toBeGreaterThan(0);
+    expect(storedTypes()).toEqual(["blob", "blob", "text", "text", "text"]);
+    await store.close();
+
+    store = createSqliteStore({ filename: dbPath });
+    expect(store.compressEvents(2).done).toBe(false);
+    const last = store.compressEvents(2);
+    expect(last.done).toBe(true);
+    expect(last.looseBytes).toBeGreaterThan(first.looseBytes);
+    await store.events.appendBatch!([
+      { type: "session.event", streamId: "s", payload: payload(5) },
+      { type: "session.event", streamId: "s", payload: short },
+    ]);
+    expect(storedTypes()).toEqual(["blob", "blob", "blob", "blob", "text", "blob", "text"]);
+    const events = await store.events.read({ streamId: "s" });
+    expect(events.map((e) => e.payload)).toEqual([
+      payload(0), payload(1), payload(2), payload(3), short, payload(5), short,
+    ]);
+
+    store.compactStorage({ vacuum: true, prune: false });
+    expect(store.compressEvents(10).looseBytes).toBe(0);
+    await store.close();
+  });
+});
+
 describe("databases written by newer builds", () => {
   it("reads compressed payloads next to plain ones", async () => {
     const plain = { event: { type: "text.delta", text: "plain" } };

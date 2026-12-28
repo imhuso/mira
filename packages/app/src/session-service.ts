@@ -5972,6 +5972,12 @@ export class SessionService {
   private readonly persistedPrefixBlobKeys = new Set<string>();
   private readonly inFlightPrefixBlobWrites = new Map<string, Promise<void>>();
 
+  /** Cleanup may have deleted shared blobs, so the next save has to write them again. */
+  forgetPersistedBlobs(): void {
+    this.persistedPromptBlobKeys.clear();
+    this.persistedPrefixBlobKeys.clear();
+  }
+
   private ensurePrefixSnapshotBlobStored(
     store: Store,
     snapshot: SessionPrefixSnapshot,
@@ -20641,7 +20647,7 @@ export class SessionService {
             "team_rigor:",
             "team_plan:",
             "team_events:",
-            "team_alert:",
+            "team-alert:",
             "agent:silence_watch:",
             CACHE_INVALIDATION_KV_PREFIX,
             CACHE_FINGERPRINT_KV_PREFIX,

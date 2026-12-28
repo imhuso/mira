@@ -26,7 +26,11 @@ export function StorageHistorySection({
   const finished = runs?.filter((run) => !isActiveRun(run));
   const latest = finished?.find(
     (run) =>
-      run.trigger === "manual" || run.state !== "done" || run.removed > 0 || run.failed > 0,
+      run.trigger === "manual" ||
+      run.state !== "done" ||
+      run.removed > 0 ||
+      run.failed > 0 ||
+      run.freedBytes > 0,
   );
   const line = (run: StorageRun, prefix?: string) => (
     <span className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">

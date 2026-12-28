@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { decodeEventPayloadJson } from "../adapters/store-sqlite/src/index.ts";
 
 interface CliOptions {
   readonly sinceMs?: number;
@@ -406,7 +407,7 @@ export function collectTeamMetrics(opts: CliOptions): TeamMetricsReport {
        WHERE stream_id = ?
          AND timestamp >= ?
          AND type = 'session.event'
-         AND json_extract(payload_json, '$.event.type') = 'turn.end'`,
+         AND event_kind = 'turn.end'`,
     );
 
     const stmtInboxPeerRouted = db.query<{ id: string }, [string]>(
@@ -417,56 +418,39 @@ export function collectTeamMetrics(opts: CliOptions): TeamMetricsReport {
          AND json_extract(payload_json, '$.interceptedPeerWrite') = 1`,
     );
 
-    const stmtPromptPeerRouted = db.query<{ payload_json: string }, [string]>(
+    const stmtPrompts = db.query<{ payload_json: unknown }, [string]>(
       `SELECT payload_json
        FROM event_log
        WHERE stream_id = ?
-         AND type = 'session.user_prompt'
-         AND payload_json LIKE '%interceptedPeerWrite%'`,
+         AND type = 'session.user_prompt'`,
     );
 
-    const stmtLeadAgentWrites = db.query<{ tpath: string | null }, [string, number]>(
-      `SELECT json_extract(payload_json, '$.event.input.path') AS tpath
+    const stmtToolStarts = db.query<{ payload_json: unknown }, [string, number]>(
+      `SELECT payload_json
        FROM event_log
        WHERE stream_id = ?
          AND timestamp >= ?
          AND type = 'session.event'
-         AND json_extract(payload_json, '$.event.type') = 'tool.start'
-         AND json_extract(payload_json, '$.event.name') = 'write'
-         AND json_extract(payload_json, '$.event.input.path') LIKE 'agent://%'`,
+         AND event_kind = 'tool.start'`,
     );
 
-    const stmtPrEvents = db.query<{ timestamp: number; payload_json: string }, [string, number]>(
+    const stmtEventsSince = db.query<
+      { timestamp: number; payload_json: unknown },
+      [string, number]
+    >(
       `SELECT timestamp, payload_json
        FROM event_log
        WHERE stream_id = ?
          AND timestamp >= ?
-         AND payload_json LIKE '%/pull/%'
        ORDER BY timestamp ASC`,
     );
 
-    const stmtEventUsage = db.query<
-      {
-        inTok: number | null;
-        outTok: number | null;
-        crTok: number | null;
-        cwTok: number | null;
-        cost: number | null;
-        cnt: number;
-      },
-      [string]
-    >(
-      `SELECT
-         sum(COALESCE(json_extract(payload_json, '$.event.tokens.inputTokens'), 0)) AS inTok,
-         sum(COALESCE(json_extract(payload_json, '$.event.tokens.outputTokens'), 0)) AS outTok,
-         sum(COALESCE(json_extract(payload_json, '$.event.tokens.cacheReadTokens'), 0)) AS crTok,
-         sum(COALESCE(json_extract(payload_json, '$.event.tokens.cacheWriteTokens'), 0)) AS cwTok,
-         sum(COALESCE(json_extract(payload_json, '$.event.cost'), 0)) AS cost,
-         count(*) AS cnt
+    const stmtUsageEvents = db.query<{ payload_json: unknown }, [string]>(
+      `SELECT payload_json
        FROM event_log
        WHERE stream_id = ?
          AND type = 'session.event'
-         AND json_extract(payload_json, '$.event.type') = 'usage'`,
+         AND event_kind = 'usage'`,
     );
 
     const sessionMetrics: RootSessionTeamMetrics[] = [];
@@ -520,9 +504,11 @@ export function collectTeamMetrics(opts: CliOptions): TeamMetricsReport {
       for (const row of stmtInboxPeerRouted.all(rootId)) {
         peerRoutedIds.add(row.id);
       }
-      for (const row of stmtPromptPeerRouted.all(rootId)) {
+      for (const row of stmtPrompts.iterate(rootId)) {
         try {
-          const payload = JSON.parse(row.payload_json) as {
+          const json = decodeEventPayloadJson(row.payload_json);
+          if (!json.includes("interceptedPeerWrite")) continue;
+          const payload = JSON.parse(json) as {
             inboxMeta?: {
               items?: ReadonlyArray<{ id?: string; payload?: { interceptedPeerWrite?: boolean } }>;
             };
@@ -550,8 +536,14 @@ export function collectTeamMetrics(opts: CliOptions): TeamMetricsReport {
       }
 
       let leadWakeAuthorCount = 0;
-      for (const row of stmtLeadAgentWrites.all(rootId, firstDispatchAt)) {
-        const rawPath = (row.tpath ?? "").trim();
+      for (const row of stmtToolStarts.iterate(rootId, firstDispatchAt)) {
+        const json = decodeEventPayloadJson(row.payload_json);
+        if (!json.includes("agent://")) continue;
+        const { event } = JSON.parse(json) as {
+          event?: { name?: string; input?: { path?: unknown } };
+        };
+        if (event?.name !== "write" || typeof event.input?.path !== "string") continue;
+        const rawPath = event.input.path.trim();
         if (!rawPath.toLowerCase().startsWith("agent://")) continue;
         const rest = rawPath.slice("agent://".length);
         const slashIdx = rest.indexOf("/");
@@ -606,16 +598,17 @@ export function collectTeamMetrics(opts: CliOptions): TeamMetricsReport {
       let earliestPrAt: number | null = null;
 
       for (const sid of treeSessionIds) {
-        for (const ev of stmtPrEvents.all(sid, firstDispatchAt)) {
+        for (const ev of stmtEventsSince.iterate(sid, firstDispatchAt)) {
+          const json = decodeEventPayloadJson(ev.payload_json);
           // Only match PR URLs created via gh pr create / github_issue_pr or matching session's bound PRs
-          const matches = ev.payload_json.match(prUrlRegex);
+          const matches = json.match(prUrlRegex);
           if (!matches) continue;
           const isBoundMatch =
             prUrlSet.size > 0 && matches.some((u) => prUrlSet.has(u));
           const isGhPrCreate =
-            ev.payload_json.includes("gh pr create") ||
-            ev.payload_json.includes("github_issue_pr") ||
-            ev.payload_json.includes('"pullRequest"');
+            json.includes("gh pr create") ||
+            json.includes("github_issue_pr") ||
+            json.includes('"pullRequest"');
           if (isBoundMatch || (prUrlSet.size === 0 && isGhPrCreate)) {
             for (const u of matches) prUrlSet.add(u);
             if (earliestPrAt === null || ev.timestamp < earliestPrAt) {
@@ -670,20 +663,32 @@ export function collectTeamMetrics(opts: CliOptions): TeamMetricsReport {
             return;
           }
         }
-        const evUsage = stmtEventUsage.get(sid);
-        if (evUsage && evUsage.cnt > 0) {
-          const inT = evUsage.inTok ?? 0;
-          const outT = evUsage.outTok ?? 0;
-          const crT = evUsage.crTok ?? 0;
-          const cwT = evUsage.cwTok ?? 0;
+        let hasUsage = false;
+        for (const row of stmtUsageEvents.iterate(sid)) {
+          hasUsage = true;
+          const { event } = JSON.parse(decodeEventPayloadJson(row.payload_json)) as {
+            event: {
+              tokens?: {
+                inputTokens?: number;
+                outputTokens?: number;
+                cacheReadTokens?: number;
+                cacheWriteTokens?: number;
+              };
+              cost?: number;
+            };
+          };
+          const inT = event.tokens?.inputTokens ?? 0;
+          const outT = event.tokens?.outputTokens ?? 0;
+          const crT = event.tokens?.cacheReadTokens ?? 0;
+          const cwT = event.tokens?.cacheWriteTokens ?? 0;
           inputTokens += inT;
           outputTokens += outT;
           cacheReadTokens += crT;
           cacheWriteTokens += cwT;
           totalTokens += inT + outT + crT + cwT;
-          totalCost += evUsage.cost ?? 0;
-          return;
+          totalCost += event.cost ?? 0;
         }
+        if (hasUsage) return;
         if (fallbackAgent) {
           totalTokens += fallbackAgent.tokens ?? 0;
           totalCost += fallbackAgent.cost ?? 0;

@@ -1372,6 +1372,13 @@ export interface StorageCompactResult {
   readonly pruned: StoragePruneResult;
 }
 
+export interface EventCompressionProgress {
+  /** True when every stored event has been looked at. */
+  readonly done: boolean;
+  /** Bytes saved since the last full compaction; part of them only returns to the disk with the next one. */
+  readonly looseBytes: number;
+}
+
 export interface Store {
   readonly kv: KvStore;
   readonly events: EventLog;
@@ -1397,6 +1404,12 @@ export interface Store {
     readonly prune?: boolean;
     readonly policy?: StorageRetentionPolicy;
   }): StorageCompactResult;
+  /**
+   * Optional event compression. The first call also turns it on for new events; every call
+   * compresses up to `maxRows` older ones and continues where the last call stopped.
+   * Call it only when any build the user may roll back to can read compressed events.
+   */
+  compressEvents?(maxRows: number): EventCompressionProgress;
   /** Optional read-only estimate of reclaimable bytes from SQLite freelist pages. */
   reclaimableBytes?(): number;
   /** Optional hint for SQLite-backed stores to release non-essential page cache memory when idle. */
