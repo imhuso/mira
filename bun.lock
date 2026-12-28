@@ -236,6 +236,7 @@
         "@mira/plugin-privacy-model": "workspace:*",
         "@mira/plugin-privacy-rules": "workspace:*",
         "@mira/plugin-web-search": "workspace:*",
+        "@mira/plugin-word-completion": "workspace:*",
       },
     },
     "plugins/ecosystem-discovery": {
@@ -332,6 +333,14 @@
         "@mira/kernel": "workspace:*",
         "@mira/tool-api": "workspace:*",
         "zod": "^4.0.0",
+      },
+    },
+    "plugins/word-completion": {
+      "name": "@mira/plugin-word-completion",
+      "version": "0.1.0",
+      "dependencies": {
+        "@mira/kernel": "workspace:*",
+        "@mira/ui-api": "workspace:*",
       },
     },
   },
@@ -657,6 +666,8 @@
     "@mira/plugin-privacy-rules": ["@mira/plugin-privacy-rules@workspace:plugins/privacy-rules"],
 
     "@mira/plugin-web-search": ["@mira/plugin-web-search@workspace:plugins/web-search"],
+
+    "@mira/plugin-word-completion": ["@mira/plugin-word-completion@workspace:plugins/word-completion"],
 
     "@mira/plugins-all": ["@mira/plugins-all@workspace:plugins/all"],
 

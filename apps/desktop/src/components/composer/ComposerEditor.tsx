@@ -37,6 +37,8 @@ export interface ComposerEditorProps {
   readonly placeholder: string;
   readonly ghostText?: string;
   readonly ghostHintLabel?: string;
+  /** Gray text shown at the caret, not part of the value. */
+  readonly completion?: { readonly at: number; readonly text: string };
   readonly ariaLabel: string;
   readonly disabled?: boolean;
   readonly tokens: readonly ComposerInlineToken[];
@@ -242,6 +244,44 @@ function buildTokenDecorations(
   return builder.finish();
 }
 
+class CompletionWidget extends WidgetType {
+  constructor(private readonly text: string) {
+    super();
+  }
+
+  override eq(other: WidgetType): boolean {
+    return other instanceof CompletionWidget && other.text === this.text;
+  }
+
+  override toDOM(): HTMLElement {
+    const el = document.createElement("span");
+    el.className = "cm-composer-completion";
+    el.setAttribute("aria-hidden", "true");
+    el.textContent = this.text;
+    return el;
+  }
+}
+
+const setCompletionEffect = StateEffect.define<{ at: number; text: string } | null>();
+
+/** Any edit or caret move removes the text until the next `completion` arrives. */
+const completionField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(decos, tr) {
+    for (const effect of tr.effects) {
+      if (!effect.is(setCompletionEffect)) continue;
+      const next = effect.value;
+      const { main } = tr.state.selection;
+      if (!next || !main.empty || main.head !== next.at) return Decoration.none;
+      return Decoration.set(
+        Decoration.widget({ widget: new CompletionWidget(next.text), side: 1 }).range(next.at),
+      );
+    }
+    return tr.docChanged || tr.selection ? Decoration.none : decos;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
 function buildPlaceholderContent(
   placeholder: string,
   ghostText?: string,
@@ -275,6 +315,7 @@ export const ComposerEditor = forwardRef<
     placeholder,
     ghostText,
     ghostHintLabel,
+    completion,
     ariaLabel,
     disabled = false,
     tokens,
@@ -383,6 +424,7 @@ export const ComposerEditor = forwardRef<
         history(),
         keymap.of([...defaultKeymap, ...historyKeymap]),
         tokenField,
+        completionField,
         placeholderCompartmentRef.current.of(
           cmPlaceholder(
             buildPlaceholderContent(placeholder, ghostText, ghostHintLabel),
@@ -490,6 +532,19 @@ export const ComposerEditor = forwardRef<
       }),
     });
   }, [tokens, skillClickHint, fileClickHint, gitClickHint]);
+
+  const completionAt = completion?.at;
+  const completionText = completion?.text;
+  // `value` is a dependency because every edit clears the shown text.
+  useLayoutEffect(() => {
+    viewRef.current?.dispatch({
+      effects: setCompletionEffect.of(
+        completionAt !== undefined && completionText
+          ? { at: completionAt, text: completionText }
+          : null,
+      ),
+    });
+  }, [value, completionAt, completionText]);
 
   // Sync dynamic placeholder / ghost text / disabled / aria-label without recreating view.
   useEffect(() => {

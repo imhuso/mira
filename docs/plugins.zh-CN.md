@@ -96,6 +96,7 @@ bun build src/index.ts --target=bun --outfile dist/index.js
 | `channel` | 消息通道 |
 | `secretary` | 启用秘书 |
 | `ui.page`、`ui.status`、`ui.composer.top`、`ui.content` | 声明式页面、状态项、会话上方横幅、聊天内容渲染 |
+| `composer.completion` | 输入框打字时的补全提示 |
 | `deeplink.handler` | `mira://plugin/<id>/...` 链接 |
 
 类型定义在 `packages/*-api`。

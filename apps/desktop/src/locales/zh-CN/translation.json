@@ -3339,6 +3339,10 @@
           "name": "需求看板",
           "description": "在一个页面里查看、新建、认领和开工项目需求，不依赖 GitHub 也能使用。"
         },
+        "word-completion": {
+          "name": "输入补全",
+          "description": "打字时用灰色文字提示当前词的剩余部分，从你发送过的消息学习。只在本机运行，不调用模型。"
+        },
         "issue-local": {
           "name": "本地需求",
           "description": "用项目目录里的 Markdown 文件保存需求，没有 GitHub 的项目也能建立需求看板。"

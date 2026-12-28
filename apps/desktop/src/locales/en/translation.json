@@ -3339,6 +3339,10 @@
           "name": "Issue Board",
           "description": "View, create, claim, and start work on project issues in one place without requiring GitHub."
         },
+        "word-completion": {
+          "name": "Word Completion",
+          "description": "Suggests the rest of the word you are typing as gray text, learned from the messages you sent. Runs on this computer and does not call a model."
+        },
         "issue-local": {
           "name": "Local Issues",
           "description": "Stores project issues as Markdown files in the repository so any project can use the issue board."

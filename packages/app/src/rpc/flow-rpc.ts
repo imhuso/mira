@@ -119,6 +119,25 @@ export function registerFlowRpcCommands(ctx: RpcContext): void {
     handler: handleImportHistory,
   });
 
+  ctx.commands.register({
+    id: "prompt.complete",
+    domain: "prompt",
+    action: "complete",
+    kind: "query",
+    description: "Suggest the rest of the word being typed, learned locally from prompt history",
+    positionalArgs: ["before"],
+    inputSchema: {
+      type: "object",
+      required: ["before"],
+      properties: {
+        before: { type: "string", description: "Prompt text up to the caret" },
+      },
+    },
+    outputSchema: { type: "object" },
+    handler: (p: Record<string, unknown>) =>
+      ctx.composerCompletion.complete(requireString(p, "before")),
+  });
+
   // ---------------------------------------------------------------------------
   // E6: Directory path completion for `/move <path>`
   // ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ import { privacyModelPlugin } from "@mira/plugin-privacy-model";
 import { privacyRulesPlugin } from "@mira/plugin-privacy-rules";
 import { ecosystemDiscoveryPlugin } from "@mira/plugin-ecosystem-discovery";
 import { webSearchPlugin } from "@mira/plugin-web-search";
+import { wordCompletionPlugin } from "@mira/plugin-word-completion";
 
 /**
  * Aggregated list of plugins bundled with Mira. Plugins for one specific service or
@@ -26,6 +27,7 @@ export const builtinPlugins: readonly PluginManifest[] = [
   githubIssuesPlugin,
   issueLocalPlugin,
   issueBoardPlugin,
+  wordCompletionPlugin,
 ];
 
 export { runPrivacyModelWorker } from "@mira/plugin-privacy-model";
