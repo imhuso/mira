@@ -333,6 +333,8 @@
   },
   "sidebar": {
     "collapse": "Hide sidebar",
+    "updateAvailable": "v{{version}} available",
+    "updateAction": "Update",
     "projectsHeading": "Projects",
     "statusFilter": "Filter threads by status",
     "threads": "Threads",
@@ -2853,7 +2855,7 @@
       "updateChannelStable": "Stable",
       "updateChannelBeta": "Beta",
       "updateAutoCheckLabel": "Check automatically",
-      "updateAutoCheckHint": "Looks for a new version on GitHub once a day and notifies you. You choose when to install.",
+      "updateAutoCheckHint": "Looks for a new version on GitHub (daily, or hourly on Beta) and notifies you. You choose when to install.",
       "updateDowngradeTitle": "Install the older v{{version}}?",
       "updateDowngradeDescription": "You are running v{{current}}. Data or settings created by the newer version may not work in v{{version}}. Mira checks that the older version can start before switching.",
       "updateErrors": {

@@ -35,6 +35,7 @@ import { Composer } from "./components/Composer.tsx";
 import { EmptyHome } from "./components/EmptyHome.tsx";
 import { useDelayedLoading } from "./lib/use-ui-motion.ts";
 import { HoldToQuitOverlay } from "./components/HoldToQuitOverlay.tsx";
+import { UpdateIndicator } from "./components/sidebar/UpdateIndicator.tsx";
 import { UpdateRestartOverlay } from "./components/UpdateRestartOverlay.tsx";
 import { PerfHud } from "./components/PerfHud.tsx";
 import { OpenInControl } from "./components/OpenInControl.tsx";
@@ -2121,6 +2122,7 @@ export function App() {
                     >
                       <SquarePen strokeWidth={1.5} />
                     </IconButton>
+                    <UpdateIndicator placement="topbar" />
                   </>
                 )}
                 {jumpReturnSession && jumpReturnTitle && (

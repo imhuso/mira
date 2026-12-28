@@ -107,6 +107,7 @@ import {
   type ProjectRevealRequest,
 } from "./sidebar/ProjectSection.tsx";
 import { SidebarStatusLegend } from "./sidebar/SidebarStatusLegend.tsx";
+import { UpdateIndicator } from "./sidebar/UpdateIndicator.tsx";
 import { ConfirmDialog } from "./ui/confirm-dialog.tsx";
 import { useHostingEntryStore } from "./hosting/entry/hosting-entry-store.ts";
 import { autopilotKey, useAutopilotStore } from "../store/autopilot-store.ts";
@@ -1984,6 +1985,8 @@ export const Sidebar = memo(function Sidebar({
             </div>
           )}
         </div>
+
+        <UpdateIndicator placement="sidebar" />
 
         {/* Bottom utility row: Settings + Archived threads modal button */}
         <div

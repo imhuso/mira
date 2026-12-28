@@ -49,13 +49,20 @@ const DOWNLOAD_STALL_TIMEOUT_MS = 60_000;
 const PROGRESS_INTERVAL_MS = 250;
 /** Longer than the daemon's health confirmation, after which the old app is no longer needed. */
 const SETTLE_DELAY_MS = 90_000;
-const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
-/** Polled rather than scheduled a day ahead: a timer does not advance while the computer sleeps. */
-const AUTO_CHECK_POLL_MS = 60 * 60 * 1000;
+const AUTO_CHECK_INTERVAL_MS: Record<UpdateChannel, number> = {
+  stable: 24 * 60 * 60 * 1000,
+  beta: 60 * 60 * 1000,
+};
+/** Core checks when it starts, unless it did so this recently. */
+const START_CHECK_INTERVAL_MS = 10 * 60 * 1000;
+/** Polled rather than scheduled ahead: a timer does not advance while the computer sleeps. */
+const AUTO_CHECK_POLL_MS = 10 * 60 * 1000;
 
-/** Survives restarts, so restarting Mira neither checks nor notifies again. */
-interface AutoCheckRecord {
+/** The last successful check. Survives restarts, so a found version stays visible and is announced once. */
+interface CheckRecord {
   readonly checkedAt: number;
+  readonly channel?: UpdateChannel;
+  readonly version?: string;
   readonly notifiedVersion?: string;
 }
 
@@ -118,6 +125,8 @@ export class UpdateService {
   private progress: UpdateStatus["progress"];
   /** Manifest of the release found by the last check. */
   private release: UpdateManifest | undefined;
+  /** Version of `release`, or the one a previous process found; installing the latter checks again. */
+  private foundVersion: string | undefined;
   private lastCheckedAt: string | undefined;
   private error: UpdateStatus["error"];
   private lastChannel: UpdateChannel;
@@ -160,9 +169,11 @@ export class UpdateService {
       this.lastChannel = channel;
       // What was found belongs to the previous channel.
       this.release = undefined;
+      this.foundVersion = undefined;
       this.lastCheckedAt = undefined;
       this.error = undefined;
       this.emitChanged();
+      if (this.autoCheckTimer) this.runAutoCheck();
     });
   }
 
@@ -237,8 +248,8 @@ export class UpdateService {
   getStatus(): UpdateStatus {
     const supported = this.platform === "darwin-arm64" && this.resolveInstalledApp() !== undefined;
     const available =
-      this.release && compareReleaseVersions(this.release.version, this.version) !== 0
-        ? toUpdateInfo(this.release.version, this.version)
+      this.foundVersion && compareReleaseVersions(this.foundVersion, this.version) !== 0
+        ? toUpdateInfo(this.foundVersion, this.version)
         : undefined;
     return {
       supported,
@@ -285,46 +296,79 @@ export class UpdateService {
     this.error = undefined;
     this.setPhase("checking");
     const channel = this.getChannel();
+    const checkedAt = Date.now();
+    let current = false;
     try {
       const release = await findRelease(channel, this.request);
       // The channel changed meanwhile: this answer is for the wrong one.
-      if (channel === this.getChannel()) {
+      current = channel === this.getChannel();
+      if (current) {
         this.release = release;
-        this.lastCheckedAt = new Date().toISOString();
+        this.foundVersion = release?.version;
+        this.lastCheckedAt = new Date(checkedAt).toISOString();
       }
     } catch (err) {
       throw this.fail(err, "network");
     }
     this.setPhase("idle");
+    if (current) {
+      const notifiedVersion = this.readCheckRecord()?.notifiedVersion;
+      writeJsonAtomic(this.autoCheckFile, {
+        checkedAt,
+        channel,
+        ...(this.foundVersion ? { version: this.foundVersion } : {}),
+        ...(notifiedVersion ? { notifiedVersion } : {}),
+      } satisfies CheckRecord);
+    }
     return this.getStatus();
   }
 
-  private runAutoCheck(): void {
-    this.autoCheckIfDue().catch((err: unknown) => console.warn("[update] Automatic check failed:", err));
+  private readCheckRecord(): CheckRecord | undefined {
+    return readJsonSafe<CheckRecord>(this.autoCheckFile) ?? undefined;
   }
 
-  /** Runs the daily check when it is enabled and due. Only reports a newer version; never installs it. */
-  private async autoCheckIfDue(): Promise<void> {
+  /** Shows what the previous process found, unless it no longer applies. */
+  private restoreLastCheck(): void {
+    const last = this.readCheckRecord();
+    if (!last || last.channel !== this.getChannel()) return;
+    this.lastCheckedAt = new Date(last.checkedAt).toISOString();
+    if (last.version && compareReleaseVersions(last.version, this.version) > 0) {
+      this.foundVersion = last.version;
+    }
+    this.emitChanged();
+  }
+
+  private runAutoCheck(interval = AUTO_CHECK_INTERVAL_MS[this.getChannel()]): void {
+    this.autoCheckIfDue(interval).catch((err: unknown) =>
+      console.warn("[update] Automatic check failed:", err),
+    );
+  }
+
+  /** Checks when enabled and due. Only reports a newer version; never installs it. */
+  private async autoCheckIfDue(interval: number): Promise<void> {
     if (!this.getAutoCheck() || this.phase !== "idle" || !this.getStatus().supported) return;
-    const last = readJsonSafe<AutoCheckRecord>(this.autoCheckFile);
-    const now = Date.now();
-    if (last && now >= last.checkedAt && now - last.checkedAt < AUTO_CHECK_INTERVAL_MS) return;
+    const last = this.readCheckRecord();
+    const age = last?.channel === this.getChannel() ? Date.now() - last.checkedAt : -1;
+    if (age >= 0 && age < interval) return;
+    // Nobody asked for this check: it must not hide that the last update was rolled back.
+    const rolledBack = this.error?.code === "rolled-back" ? this.error : undefined;
     let available: UpdateInfo | undefined;
     try {
       available = (await this.check()).available;
     } catch {
-      // Nobody asked for this check: leave no error behind and try again at the next poll.
-      this.error = undefined;
+      // Leave no error behind and try again at the next poll.
+      this.error = rolledBack;
       this.emitChanged();
       return;
     }
+    if (rolledBack) {
+      this.error = rolledBack;
+      this.emitChanged();
+    }
     const found = available && !available.downgrade ? available : undefined;
-    const notifiedVersion = found?.version ?? last?.notifiedVersion;
-    writeJsonAtomic(this.autoCheckFile, {
-      checkedAt: now,
-      ...(notifiedVersion ? { notifiedVersion } : {}),
-    } satisfies AutoCheckRecord);
-    if (!found || found.version === last?.notifiedVersion) return;
+    const record = this.readCheckRecord();
+    if (!found || !record || found.version === record.notifiedVersion) return;
+    writeJsonAtomic(this.autoCheckFile, { ...record, notifiedVersion: found.version } satisfies CheckRecord);
     await this.kernel.services
       .tryGet<NotificationService>(NOTIFICATION_SERVICE_NAME)
       ?.notify({
@@ -491,9 +535,10 @@ export class UpdateService {
   start(): void {
     if (this.headless) return;
     this.settlePendingUpdate();
+    this.restoreLastCheck();
     this.autoCheckTimer = setInterval(() => this.runAutoCheck(), AUTO_CHECK_POLL_MS);
     this.autoCheckTimer.unref?.();
-    this.runAutoCheck();
+    this.runAutoCheck(START_CHECK_INTERVAL_MS);
   }
 
   private settlePendingUpdate(): void {

@@ -333,6 +333,8 @@
   },
   "sidebar": {
     "collapse": "收起侧栏",
+    "updateAvailable": "新版本 v{{version}}",
+    "updateAction": "更新",
     "projectsHeading": "项目",
     "statusFilter": "按状态筛选会话",
     "threads": "会话",
@@ -2853,7 +2855,7 @@
       "updateChannelStable": "正式版",
       "updateChannelBeta": "测试版",
       "updateAutoCheckLabel": "自动检查更新",
-      "updateAutoCheckHint": "每天从 GitHub 检查一次新版本，发现后提醒你，由你决定何时安装。",
+      "updateAutoCheckHint": "自动从 GitHub 检查新版本（正式版每天，测试版每小时），发现后提醒你，由你决定何时安装。",
       "updateDowngradeTitle": "安装较旧的 v{{version}}？",
       "updateDowngradeDescription": "当前运行的是 v{{current}}。新版本产生的数据或设置在 v{{version}} 中可能无法使用。切换前会先检查旧版本能否正常启动。",
       "updateErrors": {
