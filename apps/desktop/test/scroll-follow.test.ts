@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   NEAR_BOTTOM_THRESHOLD_PX,
   resolveFollowAfterRender,
+  resolveFollowOnScroll,
   resolveNearBottom,
 } from "../src/lib/scroll-follow.ts";
 
@@ -56,5 +57,50 @@ describe("scroll-follow", () => {
     expect(resolveFollowAfterRender({ wasFollowing: true, now: 1_400, jumpAwayUntil: 1_400 })).toBe(
       true,
     );
+  });
+
+  it("releases follow-mode only when the reader moves up", () => {
+    const pinned = metrics(1800);
+    const on = (next: ReturnType<typeof metrics>, wasFollowing = true, contentSettling = true) =>
+      resolveFollowOnScroll({ wasFollowing, previous: pinned, metrics: next, contentSettling });
+    // The thread outgrew the viewport between a pin and its scroll event.
+    expect(on(metrics(1800, 9000))).toBe(true);
+    expect(on(metrics(1900, 9000))).toBe(true);
+    // Even a short upward scroll releases it, including while content grows.
+    expect(on(metrics(1760))).toBe(false);
+    expect(on(metrics(1760, 9000))).toBe(false);
+    // Rows collapsing above the viewport are not the reader.
+    expect(
+      resolveFollowOnScroll({
+        wasFollowing: true,
+        previous: metrics(1760),
+        metrics: metrics(1700, 2340),
+        contentSettling: true,
+      }),
+    ).toBe(true);
+    // Scrolling down inside a card expanded while idle is reading, not following.
+    expect(on(metrics(1900, 9000), true, false)).toBe(false);
+  });
+
+  it("re-attaches only when the reader comes back to the bottom", () => {
+    const detached = metrics(1000);
+    const on = (next: ReturnType<typeof metrics>) =>
+      resolveFollowOnScroll({
+        wasFollowing: false,
+        previous: detached,
+        metrics: next,
+        contentSettling: true,
+      });
+    expect(on(metrics(1400))).toBe(false);
+    expect(on(metrics(1750))).toBe(true);
+    const nudged = metrics(1760);
+    expect(
+      resolveFollowOnScroll({
+        wasFollowing: false,
+        previous: nudged,
+        metrics: nudged,
+        contentSettling: true,
+      }),
+    ).toBe(false);
   });
 });
