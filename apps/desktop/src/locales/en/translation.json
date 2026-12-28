@@ -120,7 +120,7 @@
     "update": {
       "available": {
         "title": "Mira v{{version}} is available",
-        "message": "Install it in Settings → General."
+        "message": "Click Update in the Mira sidebar to install it."
       }
     },
     "automation": {

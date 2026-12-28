@@ -3,9 +3,11 @@ import type { TFunction } from "i18next";
 import { CircleArrowUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
+import { formatUserError } from "../../lib/humanize-error.ts";
 import { useCommandsAllowed } from "../../lib/use-command-allowed.ts";
-import { useSettingsStore } from "../../store/settings-store.ts";
+import { toast } from "../../store/toast-store.ts";
 import { useUpdateStore } from "../../store/update-store.ts";
+import { Tooltip } from "../ui/tooltip.tsx";
 
 const REQUIRED_COMMANDS = ["update.status", "update.install"] as const;
 
@@ -31,24 +33,32 @@ function describeUpdate(status: UpdateStatus, t: TFunction): string | undefined 
 }
 
 /**
- * Stays visible while a newer version can be installed; opens the update settings.
+ * Stays visible while a newer version can be installed. One click installs it and restarts,
+ * without leaving the current view; `UpdateRestartOverlay` reports a failure after that.
  * Looks the same everywhere: `className` only positions it.
  */
 export function UpdateIndicator({ className }: { readonly className: string }) {
   const { t } = useTranslation();
   const allowed = useCommandsAllowed(REQUIRED_COMMANDS);
   const status = useUpdateStore((s) => s.status);
-  const openSettingsItem = useSettingsStore((s) => s.openSettingsItem);
+  const installUpdate = useUpdateStore((s) => s.installUpdate);
   const label = allowed && status ? describeUpdate(status, t) : undefined;
   if (!status || !label) return null;
 
   const waiting = status.phase === "idle" || status.phase === "checking";
-  return (
+  const install = () => {
+    installUpdate({ allowDowngrade: false }).catch((err: unknown) => {
+      const code = useUpdateStore.getState().status?.error?.code;
+      toast.error(code ? t(`settings.general.updateErrors.${code}`) : formatUserError(err, t));
+    });
+  };
+  const button = (
     <button
       type="button"
-      onClick={() => openSettingsItem("general.update")}
+      disabled={status.phase !== "idle"}
+      onClick={install}
       className={cn(
-        "ui-fade-in flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-[7.5px] bg-[var(--brand-soft)] px-2.5 text-[12.5px] font-medium text-[var(--brand)] transition-opacity duration-[120ms] ease-[var(--ease)] hover:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]",
+        "ui-fade-in flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-[7.5px] bg-[var(--brand-soft)] px-2.5 text-[12.5px] font-medium text-[var(--brand)] transition-opacity duration-[120ms] ease-[var(--ease)] enabled:hover:opacity-85 disabled:cursor-default focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]",
         className,
       )}
     >
@@ -57,4 +67,5 @@ export function UpdateIndicator({ className }: { readonly className: string }) {
       {waiting && <span className="ml-auto shrink-0">{t("sidebar.updateAction")}</span>}
     </button>
   );
+  return waiting ? <Tooltip content={t("settings.general.updateInstall")}>{button}</Tooltip> : button;
 }

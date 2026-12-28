@@ -120,7 +120,7 @@
     "update": {
       "available": {
         "title": "Mira v{{version}} 可以更新了",
-        "message": "可在「设置 → 通用」中安装。"
+        "message": "在 Mira 侧栏点「更新」即可安装。"
       }
     },
     "automation": {

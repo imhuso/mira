@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import type { UpdateStatus } from "@mira/ui-api";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { UpdateIndicator } from "../src/components/sidebar/UpdateIndicator.tsx";
+import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 import { useSessionStore } from "../src/store/session-store.ts";
-import { useSettingsStore } from "../src/store/settings-store.ts";
 import { useUpdateStore } from "../src/store/update-store.ts";
 
 const show = (extra: Partial<UpdateStatus>) => {
@@ -19,27 +19,37 @@ const show = (extra: Partial<UpdateStatus>) => {
       ...extra,
     },
   });
-  render(<UpdateIndicator className="" />);
+  render(
+    <TooltipProvider>
+      <UpdateIndicator className="" />
+    </TooltipProvider>,
+  );
 };
 
 afterEach(() => {
   cleanup();
   useUpdateStore.setState({ status: null });
   useSessionStore.setState({ deniedCommands: {} });
-  useSettingsStore.setState({ settingsOpen: false, locateSettingId: null });
 });
 
 describe("UpdateIndicator", () => {
-  it.each(["idle", "checking"] as const)("points to the update settings while %s", (phase) => {
-    show({ phase });
+  it("installs the update in place with one click", () => {
+    const installUpdate = vi.fn(async () => {});
+    useUpdateStore.setState({ installUpdate });
+    show({});
     const button = screen.getByRole("button");
     expect(button.textContent).toContain("v1.0.1");
     fireEvent.click(button);
-    expect(useSettingsStore.getState()).toMatchObject({
-      settingsOpen: true,
-      locateSettingId: "general.update",
-    });
+    expect(installUpdate).toHaveBeenCalledWith({ allowDowngrade: false });
   });
+
+  it.each(["checking", "downloading", "installing", "switching"] as const)(
+    "cannot start a second update while %s",
+    (phase) => {
+      show({ phase });
+      expect(screen.getByRole<HTMLButtonElement>("button").disabled).toBe(true);
+    },
+  );
 
   it("shows the download progress", () => {
     show({ phase: "downloading", progress: { received: 42, total: 100 } });

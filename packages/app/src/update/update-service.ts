@@ -374,7 +374,7 @@ export class UpdateService {
       ?.notify({
         source: "core",
         title: `Mira v${found.version} is available`,
-        message: "Install it in Settings → General.",
+        message: "Click Update in the Mira sidebar to install it.",
         code: "update.available",
         params: { version: found.version },
         level: "info",
