@@ -337,7 +337,7 @@ describe("storage settings", () => {
     expect(screen.getByText("Area 7")).toBeTruthy();
   });
 
-  it("keeps routine cleanups that did nothing out of the short history", async () => {
+  it("folds the history behind the latest cleanup that did something", async () => {
     const quiet: StorageRun = { ...RUN, trigger: "automatic", state: "done", removed: 0, skipped: 7, freedBytes: 0 };
     core.replies["storage.history"] = () => ({
       runs: [
@@ -346,9 +346,10 @@ describe("storage settings", () => {
       ],
     });
     await renderPage();
-    expect(await screen.findByText("2 failed")).toBeTruthy();
+    const latest = await screen.findByRole("button", { name: /^Latest/ });
+    expect(within(latest).getByText("2 failed")).toBeTruthy();
     expect(screen.queryByText("7 skipped")).toBeNull();
-    fireEvent.click(button("Show all"));
+    fireEvent.click(latest);
     expect(screen.getByText("7 skipped")).toBeTruthy();
   });
 
@@ -585,7 +586,8 @@ describe("storage settings", () => {
       ],
     });
     await renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: /^Automatic cleanup/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Latest/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Automatic cleanup/ }));
     const row = screen.getByText("Subagent sessions").closest("li") as HTMLElement;
     expect(within(row).getByText("4")).toBeTruthy();
     expect(screen.queryByText("Delivered session messages")).toBeNull();
