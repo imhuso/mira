@@ -204,7 +204,11 @@ function MemberRowModel({
         model={model}
         effort={agent.thinkingLevel}
         iconSize={12}
-        detail={{ touchPopover: false }}
+        detail={{
+          channelModel: agent.model,
+          via: served && served !== agent.model ? agent.model : undefined,
+          touchPopover: false,
+        }}
         className="min-w-0 text-[10.5px]"
       />
     </>
@@ -1200,7 +1204,12 @@ export const SessionAgentTabs = memo(function SessionAgentTabs({
                                 model={parentModel}
                                 effort={parentSession?.thinkingLevel}
                                 iconSize={12}
-                                detail
+                                detail={{
+                                  channelModel: parentSession?.model?.provider
+                                    ? `${parentSession.model.provider}/${parentSession.model.id}`
+                                    : undefined,
+                                  touchPopover: false,
+                                }}
                                 className="min-w-0 text-[10.5px]"
                               />
                             </>

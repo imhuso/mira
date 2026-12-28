@@ -299,7 +299,8 @@ export const ModelPicker = memo(function ModelPicker({
         ? findModelHealthEntry(modelHealthEntries, resolvedEntry.provider, resolvedEntry.id)
         : undefined;
       const resolvedProvider = resolvedEntry ? providerById.get(resolvedEntry.provider) : undefined;
-      const displayName = resolvedEntry ? getModelDisplayName(resolvedEntry) : modelRef || c.model;
+      const displayName = resolvedEntry ? getModelDisplayName(resolvedEntry)
+        : (resolveModelRefIdentity(modelRef || c.model, modelEntries, providers)?.name ?? c.model);
       const effortBadge = effort ? getLocalizedReasoningLabel(effort, t, true) : null;
       const fallbackEntry: EnrichedModelEntry = resolvedEntry ?? {
         id: modelRef || c.model,
@@ -560,7 +561,7 @@ export const ModelPicker = memo(function ModelPicker({
   const configuredTriggerLabel = selected
     ? selectedEntry
       ? getModelDisplayName(selectedEntry)
-      : selected.id
+      : (selectedRefIdentity?.name ?? selected.id)
     : autoLabel;
   const triggerLabel = servedTriggerDisplay ? servedTriggerDisplay.label : configuredTriggerLabel;
   const triggerVendor = servedTriggerDisplay ? servedTriggerDisplay.vendor : selectedVendor;

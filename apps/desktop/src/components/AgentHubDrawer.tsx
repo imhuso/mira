@@ -62,7 +62,6 @@ import { AgentRecoveryActions, useReassignRoles } from "./stream/AgentRecoveryAc
 import { useKeybindingsStore } from "../store/keybindings-store.ts";
 import { useEffectiveActiveProject } from "../store/effective-project.ts";
 import { useSessionStore, type ApprovalItem } from "../store/session-store.ts";
-import { formatAgentModelLabel } from "./models/model-display.ts";
 import { Button } from "./ui/button.tsx";
 import {
   DropdownMenu,
@@ -218,7 +217,6 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
     hubOpen ? s.approvalsBySession : EMPTY_APPROVALS,
   );
   const storeCwd = useSessionStore((s) => s.cwd);
-  const modelEntries = useSessionStore((s) => s.modelEntries);
   const activeProject = useEffectiveActiveProject();
 
   const effectiveCwd =
@@ -2052,10 +2050,6 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
                       (agent.endedAt ?? now) - agent.startedAt,
                     );
                     const displayModelRaw = agent.servedModel ?? agent.model;
-                    const modelLabel = formatAgentModelLabel(
-                      displayModelRaw,
-                      modelEntries,
-                    );
                     const linesAdded =
                       agent.isolation?.linesAdded ?? agent.linesAdded;
                     const linesRemoved =
@@ -2451,14 +2445,16 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
                           <HubFact label={t("agentHub.facts.role")}>
                             <span className="truncate">{roleLabel}</span>
                           </HubFact>
-                          {modelLabel && (
+                          {displayModelRaw && (
                             <HubFact label={t("agentHub.facts.model")}>
                               <ModelDisplay
-                                model={displayModelRaw || modelLabel}
-                                name={modelLabel}
+                                model={displayModelRaw}
                                 effort={agent.thinkingLevel}
                                 iconSize={12}
-                                detail
+                                detail={{
+                                  channelModel: agent.model,
+                                  via: agent.servedModel ? agent.model : undefined,
+                                }}
                                 className="min-w-0"
                               />
                               {agent.verdict?.vendor &&

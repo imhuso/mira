@@ -54,7 +54,7 @@ describe("resolveModelIdentityDetail", () => {
       [],
       [{ id: "magpie", label: "Magpie", api: "openai-completions", baseUrl: "" }],
     );
-    expect(detail?.name).toBe("deepseek-v4.1-flash");
+    expect(detail?.name).toBe("DeepSeek V4.1 Flash");
     expect(detail?.vendor).toBe("Opendesign");
     expect(detail?.channelLabel).toBe("Magpie");
   });

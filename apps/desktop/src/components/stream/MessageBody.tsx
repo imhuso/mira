@@ -825,6 +825,7 @@ export function MessageBody({
   noticeRunExpanded,
   onToggleNoticeRun,
 }: MessageBodyProps) {
+  const modelEntries = useSessionStore((state) => state.modelEntries);
   const { t, i18n } = useTranslation();
   const { open: compactExpanded, toggle: toggleCompactExpanded } =
     useStreamDisclosureItem(`compaction:${message.id}`);
@@ -1152,10 +1153,7 @@ export function MessageBody({
         }
       }
     }
-    const slash = routedServedModel.lastIndexOf("/");
-    return slash >= 0 && slash < routedServedModel.length - 1
-      ? routedServedModel.slice(slash + 1)
-      : routedServedModel;
+    return resolveModelRefIdentity(routedServedModel, modelEntries)?.name ?? routedServedModel;
   })();
   const footerModelId =
     routedServedModel ??
@@ -1168,7 +1166,7 @@ export function MessageBody({
     routedServedLabel ??
     (modelInfo
       ? getModelDisplayName(modelInfo)
-      : message.model?.id.slice(message.model.id.lastIndexOf("/") + 1));
+      : resolveModelRefIdentity(message.model?.id, modelEntries)?.name);
   const footerModelVendor = modelInfo ? getModelVendorLabel(modelInfo) : undefined;
   const showActionRow =
     !isStreaming &&

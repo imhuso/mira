@@ -89,8 +89,8 @@ describe("ModelHealthBanner", () => {
 
     const list = container.querySelector(".divide-y");
     expect(list).not.toBeNull();
-    expect(screen.getByText("claude-opus-4-5").closest("[data-model-display='inline']")).toBeTruthy();
-    expect(screen.getByText("gpt-5").closest("[data-model-display='inline']")).toBeTruthy();
+    expect(screen.getByText("Claude Opus 4.5").closest("[data-model-display='inline']")).toBeTruthy();
+    expect(screen.getByText("GPT-5").closest("[data-model-display='inline']")).toBeTruthy();
   });
 });
 

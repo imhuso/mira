@@ -70,10 +70,12 @@ export function ModelFallbackChainEditor({
           (m) => m.id === ref.id && (!ref.provider || m.provider === ref.provider),
         )
       : undefined;
-    const name = entry ? getModelDisplayName(entry) : (ref?.id ?? item.model);
     const fallbackIdentity = entry
       ? undefined
       : resolveModelRefIdentity(modelSpec.modelRef, modelEntries);
+    const name = entry
+      ? getModelDisplayName(entry)
+      : (fallbackIdentity?.name ?? item.model);
     const vendor = entry
       ? getModelVendorLabel(entry, { providerLabel: entry.providerLabel })
       : fallbackIdentity?.vendor;
