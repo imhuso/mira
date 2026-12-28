@@ -1705,6 +1705,36 @@ export function createUiEventHandler(
         set((s) => {
           const prevList = s.messagesBySession[sessionId] ?? [];
           const evTs = uiEvent.timestamp || Date.now();
+          const computeUsagePatch = (
+            tokens: TokenUsage,
+            cost?: number,
+          ) => {
+            const prevSessionUsage = s.usageBySession[sessionId] ?? {
+              inputTokens: 0,
+              outputTokens: 0,
+              cost: 0,
+            };
+            return {
+              usage: {
+                inputTokens: s.usage.inputTokens + tokens.inputTokens,
+                outputTokens: s.usage.outputTokens + tokens.outputTokens,
+                cost: s.usage.cost + (cost ?? 0),
+              },
+              usageBySession: {
+                ...s.usageBySession,
+                [sessionId]: {
+                  inputTokens: prevSessionUsage.inputTokens + tokens.inputTokens,
+                  outputTokens: prevSessionUsage.outputTokens + tokens.outputTokens,
+                  cost: prevSessionUsage.cost + (cost ?? 0),
+                },
+              },
+            };
+          };
+          // Background usage (e.g. prompt-cache keep-alive) belongs only to session/global
+          // totals; never attach it to a turn, spawn a ghost bubble, or mark history stale.
+          if (event.type === "usage" && event.background) {
+            return computeUsagePatch(event.tokens, event.cost);
+          }
           // For unfocused sessions under `events.setFocus`, Core intentionally filters out
           // streaming deltas, tool events, and inbox prompts while forwarding control events
           // (approval.request, retry, turn.end, usage). Update session-level maps without
@@ -1781,27 +1811,9 @@ export function createUiEventHandler(
               };
             }
             if (event.type === "usage") {
-              const tokens: TokenUsage = event.tokens;
-              const prevSessionUsage = s.usageBySession[sessionId] ?? {
-                inputTokens: 0,
-                outputTokens: 0,
-                cost: 0,
-              };
               return {
                 ...stalePatch,
-                usage: {
-                  inputTokens: s.usage.inputTokens + tokens.inputTokens,
-                  outputTokens: s.usage.outputTokens + tokens.outputTokens,
-                  cost: s.usage.cost + (event.cost ?? 0),
-                },
-                usageBySession: {
-                  ...s.usageBySession,
-                  [sessionId]: {
-                    inputTokens: prevSessionUsage.inputTokens + tokens.inputTokens,
-                    outputTokens: prevSessionUsage.outputTokens + tokens.outputTokens,
-                    cost: prevSessionUsage.cost + (event.cost ?? 0),
-                  },
-                },
+                ...computeUsagePatch(event.tokens, event.cost),
               };
             }
             // event.type === "turn.end"
@@ -1847,6 +1859,65 @@ export function createUiEventHandler(
             };
           }
 
+          if (event.type === "usage") {
+            const usagePatch = computeUsagePatch(event.tokens, event.cost);
+            const existingIdx = findTargetAssistantIndex(prevList, sessionId);
+            const existing = existingIdx !== -1 ? prevList[existingIdx] : undefined;
+            if (existing && existing.status === "streaming") {
+              const list = [...prevList];
+              list[existingIdx] = {
+                ...existing,
+                turnMetrics: applyTurnUsage(
+                  existing,
+                  event.tokens,
+                  event.cost,
+                  event.thinkingLevel,
+                ),
+                hasEvent: true,
+              };
+              return {
+                ...usagePatch,
+                messagesBySession: {
+                  ...s.messagesBySession,
+                  [sessionId]: list,
+                },
+              };
+            }
+            if (!existing && s.sessionsById[sessionId]?.status === "running") {
+              const base: ChatMessage = {
+                id: nextMessageId(),
+                role: "assistant",
+                text: "",
+                thinking: "",
+                toolCalls: [],
+                changedFiles: [],
+                segments: [],
+                turnMetrics: createInitialTurnMetrics(evTs),
+                status: "streaming",
+                hasEvent: true,
+                timestamp: evTs,
+              };
+              const created: ChatMessage = {
+                ...base,
+                turnMetrics: applyTurnUsage(
+                  base,
+                  event.tokens,
+                  event.cost,
+                  event.thinkingLevel,
+                ),
+              };
+              streamingMessageIdBySession.set(sessionId, created.id);
+              return {
+                ...usagePatch,
+                messagesBySession: {
+                  ...s.messagesBySession,
+                  [sessionId]: [...prevList, created],
+                },
+              };
+            }
+            return usagePatch;
+          }
+
           const list = [...prevList];
           let targetIdx = findTargetAssistantIndex(list, sessionId);
           let target = targetIdx !== -1 ? list[targetIdx] : undefined;
@@ -1869,8 +1940,6 @@ export function createUiEventHandler(
             streamingMessageIdBySession.set(sessionId, target.id);
           }
 
-          let nextUsage = s.usage;
-          let nextUsageBySession = s.usageBySession;
           let nextApprovalsBySession = s.approvalsBySession;
           let nextRetryBySession = s.retryBySession;
           let nextSessions = s.sessions;
@@ -2201,33 +2270,6 @@ export function createUiEventHandler(
               }
               break;
 
-            case "usage": {
-              const tokens: TokenUsage = event.tokens;
-              const prevSessionUsage = s.usageBySession[sessionId] ?? {
-                inputTokens: 0,
-                outputTokens: 0,
-                cost: 0,
-              };
-              nextUsage = {
-                inputTokens: s.usage.inputTokens + tokens.inputTokens,
-                outputTokens: s.usage.outputTokens + tokens.outputTokens,
-                cost: s.usage.cost + (event.cost ?? 0),
-              };
-              nextUsageBySession = {
-                ...s.usageBySession,
-                [sessionId]: {
-                  inputTokens: prevSessionUsage.inputTokens + tokens.inputTokens,
-                  outputTokens: prevSessionUsage.outputTokens + tokens.outputTokens,
-                  cost: prevSessionUsage.cost + (event.cost ?? 0),
-                },
-              };
-              list[targetIdx] = {
-                ...target,
-                turnMetrics: applyTurnUsage(target, tokens, event.cost, event.thinkingLevel),
-              };
-              break;
-            }
-
             case "turn.end":
               if (
                 s.retryBySession[sessionId] &&
@@ -2334,8 +2376,6 @@ export function createUiEventHandler(
               [sessionId]: list,
             },
             approvalsBySession: nextApprovalsBySession,
-            usage: nextUsage,
-            usageBySession: nextUsageBySession,
             retryBySession: nextRetryBySession,
             ...(nextSessions !== s.sessions ? { sessions: nextSessions } : {}),
             ...(nextSessionsById !== s.sessionsById ? { sessionsById: nextSessionsById } : {}),

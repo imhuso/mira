@@ -2265,4 +2265,410 @@ describe("@mira/desktop session store", () => {
       useToastStore.setState({ items: [] });
     }
   });
+
+  it("ignores standalone legacy and background usage events during history replay without creating interrupted turns", async () => {
+    const { reconstructFromHistoryEvents } = await import(
+      "../src/store/session/stream-reducers.ts"
+    );
+
+    const baseTurn = (sessionId: string) => [
+      {
+        seq: 1,
+        type: "session.user_prompt",
+        timestamp: 100,
+        payload: { text: "Check status" },
+      },
+      {
+        seq: 2,
+        type: "session.event",
+        timestamp: 110,
+        payload: {
+          sessionId,
+          event: { type: "text.delta", text: "Waiting on teammate." },
+        },
+      },
+      {
+        seq: 3,
+        type: "session.event",
+        timestamp: 120,
+        payload: {
+          sessionId,
+          event: {
+            type: "usage",
+            tokens: { inputTokens: 100, outputTokens: 20 },
+            cost: 0.01,
+          },
+        },
+      },
+      {
+        seq: 4,
+        type: "session.event",
+        timestamp: 130,
+        payload: {
+          sessionId,
+          event: { type: "turn.end", reason: "done" },
+        },
+      },
+    ];
+
+    // 1. Legacy untagged idle usage after a completed turn
+    const legacy = reconstructFromHistoryEvents(
+      "s-bg-legacy",
+      [
+        ...baseTurn("s-bg-legacy"),
+        {
+          seq: 5,
+          type: "session.event",
+          timestamp: 5000,
+          payload: {
+            sessionId: "s-bg-legacy",
+            event: {
+              type: "usage",
+              tokens: { inputTokens: 2, outputTokens: 1, cacheReadTokens: 130_757 },
+              cost: 0.026,
+            },
+          },
+        },
+      ],
+      { sessionRunning: false },
+    );
+
+    expect(legacy.messages).toHaveLength(2);
+    expect(legacy.messages[0]?.role).toBe("user");
+    expect(legacy.messages[1]?.role).toBe("assistant");
+    expect(legacy.messages[1]?.status).toBe("done");
+    expect(legacy.usage.inputTokens).toBe(102);
+    expect(legacy.usage.outputTokens).toBe(21);
+    expect(legacy.usage.cost).toBeCloseTo(0.036);
+    expect(legacy.messages[1]?.turnMetrics?.inputTokens).toBe(100);
+    expect(legacy.messages[1]?.turnMetrics?.outputTokens).toBe(20);
+
+    // 2. Tagged background usage after a completed turn
+    const taggedIdle = reconstructFromHistoryEvents(
+      "s-bg-idle",
+      [
+        ...baseTurn("s-bg-idle"),
+        {
+          seq: 5,
+          type: "session.event",
+          timestamp: 5000,
+          payload: {
+            sessionId: "s-bg-idle",
+            event: {
+              type: "usage",
+              tokens: { inputTokens: 3, outputTokens: 1, cacheReadTokens: 48_000 },
+              cost: 0.015,
+              background: true,
+            },
+          },
+        },
+      ],
+      { sessionRunning: false },
+    );
+
+    expect(taggedIdle.messages).toHaveLength(2);
+    expect(taggedIdle.messages[1]?.status).toBe("done");
+    expect(taggedIdle.usage.inputTokens).toBe(103);
+    expect(taggedIdle.usage.outputTokens).toBe(21);
+    expect(taggedIdle.usage.cost).toBeCloseTo(0.025);
+    expect(taggedIdle.messages[1]?.turnMetrics?.inputTokens).toBe(100);
+    expect(taggedIdle.messages[1]?.turnMetrics?.outputTokens).toBe(20);
+
+    // 3. Mid-turn background usage adds to session totals without inflating turnMetrics
+    const midTurn = reconstructFromHistoryEvents("s-bg-mid", [
+      {
+        seq: 1,
+        type: "session.user_prompt",
+        timestamp: 100,
+        payload: { text: "Run command" },
+      },
+      {
+        seq: 2,
+        type: "session.event",
+        timestamp: 110,
+        payload: {
+          sessionId: "s-bg-mid",
+          event: { type: "tool.start", id: "t1", name: "bash", input: { command: "sleep 10" } },
+        },
+      },
+      {
+        seq: 3,
+        type: "session.event",
+        timestamp: 120,
+        payload: {
+          sessionId: "s-bg-mid",
+          event: {
+            type: "usage",
+            tokens: { inputTokens: 5, outputTokens: 1, cacheReadTokens: 60_000 },
+            cost: 0.012,
+            background: true,
+          },
+        },
+      },
+      {
+        seq: 4,
+        type: "session.event",
+        timestamp: 130,
+        payload: {
+          sessionId: "s-bg-mid",
+          event: { type: "tool.end", id: "t1", output: "ok" },
+        },
+      },
+      {
+        seq: 5,
+        type: "session.event",
+        timestamp: 140,
+        payload: {
+          sessionId: "s-bg-mid",
+          event: {
+            type: "usage",
+            tokens: { inputTokens: 200, outputTokens: 40 },
+            cost: 0.02,
+          },
+        },
+      },
+      {
+        seq: 6,
+        type: "session.event",
+        timestamp: 150,
+        payload: {
+          sessionId: "s-bg-mid",
+          event: { type: "turn.end", reason: "done" },
+        },
+      },
+    ]);
+
+    expect(midTurn.messages).toHaveLength(2);
+    expect(midTurn.messages[1]?.status).toBe("done");
+    expect(midTurn.usage.inputTokens).toBe(205);
+    expect(midTurn.usage.outputTokens).toBe(41);
+    expect(midTurn.usage.cost).toBeCloseTo(0.032);
+    expect(midTurn.messages[1]?.turnMetrics?.inputTokens).toBe(200);
+    expect(midTurn.messages[1]?.turnMetrics?.outputTokens).toBe(40);
+    expect(midTurn.messages[1]?.turnMetrics?.stepUsages).toHaveLength(1);
+    expect(midTurn.messages[1]?.turnMetrics?.stepUsages?.[0]?.inputTokens).toBe(200);
+  });
+
+  it("handles background and idle untagged live usage events without mutating turns, spawning bubbles, or marking history stale", () => {
+    const store = useSessionStore.getState();
+
+    // Seed a focused idle session with a finished assistant message
+    useSessionStore.setState({
+      activeSessionId: "s-live-idle",
+      connectionState: "connected",
+      sessions: [
+        {
+          id: "s-live-idle",
+          runtimeId: "pi",
+          cwd: "/tmp/idle",
+          status: "idle",
+          modelSource: "auto",
+          createdAt: 1,
+        },
+        {
+          id: "s-live-run",
+          runtimeId: "pi",
+          cwd: "/tmp/run",
+          status: "running",
+          modelSource: "auto",
+          createdAt: 2,
+        },
+        {
+          id: "s-live-unfocused",
+          runtimeId: "pi",
+          cwd: "/tmp/bg",
+          status: "idle",
+          modelSource: "auto",
+          createdAt: 3,
+        },
+      ],
+      sessionsById: {
+        "s-live-idle": {
+          id: "s-live-idle",
+          runtimeId: "pi",
+          cwd: "/tmp/idle",
+          status: "idle",
+          modelSource: "auto",
+          createdAt: 1,
+        },
+        "s-live-run": {
+          id: "s-live-run",
+          runtimeId: "pi",
+          cwd: "/tmp/run",
+          status: "running",
+          modelSource: "auto",
+          createdAt: 2,
+        },
+        "s-live-unfocused": {
+          id: "s-live-unfocused",
+          runtimeId: "pi",
+          cwd: "/tmp/bg",
+          status: "idle",
+          modelSource: "auto",
+          createdAt: 3,
+        },
+      },
+      messagesBySession: {
+        "s-live-idle": [
+          {
+            id: "u1",
+            role: "user",
+            text: "hi",
+            thinking: "",
+            toolCalls: [],
+            changedFiles: [],
+            status: "done",
+            timestamp: 10,
+          },
+          {
+            id: "a1",
+            role: "assistant",
+            text: "done",
+            thinking: "",
+            toolCalls: [],
+            changedFiles: [],
+            status: "done",
+            turnMetrics: {
+              startedAt: 10,
+              inputTokens: 100,
+              outputTokens: 20,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              reasoningTokens: 0,
+              cost: 0.01,
+              steps: 1,
+            },
+            timestamp: 20,
+          },
+        ],
+        "s-live-run": [
+          {
+            id: "a-run",
+            role: "assistant",
+            text: "working...",
+            thinking: "",
+            toolCalls: [],
+            changedFiles: [],
+            status: "streaming",
+            turnMetrics: {
+              startedAt: 30,
+              inputTokens: 50,
+              outputTokens: 10,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              reasoningTokens: 0,
+              cost: 0.005,
+              steps: 1,
+            },
+            timestamp: 30,
+          },
+        ],
+        "s-live-unfocused": [
+          {
+            id: "a-bg",
+            role: "assistant",
+            text: "cached",
+            thinking: "",
+            toolCalls: [],
+            changedFiles: [],
+            status: "done",
+            timestamp: 40,
+          },
+        ],
+      },
+      usage: { inputTokens: 0, outputTokens: 0, cost: 0 },
+      usageBySession: {},
+      staleHistoryBySession: {},
+    });
+
+    // 1. Focused idle session receives background: true and legacy untagged usage
+    store.handleUiEvent({
+      topic: "session.event",
+      timestamp: 100,
+      payload: {
+        sessionId: "s-live-idle",
+        event: {
+          type: "usage",
+          tokens: { inputTokens: 2, outputTokens: 1 },
+          cost: 0.002,
+          background: true,
+        },
+      },
+    });
+    store.handleUiEvent({
+      topic: "session.event",
+      timestamp: 101,
+      payload: {
+        sessionId: "s-live-idle",
+        event: {
+          type: "usage",
+          tokens: { inputTokens: 4, outputTokens: 2 },
+          cost: 0.004,
+        },
+      },
+    });
+
+    const idleMsgs = useSessionStore.getState().messagesBySession["s-live-idle"] ?? [];
+    expect(idleMsgs).toHaveLength(2);
+    expect(idleMsgs[1]?.turnMetrics?.inputTokens).toBe(100);
+    expect(idleMsgs[1]?.turnMetrics?.outputTokens).toBe(20);
+    expect(useSessionStore.getState().usageBySession["s-live-idle"]).toEqual({
+      inputTokens: 6,
+      outputTokens: 3,
+      cost: 0.006,
+    });
+
+    // 2. Active streaming turn receives background: true usage
+    useSessionStore.setState({ activeSessionId: "s-live-run" });
+    store.handleUiEvent({
+      topic: "session.event",
+      timestamp: 102,
+      payload: {
+        sessionId: "s-live-run",
+        event: {
+          type: "usage",
+          tokens: { inputTokens: 3, outputTokens: 1 },
+          cost: 0.003,
+          background: true,
+        },
+      },
+    });
+
+    const runMsgs = useSessionStore.getState().messagesBySession["s-live-run"] ?? [];
+    expect(runMsgs).toHaveLength(1);
+    expect(runMsgs[0]?.turnMetrics?.inputTokens).toBe(50);
+    expect(runMsgs[0]?.turnMetrics?.outputTokens).toBe(10);
+    expect(useSessionStore.getState().usageBySession["s-live-run"]).toEqual({
+      inputTokens: 3,
+      outputTokens: 1,
+      cost: 0.003,
+    });
+
+    // 3. Unfocused session with cached messages receives background: true usage
+    store.handleUiEvent({
+      topic: "session.event",
+      timestamp: 103,
+      payload: {
+        sessionId: "s-live-unfocused",
+        event: {
+          type: "usage",
+          tokens: { inputTokens: 5, outputTokens: 2 },
+          cost: 0.005,
+          background: true,
+        },
+      },
+    });
+
+    expect(
+      useSessionStore.getState().staleHistoryBySession["s-live-unfocused"],
+    ).toBeUndefined();
+    expect(useSessionStore.getState().usageBySession["s-live-unfocused"]).toEqual({
+      inputTokens: 5,
+      outputTokens: 2,
+      cost: 0.005,
+    });
+    expect(useSessionStore.getState().usage.inputTokens).toBe(14);
+    expect(useSessionStore.getState().usage.outputTokens).toBe(6);
+    expect(useSessionStore.getState().usage.cost).toBeCloseTo(0.014);
+  });
 });

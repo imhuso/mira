@@ -786,6 +786,8 @@ export type RuntimeEvent =
       readonly cost?: number;
       /** Effort sent with this request (a gateway may map it to the served model's nearest level); omitted when unknown or unsupported by the model. */
       readonly thinkingLevel?: ThinkingLevel;
+      /** True when emitted by runtime-managed background work (e.g. prompt-cache keep-alive) outside a conversation turn. */
+      readonly background?: boolean;
     }
   | {
       readonly type: "model.resolved";

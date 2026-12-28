@@ -9518,6 +9518,7 @@ export class SessionService {
         type: "usage",
         tokens,
         ...(cost !== undefined ? { cost } : {}),
+        background: true,
       };
       const payload: SessionRuntimeEventPayload = { sessionId, event };
       this.kernel.events.emit(SESSION_EVENT_TOPIC, payload);
