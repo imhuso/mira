@@ -1390,6 +1390,11 @@ svg g.status-arc-spin {
   }
 }
 
+.cm-composer-host .cm-composer-completion {
+  color: var(--fg-subtle);
+  pointer-events: none;
+}
+
 .cm-composer-host .cm-ghost-suggestion {
   display: inline;
   animation: mira-ghost-in 160ms var(--ease) both;

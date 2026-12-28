@@ -41,6 +41,29 @@ export const UI_PAGE_CONTRIBUTION_POINT = "ui.page";
 export const UI_PANEL_CONTRIBUTION_POINT = "ui.panel";
 export const UI_MENU_CONTRIBUTION_POINT = "ui.menu";
 export const UI_COMPOSER_TOP_CONTRIBUTION_POINT = "ui.composer.top";
+export const COMPOSER_COMPLETION_CONTRIBUTION_POINT = "composer.completion";
+
+/** Suggests the rest of what is being typed. Asked on every keystroke, so it must answer fast. */
+export interface ComposerCompletionProvider {
+  readonly id: string;
+  /**
+   * Learn from prompts the user sent: the recent history in batches before the first
+   * `complete`, then each new prompt. Prompts excluded from the history never arrive here.
+   */
+  learn?(prompts: readonly ComposerCompletionPrompt[]): void;
+  /** The characters to insert after `before` (the text up to the caret), or null for none. */
+  complete(before: string): string | null | Promise<string | null>;
+}
+
+export interface ComposerCompletionPrompt {
+  readonly text: string;
+  /** How often it was sent. */
+  readonly count: number;
+}
+
+export interface ComposerCompletionResult {
+  readonly suffix: string | null;
+}
 
 export interface UiSlotContribution {
   readonly id: string;

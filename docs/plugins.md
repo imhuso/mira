@@ -96,6 +96,7 @@ Everything you register is removed when the plugin stops or fails. Plugins do no
 | `channel` | A messaging channel |
 | `secretary` | Turns on the secretary |
 | `ui.page`, `ui.status`, `ui.composer.top`, `ui.content` | A declarative page, a status item, a banner above the session, and rendering of chat content |
+| `composer.completion` | Suggestions for the rest of what is being typed in the message box |
 | `deeplink.handler` | `mira://plugin/<id>/...` links |
 
 The types are in `packages/*-api`.

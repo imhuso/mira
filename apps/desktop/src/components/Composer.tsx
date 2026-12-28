@@ -85,6 +85,7 @@ import {
   readComposerDraft,
   saveComposerDraft,
 } from "../lib/session-drafts.ts";
+import { needsTrailingSpace, useWordCompletion } from "../lib/word-completion.ts";
 import { takeComposerExtras, trackComposerExtras } from "../lib/update-relaunch.ts";
 import {
   formatReferencedSessionsPrompt,
@@ -809,6 +810,12 @@ export const Composer = memo(function Composer() {
     : null;
   const activeTrigger =
     rawTrigger && triggerKey !== dismissedTriggerKey ? rawTrigger : null;
+
+  const wordCompletion = useWordCompletion(
+    text,
+    cursorPos,
+    connected && !composing && !activeTrigger,
+  );
 
   useEffect(() => {
     setTriggerIndex(0);
@@ -1977,6 +1984,30 @@ export const Composer = memo(function Composer() {
       }
     }
 
+    if (
+      wordCompletion &&
+      !e.altKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.shiftKey &&
+      (e.key === "Tab" || e.key === "ArrowRight")
+    ) {
+      const selection = editorRef.current?.getSelection();
+      if (selection?.start === cursorPos && selection.end === cursorPos) {
+        e.preventDefault();
+        const inserted =
+          e.key === "Tab" && needsTrailingSpace(wordCompletion)
+            ? `${wordCompletion} `
+            : wordCompletion;
+        const caret = cursorPos + inserted.length;
+        setHistoryCursor(-1);
+        setText(text.slice(0, cursorPos) + inserted + text.slice(cursorPos));
+        setCursorPos(caret);
+        focusAt(caret);
+        return true;
+      }
+    }
+
     // Accept inline next-prompt ghost suggestion on Tab or ArrowRight when composer is empty.
     if (
       activeGhostSuggestion &&
@@ -2684,6 +2715,9 @@ export const Composer = memo(function Composer() {
               ariaLabel={t("composer.inputLabel")}
               ghostText={sessionRuntimeAvailable ? activeGhostSuggestion : undefined}
               ghostHintLabel="Tab"
+              completion={
+                wordCompletion ? { at: cursorPos, text: wordCompletion } : undefined
+              }
               placeholder={
                 connected
                   ? attachments.length > 0
