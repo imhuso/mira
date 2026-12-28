@@ -33,6 +33,7 @@ import {
   memoryProviderOptions,
   MiraConfigStore,
   projectConfigPath,
+  resolveSessionProjectRoot,
   type MemoryScoping,
   type MiraConfig,
   type StoredMemoryConfig,
@@ -627,9 +628,10 @@ export class MemoryService {
     if (forceGlobal || cfg.scoping === "global" || !cwd || cwd.trim().length === 0) {
       return { kind: "global" };
     }
-    const resolved = path.resolve(cwd);
-    const key = path.basename(resolved) || "project";
-    return { kind: "project", key, rootPath: resolved };
+    // Linked worktrees share the main repository's memory.
+    const root = resolveSessionProjectRoot(cwd);
+    const key = path.basename(root) || "project";
+    return { kind: "project", key, rootPath: root };
   }
 
   listProviders(cwd?: string): readonly MemoryProviderView[] {
