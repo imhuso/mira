@@ -163,9 +163,17 @@ export function extractNamedPaths(command: string): string[] {
   return [...out];
 }
 
-/** Whether `dir` is the top of a linked worktree: git writes a `.git` file there, not a directory. */
+/**
+ * Whether `dir` is the top of a linked worktree: git writes a `.git` file there, not a directory.
+ * `dir` may be any path a command names. When it is a regular file, Bun throws ENOTDIR despite
+ * `throwIfNoEntry: false` (Node does not), so a path that cannot be probed is not a worktree.
+ */
 export function isLinkedWorktreeDir(dir: string): boolean {
-  return fs.statSync(path.join(dir, ".git"), { throwIfNoEntry: false })?.isFile() ?? false;
+  try {
+    return fs.statSync(path.join(dir, ".git")).isFile();
+  } catch {
+    return false;
+  }
 }
 
 const COMMAND_FIELDS = ["command", "cmd", "CommandLine", "Command"] as const;
