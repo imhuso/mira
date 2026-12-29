@@ -199,6 +199,150 @@ describe("T11 TeamWatchService", () => {
     expect(enqueuedPostTurnPrompts).toHaveLength(1);
   });
 
+  it("does not reset hardCapDenials across turns, aborting lead follow-ups immediately once exhausted", async () => {
+    const { kernel, hooks, abortedSessions, enqueuedPostTurnPrompts } = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    hardCap: 2"].join("\n"),
+      { requestCount: 2 },
+    );
+    const call = (toolName: string, args: Record<string, unknown>) =>
+      hooks.evaluate({ phase: "tool.before", sessionId: "s_child", toolName, args });
+    const denied = () => call("read", { path: "src/index.ts" });
+    const endTurn = () =>
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: { type: "turn.end", reason: "done" },
+      });
+
+    // Turn 1 crosses cap -> 1 abort + 1 forced-yield prompt.
+    expect((await denied()).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(1);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+    endTurn();
+
+    // Turn 2 (forced-yield) spends 2 denials then yields cleanly (no abort yet).
+    expect((await denied()).allow).toBe(false);
+    expect((await denied()).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(1);
+    expect((await call("yield", { data: { summary: "partial" } })).allow).toBe(true);
+    endTurn();
+
+    // Turn 3 (lead follow-up) hits the 3rd cumulative denial on its VERY FIRST denied call -> immediate abort.
+    expect((await denied()).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(2);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+    endTurn();
+
+    // Turn 4 (another lead follow-up) still allows handoff write + yield, but aborts on the first denied call.
+    expect((await call("write", { path: "temp/handoff.md", content: "x" })).allow).toBe(true);
+    expect((await call("yield", { data: { summary: "final" } })).allow).toBe(true);
+    expect(abortedSessions).toHaveLength(2);
+    expect((await denied()).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(3);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+  });
+
+  it("enforces hardCap on runtimes whose native tools bypass tool.before", async () => {
+    const { kernel, abortedSessions, enqueuedPostTurnPrompts, alerts } = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    hardCap: 2"].join("\n"),
+      { requestCount: 2 },
+    );
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    const emitTool = async (id: string, name: string, input: Record<string, unknown>, error?: string) => {
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: { type: "tool.start", id, name, input },
+      });
+      await flush();
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: { type: "tool.end", id, output: error ?? "ok", ...(error ? { error } : {}) },
+      });
+      await flush();
+    };
+    const endTurn = () =>
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: { type: "turn.end", reason: "aborted" },
+      });
+
+    // Turn 1: native read_file at hardCap (never hits tool.before) aborts once and queues 1 forced-yield turn.
+    await emitTool("t1", "read_file", { Path: "src/index.ts" });
+    expect(abortedSessions).toHaveLength(1);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+    expect(alerts.some((a) => a.rule === "hardCap")).toBe(true);
+    endTurn();
+
+    // Turn 2: native handoff write_file (Path under temp/) and yield remain allowed without aborting.
+    await emitTool("t2", "write_file", { Path: "temp/handoff.md", Content: "progress" });
+    await emitTool("t3", "yield", { data: { summary: "done" } });
+    expect(abortedSessions).toHaveLength(1);
+
+    // Turn 2: a native disallowed edit_file bypassing tool.before immediately aborts the turn.
+    await emitTool("t4", "edit_file", { Path: "src/index.ts" });
+    expect(abortedSessions).toHaveLength(2);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+    endTurn();
+
+    // Turn 3 (lead follow-up): a native run_command bypassing tool.before immediately aborts again.
+    await emitTool("t5", "run_command", { CommandLine: "bun test" });
+    expect(abortedSessions).toHaveLength(3);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+  });
+
+  it("does not double-count hardCap denials when both tool.start and tool.before fire", async () => {
+    const { kernel, hooks, abortedSessions, enqueuedPostTurnPrompts } = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    hardCap: 2"].join("\n"),
+      { requestCount: 2 },
+    );
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    const runHookedTool = async (id: string, name: string, args: Record<string, unknown>) => {
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: { type: "tool.start", id, name, input: args },
+      });
+      const verdict = await hooks.evaluate({
+        phase: "tool.before",
+        sessionId: "s_child",
+        toolName: name,
+        args,
+      });
+      await flush();
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: {
+          type: "tool.end",
+          id,
+          output: verdict.allow ? "ok" : (verdict.reason ?? "blocked"),
+          ...(!verdict.allow ? { error: verdict.reason ?? "blocked" } : {}),
+        },
+      });
+      await flush();
+      return verdict;
+    };
+    const endTurn = () =>
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: { type: "turn.end", reason: "aborted" },
+      });
+
+    // Turn 1: crossing cap aborts once and queues one forced-yield turn.
+    expect((await runHookedTool("h1", "read", { path: "src/a.ts" })).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(1);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+    endTurn();
+
+    // Turn 2: first 2 hooked denials do NOT abort early (no double-counting with tool.start/tool.end).
+    expect((await runHookedTool("h2", "read", { path: "src/b.ts" })).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(1);
+    expect((await runHookedTool("h3", "read", { path: "src/c.ts" })).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(1);
+
+    // 3rd hooked denial aborts Turn 2.
+    expect((await runHookedTool("h4", "read", { path: "src/d.ts" })).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(2);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+  });
+
   it("does not deny or abort a member below hardCap", async () => {
     const { hooks, abortedSessions } = setupWatchEnv(
       ["team:", "  watch:", "    enforce: true", "    hardCap: 3"].join("\n"),
