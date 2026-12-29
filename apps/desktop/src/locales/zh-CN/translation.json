@@ -2164,6 +2164,10 @@
           "label": "快速切换会话",
           "desc": "搜索并瞬间跳转到任意活跃或已归档会话"
         },
+        "recentSession": {
+          "label": "切回最近会话",
+          "desc": "按一下回到上一个会话；按住修饰键继续按可在最近会话中选择"
+        },
         "historySearch": {
           "label": "搜索输入历史",
           "desc": "检索并复用之前发送过的提示词"
@@ -5785,6 +5789,9 @@
     "stopAll": "全部停止 ({{count}})",
     "emergencyStopAllTooltip": "紧急停止主控与全部 {{count}} 个运行/排队中的队员",
     "inFlightSummary": "{{count}} 运行中"
+  },
+  "recentSessions": {
+    "title": "最近会话"
   },
   "sessionSwitcher": {
     "title": "快速切换会话",
