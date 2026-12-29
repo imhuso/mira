@@ -194,6 +194,8 @@ interface HarnessOptions {
     number: number,
     args: Record<string, unknown>,
   ) => unknown | Promise<unknown>;
+  /** Issue numbers the board holds back but says how to prepare. */
+  readonly preparable?: readonly number[];
   readonly sourceConfigSchema?: unknown;
   readonly isEnglish?: boolean;
   readonly now?: () => number;
@@ -263,6 +265,13 @@ function createHarness(options: HarnessOptions = {}): Harness {
       poll: async (input: { config?: unknown }) => {
         pollConfigs.push(input.config);
         return {
+          excluded: (options.preparable ?? []).map((number) => ({
+            key: `local:${number}`,
+            title: `Issue ${number}`,
+            reason: "missing_required_comment",
+            message: "missing",
+            data: { issueId: `local:${number}`, preparePrompt: "Write the design notes" },
+          })),
           items: pollItems.map((entry) => {
             const issueId = `local:${entry.number}`;
             return {
@@ -5283,6 +5292,41 @@ describe("AutopilotService running issue changes", () => {
 });
 
 describe("AutopilotService excluded candidates", () => {
+  it("prepares held-back issues once each, two at a time, and never starts them", async () => {
+    const harness = createHarness({
+      pollItems: [],
+      preparable: [7, 8, 9],
+      refillCheckIntervalMs: 10,
+      onDispatch: (command, args) => {
+        if (command !== "issue.triage") return undefined;
+        expect(args.prompt).toBe("Write the design notes");
+        const sessionId = `prepare-${String(args.id)}`;
+        harness.sessions.set(sessionId, { id: sessionId, status: "running", metadata: {} });
+        return { ok: true, sessionId };
+      },
+    });
+    const triaged = () =>
+      harness.dispatch.mock.calls
+        .filter(([command]) => command === "issue.triage")
+        .map(([, args]) => args.id);
+
+    await harness.service.start({ cwd: harness.cwd, batchSize: 2, mode: "rolling" });
+    await vi.waitFor(() => expect(triaged()).toEqual(["local:7", "local:8"]));
+
+    const polls = harness.pollConfigs.length;
+    await vi.waitFor(() => expect(harness.pollConfigs.length).toBeGreaterThan(polls + 2));
+    expect(triaged()).toHaveLength(2);
+
+    // A finished session frees a slot; its issue is not prepared again.
+    harness.sessions.set("prepare-local:7", {
+      ...harness.sessions.get("prepare-local:7"),
+      status: "idle",
+    });
+    await vi.waitFor(() => expect(triaged()).toEqual(["local:7", "local:8", "local:9"]));
+    expect(harness.dispatch.mock.calls.some(([command]) => command === "issue.start")).toBe(false);
+    harness.service.dispose();
+  });
+
   it("surfaces excluded candidates in plan(), status(), and autopilot.updated even when available is 0", async () => {
     const cwd = makeProjectDir();
     const kernel = createKernel();

@@ -74,6 +74,7 @@ export type IssueSkipReason =
   | "blocking_label"
   | "branch_or_pr_exists"
   | "parent_issue"
+  | "missing_required_comment"
   | "pending_review"
   | "unauthorized"
   | "issue_done"
@@ -132,6 +133,8 @@ function mapCheckStartCodeToSkipReason(code: string | undefined): IssueSkipReaso
   if (code === "path_overlap") return "path_overlap";
   if (code === "branch_or_pr_exists") return "branch_or_pr_exists";
   if (code === "parent_issue") return "parent_issue";
+  if (code === "missing_required_comment") return "missing_required_comment";
+  if (code === "not_ready") return "not_ready";
   if (code === "pending_review" || code === "external_review") return "pending_review";
   if (code === "unauthorized") return "unauthorized";
   if (code === "active_session" || code === "already_claimed") return "already_claimed";

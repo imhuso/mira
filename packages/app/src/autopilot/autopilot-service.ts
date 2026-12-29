@@ -381,6 +381,7 @@ export type AutopilotExcludedReason =
   | "external_author"
   | "blocked_dependency"
   | "parent_issue"
+  | "missing_required_comment"
   | "active_session"
   | "label_mismatch"
   | "other";
@@ -399,6 +400,8 @@ export interface AutopilotExcludedCandidate {
   readonly message: string;
   readonly detail?: Readonly<Record<string, unknown>>;
   readonly action?: AutopilotExcludedAction;
+  /** Instructions for a read-only session that can make the issue startable. */
+  readonly preparePrompt?: string;
 }
 
 export interface AutopilotPlanCandidate {
@@ -736,6 +739,8 @@ interface InternalState {
   refillQueued?: boolean;
   /** The last source poll failed; repeated failures are not logged as new activity. */
   pollFailing?: boolean;
+  /** Issues already sent for preparation in this run; each gets one attempt. */
+  prepared?: Set<string>;
   /** Ran out of issues and announced it; cleared once a session is attached. */
   standby?: boolean;
   /** Last observed queue snapshot, used as fallback while queue provider is hydrating. */
@@ -1595,6 +1600,9 @@ function isSkippedResult(result: unknown): {
   };
 }
 
+/** Preparation sessions one project may have running at a time. */
+const MAX_PREPARATION_SESSIONS = 2;
+
 const TEMPORARY_SKIP_REASONS: Readonly<Record<string, true>> = {
   path_overlap: true,
   claim_conflict: true,
@@ -1604,6 +1612,7 @@ const TEMPORARY_SKIP_REASONS: Readonly<Record<string, true>> = {
 const REPICKABLE_NON_WAITING_SKIP_REASONS: Readonly<Record<string, true>> = {
   not_ready: true,
   blocking_label: true,
+  missing_required_comment: true,
   claim_expired: true,
   claim_bind_failed: true,
 };
@@ -2031,6 +2040,69 @@ export class AutopilotService {
     );
   }
 
+  /** Starts read-only sessions for held-back issues whose source says how to make them startable. */
+  private async dispatchPreparation(state: InternalState): Promise<void> {
+    if (!state.record.enabled || state.record.draining) return;
+    if (!state.excludedCandidates.some((item) => item.preparePrompt)) return;
+    const { cwd } = state.record;
+    const past = (this.options.sessions.listSessions?.({ includeArchived: true }) ?? []).filter(
+      (session) => typeof session.metadata?.autopilotPreparation === "string",
+    );
+    let free =
+      MAX_PREPARATION_SESSIONS -
+      past.filter(
+        (session) =>
+          session.metadata?.autopilotPreparationCwd === cwd &&
+          !session.archived &&
+          session.status === "running",
+      ).length;
+    const prepared = (state.prepared ??= new Set());
+    for (const { issueId, preparePrompt } of state.excludedCandidates) {
+      if (!preparePrompt) continue;
+      if (free <= 0 || this.isGlobalCapReached()) return;
+      if (
+        prepared.has(issueId) ||
+        past.some((session) =>
+          issueIdsMatch(String(session.metadata?.autopilotPreparation), issueId),
+        )
+      ) {
+        continue;
+      }
+      prepared.add(issueId);
+      try {
+        const result = await this.options.dispatchCommand("issue.triage", {
+          id: issueId,
+          cwd,
+          prompt: preparePrompt,
+        });
+        const sessionId = extractAutomationActionSessionIds(result)[0];
+        // Another holder may be working on it, so a skipped attempt is not counted.
+        if (!sessionId) {
+          prepared.delete(issueId);
+          continue;
+        }
+        free -= 1;
+        await this.options.sessions.updateSession(sessionId, {
+          metadata: { autopilotPreparation: issueId, autopilotPreparationCwd: cwd },
+        });
+        this.logActivity({
+          level: "info",
+          tone: "default",
+          title: this.text("Autopilot is preparing an issue", "项目托管正在准备需求"),
+          message: this.text(
+            `${issueId} cannot start yet; session ${sessionId} is preparing it`,
+            `${issueId} 暂不能开工，已由会话 ${sessionId} 做开工前准备`,
+          ),
+          navigate: { kind: "session", sessionId },
+          details: { cwd, issueId, sessionId, event: "preparation_started" },
+          read: true,
+        });
+      } catch (err) {
+        console.error(`[autopilot] preparation dispatch failed for ${issueId}:`, err);
+      }
+    }
+  }
+
   private async pickUpNewIssues(state: InternalState): Promise<void> {
     // These are retried when a session settles; retrying them on every check would only loop.
     const retriedLater = new Set(
@@ -2048,6 +2120,7 @@ export class AutopilotService {
       excluded.map((entry) => `${entry.issueId}:${entry.reason}`).join("|");
     const changed = fingerprint(state.excludedCandidates) !== fingerprint(polled.excluded);
     state.excludedCandidates = polled.excluded;
+    await this.dispatchPreparation(state);
     if (polled.eligible.length === 0) {
       if (changed) this.emitStatus(state);
       return;
@@ -6828,6 +6901,7 @@ export class AutopilotService {
           ? (data.detail as Readonly<Record<string, unknown>>)
           : undefined;
       const action = this.parseExcludedAction(data?.action);
+      const preparePrompt = data?.preparePrompt;
       excluded.push({
         issueId,
         title,
@@ -6836,6 +6910,7 @@ export class AutopilotService {
         message: item.message,
         ...(detail ? { detail } : {}),
         ...(action ? { action } : {}),
+        ...(typeof preparePrompt === "string" && preparePrompt ? { preparePrompt } : {}),
       });
     }
 
@@ -6854,6 +6929,7 @@ export class AutopilotService {
       .map(({ issueId, title }) => ({ issueId, title, fromBoard: true }));
     state.remainingCandidates = polled.eligible.slice(limit);
     state.excludedCandidates = polled.excluded;
+    await this.dispatchPreparation(state);
     return selected;
   }
 
