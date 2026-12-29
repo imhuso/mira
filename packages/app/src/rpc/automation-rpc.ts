@@ -802,6 +802,7 @@ export function registerAutomationRpcCommands(ctx: RpcContext): void {
     domain: "automation",
     action: "prune",
     kind: "command",
+    destructive: true,
     description: "Remove completed one-shot automations (along with their runs and seen ledger)",
     inputSchema: {
       type: "object",
@@ -1044,6 +1045,7 @@ export function registerAutomationRpcCommands(ctx: RpcContext): void {
     action: "pauseAll",
     aliases: ["pause-all"],
     kind: "command",
+    destructive: true,
     description: "Pause all scheduled automations globally",
     inputSchema: { type: "object", properties: {} },
     handler: () => ctx.automations.setPausedAll(true),

@@ -1551,6 +1551,7 @@ export const keybindingsConfigSchema = z.object({
   sessionSwitcher: z.string().min(1).default("Mod+P"),
   historySearch: z.string().min(1).default("Mod+Shift+H"),
   cycleEffort: z.string().min(1).default("Shift+Tab"),
+  cyclePermission: z.string().min(1).default("Mod+Shift+P"),
 });
 
 export const compatOmpPathsSchema = z.object({
@@ -2271,6 +2272,7 @@ export const CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
     keyDoc("keybindings.sessionSwitcher", G, "打开会话切换器的快捷键（默认 Mod+P）。", "Shortcut for the session switcher (default Mod+P).", { example: "Mod+P" }),
     keyDoc("keybindings.historySearch", G, "打开历史搜索的快捷键（默认 Mod+Shift+H）。", "Shortcut for history search (default Mod+Shift+H).", { example: "Mod+Shift+H" }),
     keyDoc("keybindings.cycleEffort", G, "切换思考强度的快捷键（默认 Shift+Tab）。", "Shortcut that cycles reasoning effort (default Shift+Tab).", { example: "Shift+Tab" }),
+    keyDoc("keybindings.cyclePermission", G, "切换权限模式的快捷键（默认 Mod+Shift+P）。", "Shortcut that cycles the permission mode (default Mod+Shift+P).", { example: "Mod+Shift+P" }),
 
     // compat
     keyDoc("compat.omp.enabled", G, "读取兼容的外部代理配置作为最低优先级的一层。", "Read compatible external agent config as the lowest-priority layer.", { values: BOOL_VALUES, example: "false" }),

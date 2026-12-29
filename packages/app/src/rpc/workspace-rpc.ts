@@ -1013,6 +1013,7 @@ export function registerWorkspaceRpcCommands(ctx: RpcContext): void {
     domain: "workspace",
     action: "setDefaultOpenApp",
     kind: "command",
+    destructive: true,
     description:
       "Set or reset the preferred default external application for opening workspaces and worktrees",
     positionalArgs: ["app"],

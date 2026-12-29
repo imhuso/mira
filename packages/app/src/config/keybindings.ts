@@ -6,6 +6,7 @@ export const KEYBINDING_ACTIONS = [
   "sessionSwitcher",
   "historySearch",
   "cycleEffort",
+  "cyclePermission",
 ] as const;
 
 export type KeybindingAction = (typeof KEYBINDING_ACTIONS)[number];
@@ -42,6 +43,11 @@ export const BUILTIN_KEYBINDINGS: readonly KeybindingDescriptor[] = [
     action: "cycleEffort",
     defaultBinding: "Shift+Tab",
     description: "Cycle reasoning effort level",
+  },
+  {
+    action: "cyclePermission",
+    defaultBinding: "Mod+Shift+P",
+    description: "Cycle the permission mode (never enters turbo)",
   },
 ];
 

@@ -113,6 +113,7 @@ export function registerGithubAppRpcCommands(ctx: RpcContext): void {
     domain: "github",
     action: "app.clear",
     kind: "command",
+    destructive: true,
     description:
       "Remove the GitHub App configuration and its keychain private key; GitHub access falls back to personal credentials",
     inputSchema: { type: "object", properties: {} },

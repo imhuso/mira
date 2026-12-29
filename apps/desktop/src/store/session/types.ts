@@ -153,6 +153,7 @@ export interface SessionSummary {
   /** Model suggestion to enter plan mode. */
   readonly planSuggestion?: PlanSuggestion;
   readonly permissionMode?: PermissionMode;
+  readonly permissionSource?: "settings" | "session";
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 

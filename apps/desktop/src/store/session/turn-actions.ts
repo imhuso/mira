@@ -6,7 +6,7 @@ import type {
 } from "@mira/runtime-api";
 import { requestComposerDraft } from "../../lib/composer-focus.ts";
 import type { CoreWsClient } from "../../lib/core-client.ts";
-import { formatUserError } from "../../lib/humanize-error.ts";
+import { errorRawText, formatUserError } from "../../lib/humanize-error.ts";
 import { i18n } from "../../i18n/index.ts";
 import { fetchSessionHistoryIfMissing } from "./hydration.ts";
 import {
@@ -943,8 +943,7 @@ export function createTurnActions(
           };
         });
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const stale = isStaleApprovalError(msg);
+        const stale = isStaleApprovalError(errorRawText(err));
         set((s) => {
           if (stale) {
             return {
@@ -961,7 +960,9 @@ export function createTurnActions(
             approvalsBySession: {
               ...s.approvalsBySession,
               [sessionId]: list.map((x) =>
-                x.id === requestId ? { ...x, submitting: false, error: msg } : x,
+                x.id === requestId
+                  ? { ...x, submitting: false, error: formatUserError(err) }
+                  : x,
               ),
             },
           };

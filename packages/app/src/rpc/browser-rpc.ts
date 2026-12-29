@@ -483,6 +483,7 @@ export function registerBrowserRpcCommands(
     id: "browser.close",
     domain: "browser",
     action: "close",
+    destructive: true,
     description: "Close a specific browser tab or `--all` active browser tabs",
     positionalArgs: ["tab"],
     inputSchema: {

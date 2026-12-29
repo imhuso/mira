@@ -86,6 +86,7 @@ Everything you register is removed when the plugin stops or fails. Plugins do no
 | `memory.provider` | A long-term memory backend |
 | `issue.provider` | An issue source for the issue board |
 | `tool` | Tools for agents |
+| `command` | Commands for the `mira` CLI and the command palette. Set `destructive: true` when the effect is hard to undo, or when the command lowers protection or widens access, and the palette asks before running it |
 | `hook` | Checks around sessions and tool calls; hooks time out after 250 ms and fail open by default |
 | `role` | An agent role |
 | `skill.source`, `context.source`, `mcp.source` | Skills, project instructions and MCP servers |

@@ -84,6 +84,7 @@ export function registerGitRpcCommands(ctx: RpcContext): void {
     domain: "git",
     action: "worktree.prune",
     kind: "command",
+    destructive: true,
     description:
       "Clean up safe orphan and archived Mira-managed git worktrees and prune stale git worktree metadata",
     inputSchema: {

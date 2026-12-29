@@ -45,6 +45,7 @@ export function registerUpdateRpcCommands(ctx: RpcContext): void {
     domain: "update",
     action: "install",
     kind: "command",
+    destructive: true,
     description:
       "Download, verify, and install the version found on the selected channel (pass --wait to return when it is installed)",
     inputSchema: {
@@ -78,6 +79,7 @@ export function registerUpdateRpcCommands(ctx: RpcContext): void {
     domain: "update",
     action: "switchNow",
     kind: "command",
+    destructive: true,
     description:
       "Switch to the update being installed without waiting for running tasks, which are interrupted",
     inputSchema: { type: "object", properties: {} },

@@ -47,6 +47,7 @@ export function registerRemoteRpcCommands(ctx: RpcContext): void {
     domain: "remote",
     action: "enable",
     kind: "command",
+    destructive: true,
     description:
       "Enable the remote WebSocket listener on the configured Tailscale or private network bind address",
     inputSchema: {
@@ -85,6 +86,7 @@ export function registerRemoteRpcCommands(ctx: RpcContext): void {
     domain: "remote",
     action: "disable",
     kind: "command",
+    destructive: true,
     description:
       "Disable the remote WebSocket listener and disconnect active remote sessions",
     inputSchema: { type: "object", properties: {} },

@@ -2103,6 +2103,10 @@
           "label": "Cycle reasoning effort",
           "desc": "Cycle through reasoning effort levels while focused in the composer"
         },
+        "cyclePermission": {
+          "label": "Cycle permission mode",
+          "desc": "Cycle through Plan, Request Review, Default and Auto; never enters Turbo"
+        },
         "commandPalette": {
           "label": "Command palette",
           "desc": "Search and run commands, sessions, and plugin apps"
@@ -4359,6 +4363,8 @@
     "fromSettingsTooltip": "Inherited from Settings → General",
     "openSettings": "Default permission settings",
     "unsupportedByRuntime": "Not supported by this session's runtime",
+    "switched": "Permission mode: {{mode}}",
+    "switchFailed": "Couldn't change the permission mode",
     "modes": {
       "plan": {
         "label": "Plan",
@@ -4400,6 +4406,7 @@
     "sendInstruction": "Send",
     "riskHigh": "High risk",
     "riskSensitive": "Sensitive path",
+    "clickRequired": "This is a high-risk action. Shortcuts can't approve it; use the button.",
     "merge": {
       "title": "Approve merging PR #{{number}}",
       "reasonsTitle": "Why approval is needed",
@@ -4947,6 +4954,7 @@
     "empty": "No matching commands",
     "copyCli": "Copy CLI",
     "runCommand": "Run",
+    "confirmTitle": "Run this command?",
     "openUiEntry": "Open in UI",
     "copiedCli": "Copied CLI command: {{cmd}}",
     "commandExecuted": "Executed: {{cmd}}",
@@ -6869,8 +6877,8 @@
       "recallHistory": "Recall prompt history",
       "restoreQueued": "Restore queued prompt to composer",
       "acceptSuggestion": "Accept inline suggestion",
-      "approveOnce": "Approval: allow once",
-      "approveSession": "Approval: allow for session",
+      "approveOnce": "Approval: allow once (not high-risk or merge)",
+      "approveSession": "Approval: allow for session (not high-risk)",
       "denyApproval": "Approval: deny",
       "holdToQuit": "Quit app"
     }
@@ -7004,7 +7012,13 @@
     "composerAiVisible": "! Visible to AI",
     "composerAiVisibleTooltip": "Run shell command and record output for your next turn (click to switch to !! Only You)",
     "composerLocalOnly": "!! Only You",
-    "composerLocalOnlyTooltip": "Run shell command locally without sending output to AI (click to switch to ! Visible to AI)"
+    "composerLocalOnlyTooltip": "Run shell command locally without sending output to AI (click to switch to ! Visible to AI)",
+    "confirm": {
+      "title": "Run this command?",
+      "dangerous": "This command may delete data, change your system or affect others, and is hard to undo. Check it before you run it.",
+      "multiline": "This block has several lines that run one after another. Check them before you run it.",
+      "run": "Run"
+    }
   },
   "secretary": {
     "unavailable": "Install and enable the secretary plugin first.",

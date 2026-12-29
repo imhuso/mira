@@ -27,6 +27,8 @@ import { useTranslation } from "react-i18next";
 import { toast } from "../store/toast-store.ts";
 import {
   APPROVAL_BLOCKING_OVERLAY_SELECTOR,
+  approvalRequiresClick,
+  hasUnsentDraft,
   resolveApprovalShortcut,
 } from "../lib/approval-display.ts";
 import {
@@ -1903,6 +1905,9 @@ export const Composer = memo(function Composer() {
     [dequeuePrompt, focusAt],
   );
 
+  const composerHasDraft =
+    text.trim().length > 0 || attachments.length > 0 || referencedSessions.length > 0;
+
   const handleKeyDown = (e: KeyboardEvent): boolean => {
     if (composing || e.isComposing || e.keyCode === 229) return false;
 
@@ -1957,24 +1962,25 @@ export const Composer = memo(function Composer() {
         const hasBlockingOverlay =
           settingsOpen ||
           document.querySelector(APPROVAL_BLOCKING_OVERLAY_SELECTOR) !== null;
-        const isComposerEmpty =
-          text.trim().length === 0 &&
-          attachments.length === 0 &&
-          referencedSessions.length === 0;
+        const hasDraft = composerHasDraft || hasUnsentDraft();
         const approvalDecision = resolveApprovalShortcut(e, {
           hasBlockingOverlay,
           inEditable: true,
           inComposer: true,
-          inEmptyComposer: isComposerEmpty,
+          inEmptyComposer: !hasDraft,
+          hasDraft,
+          clickRequired: approvalRequiresClick(dockedApproval),
         });
         if (approvalDecision) {
           e.preventDefault();
           e.stopPropagation();
-          void respondApproval(
-            dockedApproval.sessionId,
-            dockedApproval.id,
-            approvalDecision,
-          );
+          if (approvalDecision.kind !== "click-required") {
+            void respondApproval(
+              dockedApproval.sessionId,
+              dockedApproval.id,
+              approvalDecision,
+            );
+          }
           return true;
         }
       } else if (
@@ -2543,6 +2549,7 @@ export const Composer = memo(function Composer() {
         {/* Stable wrapper so <textarea> never remounts when isEmpty flips true -> false. */}
         <div
           data-composer-dropzone
+          data-has-draft={composerHasDraft ? "true" : undefined}
           className={cn(
             "overflow-hidden rounded-[20px] border border-[var(--border)] shadow-[var(--shadow-composer)] transition-[background-color,border-color,box-shadow] duration-[180ms] ease-[var(--ease)] focus-within:border-[var(--border-strong)]",
             isEmpty || todoItems.length > 0

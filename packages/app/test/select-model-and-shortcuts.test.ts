@@ -194,6 +194,7 @@ describe("Auto model selection (select_model tool) & shortcut RPC commands", () 
       ["locateActiveSession", "Mod+G"],
       ["agentHub", "Alt+A"],
       ["cycleEffort", "Shift+Tab"],
+      ["cyclePermission", "Mod+Shift+P"],
       ["archiveSession", "Mod+Shift+D"],
     ] as const) {
       expect(data.shortcuts.find((s) => s.action === action)).toEqual({

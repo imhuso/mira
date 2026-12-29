@@ -335,6 +335,7 @@ describe("PromptTemplateRegistry & KeybindingRegistry (C1)", () => {
       "sessionSwitcher",
       "historySearch",
       "cycleEffort",
+      "cyclePermission",
     ]);
     expect(kb.get("agentHub").binding).toBe("Alt+A");
 
@@ -441,7 +442,7 @@ describe("CoreRpcRouter config, prompts & keybindings commands", () => {
     const kbList = (await router.dispatch("keybindings.list", {})) as Array<{
       action: string;
     }>;
-    expect(kbList.length).toBe(4);
+    expect(kbList.length).toBe(5);
   });
 
   it("preserves remote and all other unified global config sections across MiraConfigStore rewrites", async () => {

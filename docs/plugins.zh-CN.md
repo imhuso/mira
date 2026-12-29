@@ -86,6 +86,7 @@ bun build src/index.ts --target=bun --outfile dist/index.js
 | `memory.provider` | 长期记忆后端 |
 | `issue.provider` | 需求看板的需求来源 |
 | `tool` | 给智能体的工具 |
+| `command` | `mira` CLI 和命令面板里的命令。效果难以撤销，或者会降低保护、扩大访问范围时，设置 `destructive: true`，命令面板会先确认再执行 |
 | `hook` | 会话和工具调用前后的检查；250 毫秒超时，默认出错放行 |
 | `role` | 智能体角色 |
 | `skill.source`、`context.source`、`mcp.source` | 技能、项目指令和 MCP 服务 |

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveApprovalShortcut } from "../src/lib/approval-display.ts";
+import { approvalRequiresClick, resolveApprovalShortcut } from "../src/lib/approval-display.ts";
 
 describe("resolveApprovalShortcut", () => {
   it("approves once on Enter and allows session on Shift+Enter when not in an input", () => {
@@ -13,13 +13,38 @@ describe("resolveApprovalShortcut", () => {
     });
   });
 
-  it("denies on Escape when no blocking overlay or non-composer input is active", () => {
+  it("denies on Escape when no blocking overlay or input is active", () => {
     expect(resolveApprovalShortcut({ key: "Escape" })).toEqual({
       kind: "deny",
     });
+  });
+
+  it("never allows a click-only approval, but can still deny it", () => {
+    const empty = { inEditable: true, inComposer: true, inEmptyComposer: true };
+    for (const where of [{}, empty, { inEditable: true, inComposer: true }]) {
+      for (const mods of [{}, { shiftKey: true }, { metaKey: true }, { ctrlKey: true, shiftKey: true }]) {
+        const res = resolveApprovalShortcut(
+          { key: "Enter", ...mods },
+          { ...where, clickRequired: true },
+        );
+        expect(res?.kind).not.toBe("allow");
+      }
+    }
+    expect(resolveApprovalShortcut({ key: "Escape" }, { clickRequired: true })).toEqual({
+      kind: "deny",
+    });
+  });
+
+  it("requires a click for merges, high-risk operations and approvals reserved for the user", () => {
+    expect(approvalRequiresClick({ action: "bash", detail: { command: "rm -rf dist" } })).toBe(true);
+    expect(approvalRequiresClick({ action: "Merge", detail: { kind: "merge-approval" } })).toBe(true);
     expect(
-      resolveApprovalShortcut({ key: "Escape" }, { inEditable: true, inComposer: true }),
-    ).toEqual({ kind: "deny" });
+      approvalRequiresClick({ action: "bash", detail: { command: "ls", userOnly: true } }),
+    ).toBe(true);
+    expect(
+      approvalRequiresClick({ action: "bash", detail: { command: "ls", userOnly: false } }),
+    ).toBe(false);
+    expect(approvalRequiresClick({ action: "bash", detail: { command: "ls" } })).toBe(false);
   });
 
   it("approves on Enter / Shift+Enter when focus is inside an empty composer", () => {
@@ -37,7 +62,7 @@ describe("resolveApprovalShortcut", () => {
     ).toEqual({ kind: "allow", scope: "session" });
   });
 
-  it("denies on Escape in both empty and non-empty composer, without hijacking Enter in non-empty composer", () => {
+  it("denies on Escape only when nothing is typed, and never hijacks Enter in a non-empty composer", () => {
     expect(
       resolveApprovalShortcut(
         { key: "Escape" },
@@ -49,7 +74,8 @@ describe("resolveApprovalShortcut", () => {
         { key: "Escape" },
         { inEditable: true, inComposer: true, inEmptyComposer: false },
       ),
-    ).toEqual({ kind: "deny" });
+    ).toBeNull();
+    expect(resolveApprovalShortcut({ key: "Escape" }, { hasDraft: true })).toBeNull();
     expect(
       resolveApprovalShortcut(
         { key: "Enter" },

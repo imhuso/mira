@@ -8,6 +8,7 @@ import {
   BookOpen,
   CalendarClock,
   Check,
+  Copy,
   Folder,
   FolderDown,
   FolderOpen,
@@ -41,7 +42,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { DESKTOP_UI_FONT_PRESETS } from "../lib/fonts.ts";
 import { cn } from "../lib/cn.ts";
@@ -79,6 +80,7 @@ import {
   isDeepLinkLikeInput,
 } from "../lib/app-navigator.ts";
 import { useKeybindingsStore } from "../store/keybindings-store.ts";
+import { withdrawPermissionUndo } from "../store/permission-switch-store.ts";
 import { useOpenInStore } from "../store/open-in-store.ts";
 import { usePerfStore } from "../store/perf-store.ts";
 import {
@@ -113,6 +115,7 @@ import {
   getOpenInTargetLabel,
   OpenInAppIcon,
 } from "./open-in/OpenInAppIcon.tsx";
+import { ConfirmDialog } from "./ui/confirm-dialog.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 import { Kbd } from "./ui/tooltip.tsx";
 import { formatUserError } from "../lib/humanize-error.ts";
@@ -143,6 +146,10 @@ const EMPTY_APPROVALS_MAP: ReturnType<
   typeof useSessionStore.getState
 >["approvalsBySession"] = {};
 
+
+function toCliSyntax(cmd: CommandMetadata): string {
+  return `mira ${cmd.domain} ${cmd.action.replace(/\./g, " ")}`;
+}
 export function CommandPalette({
   open,
   onOpenChange,
@@ -163,6 +170,10 @@ export function CommandPalette({
   const [coreCommands, setCoreCommands] = useState<readonly CommandMetadata[]>(
     [],
   );
+  // The command stays set after closing so the dialog keeps its content while it fades out.
+  const [confirmCommand, setConfirmCommand] = useState<CommandMetadata | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const closeConfirm = useCallback(() => setConfirmOpen(false), []);
 
   const connectionState = useSessionStore((s) => s.connectionState);
   const sessions = useSessionStore((s) => (open ? s.sessions : EMPTY_SESSIONS_LIST));
@@ -303,13 +314,17 @@ export function CommandPalette({
   };
 
   const applyPermissionMode = (mode: PermissionMode) => {
+    // This choice is newer than the one an open Undo would revert.
+    withdrawPermissionUndo();
+    const showPermissionError = (err: unknown) =>
+      toast.error(formatUserError(err, t), { title: t("permissions.switchFailed") });
     if (activeSessionId && !isDraftSessionId(activeSessionId)) {
       void getCoreClient()
         .dispatch({
           name: "session.setPermissionMode",
           payload: { sessionId: activeSessionId, mode },
         })
-        .catch(() => {});
+        .catch(showPermissionError);
       return;
     }
     setPendingPermissionMode(mode);
@@ -322,11 +337,33 @@ export function CommandPalette({
           name: "config.set",
           payload: { key: "permissionMode", value: mode },
         })
-        .catch(() => {});
+        .catch(showPermissionError);
     }
   };
 
+  const copyCli = (cliSyntax: string) => {
+    void copyText(cliSyntax);
+    toast.message(t("palette.copiedCli", { cmd: cliSyntax }));
+  };
+
+  const executeCoreCommand = (cmd: CommandMetadata) => {
+    const call =
+      cmd.kind === "query"
+        ? getCoreClient().query({ name: cmd.id })
+        : getCoreClient().dispatch({ name: cmd.id, payload: {} });
+    void call
+      .then(() => {
+        toast.success(t("palette.commandExecuted", { cmd: cmd.id }));
+      })
+      .catch((err: unknown) => {
+        toast.error(
+          t("palette.commandFailed", { cmd: cmd.id, error: formatUserError(err, t) }),
+        );
+      });
+  };
+
   return (
+    <>
     <Dialog
       open={open}
       onClose={() => onOpenChange(false)}
@@ -1550,7 +1587,7 @@ export function CommandPalette({
                 className={GROUP_HEADING_CLASS}
               >
                 {coreCommands.map((cmd) => {
-                  const cliSyntax = `mira ${cmd.domain} ${cmd.action.replace(/\./g, " ")}`;
+                  const cliSyntax = toCliSyntax(cmd);
                   const requiredParams = Array.isArray(cmd.inputSchema?.required)
                     ? cmd.inputSchema.required
                     : [];
@@ -1558,31 +1595,16 @@ export function CommandPalette({
                   const runCoreCommand = () => {
                     if (copyModifierRef.current) {
                       copyModifierRef.current = false;
-                      void copyText(cliSyntax);
-                      toast.message(t("palette.copiedCli", { cmd: cliSyntax }));
+                      copyCli(cliSyntax);
                       return;
                     }
                     if (isParameterless) {
-                      const call =
-                        cmd.kind === "query"
-                          ? getCoreClient().query({ name: cmd.id })
-                          : getCoreClient().dispatch({ name: cmd.id, payload: {} });
-                      void call
-                        .then(() => {
-                          toast.success(
-                            t("palette.commandExecuted", { cmd: cmd.id }),
-                          );
-                        })
-                        .catch((err: unknown) => {
-                          const msg =
-                            formatUserError(err, t);
-                          toast.error(
-                            t("palette.commandFailed", {
-                              cmd: cmd.id,
-                              error: msg,
-                            }),
-                          );
-                        });
+                      if (cmd.destructive) {
+                        setConfirmCommand(cmd);
+                        setConfirmOpen(true);
+                      } else {
+                        executeCoreCommand(cmd);
+                      }
                       return;
                     }
                     switch (cmd.domain) {
@@ -1623,8 +1645,7 @@ export function CommandPalette({
                         void openProjectFolder();
                         return;
                       default:
-                        void copyText(cliSyntax);
-                        toast.message(t("palette.copiedCli", { cmd: cliSyntax }));
+                        copyCli(cliSyntax);
                     }
                   };
                   return (
@@ -1636,21 +1657,38 @@ export function CommandPalette({
                           e.altKey || e.metaKey || e.ctrlKey;
                       }}
                       onSelect={() => closeAndRun(runCoreCommand)}
-                      className={ITEM_CLASS}
+                      className={cn(ITEM_CLASS, "h-11")}
                     >
-                      <span className="flex min-w-0 items-center gap-2.5">
+                      <span className="flex min-w-0 flex-1 items-center gap-2.5">
                         <Terminal
                           className="size-4 shrink-0 text-[var(--fg-muted)]"
                           strokeWidth={1.5}
                         />
-                        <span className="truncate font-mono text-[12px]">
-                          {cliSyntax}
+                        <span className="flex min-w-0 flex-col">
+                          <span className="truncate leading-[17px]">{cmd.description}</span>
+                          <span className="truncate font-mono text-[11px] leading-[15px] text-[var(--fg-subtle)]">
+                            {cliSyntax}
+                          </span>
                         </span>
                       </span>
-                      <span className="shrink-0 text-[11px] text-[var(--fg-subtle)]">
+                      <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--fg-subtle)]">
                         {isParameterless
                           ? t("palette.runCommand")
                           : t("palette.openUiEntry")}
+                        {/* Not a tab stop: the list handles every Enter, so the keyboard uses Mod+Enter. */}
+                        <IconButton
+                          small
+                          tabIndex={-1}
+                          className="touch-target"
+                          label={t("palette.copyCli")}
+                          shortcut={formatKeybindingDisplay("Mod+Enter")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            closeAndRun(() => copyCli(cliSyntax));
+                          }}
+                        >
+                          <Copy strokeWidth={1.5} />
+                        </IconButton>
                       </span>
                     </Command.Item>
                   );
@@ -1671,6 +1709,12 @@ export function CommandPalette({
                 <Kbd variant="cap">{formatKeybindingDisplay("Enter")}</Kbd>
                 <span>{t("palette.footerSelect")}</span>
               </span>
+              {search.trim().length > 0 && coreCommands.length > 0 && (
+                <span className="inline-flex items-center gap-1.5">
+                  <Kbd variant="cap">{formatKeybindingDisplay("Mod+Enter")}</Kbd>
+                  <span>{t("palette.copyCli")}</span>
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-3">
               {onOpenShortcuts && (
@@ -1694,5 +1738,24 @@ export function CommandPalette({
           )}
         </Command>
     </Dialog>
+    <ConfirmDialog
+      open={confirmOpen}
+      title={t("palette.confirmTitle")}
+      description={confirmCommand?.description ?? ""}
+      confirmLabel={t("palette.runCommand")}
+      cancelLabel={t("common.cancel")}
+      onConfirm={() => {
+        closeConfirm();
+        if (confirmCommand) executeCoreCommand(confirmCommand);
+      }}
+      onCancel={closeConfirm}
+    >
+      {confirmCommand && (
+        <code className="mt-3 block rounded-[8px] border border-[var(--border)] bg-[var(--code-bg)] px-3 py-2 font-mono text-[12px] leading-[18px] text-[var(--fg)] select-text [overflow-wrap:anywhere]">
+          {toCliSyntax(confirmCommand)}
+        </code>
+      )}
+    </ConfirmDialog>
+    </>
   );
 }
