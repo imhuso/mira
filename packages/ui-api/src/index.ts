@@ -3302,6 +3302,22 @@ export {
 } from "./agent-attention.ts";
 export { formatTokenCount, type FormatTokenCountOptions } from "./token-format.ts";
 export {
+  DEFAULT_USAGE_LIMIT,
+  DEFAULT_USAGE_RANGE,
+  MAX_USAGE_LIMIT,
+  USAGE_RANGES,
+  formatUsageUsd,
+  isUsageRange,
+  type UsageBackfillStatus,
+  type UsageDayBucket,
+  type UsageModelRow,
+  type UsageOverview,
+  type UsageProjectRow,
+  type UsageRange,
+  type UsageSessionRow,
+  type UsageTotals,
+} from "./usage.ts";
+export {
   MIRA_REPOSITORY,
   compareReleaseVersions,
   parseReleaseVersion,

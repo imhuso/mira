@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  BarChart3,
   Bell,
   Blocks,
   BookOpen,
@@ -126,6 +127,7 @@ import { RolesSettingsTab } from "./settings/RolesSettingsTab.tsx";
 import { RuntimeSettingsTab } from "./settings/RuntimeSettingsTab.tsx";
 import { ShortcutsSettingsTab } from "./settings/ShortcutsSettingsTab.tsx";
 import { StorageSettingsTab } from "./settings/StorageSettingsTab.tsx";
+import { UsageSettingsTab } from "./settings/UsageSettingsTab.tsx";
 import { TeamSettingsTab } from "./settings/TeamSettingsTab.tsx";
 import { ThemePresetPicker } from "./settings/ThemePresetGrid.tsx";
 import { ToolsSettingsTab } from "./settings/ToolsSettingsTab.tsx";
@@ -256,6 +258,7 @@ const NAV_GROUPS: readonly {
     groupKey: "settings.navGroups.system",
     items: [
       { id: "runtime", labelKey: "settings.tabs.runtime", icon: Cpu },
+      { id: "usage", labelKey: "settings.tabs.usage", icon: BarChart3 },
       { id: "storage", labelKey: "settings.tabs.storage", icon: HardDrive },
       {
         id: "remote",
@@ -280,6 +283,7 @@ const TAB_REQUIRED_COMMAND: Readonly<Partial<Record<SettingsTab, string>>> = {
   automation: "automation.list",
   remote: "remoteControl.status",
   privacy: "privacy.status",
+  usage: "usage.overview",
   storage: "storage.overview",
 };
 
@@ -1448,6 +1452,7 @@ export function SettingsModal() {
                 )}
                 {activeTab === "memory" && <MemorySettingsTab />}
                 {activeTab === "privacy" && <PrivacySettingsTab />}
+                {activeTab === "usage" && <UsageSettingsTab />}
                 {activeTab === "storage" && <StorageSettingsTab />}
 
                 {activeTab === "general" && (

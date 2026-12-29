@@ -1351,6 +1351,13 @@ export interface CleanSkippedUndelivered {
   readonly reasons: readonly string[];
 }
 
+export interface SessionUsageEventMeta {
+  readonly projectCwd?: string;
+  readonly provider?: string;
+  readonly model?: string;
+  readonly title?: string;
+}
+
 export interface SessionRuntimeEventPayload {
   readonly sessionId: string;
   readonly event: RuntimeEvent;
@@ -1359,6 +1366,8 @@ export interface SessionRuntimeEventPayload {
    * Keeps historical relative paths tied to that root after the session's cwd moves.
    */
   readonly cwd?: string;
+  /** Point-in-time attribution attached to `usage` events for daily rollup accuracy. */
+  readonly usageMeta?: SessionUsageEventMeta;
 }
 
 export interface SessionCheckpointInfo {
@@ -9660,6 +9669,24 @@ export class SessionService {
     return isChildSession ? { ...base, idleWarming: false } : base;
   }
 
+  private buildUsageEventMeta(managed: ManagedSession): SessionUsageEventMeta {
+    const projectCwd = (managed.projectCwd || managed.cwd || "").trim();
+    const provider = managed.model?.provider?.trim();
+    const model =
+      managed.servedModel &&
+      managed.model?.id &&
+      managed.servedModel.via === managed.model.id
+        ? managed.servedModel.id.trim()
+        : managed.model?.id?.trim();
+    const title = managed.title?.trim();
+    return {
+      ...(projectCwd ? { projectCwd } : {}),
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      ...(title ? { title } : {}),
+    };
+  }
+
   private buildBackgroundUsageHandler(
     getSessionId: () => string | undefined,
   ): NonNullable<SessionOptions["onBackgroundUsage"]> {
@@ -9674,7 +9701,11 @@ export class SessionService {
         ...(cost !== undefined ? { cost } : {}),
         background: true,
       };
-      const payload: SessionRuntimeEventPayload = { sessionId, event };
+      const payload: SessionRuntimeEventPayload = {
+        sessionId,
+        event,
+        usageMeta: this.buildUsageEventMeta(managed),
+      };
       this.kernel.events.emit(SESSION_EVENT_TOPIC, payload);
       const store = this.getStore();
       if (store) {
@@ -16546,6 +16577,9 @@ export class SessionService {
               ? {
                   cwd: managed.worktree?.path || managed.cwd || os.homedir(),
                 }
+              : {}),
+            ...(enrichedEvent.type === "usage"
+              ? { usageMeta: this.buildUsageEventMeta(managed) }
               : {}),
           };
           this.kernel.events.emit(SESSION_EVENT_TOPIC, payload);
