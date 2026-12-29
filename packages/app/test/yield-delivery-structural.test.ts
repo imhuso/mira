@@ -134,6 +134,43 @@ describe("structural yield and inbox trimming", () => {
     expect(() => JSON.parse(mdMatch![1]!)).not.toThrow();
   });
 
+  it("handles untagged fences, CRLF, and blank lines before JSON in trimBodyStructurally", () => {
+    const large = {
+      summary: "Done ".repeat(100),
+      changed_files: Array.from({ length: 100 }, (_, i) => `src/f-${i}.ts`),
+    };
+    const raw = JSON.stringify(large);
+
+    const untagged = `\`\`\`\n${raw}\n\`\`\``;
+    const trimmedUntagged = trimBodyStructurally(untagged, 400);
+    expect(trimmedUntagged.truncated).toBe(true);
+    const untaggedMatch = /^```json\n([\s\S]+)\n```$/.exec(trimmedUntagged.text);
+    expect(untaggedMatch).not.toBeNull();
+    expect(() => JSON.parse(untaggedMatch![1]!)).not.toThrow();
+
+    const crlf = `\`\`\`json  \r\n\r\n${raw}\r\n\`\`\`\r\n\r\nTrailing note.`;
+    const trimmedCrlf = trimBodyStructurally(crlf, 450);
+    expect(trimmedCrlf.truncated).toBe(true);
+    const crlfMatch = /^```json\n([\s\S]+?)\n```/.exec(trimmedCrlf.text);
+    expect(crlfMatch).not.toBeNull();
+    expect(() => JSON.parse(crlfMatch![1]!)).not.toThrow();
+
+    const blankLines = `\`\`\`json\n\n\n  ${raw}\n\`\`\``;
+    const trimmedBlank = trimBodyStructurally(blankLines, 400);
+    expect(trimmedBlank.truncated).toBe(true);
+    const blankMatch = /^```json\n([\s\S]+)\n```$/.exec(trimmedBlank.text);
+    expect(blankMatch).not.toBeNull();
+    expect(() => JSON.parse(blankMatch![1]!)).not.toThrow();
+  });
+
+  it("handles adversarial unclosed fence input in linear time", () => {
+    const adversarial = "```\n" + "\n\t".repeat(250_000) + "x";
+    const trimmed = trimBodyStructurally(adversarial, 400);
+    expect(trimmed.truncated).toBe(true);
+    expect(trimmed.originalChars).toBe(adversarial.length);
+    expect(trimmed.text.length).toBeLessThanOrEqual(400);
+  });
+
   it("omits empty objects and counts arrays emptied by depth limit", () => {
     const deep = {
       summary: "ok",

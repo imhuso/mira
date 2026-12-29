@@ -397,7 +397,7 @@ export function trimBodyStructurally(
     }
   }
 
-  const fenceMatch = /^```(?:json)?\s*\n([\s\S]*?)\n```([\s\S]*)$/i.exec(rest);
+  const fenceMatch = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```([\s\S]*)$/i.exec(rest);
   if (fenceMatch) {
     const jsonCandidate = fenceMatch[1]!.trim();
     const trailing = fenceMatch[2]!.trim();
