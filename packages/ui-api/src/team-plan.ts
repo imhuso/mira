@@ -598,7 +598,48 @@ function isSnapshotCompleted(agent: TeamPlanAgentSnapshot): boolean {
 }
 
 function isReviewRoleName(role: string): boolean {
-  return /^(?:reviewer|security-reviewer|browser|qa|verifier)$/i.test(role.trim());
+  return /^(?:reviewer|security-reviewer|browser|qa|verifier)(?:-[a-z0-9._-]+)?$/i.test(
+    role.trim(),
+  );
+}
+
+function normalizeRoleFamily(role: string): string {
+  const lower = role.trim().toLowerCase();
+  if (/^security-reviewer(?:-[a-z0-9._-]+)?$/.test(lower)) return "security-reviewer";
+  if (/^reviewer(?:-[a-z0-9._-]+)?$/.test(lower)) return "reviewer";
+  if (/^qa(?:-[a-z0-9._-]+)?$/.test(lower)) return "qa";
+  if (/^verifier(?:-[a-z0-9._-]+)?$/.test(lower)) return "verifier";
+  return lower;
+}
+
+function isVerifyThreadId(id: string): boolean {
+  return /^(?:verify|verification|qa|review|gate|test|check)(?:-[a-z0-9-]+)?$/i.test(
+    id.trim(),
+  );
+}
+
+function isSnapshotActiveStatus(status: TeamPlanAgentSnapshot["status"]): boolean {
+  return status === "running" || status === "queued" || status === "waiting_approval";
+}
+
+function isSnapshotSupersededOnThread(
+  agent: TeamPlanAgentSnapshot,
+  threadPool: readonly TeamPlanAgentSnapshot[],
+): boolean {
+  if (agent.status !== "failed" && agent.status !== "aborted") {
+    return false;
+  }
+  if (typeof agent.takenOverBy === "string" && agent.takenOverBy.trim().length > 0) {
+    return true;
+  }
+  const family = normalizeRoleFamily(agent.role);
+  const agentStartedAt = agent.startedAt ?? 0;
+  return threadPool.some((other) => {
+    if (other.id === agent.id) return false;
+    if (normalizeRoleFamily(other.role) !== family) return false;
+    if ((other.startedAt ?? 0) < agentStartedAt) return false;
+    return isSnapshotCompleted(other) || isSnapshotActiveStatus(other.status);
+  });
 }
 
 export function mapPlanThreadStateToUserStatus(
@@ -627,6 +668,20 @@ function stripAutoNameSuffix(rawName: string): string {
 /**
  * Deterministically synthesizes thread states and completion counts from a
  * `TeamPlanManifest` and the session tree's current `AgentRecord`s (zero LLM).
+ *
+ * Binding & settlement rules:
+ * 1. Explicit `threadId` (`task.tasks[].thread`) and direct ID/name/role matches
+ *    from `thread.tasks` bind first.
+ * 2. Unassigned review-role teammates (`qa`, `qa-*`, `reviewer`, `reviewer-*`,
+ *    `security-reviewer`, `verifier`) automatically bind to a verify-type thread
+ *    (`verify`, `qa`, `review`, `gate`, etc.) when present in the plan.
+ * 3. `failed`/`aborted` attempts superseded by a later completed/active teammate
+ *    of the same role family on the same thread (or `takenOverBy`), and cancelled
+ *    ad-hoc `aborted` extra teammates on a thread with completed work, are
+ *    absorbed into `assignedAgentIds` without blocking thread completion.
+ * 4. Explicitly bound extra teammates on a thread absorb unmatched placeholder
+ *    entries in `thread.tasks` (e.g. when one planned review task is split into
+ *    two reviewers bound to `verify`).
  *
  * Priority: `blocked > active > review > done > queued`.
  */
@@ -691,6 +746,7 @@ export function synthesizeTeamPlan(
   // Pre-collect agents matched directly by ID, name, or explicit `threadId` across
   // any thread so role-name fallback never steals an explicitly bound agent.
   const directlyNamedAgentIds = new Set<string>();
+  const plannedTaskRefsLower = new Set<string>();
   for (const a of sorted) {
     const lowerThread = a.threadId?.trim().toLowerCase();
     if (lowerThread && knownThreadIds.has(lowerThread)) {
@@ -701,6 +757,7 @@ export function synthesizeTeamPlan(
     for (const ref of th.tasks) {
       const trimmed = ref.trim();
       const lower = trimmed.toLowerCase();
+      plannedTaskRefsLower.add(lower);
       const direct =
         byId.get(trimmed) ??
         (hasNumericNameSuffix(trimmed)
@@ -709,6 +766,46 @@ export function synthesizeTeamPlan(
       if (direct) {
         directlyNamedAgentIds.add(direct.id);
       }
+    }
+  }
+
+  // Auto-bind otherwise unassigned review-role teammates (qa, reviewer, reviewer-*,
+  // security-reviewer, verifier) to verify-type threads so later verification
+  // dispatches that omit `thread: "verify"` still reflect reality on the plan.
+  const verifyFallbackByThreadId = new Map<string, TeamPlanAgentSnapshot[]>();
+  const verifyThreads = plan.threads.filter((t) => isVerifyThreadId(t.id));
+  if (verifyThreads.length > 0) {
+    const pickVerifyThread = (role: string): TeamPlanThreadSpec | undefined => {
+      if (verifyThreads.length === 1) return verifyThreads[0];
+      const family = normalizeRoleFamily(role);
+      if (family === "qa" || family === "verifier") {
+        const qaMatch = verifyThreads.find((t) =>
+          /^(?:qa|gate|test|check)(?:-[a-z0-9-]+)?$/i.test(t.id),
+        );
+        if (qaMatch) return qaMatch;
+      } else if (family === "reviewer" || family === "security-reviewer") {
+        const revMatch = verifyThreads.find((t) =>
+          /^review(?:-[a-z0-9-]+)?$/i.test(t.id),
+        );
+        if (revMatch) return revMatch;
+      }
+      return verifyThreads.find((t) => /^verif/i.test(t.id)) ?? verifyThreads[0];
+    };
+    for (const a of sorted) {
+      if (directlyNamedAgentIds.has(a.id)) continue;
+      const lowerRole = a.role.trim().toLowerCase();
+      if (!lowerRole || plannedTaskRefsLower.has(lowerRole)) continue;
+      if (!isReviewRoleName(a.role)) continue;
+      const target = pickVerifyThread(a.role);
+      if (!target) continue;
+      const key = target.id.toLowerCase();
+      const list = verifyFallbackByThreadId.get(key);
+      if (list) {
+        list.push(a);
+      } else {
+        verifyFallbackByThreadId.set(key, [a]);
+      }
+      directlyNamedAgentIds.add(a.id);
     }
   }
 
@@ -724,6 +821,19 @@ export function synthesizeTeamPlan(
     let directOrRoleMatchedCount = 0;
     let completedTasks = 0;
     let unresolvedTasks = 0;
+
+    // Gather all candidates explicitly bound to this thread (via `threadId` or
+    // verify-thread role fallback) so superseding checks see the full thread pool.
+    const threadIdCandidates = [
+      ...(byLowerThreadId.get(thread.id.toLowerCase()) ?? []),
+      ...(verifyFallbackByThreadId.get(thread.id.toLowerCase()) ?? []),
+    ];
+
+    const rawDirectMatches: Array<{
+      readonly refLower: string;
+      readonly agent: TeamPlanAgentSnapshot;
+      readonly matchedViaRole: boolean;
+    }> = [];
 
     for (const ref of thread.tasks) {
       const trimmed = ref.trim();
@@ -749,18 +859,33 @@ export function synthesizeTeamPlan(
         unresolvedTasks += 1;
         continue;
       }
-      directOrRoleMatchedCount += 1;
-      if (!seenInThread.has(matched.id)) {
-        seenInThread.add(matched.id);
-        matchedAgents.push(matched);
-      }
+      rawDirectMatches.push({ refLower: lower, agent: matched, matchedViaRole });
+    }
+
+    const threadPool: TeamPlanAgentSnapshot[] = [
+      ...rawDirectMatches.map((m) => m.agent),
+      ...threadIdCandidates,
+    ];
+
+    for (const { refLower, agent: matched, matchedViaRole } of rawDirectMatches) {
       assignedAgentIds.add(matched.id);
       const matchedBase = stripAutoNameSuffix(matched.name);
       if (matchedBase) {
         matchedBaseNames.add(matchedBase);
       }
       if (matchedViaRole) {
-        matchedRoles.add(lower);
+        matchedRoles.add(refLower);
+      }
+      if (isSnapshotSupersededOnThread(matched, threadPool)) {
+        // Earlier failed/aborted planned task was superseded by a later teammate of the
+        // same role family on this thread; let the replacement drive completion.
+        unresolvedTasks += 1;
+        continue;
+      }
+      directOrRoleMatchedCount += 1;
+      if (!seenInThread.has(matched.id)) {
+        seenInThread.add(matched.id);
+        matchedAgents.push(matched);
       }
       if (
         isSnapshotCompleted(matched) &&
@@ -770,10 +895,9 @@ export function synthesizeTeamPlan(
       }
     }
 
-    // Bind teammates carrying explicit `threadId === thread.id` (`task.tasks[].thread`).
-    // Group by base name so `-2`/`-3` redispatch attempts supersede earlier failed
-    // attempts while absorbing historical siblings out of "Other".
-    const threadIdCandidates = byLowerThreadId.get(thread.id.toLowerCase()) ?? [];
+    // Bind teammates carrying explicit `threadId === thread.id` (`task.tasks[].thread`)
+    // or verify-thread role fallback. Group by base name so `-2`/`-3` redispatch
+    // attempts supersede earlier attempts while absorbing historical siblings out of "Other".
     const latestThreadBoundByStem = new Map<string, TeamPlanAgentSnapshot>();
     for (const cand of threadIdCandidates) {
       assignedAgentIds.add(cand.id);
@@ -783,13 +907,17 @@ export function synthesizeTeamPlan(
         matchedBaseNames.add(stem);
       }
     }
+    const threadHasCompletedWork = threadPool.some(
+      (a) => isSnapshotCompleted(a) && a.isolation?.status !== "conflict",
+    );
     const extraThreadBoundAgents: TeamPlanAgentSnapshot[] = [];
     for (const latest of latestThreadBoundByStem.values()) {
-      if (!seenInThread.has(latest.id)) {
-        seenInThread.add(latest.id);
-        matchedAgents.push(latest);
-        extraThreadBoundAgents.push(latest);
-      }
+      if (seenInThread.has(latest.id)) continue;
+      if (isSnapshotSupersededOnThread(latest, threadPool)) continue;
+      if (latest.status === "aborted" && threadHasCompletedWork) continue;
+      seenInThread.add(latest.id);
+      matchedAgents.push(latest);
+      extraThreadBoundAgents.push(latest);
     }
 
     // Attach superseded earlier attempts (same name, `-<n>` redispatch stem, or
@@ -821,13 +949,23 @@ export function synthesizeTeamPlan(
         (a) => isSnapshotCompleted(a) && a.isolation?.status !== "conflict",
       ).length;
       if (directOrRoleMatchedCount === 0) {
-        // `thread.tasks` was empty or held human checklist items rather than agent
-        // names/IDs; let explicitly `thread`-bound teammates drive completion cleanly.
+        // `thread.tasks` was empty or held human checklist items / superseded names;
+        // let explicitly bound teammates drive completion cleanly.
         totalTasks = extraThreadBoundAgents.length;
         completedTasks = completedExtra;
         unresolvedTasks = 0;
       } else {
-        totalTasks += extraThreadBoundAgents.length;
+        // Extra bound teammates absorb unmatched placeholder entries in `thread.tasks`
+        // (e.g. one planned review task split into two reviewers on `verify`).
+        const absorbedUnresolved = Math.min(
+          unresolvedTasks,
+          extraThreadBoundAgents.length,
+        );
+        unresolvedTasks -= absorbedUnresolved;
+        totalTasks =
+          directOrRoleMatchedCount +
+          unresolvedTasks +
+          extraThreadBoundAgents.length;
         completedTasks += completedExtra;
       }
     }

@@ -43,6 +43,7 @@ import {
   isValidPermissionMode,
   isValidProjectSortOrder,
   isValidThemeMode,
+  normalizeTopbarConfig,
   isValidThinkingLevel,
   MAX_COMPACTION_KEEP_RECENT_TOKENS,
   MAX_COMPACTION_THRESHOLD_PERCENT,
@@ -286,6 +287,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
           typeof cfg.compactStream === "boolean" ? cfg.compactStream : true,
         secretaryWidth:
           normalizeSecretaryWidth(cfg.secretaryWidth) ?? DEFAULT_SECRETARY_WIDTH,
+        topbar: cfg.topbar ?? null,
         defaultUseWorktree:
           typeof cfg.defaultUseWorktree === "boolean"
             ? cfg.defaultUseWorktree
@@ -774,6 +776,35 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
             normalized === DEFAULT_SECRETARY_WIDTH ? undefined : normalized,
         }));
         const payload = { ok: true, key: "secretaryWidth", value: normalized };
+        ctx.kernel.events.emit("config.updated", payload);
+        return payload;
+      }
+
+      if (key === "topbar") {
+        let candidate: unknown = rawVal;
+        if (typeof rawVal === "string" && rawVal.trim()) {
+          try {
+            candidate = JSON.parse(rawVal);
+          } catch {
+            // Falls through to the shape error below.
+          }
+        }
+        const reset = candidate === null || candidate === "";
+        const normalized = reset ? undefined : normalizeTopbarConfig(candidate);
+        if (!reset && !normalized) {
+          throw new AppError(
+            "INVALID_CONFIG_VALUE",
+            -32602,
+            'Invalid topbar: expected {"bar": [ids], "menu": [ids]}, or null for the default layout',
+            { key, value: rawVal },
+          );
+        }
+        const next =
+          normalized && normalized.bar.length + normalized.menu.length > 0
+            ? normalized
+            : undefined;
+        store.update((cur) => ({ ...cur, topbar: next }));
+        const payload = { ok: true, key: "topbar", value: next ?? null };
         ctx.kernel.events.emit("config.updated", payload);
         return payload;
       }
@@ -1778,6 +1809,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
         "showTurnMetrics",
         "compactStream",
         "secretaryWidth",
+        "topbar",
         "defaultUseWorktree",
         "worktreeDir",
         "permissionMode",
@@ -1933,6 +1965,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
           val: cfg.secretaryWidth,
           def: DEFAULT_SECRETARY_WIDTH,
         },
+        topbar: { val: cfg.topbar, def: null },
         defaultUseWorktree: { val: cfg.defaultUseWorktree, def: true },
         permissionMode: { val: cfg.permissionMode, def: "default" },
         thinkingLevel: { val: cfg.thinkingLevel, def: "medium" },

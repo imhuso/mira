@@ -16,6 +16,7 @@ import type { CoreSettingsBridgePayload } from "./settings-store.ts";
 import { syncCoreSettingsFromCore } from "./session/hydration.ts";
 import type { SessionStoreState } from "./session/types.ts";
 import { toast } from "./toast-store.ts";
+import type { TopbarLayout } from "./topbar-store.ts";
 
 type SyncClient = Pick<CoreWsClient, "query" | "dispatch">;
 
@@ -30,6 +31,7 @@ export interface CoreSettingsSync {
   setConfig(key: string, value: unknown): void;
   onSettingsPatch(patch: CoreSettingsBridgePayload): void;
   onProjectSortOrder(sortOrder: string): void;
+  onTopbar(layout: TopbarLayout | null): void;
   onStars(stars: readonly string[]): void;
   onReasoning(modelRef: string, level: string): void;
 }
@@ -95,6 +97,9 @@ export function createCoreSettingsSync(
     },
     onProjectSortOrder(sortOrder) {
       setConfig("projectSortOrder", sortOrder);
+    },
+    onTopbar(layout) {
+      setConfig("topbar", layout);
     },
     onStars(stars) {
       setConfig("stars", [...stars]);

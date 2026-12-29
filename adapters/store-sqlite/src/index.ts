@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import {
   DEFAULT_STORAGE_RETENTION_POLICY,
   isAgentFailureReason,
@@ -52,6 +53,7 @@ import {
   type DeviceRecord,
   type DeviceStore,
   type EventAppendInput,
+  type EventCompressionProgress,
   type EventLog,
   type EventQuery,
   type InboxInsertInput,
@@ -103,6 +105,57 @@ import {
   type UnattendedStore,
 } from "@mira/store-api";
 
+/**
+ * Newest data format this build can read. A build that writes data older builds cannot
+ * read must store its own format number as `min_reader_version` in `store_meta`.
+ * Additive schema changes must not, so that rolling back to an older build keeps working.
+ */
+const STORE_READER_VERSION = 26;
+
+/** Marks an event payload stored as raw-deflate compressed JSON. */
+const COMPRESSED_PAYLOAD_MAGIC = [0x4d, 0x5a, 0x01] as const;
+
+/** First data format with compressed event payloads. */
+const COMPRESSED_PAYLOAD_FORMAT = 26;
+const COMPRESS_MIN_BYTES = 256;
+
+/** Compresses a payload when that makes it smaller; short payloads stay plain JSON. */
+function encodeEventPayloadJson(json: string): string | Uint8Array {
+  if (json.length < COMPRESS_MIN_BYTES) return json;
+  const packed = Buffer.concat([
+    Buffer.from(COMPRESSED_PAYLOAD_MAGIC),
+    deflateRawSync(json),
+  ]);
+  return packed.length < Buffer.byteLength(json) ? packed : json;
+}
+
+/** Returns the JSON text of an `event_log.payload_json` value, compressed or not. */
+export function decodeEventPayloadJson(raw: unknown): string {
+  if (!(raw instanceof Uint8Array)) {
+    return String(raw);
+  }
+  return COMPRESSED_PAYLOAD_MAGIC.every((byte, i) => raw[i] === byte)
+    ? inflateRawSync(raw.subarray(COMPRESSED_PAYLOAD_MAGIC.length)).toString("utf8")
+    : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8");
+}
+
+/** Refuses a database whose data this build cannot read, before anything is changed in it. */
+function assertReadableStore(db: LowLevelDatabase, filename: string): void {
+  const hasMeta = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_meta'")
+    .get();
+  if (!hasMeta) return;
+  const required = Number(
+    db.prepare("SELECT value FROM store_meta WHERE key = 'min_reader_version'").get()
+      ?.value ?? 0,
+  );
+  if (required > STORE_READER_VERSION) {
+    throw new Error(
+      `${filename} was written by a newer version of Mira (data format ${required}, this version reads up to ${STORE_READER_VERSION}). Update Mira to open it.`,
+    );
+  }
+}
+
 export function defaultMiraSqlitePath(): string {
   const explicit = process.env.MIRA_STORE_PATH?.trim();
   if (explicit) {
@@ -119,7 +172,7 @@ export interface SqliteStoreOptions {
   readonly filename?: string;
 }
 
-type SqlParam = string | number | null;
+type SqlParam = string | number | null | Uint8Array;
 
 interface LowLevelStatement {
   get(...params: SqlParam[]): Record<string, unknown> | undefined;
@@ -474,6 +527,8 @@ function extractEventKind(payload: unknown): string | null {
 }
 
 class SqliteEventLog implements EventLog {
+  /** Off until the host allows it, because older builds cannot read compressed payloads. */
+  compressPayloads = false;
   private readonly db: LowLevelDatabase;
   private readonly insertStmt: LowLevelStatement;
   private readonly deleteFromSeqStmt: LowLevelStatement;
@@ -494,6 +549,10 @@ class SqliteEventLog implements EventLog {
     );
   }
 
+  encodePayload(json: string): string | Uint8Array {
+    return this.compressPayloads ? encodeEventPayloadJson(json) : json;
+  }
+
   async append<TPayload = unknown>(
     event: EventAppendInput<TPayload>,
   ): Promise<StoredEvent<TPayload>> {
@@ -508,7 +567,7 @@ class SqliteEventLog implements EventLog {
       event.type,
       timestamp,
       streamId,
-      payloadJson,
+      this.encodePayload(payloadJson),
       eventKind,
     );
     const seq = Number(res.lastInsertRowid);
@@ -543,7 +602,7 @@ class SqliteEventLog implements EventLog {
           event.type,
           timestamp,
           streamId,
-          payloadJson,
+          this.encodePayload(payloadJson),
           eventKind,
         );
         const seq = Number(res.lastInsertRowid);
@@ -635,7 +694,7 @@ class SqliteEventLog implements EventLog {
         type: String(r.type),
         timestamp: Number(r.timestamp),
         ...(streamId !== undefined ? { streamId } : {}),
-        payload: JSON.parse(String(r.payload_json)) as TPayload,
+        payload: JSON.parse(decodeEventPayloadJson(r.payload_json)) as TPayload,
       };
     });
   }
@@ -3085,6 +3144,7 @@ class SqliteAutomationStore implements AutomationStore {
     automationId: string,
     sinceMs: number,
     statuses?: readonly AutomationRunStatus[],
+    excludeTriggers?: readonly AutomationRunTrigger[],
   ): Promise<number> {
     const params: SqlParam[] = [automationId, sinceMs];
     let sql =
@@ -3094,6 +3154,13 @@ class SqliteAutomationStore implements AutomationStore {
       sql += ` AND status IN (${placeholders})`;
       for (const s of statuses) {
         params.push(s);
+      }
+    }
+    if (excludeTriggers && excludeTriggers.length > 0) {
+      const placeholders = excludeTriggers.map(() => "?").join(", ");
+      sql += ` AND trigger NOT IN (${placeholders})`;
+      for (const t of excludeTriggers) {
+        params.push(t);
       }
     }
     const row = this.db.prepare(sql).get(...params);
@@ -3794,6 +3861,7 @@ function parseAutopilotItemState(raw: unknown): AutopilotItemState {
     case "failed":
     case "taken_over":
     case "skipped":
+    case "stopped":
     case "running":
       return raw;
     default:
@@ -4475,11 +4543,18 @@ export class SqliteStore implements Store {
   readonly secretary: SecretaryStore;
   readonly filename: string;
   private readonly db: LowLevelDatabase;
+  private readonly eventLog: SqliteEventLog;
   private closed = false;
 
   constructor(options: SqliteStoreOptions = {}) {
     this.filename = options.filename ?? defaultMiraSqlitePath();
     this.db = openLowLevelDatabase(this.filename);
+    try {
+      assertReadableStore(this.db, this.filename);
+    } catch (err) {
+      this.db.close();
+      throw err;
+    }
     this.db.exec(`
       PRAGMA auto_vacuum = INCREMENTAL;
       PRAGMA journal_mode = WAL;
@@ -5319,7 +5394,8 @@ export class SqliteStore implements Store {
     }
 
     this.kv = new SqliteKvStore(this.db);
-    this.events = new SqliteEventLog(this.db);
+    this.eventLog = new SqliteEventLog(this.db);
+    this.events = this.eventLog;
     this.inbox = new SqliteInboxStore(this.db);
     this.agents = new SqliteAgentStore(this.db);
     this.sessionSearch = new SqliteSessionSearchStore(
@@ -5345,7 +5421,7 @@ export class SqliteStore implements Store {
    *   telemetry, trims oversized tool payloads to summaries, trims archived search docs,
    *   while preserving all user prompts and assistant text turns)
    * - Prunes orphan `event_log` streams via DISTINCT stream_id diff (no full-table scan)
-   * - Garbage-collects unreferenced `prompt_blob:*` & orphan per-session KV keys
+   * - Garbage-collects unreferenced `prompt_blob:*`, `prefix_snapshot_blob:*` & orphan per-session KV keys
    * - Enforces retention TTLs on `autopilot_events`, `secretary_*`, `automation_seen`, and
    *   resolved `unattended_ledger` entries
    * - Reclaims freelist pages in batches, checkpoints WAL, and runs `PRAGMA optimize`
@@ -5389,8 +5465,11 @@ export class SqliteStore implements Store {
       "team_rigor:",
       "team_plan:",
       "team_events:",
-      "team_alert:",
+      "team-alert:",
       "agent:silence_watch:",
+      "smart_shake_decisions:",
+      "cache_inv:",
+      "cache_fp:",
     ] as const;
 
     let inboxDeleted = 0;
@@ -5593,7 +5672,7 @@ export class SqliteStore implements Store {
             `DELETE FROM event_log
              WHERE stream_id = ?
                AND type = 'session.event'
-               AND json_extract(payload_json, '$.event.type') IN (
+               AND event_kind IN (
                  'thinking.delta', 'usage', 'model.resolved', 'status.update'
                )`,
           );
@@ -5602,8 +5681,8 @@ export class SqliteStore implements Store {
              FROM event_log
              WHERE stream_id = ?
                AND type = 'session.event'
-               AND length(payload_json) > 2500
-               AND json_extract(payload_json, '$.event.type') IN ('tool.start', 'tool.end')`,
+               AND event_kind IN ('tool.start', 'tool.end')
+               AND (typeof(payload_json) = 'blob' OR length(payload_json) > 2500)`,
           );
           const updatePayloadStmt = this.db.prepare(
             "UPDATE event_log SET payload_json = ? WHERE seq = ?",
@@ -5635,9 +5714,10 @@ export class SqliteStore implements Store {
               );
               const heavyRows = selectHeavyToolStmt.all(rid);
               for (const row of heavyRows) {
-                if (typeof row.payload_json !== "string") continue;
                 try {
-                  const parsed = JSON.parse(row.payload_json) as {
+                  const json = decodeEventPayloadJson(row.payload_json);
+                  if (json.length <= 2500) continue;
+                  const parsed = JSON.parse(json) as {
                     event?: Record<string, unknown>;
                   };
                   const ev = parsed?.event;
@@ -5657,7 +5737,10 @@ export class SqliteStore implements Store {
                     }
                   }
                   if (changed) {
-                    updatePayloadStmt.run(JSON.stringify(parsed), Number(row.seq));
+                    updatePayloadStmt.run(
+                      this.eventLog.encodePayload(JSON.stringify(parsed)),
+                      Number(row.seq),
+                    );
                     archivedToolPayloadsTrimmed += 1;
                   }
                 } catch {
@@ -5727,11 +5810,12 @@ export class SqliteStore implements Store {
         }
       }
 
-      // Collect existing session IDs once for both orphan stream cleanup and prompt_blob GC.
+      // Collect existing session IDs once for both orphan stream cleanup and blob GC.
       const sessionRows = this.db
         .prepare(
           `SELECT substr(key, 9) AS sid,
-                  json_extract(value_json, '$.promptBlobKey') AS blob_key
+                  json_extract(value_json, '$.promptBlobKey') AS blob_key,
+                  json_extract(value_json, '$.prefixSnapshotBlobKey') AS prefix_blob_key
            FROM kv_entries
            WHERE key >= 'session:' AND key < 'session;'`,
         )
@@ -5744,6 +5828,9 @@ export class SqliteStore implements Store {
         }
         if (typeof row.blob_key === "string" && row.blob_key) {
           referencedBlobKeys.add(row.blob_key);
+        }
+        if (typeof row.prefix_blob_key === "string" && row.prefix_blob_key) {
+          referencedBlobKeys.add(row.prefix_blob_key);
         }
       }
 
@@ -5787,12 +5874,13 @@ export class SqliteStore implements Store {
           deleteSessionAuxKv(sid);
         }
 
-        // Garbage-collect unreferenced `prompt_blob:*` entries older than 24h.
+        // Garbage-collect unreferenced blob entries older than 24h.
         const blobRows = this.db
           .prepare(
             `SELECT key
              FROM kv_entries
-             WHERE key >= 'prompt_blob:' AND key < 'prompt_blob;'
+             WHERE ((key >= 'prompt_blob:' AND key < 'prompt_blob;')
+                 OR (key >= 'prefix_snapshot_blob:' AND key < 'prefix_snapshot_blob;'))
                AND updated_at < ?`,
           )
           .all(orphanCutoff);
@@ -5959,6 +6047,83 @@ export class SqliteStore implements Store {
     };
   }
 
+  private readMetaNumber(key: string): number {
+    return Number(
+      this.db.prepare("SELECT value FROM store_meta WHERE key = ?").get(key)?.value ?? 0,
+    );
+  }
+
+  private writeMetaNumber(key: string, value: number): void {
+    this.db
+      .prepare("INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)")
+      .run(key, String(value));
+  }
+
+  /** Free space inside and between pages, whichever build left it there. */
+  private measureUnusedBytes(): number {
+    try {
+      const row = this.db.prepare("SELECT sum(unused) AS bytes FROM dbstat").get();
+      return Number(row?.bytes ?? 0) + this.reclaimableBytes();
+    } catch {
+      // Some SQLite builds have no dbstat table.
+      return this.reclaimableBytes();
+    }
+  }
+
+  compressEvents(maxRows: number): EventCompressionProgress {
+    if (this.closed) {
+      return { done: true, progress: 1, savedBytes: 0, looseBytes: 0 };
+    }
+    if (!this.eventLog.compressPayloads) {
+      this.db.exec(
+        "CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+      );
+      this.writeMetaNumber("min_reader_version", COMPRESSED_PAYLOAD_FORMAT);
+      this.eventLog.compressPayloads = true;
+    }
+    const rows = this.db
+      .prepare(
+        "SELECT seq, payload_json FROM event_log WHERE seq > ? ORDER BY seq LIMIT ?",
+      )
+      .all(this.readMetaNumber("compressed_through_seq"), maxRows);
+    let savedBytes = this.readMetaNumber("saved_bytes");
+    if (rows.length > 0) {
+      const update = this.db.prepare(
+        "UPDATE event_log SET payload_json = ? WHERE seq = ?",
+      );
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const row of rows) {
+          if (typeof row.payload_json !== "string") continue;
+          const packed = encodeEventPayloadJson(row.payload_json);
+          if (typeof packed === "string") continue;
+          update.run(packed, Number(row.seq));
+          savedBytes += Buffer.byteLength(row.payload_json) - packed.byteLength;
+        }
+        this.writeMetaNumber("compressed_through_seq", Number(rows.at(-1)!.seq));
+        this.writeMetaNumber("saved_bytes", savedBytes);
+        this.db.exec("COMMIT");
+      } catch (err) {
+        this.db.exec("ROLLBACK");
+        throw err;
+      }
+      this.db.prepare("PRAGMA incremental_vacuum(256)").all();
+    }
+    if (rows.length < maxRows) {
+      // Even a freshly compacted database has some unused space; only count what came after.
+      const looseBytes = Math.max(
+        0,
+        this.measureUnusedBytes() - this.readMetaNumber("unused_after_compaction"),
+      );
+      return { done: true, progress: 1, savedBytes, looseBytes };
+    }
+    const lastSeq = Number(
+      this.db.prepare("SELECT max(seq) AS seq FROM event_log").get()?.seq ?? 0,
+    );
+    const progress = lastSeq > 0 ? Number(rows.at(-1)!.seq) / lastSeq : 1;
+    return { done: false, progress, savedBytes, looseBytes: 0 };
+  }
+
   reclaimableBytes(): number {
     if (this.closed) {
       return 0;
@@ -6028,6 +6193,9 @@ export class SqliteStore implements Store {
       if (options?.vacuum) {
         this.db.exec("VACUUM;");
         vacuumed = true;
+        if (this.eventLog.compressPayloads) {
+          this.writeMetaNumber("unused_after_compaction", this.measureUnusedBytes());
+        }
       } else {
         const avRow = this.db.prepare("PRAGMA auto_vacuum").get();
         const autoVacuumMode =

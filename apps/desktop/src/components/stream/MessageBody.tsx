@@ -59,19 +59,11 @@ import {
   getShortModelId,
   resolveModelRefIdentity,
 } from "../models/model-display.ts";
-import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
-import {
-  ConnectedModelIdentityCard,
-  ModelIdentityCard,
-  resolveModelIdentityDetail,
-} from "../models/ModelIdentityCard.tsx";
-import {
-  type ProviderBrandIconKey,
-  resolveModelBrandIcon,
-} from "../models/ProviderIcon.tsx";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
+import { ConnectedModelIdentityCard } from "../models/ModelIdentityCard.tsx";
+import type { ProviderBrandIconKey } from "../models/ProviderIcon.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { StatusDot } from "../ui/status-dot.tsx";
-import { Tooltip } from "../ui/tooltip.tsx";
 import { hasModelOutput, ModelWaitIndicator } from "./NoResponseNotice.tsx";
 import { UserSlashToken } from "./UserSlashToken.tsx";
 import { LegacyStartLeading, UserStartMessage } from "./UserStartMessage.tsx";
@@ -81,6 +73,8 @@ import { ChangedFilesCard } from "./ChangedFilesCard.tsx";
 import { ErrorCard } from "./ErrorCard.tsx";
 import { InboxReportCard } from "./InboxReportCard.tsx";
 import { useStreamDisclosureItem } from "./stream-disclosure-context.tsx";
+import type { SessionInterruptedBy } from "@mira/ui-api";
+import { stoppedLabel } from "../../lib/stopped-label.ts";
 import { InterruptedCard } from "./InterruptedCard.tsx";
 import { MessageImageGallery } from "./MessageImageGallery.tsx";
 import type { TurnModelInfo } from "../../lib/turn-metrics.ts";
@@ -216,6 +210,7 @@ export interface MessageBodyProps {
   showTurnMetrics?: boolean;
   modelInfo?: TurnModelInfo;
   interruptReason?: "user" | "restart" | "system";
+  interruptedBy?: SessionInterruptedBy;
   interruptedRollbackUserMessageId?: string;
   onContinueInterrupted?: () => void;
   onRetry?: (messageId: string) => void;
@@ -819,6 +814,7 @@ export function MessageBody({
   showTurnMetrics = true,
   modelInfo,
   interruptReason,
+  interruptedBy,
   interruptedRollbackUserMessageId,
   onContinueInterrupted,
   onRetry,
@@ -829,6 +825,7 @@ export function MessageBody({
   noticeRunExpanded,
   onToggleNoticeRun,
 }: MessageBodyProps) {
+  const modelEntries = useSessionStore((state) => state.modelEntries);
   const { t, i18n } = useTranslation();
   const { open: compactExpanded, toggle: toggleCompactExpanded } =
     useStreamDisclosureItem(`compaction:${message.id}`);
@@ -1156,10 +1153,7 @@ export function MessageBody({
         }
       }
     }
-    const slash = routedServedModel.lastIndexOf("/");
-    return slash >= 0 && slash < routedServedModel.length - 1
-      ? routedServedModel.slice(slash + 1)
-      : routedServedModel;
+    return resolveModelRefIdentity(routedServedModel, modelEntries)?.name ?? routedServedModel;
   })();
   const footerModelId =
     routedServedModel ??
@@ -1172,15 +1166,7 @@ export function MessageBody({
     routedServedLabel ??
     (modelInfo
       ? getModelDisplayName(modelInfo)
-      : message.model?.id.slice(message.model.id.lastIndexOf("/") + 1));
-  const footerModelBrand = footerModelId
-    ? resolveModelBrandIcon({
-        modelId: footerModelId,
-        displayName: footerModelLabel,
-        modelName: modelInfo?.name,
-        providerId: modelInfo?.provider,
-      })
-    : null;
+      : resolveModelRefIdentity(message.model?.id, modelEntries)?.name);
   const footerModelVendor = modelInfo ? getModelVendorLabel(modelInfo) : undefined;
   const showActionRow =
     !isStreaming &&
@@ -1283,7 +1269,7 @@ export function MessageBody({
       {message.status === "aborted" && (
         <div className="inline-flex items-center gap-1.5 text-[12px] text-[var(--fg-subtle)]">
           <Square className="size-2.5 fill-current" />
-          <span>{t("stream.stopped")}</span>
+          <span>{stoppedLabel(interruptedBy, t)}</span>
         </div>
       )}
 
@@ -1343,7 +1329,6 @@ export function MessageBody({
                 modelInfo={modelInfo}
                 modelId={footerModelId}
                 modelLabel={footerModelLabel}
-                modelBrand={footerModelBrand}
               />
             </>
           )}
@@ -1357,45 +1342,25 @@ export function MessageBody({
                   ·
                 </span>
               )}
-              <Tooltip
-                rich
-                touchPopover
-                side="top"
-                align="start"
-                contentClassName="max-w-[calc(100vw-24px)] px-2.5 py-2"
-                content={
-                  routedServedModel ? (
-                    <ServedModelTooltipContent
-                      model={footerModelId}
-                      {...(message.servedModelVia ? { via: message.servedModelVia } : {})}
-                      brand={footerModelBrand}
-                      channelModel={modelInfo ? `${modelInfo.provider}/${modelInfo.id}` : undefined}
-                    />
-                  ) : (
-                    <ConnectedModelIdentityCard
-                      model={footerModelId}
-                      name={footerModelLabel}
-                      brand={footerModelBrand}
-                    />
-                  )
-                }
-              >
-                <span
-                  data-testid="assistant-footer-model"
-                  className="inline-flex max-w-[220px] cursor-default items-center gap-1 truncate rounded-[4px] px-1 py-0.5 text-[11px] text-[var(--fg-subtle)] transition-colors duration-[120ms] hover:bg-[var(--hover)] hover:text-[var(--fg-muted)]"
-                >
-                  <ModelIdentityLabel
-                    model={footerModelId}
-                    name={footerModelLabel}
-                    brand={footerModelBrand}
-                    iconSize={12}
-                    hideVendor
-                    className="min-w-0"
-                    nameClassName="truncate font-medium"
-                    vendorClassName="max-w-[96px] truncate"
-                  />
-                </span>
-              </Tooltip>
+              <ModelDisplay
+                data-testid="assistant-footer-model"
+                model={footerModelId}
+                name={footerModelLabel}
+                iconSize={12}
+                detail={{
+                  title: routedServedModel
+                    ? t("stream.servedModelTooltipTitle")
+                    : undefined,
+                  via: routedServedModel ? message.servedModelVia : undefined,
+                  channelModel:
+                    routedServedModel && modelInfo
+                      ? `${modelInfo.provider}/${modelInfo.id}`
+                      : undefined,
+                  align: "start",
+                }}
+                className="max-w-[220px] cursor-default rounded-[4px] px-1 py-0.5 text-[11px] text-[var(--fg-subtle)] transition-colors duration-[120ms] hover:bg-[var(--hover)] hover:text-[var(--fg-muted)]"
+                nameClassName="truncate font-medium"
+              />
             </>
           )}
         </div>
@@ -1417,19 +1382,10 @@ export function ServedModelTooltipContent({
   readonly channelModel?: string;
 }) {
   const { t } = useTranslation();
-  const entries = useSessionStore((s) => s.modelEntries);
-  const providers = useSessionStore((s) => s.providers);
-  const channelId = channelModel?.includes("/")
-    ? channelModel.slice(0, channelModel.indexOf("/"))
-    : undefined;
-  const ref = channelId && !model.startsWith(`${channelId}/`) ? `${channelId}/${model}` : model;
-  const detail = resolveModelIdentityDetail({ model: ref }, entries, providers) ?? {
-    name: model,
-    ref: model,
-  };
   return (
-    <ModelIdentityCard
-      detail={{ ...detail, ref: model }}
+    <ConnectedModelIdentityCard
+      model={model}
+      channelModel={channelModel}
       brand={brand}
       title={t("stream.servedModelTooltipTitle")}
       {...(via ? { via } : {})}
@@ -1456,26 +1412,25 @@ function useModelFallbackEndpoint(ref: string): FallbackEndpoint {
 
 function FallbackEndpointChip({
   modelRef,
-  endpoint,
+  qualifier,
   dim,
 }: {
   readonly modelRef: string;
-  readonly endpoint: FallbackEndpoint;
+  readonly qualifier?: "provider";
   readonly dim?: boolean;
 }) {
   return (
-    <ModelIdentityLabel
+    <ModelDisplay
       model={modelRef}
-      name={endpoint.model}
-      vendor={endpoint.channel}
+      qualifier={qualifier}
       iconSize={12}
+      strikethrough={dim}
       className={dim ? "text-[var(--fg-subtle)]" : "text-[var(--fg-muted)]"}
       nameClassName={
         dim
           ? "truncate line-through decoration-[var(--border)]"
           : "truncate font-medium"
       }
-      vendorClassName={dim ? "opacity-75" : undefined}
     />
   );
 }
@@ -1508,8 +1463,7 @@ function ModelFallbackNotice({
     : reasonText;
   const fromLabel = from.channel ? `${from.model} · ${from.channel}` : from.model;
   const toLabel = to.channel ? `${to.model} · ${to.channel}` : to.model;
-  const groupLabel = group.channel ? `${group.model} · ${group.channel}` : group.model;
-  const servedLabel = served.channel ? `${served.model} · ${served.channel}` : served.model;
+  const sameModelName = from.model === to.model;
 
   return (
     <div className="py-1">
@@ -1526,9 +1480,16 @@ function ModelFallbackNotice({
           })}
           className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left text-[12px] text-[var(--fg-subtle)] transition-colors duration-[120ms] hover:bg-[var(--hover)] hover:text-[var(--fg-muted)]"
         >
-          <FallbackEndpointChip modelRef={fallback.from} endpoint={from} dim />
+          <FallbackEndpointChip
+            modelRef={fallback.from}
+            qualifier={sameModelName ? "provider" : undefined}
+            dim
+          />
           <ArrowRight className="size-3 shrink-0" aria-hidden />
-          <FallbackEndpointChip modelRef={fallback.to} endpoint={to} />
+          <FallbackEndpointChip
+            modelRef={fallback.to}
+            qualifier={sameModelName ? "provider" : undefined}
+          />
           {fallback.served && !inGroup && (
             <span className="min-w-0 truncate text-[var(--fg-subtle)]">
               {t("stream.modelFallbackServedInline", { model: served.model })}
@@ -1563,32 +1524,52 @@ function ModelFallbackNotice({
                   <dt className="text-[var(--fg-subtle)]">
                     {t(isRevert ? "stream.modelFallbackRevertFromLabel" : "stream.modelFallbackFromLabel")}
                   </dt>
-                  <dd className="min-w-0 break-all">
-                    {fromLabel}
-                    <span className="ml-1.5 font-mono text-[11px] text-[var(--fg-subtle)]">{fallback.from}</span>
+                  <dd className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                    <ModelDisplay
+                      model={fallback.from}
+                      qualifier="provider"
+                      iconSize={12}
+                      className="min-w-0 text-[var(--fg)]"
+                    />
+                    <span className="break-all font-mono text-[11px] text-[var(--fg-subtle)]">{fallback.from}</span>
                   </dd>
                   <dt className="text-[var(--fg-subtle)]">
                     {t(isRevert ? "stream.modelFallbackRevertToLabel" : "stream.modelFallbackToLabel")}
                   </dt>
-                  <dd className="min-w-0 break-all">
-                    {toLabel}
-                    <span className="ml-1.5 font-mono text-[11px] text-[var(--fg-subtle)]">{fallback.to}</span>
+                  <dd className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                    <ModelDisplay
+                      model={fallback.to}
+                      qualifier="provider"
+                      iconSize={12}
+                      className="min-w-0 text-[var(--fg)]"
+                    />
+                    <span className="break-all font-mono text-[11px] text-[var(--fg-subtle)]">{fallback.to}</span>
                   </dd>
                   {fallback.served && !inGroup && (
                     <>
                       <dt className="text-[var(--fg-subtle)]">{t("stream.modelFallbackServedLabel")}</dt>
-                      <dd className="min-w-0 break-all">
-                        {servedLabel}
-                        <span className="ml-1.5 font-mono text-[11px] text-[var(--fg-subtle)]">{fallback.served}</span>
+                      <dd className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <ModelDisplay
+                          model={fallback.served}
+                          qualifier="provider"
+                          iconSize={12}
+                          className="min-w-0 text-[var(--fg)]"
+                        />
+                        <span className="break-all font-mono text-[11px] text-[var(--fg-subtle)]">{fallback.served}</span>
                       </dd>
                     </>
                   )}
-                  {inGroup && (
+                  {inGroup && fallback.group && (
                     <>
                       <dt className="text-[var(--fg-subtle)]">{t("stream.modelFallbackGroupLabel")}</dt>
-                      <dd className="min-w-0 break-all">
-                        {groupLabel}
-                        <span className="ml-1.5 font-mono text-[11px] text-[var(--fg-subtle)]">{fallback.group}</span>
+                      <dd className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <ModelDisplay
+                          model={fallback.group}
+                          qualifier="provider"
+                          iconSize={12}
+                          className="min-w-0 text-[var(--fg)]"
+                        />
+                        <span className="break-all font-mono text-[11px] text-[var(--fg-subtle)]">{fallback.group}</span>
                       </dd>
                     </>
                   )}

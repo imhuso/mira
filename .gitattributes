@@ -20,6 +20,7 @@
 *.zip binary
 *.gz binary
 *.tgz binary
+*.zst binary
 *.wasm binary
 *.node binary
 *.onnx binary

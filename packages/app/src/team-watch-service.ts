@@ -95,8 +95,17 @@ interface AgentWatchTracker {
   hardCapTriggered: boolean;
   /** A hardCap stop was requested for the running turn; cleared on `turn.end`. */
   hardCapStopping: boolean;
-  /** hardCap denials in the running turn after the forced delivery was already queued. */
+  /**
+   * Cumulative hardCap denials across all turns after the forced delivery was queued.
+   * Never reset on `turn.end`, so later lead follow-ups cannot earn fresh denial budgets.
+   */
   hardCapDenials: number;
+  /**
+   * Disallowed tool call IDs started after `hardCapTriggered` in the current turn.
+   * Cleared on `turn.end`; if any finishes without a `tool.before` hardCap denial
+   * (e.g. native runtime tools), the turn is aborted immediately.
+   */
+  readonly hardCapPendingTools: Set<string>;
   sleepPollCount: number;
   sleepPollForcedStop: boolean;
   stallAlertedAt?: number;
@@ -116,7 +125,7 @@ const REPEAT_LOOP_STOP_AFTER = 4;
 /** Blocked sleep-poll attempts before the member turn is force-stopped. */
 const SLEEP_POLL_LOOP_STOP_AFTER = 4;
 
-/** hardCap denials in one turn, after the forced delivery was queued, before it is aborted. */
+/** Cumulative hardCap denials after the forced delivery was queued before aborting the turn. */
 const HARD_CAP_DENIALS_STOP_AFTER = 3;
 
 /** Signature age after which repeat-block escalation state resets. */
@@ -211,6 +220,25 @@ function memberCommandRulesFor(
   return rules;
 }
 
+const HARD_CAP_WRITE_TOOL_NAMES = new Set([
+  "write",
+  "edit",
+  "write_file",
+  "edit_file",
+  "write_to_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+]);
+
+const HARD_CAP_PATH_ARG_KEYS = [
+  "path",
+  "Path",
+  "TargetFile",
+  "targetFile",
+  "filePath",
+  "file_path",
+] as const;
+
 function isHandoffTargetPath(rawPath: string): boolean {
   const lower = rawPath.replace(/\\/g, "/").toLowerCase();
   return (
@@ -218,6 +246,24 @@ function isHandoffTargetPath(rawPath: string): boolean {
     lower.startsWith("temp/") ||
     lower.includes("/temp/")
   );
+}
+
+function extractToolPathArg(args: unknown): string | undefined {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+  const rec = args as Record<string, unknown>;
+  for (const key of HARD_CAP_PATH_ARG_KEYS) {
+    const val = rec[key];
+    if (typeof val === "string" && val.trim().length > 0) return val.trim();
+  }
+  return undefined;
+}
+
+function isHardCapAllowedTool(toolName: string, args: unknown): boolean {
+  const lower = toolName.trim().toLowerCase();
+  if (lower === "yield") return true;
+  if (!HARD_CAP_WRITE_TOOL_NAMES.has(lower)) return false;
+  const targetPath = extractToolPathArg(args);
+  return targetPath !== undefined && isHandoffTargetPath(targetPath);
 }
 
 interface BashRepeatAdvice {
@@ -327,13 +373,17 @@ export class TeamWatchService {
       );
     }
 
-    // Listen to child session usage & turn.end events
+    // Listen to child session usage, tool lifecycle, & turn.end events
     this.unsubs.push(
       kernel.events.on(SESSION_EVENT_TOPIC, (raw) => {
         const payload = raw as SessionRuntimeEventPayload | undefined;
         if (!payload?.sessionId || !payload.event) return;
         if (payload.event.type === "usage") {
           void this.handleChildUsageEvent(payload.sessionId, payload.event);
+        } else if (payload.event.type === "tool.start") {
+          void this.handleChildToolStart(payload.sessionId, payload.event);
+        } else if (payload.event.type === "tool.end") {
+          void this.handleChildToolEnd(payload.sessionId, payload.event);
         } else if (payload.event.type === "turn.end") {
           void this.handleChildTurnEnd(payload.sessionId);
         }
@@ -401,6 +451,7 @@ export class TeamWatchService {
         hardCapTriggered: false,
         hardCapStopping: false,
         hardCapDenials: 0,
+        hardCapPendingTools: new Set(),
         sleepPollCount: 0,
         sleepPollForcedStop: false,
       };
@@ -868,6 +919,112 @@ export class TeamWatchService {
     }
   }
 
+  private async handleChildToolStart(
+    childSessionId: string,
+    event: Extract<SessionRuntimeEventPayload["event"], { readonly type: "tool.start" }>,
+  ): Promise<void> {
+    // Yield one microtask so AgentService's synchronous tool.start listener
+    // updates agent.requestCount first, regardless of service construction order.
+    await Promise.resolve();
+
+    const agents = this.getAgents();
+    const agent = agents?.getByChildSessionId(childSessionId);
+    if (agent?.status !== "running") return;
+
+    const parent = this.getSessions()?.getSession(agent.parentSessionId);
+    const child = this.getSessions()?.getSession(childSessionId);
+    const cwd = parent?.cwd ?? child?.cwd ?? process.cwd();
+    const watch = this.getWatchConfig(cwd);
+    if (!watch?.enabled || watch.enforce === false) return;
+
+    const hardCap = resolveForRole<number>(watch.hardCap, agent.role);
+    if (hardCap === undefined || agent.requestCount < hardCap) return;
+    if (isHardCapAllowedTool(event.name, event.input)) return;
+
+    const tracker = this.getTracker(agent.id);
+    if (tracker.hardCapStopping) return;
+
+    if (!tracker.hardCapTriggered) {
+      tracker.hardCapTriggered = true;
+      tracker.hardCapStopping = true;
+      const msg = `Hard request cap (${hardCap}) reached for "${agent.name}" (${agent.requestCount} requests). All tool calls are now denied except handoff writes under temp/ and \`yield\`. Your only next action: call \`yield\` now with your progress and remaining steps.`;
+      this.emitAlert({
+        agentId: agent.id,
+        agentName: agent.name,
+        parentSessionId: agent.parentSessionId,
+        role: agent.role,
+        rule: "hardCap",
+        severity: "error",
+        enforced: true,
+        message: msg,
+        suggestion: `Agent must call \`yield\` immediately; redispatch if more work is needed.`,
+      });
+      await this.triggerHardCapForceYield(agent, childSessionId, cwd);
+      return;
+    }
+
+    // Already past hardCap in a subsequent turn (forced-yield or lead follow-up).
+    // Track this call so handleChildToolEnd can immediately abort if it bypassed
+    // tool.before (e.g. native tools executed directly by the runtime).
+    if (event.id) {
+      tracker.hardCapPendingTools.add(event.id);
+    }
+  }
+
+  private async handleChildToolEnd(
+    childSessionId: string,
+    event: Extract<SessionRuntimeEventPayload["event"], { readonly type: "tool.end" }>,
+  ): Promise<void> {
+    // Yield one microtask so handleChildToolStart (if emitted in the same tick) registers first.
+    await Promise.resolve();
+
+    const agents = this.getAgents();
+    const agent = agents?.getByChildSessionId(childSessionId);
+    if (!agent) return;
+
+    const tracker = this.trackers.get(agent.id);
+    if (!tracker || !event.id || !tracker.hardCapPendingTools.delete(event.id)) {
+      return;
+    }
+    if (agent.status !== "running" || tracker.hardCapStopping) return;
+
+    // If tool.before already denied this call with a hardCap error, do not double-count or abort here.
+    const errText = typeof event.error === "string" ? event.error : "";
+    const outText = typeof event.output === "string" ? event.output : "";
+    if (errText.includes("Hard request cap (") || outText.includes("Hard request cap (")) {
+      return;
+    }
+
+    const parent = this.getSessions()?.getSession(agent.parentSessionId);
+    const child = this.getSessions()?.getSession(childSessionId);
+    const cwd = parent?.cwd ?? child?.cwd ?? process.cwd();
+    const watch = this.getWatchConfig(cwd);
+    if (!watch?.enabled || watch.enforce === false) return;
+
+    const hardCap = resolveForRole<number>(watch.hardCap, agent.role);
+    if (hardCap === undefined || agent.requestCount < hardCap) return;
+
+    // A disallowed tool executed without hitting tool.before after hardCap was already triggered.
+    // Exhaust the denial budget and abort the turn immediately.
+    tracker.hardCapStopping = true;
+    tracker.hardCapDenials = Math.max(tracker.hardCapDenials + 1, HARD_CAP_DENIALS_STOP_AFTER);
+    const msg = `Hard request cap (${hardCap}) reached for "${agent.name}" (${agent.requestCount} requests). The member executed a disallowed tool after the cap, so its turn was aborted.`;
+    this.emitAlert({
+      agentId: agent.id,
+      agentName: agent.name,
+      parentSessionId: agent.parentSessionId,
+      role: agent.role,
+      rule: "hardCap",
+      severity: "error",
+      enforced: true,
+      message: msg,
+      suggestion: "Check the member's handoff file under temp/ and redispatch if more work is needed.",
+    });
+    await this.getSessions()
+      ?.abort(childSessionId)
+      .catch(() => {});
+  }
+
   private async handleChildTurnEnd(childSessionId: string): Promise<void> {
     const agents = this.getAgents();
     const agent = agents?.getByChildSessionId(childSessionId);
@@ -875,7 +1032,7 @@ export class TeamWatchService {
     const ended = this.trackers.get(agent.id);
     if (ended) {
       ended.hardCapStopping = false;
-      ended.hardCapDenials = 0;
+      ended.hardCapPendingTools.clear();
     }
     if (agent.status !== "running") return;
 
@@ -1255,12 +1412,7 @@ export class TeamWatchService {
         // keeps calling denied tools afterwards gets its turn aborted, with no further turn.
         const hardCap = resolveForRole<number>(watch.hardCap, agent.role);
         if (hardCap !== undefined && agent.requestCount >= hardCap) {
-          const isYield = toolName === "yield";
-          const isHandoffWrite =
-            (toolName === "write" || toolName === "edit") &&
-            typeof input.args?.path === "string" &&
-            isHandoffTargetPath(input.args.path);
-          if (!isYield && !isHandoffWrite) {
+          if (!isHardCapAllowedTool(input.toolName, input.args)) {
             const msg = `Hard request cap (${hardCap}) reached for "${agent.name}" (${agent.requestCount} requests). All tool calls are now denied except handoff writes under temp/ and \`yield\`. Your only next action: call \`yield\` now with your progress and remaining steps.`;
             let forceYield = false;
             let abortTurn = false;

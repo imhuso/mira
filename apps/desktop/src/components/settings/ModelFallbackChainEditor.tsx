@@ -70,18 +70,24 @@ export function ModelFallbackChainEditor({
           (m) => m.id === ref.id && (!ref.provider || m.provider === ref.provider),
         )
       : undefined;
-    const name = entry ? getModelDisplayName(entry) : (ref?.id ?? item.model);
     const fallbackIdentity = entry
       ? undefined
       : resolveModelRefIdentity(modelSpec.modelRef, modelEntries);
+    const name = entry
+      ? getModelDisplayName(entry)
+      : (fallbackIdentity?.name ?? item.model);
     const vendor = entry
       ? getModelVendorLabel(entry, { providerLabel: entry.providerLabel })
       : fallbackIdentity?.vendor;
     const providerId = entry?.provider ?? ref?.provider;
     const provider = providers.find((p) => p.id === providerId);
+    const providerLabel = provider?.label ?? entry?.providerLabel ?? vendor;
     return {
+      model: modelSpec.modelRef,
+      entry: entry ?? null,
       name,
       ...(vendor ? { vendor } : {}),
+      ...(providerLabel ? { providerLabel } : {}),
       channel: {
         id: providerId,
         label: provider?.label ?? entry?.providerLabel,
@@ -178,12 +184,14 @@ export function ModelFallbackChainEditor({
             >
               <ModelChainChips
                 chips={summary.map((s) => ({
+                  model: s.model,
+                  entry: s.entry,
                   name: s.name,
-                  channel: s.channel,
+                  provider: s.channel,
                   available: s.available,
                   tooltip: s.vendor ? `${s.name} · ${s.vendor}` : s.name,
-                  ...(s.vendor && (summaryNameCounts.get(s.name) ?? 0) > 1
-                    ? { qualifier: s.vendor }
+                  ...(s.providerLabel && (summaryNameCounts.get(s.name) ?? 0) > 1
+                    ? { qualifier: s.providerLabel }
                     : {}),
                 }))}
               />

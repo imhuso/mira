@@ -135,6 +135,10 @@ const ONCE_SKIP_REASON_TEXT: Readonly<
     zh: "该 Issue 已有分支或 PR",
   },
   parent_issue: { en: "the issue has open sub-issues", zh: "该 Issue 还有未完成的子 Issue" },
+  missing_required_comment: {
+    en: "the issue lacks the comment its project requires before starting",
+    zh: "该 Issue 还缺本项目开工前要求的评论",
+  },
   path_overlap: {
     en: "its files overlap with other work in progress",
     zh: "涉及的文件与进行中的工作重叠",
@@ -1469,7 +1473,10 @@ export class AutomationService {
 
     for (const sid of rootSessionsToAbort) {
       try {
-        await this.sessions.abort(sid, { cascade: true });
+        await this.sessions.abort(sid, {
+          cascade: true,
+          interruptedBy: { kind: "automation" },
+        });
       } catch {
         // Best-effort abort
       }
@@ -1477,7 +1484,10 @@ export class AutomationService {
     for (const childSid of extraAttributedSessions) {
       try {
         if (this.sessions.getSession(childSid)?.status === "running") {
-          await this.sessions.abort(childSid, { cascade: false });
+          await this.sessions.abort(childSid, {
+            cascade: false,
+            interruptedBy: { kind: "automation" },
+          });
         }
       } catch {
         // Best-effort child abort
@@ -2459,6 +2469,17 @@ export class AutomationService {
     };
   }
 
+  /** A reused session already has its team settings, so launch options could only be ignored. */
+  private assertLaunchOptionsApply(action: AutomationAction): void {
+    if (action.kind === "prompt" && action.launch && action.session !== "new") {
+      throw new AppError(
+        "INVALID_PARAMS",
+        -32602,
+        "Launch options (teamMode, rigor, shape) only apply to a new session, not to a reused one",
+      );
+    }
+  }
+
   private assertValidCommandCwd(
     scope: AutomationScope,
     action: AutomationAction,
@@ -2631,6 +2652,7 @@ export class AutomationService {
     }
 
     this.assertValidCommandCwd(scope, input.action, input.source);
+    this.assertLaunchOptionsApply(input.action);
     const normalizedSource = this.normalizeSourceForSave(input.source, scope);
 
     const nextRunAt = enabled
@@ -2702,6 +2724,7 @@ export class AutomationService {
     const nextScope = patch.scope ?? existing.scope;
     const nextAction = patch.action ?? existing.action;
     this.assertValidCommandCwd(nextScope, nextAction, nextSource);
+    this.assertLaunchOptionsApply(nextAction);
     // A source that cannot run here may only stay attached, untouched, to a disabled automation.
     const unavailable = this.getSourceUnavailableReason(nextSource?.id) !== undefined;
     if (
@@ -3298,15 +3321,25 @@ export class AutomationService {
     return okRun?.finishedAt;
   }
 
+  /**
+   * Runs that use up today's `maxRunsPerDay`. A catch-up run makes up for a slot missed while
+   * Core was down, usually on an earlier day, so it does not take today's scheduled run away.
+   */
   private async countRunsToday(automationId: string, nowMs: number): Promise<number> {
     const startMs = startOfLocalDayMs(nowMs);
     const countedStatuses: readonly AutomationRunStatus[] = ["running", "ok", "error", "timeout"];
+    const excludedTriggers: readonly AutomationRunTrigger[] = ["catchup"];
     const autoStore = this.getAutomationStore();
     if (autoStore) {
-      return autoStore.countRunsSince(automationId, startMs, countedStatuses);
+      return autoStore.countRunsSince(automationId, startMs, countedStatuses, excludedTriggers);
     }
     const list = this.memoryRuns.get(automationId) ?? [];
-    return list.filter((r) => r.startedAt >= startMs && countedStatuses.includes(r.status)).length;
+    return list.filter(
+      (r) =>
+        r.startedAt >= startMs &&
+        countedStatuses.includes(r.status) &&
+        !excludedTriggers.includes(r.trigger),
+    ).length;
   }
 
   private async sendPolicyNotification(
@@ -3931,6 +3964,7 @@ export class AutomationService {
       ...(thinkingLevel ? { thinkingLevel } : {}),
       permissionMode: (action.permissionMode ?? "turbo") as PermissionMode,
       ...(action.worktree !== undefined ? { worktree: action.worktree } : {}),
+      ...action.launch,
       metadata: {
         automationId: auto.id,
         automationName: auto.name,
@@ -4108,7 +4142,7 @@ export class AutomationService {
     );
     for (const sid of sessionIdsToAbort) {
       try {
-        await this.sessions.abort(sid);
+        await this.sessions.abort(sid, { interruptedBy: { kind: "automation" } });
       } catch {
         // Best-effort abort
       }
@@ -4135,7 +4169,7 @@ export class AutomationService {
       if (existing.status === "running") {
         for (const sid of existing.sessionIds) {
           try {
-            await this.sessions.abort(sid);
+            await this.sessions.abort(sid, { interruptedBy: { kind: "automation" } });
           } catch {
             // Best-effort abort
           }
@@ -4159,7 +4193,7 @@ export class AutomationService {
     const finalized = this.finalizeRun(tracker, "cancelled");
     for (const sid of sessionIdsToAbort) {
       try {
-        await this.sessions.abort(sid);
+        await this.sessions.abort(sid, { interruptedBy: { kind: "automation" } });
       } catch {
         // Best-effort abort
       }

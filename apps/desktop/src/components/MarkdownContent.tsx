@@ -21,6 +21,7 @@ import {
   createContext,
   isValidElement,
   memo,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -100,6 +101,11 @@ import {
   type OpenFileRequest,
 } from "../lib/diff-parser.ts";
 import {
+  collectFileRanges,
+  parseLinkFileRef,
+  withMessageRanges,
+} from "../lib/file-ranges.ts";
+import {
   dispatchDeepLinkUri,
   recordSessionJump,
 } from "../lib/app-navigator.ts";
@@ -143,6 +149,7 @@ import {
   parseFenceInfo,
   splitDetailsBlocks,
   remarkHideHtmlComments,
+  remarkStripEmphasisGuards,
   type CalloutKind,
 } from "../lib/markdown-utils.ts";
 import { sanitizeSvg } from "../lib/svg-sanitize.ts";
@@ -933,6 +940,11 @@ function formatCompactInlineFileLabel(req: OpenFileRequest, rawLabel?: string): 
   };
 }
 
+/** Adds the other ranges the whole message has for a file; nested blocks inherit it. */
+const MessageFileRangesContext = createContext<
+  ((ref: OpenFileRequest) => OpenFileRequest) | null
+>(null);
+
 function InlineFileChip({
   fileRef,
   labelText,
@@ -946,6 +958,7 @@ function InlineFileChip({
   readonly onOpenFile?: (req: OpenFileRequest) => void;
   readonly cwd?: string;
 }) {
+  const addMessageRanges = useContext(MessageFileRangesContext);
   const formatted = formatCompactInlineFileLabel(fileRef, labelText);
   const fullLocation = formatted.lineSuffix
     ? `${fileRef.path}${formatted.lineSuffix}`
@@ -958,10 +971,11 @@ function InlineFileChip({
           prefetchWorkspaceFile(fileRef.path, cwd ?? resolveActivePrefetchCwd())
         }
         onClick={() => {
+          const target = addMessageRanges ? addMessageRanges(fileRef) : fileRef;
           if (onOpenFile) {
-            onOpenFile(fileRef);
+            onOpenFile(target);
           } else {
-            requestOpenFile(fileRef);
+            requestOpenFile(target);
           }
         }}
         className="mira-file-chip"
@@ -1478,19 +1492,7 @@ export function ensureBuiltinContentRenderers(): void {
     id: "builtin:file-link",
     order: 40,
     render(ctx) {
-      const isExternal =
-        ctx.href.startsWith("http://") ||
-        ctx.href.startsWith("https://") ||
-        ctx.href.startsWith("mailto:");
-      const fileLoc = ctx.href.startsWith("file://")
-        ? parseFileLocation(ctx.href)
-        : !isExternal &&
-            ctx.href.length > 0 &&
-            !ctx.href.startsWith("#") &&
-            !ctx.href.startsWith("javascript:") &&
-            !ctx.href.startsWith("data:")
-          ? parseInlineCodeFileRef(ctx.href)
-          : null;
+      const fileLoc = parseLinkFileRef(ctx.href);
       if (!fileLoc?.path) return null;
       return (
         <InlineFileChip
@@ -2065,28 +2067,37 @@ export const MarkdownContent = memo(function MarkdownContent({
   const remarkPluginsBase = useMemo(
     () =>
       hideHtmlComments
-        ? [remarkGfm, remarkHideHtmlComments, remarkTextTokens]
-        : [remarkGfm, remarkTextTokens],
+        ? [remarkGfm, remarkStripEmphasisGuards, remarkHideHtmlComments, remarkTextTokens]
+        : [remarkGfm, remarkStripEmphasisGuards, remarkTextTokens],
     [hideHtmlComments, remarkTextTokens],
   );
   const remarkPluginsWithMath = useMemo(
     () =>
       hideHtmlComments
-        ? [remarkGfm, remarkMath, remarkHideHtmlComments, remarkTextTokens]
-        : [remarkGfm, remarkMath, remarkTextTokens],
+        ? [
+            remarkGfm,
+            remarkMath,
+            remarkStripEmphasisGuards,
+            remarkHideHtmlComments,
+            remarkTextTokens,
+          ]
+        : [remarkGfm, remarkMath, remarkStripEmphasisGuards, remarkTextTokens],
     [hideHtmlComments, remarkTextTokens],
   );
   // Skip regex entity tokenization on the mutating trailing tail during active streaming;
   // frozen completed blocks and the final settled render still run `remarkTextTokens`.
   const remarkPluginsStreamingBase = useMemo(
-    () => (hideHtmlComments ? [remarkGfm, remarkHideHtmlComments] : [remarkGfm]),
+    () =>
+      hideHtmlComments
+        ? [remarkGfm, remarkStripEmphasisGuards, remarkHideHtmlComments]
+        : [remarkGfm, remarkStripEmphasisGuards],
     [hideHtmlComments],
   );
   const remarkPluginsStreamingWithMath = useMemo(
     () =>
       hideHtmlComments
-        ? [remarkGfm, remarkMath, remarkHideHtmlComments]
-        : [remarkGfm, remarkMath],
+        ? [remarkGfm, remarkMath, remarkStripEmphasisGuards, remarkHideHtmlComments]
+        : [remarkGfm, remarkMath, remarkStripEmphasisGuards],
     [hideHtmlComments],
   );
 
@@ -2422,7 +2433,16 @@ export const MarkdownContent = memo(function MarkdownContent({
     ],
   );
 
-  return (
+  const inheritedMessageRanges = useContext(MessageFileRangesContext);
+  const messageSourceRef = useRef({ content, cwd: effectiveCwd });
+  messageSourceRef.current = { content, cwd: effectiveCwd };
+  // Scanned on click, so rendering and streaming pay nothing for it.
+  const addOwnRanges = useCallback((ref: OpenFileRequest) => {
+    const source = messageSourceRef.current;
+    return withMessageRanges(ref, collectFileRanges(source.content, source.cwd), source.cwd);
+  }, []);
+
+  const body = (
     <div
       data-streaming={streaming ? "true" : undefined}
       className={cn("mira-prose", className)}
@@ -2514,5 +2534,11 @@ export const MarkdownContent = memo(function MarkdownContent({
         </>
       )}
     </div>
+  );
+  if (inheritedMessageRanges) return body;
+  return (
+    <MessageFileRangesContext.Provider value={addOwnRanges}>
+      {body}
+    </MessageFileRangesContext.Provider>
   );
 });

@@ -877,6 +877,91 @@ describe("capability-gated in-place failure model switch & recovery", () => {
 
     agents.dispose();
   });
+
+  it("continues a failed inPlaceRecoverable agent in-place via message() and gives a consistent redispatch error when unrecoverable", async () => {
+    const kernel = createKernel();
+    const rt = makeControllableRuntime({ resumeAfterFailure: true });
+    kernel.services.register("runtime", rt.runtime);
+    const sessions = new SessionService(kernel);
+    const agents = new AgentService(kernel, sessions, new RoleRegistry(kernel), undefined, {
+      idleSweepIntervalMs: 0,
+      getTeamConfig: () => ({ ...DEFAULT_TEAM_PARITY_CONFIG, yieldReminderMax: 0 }),
+    });
+
+    const parent = await sessions.createSession({
+      cwd: "/tmp",
+      model: { provider: "openai", id: "gpt-5.4" },
+    });
+    rt.failNextTurn("JSON Parse error: Unable to parse JSON string");
+    const batch = await agents.spawn({
+      parentSessionId: parent.id,
+      tasks: [{ agent: "scout", name: "消息原地续跑", task: "Remember TOKEN_MSG_77" }],
+    });
+    const spawned = batch.agents[0]!;
+    await agents.waitForFirst(parent.id, { agentIds: [spawned.id], timeoutSec: 5 });
+
+    const failed = agents.findAgent(spawned.id)!;
+    expect(failed.status).toBe("failed");
+    expect(failed.inPlaceRecoverable).toBe(true);
+    const originalChildSessionId = failed.childSessionId!;
+
+    // Messaging an in-place recoverable failed agent continues it on the same childSessionId
+    const continued = await agents.message(
+      failed.id,
+      "Continue in place using TOKEN_MSG_77",
+      { parentSessionId: parent.id },
+    );
+    expect(continued.id).toBe(failed.id);
+    expect(continued.status).toBe("running");
+    expect(continued.childSessionId).toBe(originalChildSessionId);
+    expect(continued.continuationCount).toBe(1);
+    expect(continued.error).toBeUndefined();
+    expect(continued.failureReason).toBeUndefined();
+
+    await agents.waitForFirst(parent.id, { agentIds: [failed.id], timeoutSec: 5 });
+    const completed = agents.findAgent(failed.id)!;
+    expect(completed.status).toBe("idle");
+    expect(completed.childSessionId).toBe(originalChildSessionId);
+    expect(rt.prompts).toHaveLength(2);
+    expect(rt.prompts[1]!.sessionId).toBe(rt.prompts[0]!.sessionId);
+    expect(rt.prompts[1]!.text).toContain("Continue in place using TOKEN_MSG_77");
+
+    // When runtime lacks resumeAfterFailure (inPlaceRecoverable === false), message() refuses with redispatch guidance
+    const kernelNoCap = createKernel();
+    const rtNoCap = makeControllableRuntime({ resumeAfterFailure: false });
+    kernelNoCap.services.register("runtime", rtNoCap.runtime);
+    const sessionsNoCap = new SessionService(kernelNoCap);
+    const agentsNoCap = new AgentService(
+      kernelNoCap,
+      sessionsNoCap,
+      new RoleRegistry(kernelNoCap),
+      undefined,
+      {
+        idleSweepIntervalMs: 0,
+        getTeamConfig: () => ({ ...DEFAULT_TEAM_PARITY_CONFIG, yieldReminderMax: 0 }),
+      },
+    );
+    const parentNoCap = await sessionsNoCap.createSession({
+      cwd: "/tmp",
+      model: { provider: "openai", id: "gpt-5.4" },
+    });
+    rtNoCap.failNextTurn('HTTP 429: {"error":{"message":"Quota exceeded"}}', "quota_model");
+    const batchNoCap = await agentsNoCap.spawn({
+      parentSessionId: parentNoCap.id,
+      tasks: [{ agent: "scout", name: "不可原地续跑", task: "Inspect" }],
+    });
+    const unrecId = batchNoCap.agents[0]!.id;
+    await agentsNoCap.waitForFirst(parentNoCap.id, { agentIds: [unrecId], timeoutSec: 5 });
+    expect(agentsNoCap.findAgent(unrecId)?.status).toBe("failed");
+    expect(agentsNoCap.findAgent(unrecId)?.inPlaceRecoverable).toBe(false);
+
+    await expect(
+      agentsNoCap.message(unrecId, "try continue", { parentSessionId: parentNoCap.id }),
+    ).rejects.toThrow(new RegExp(`mira agents redispatch ${unrecId}`));
+
+    agents.dispose();
+    agentsNoCap.dispose();
+  });
 });
 
 describe("subagent active-turn & disposed-session races", () => {

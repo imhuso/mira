@@ -43,6 +43,8 @@ export interface PluginManifest<
   readonly requires?: readonly string[];
   readonly provides?: readonly string[];
   readonly essential?: boolean;
+  /** `false` keeps a built-in plugin off until the user enables it. */
+  readonly defaultEnabled?: boolean;
   readonly settings?: TSettings;
   apply(
     ctx: PluginContext<

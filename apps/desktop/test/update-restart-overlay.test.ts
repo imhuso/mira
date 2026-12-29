@@ -122,6 +122,18 @@ describe("UpdateRestartOverlay", () => {
     expect(useToastStore.getState().items).toHaveLength(1);
   });
 
+  it("reports a failed download once, but not an error from an earlier check", async () => {
+    const failed = status({ error: { code: "network", message: "" } });
+    mount();
+    await push(failed);
+    expect(useToastStore.getState().items).toHaveLength(0);
+    await push(status({ phase: "downloading" }));
+    await push(failed);
+    await push({ ...failed });
+    expect(useToastStore.getState().items).toHaveLength(1);
+    expect(overlay()).toBeNull();
+  });
+
   it("reopens right away without the background service, and only once when that fails", async () => {
     reopen.mockRejectedValue(new Error("no"));
     mount(false);

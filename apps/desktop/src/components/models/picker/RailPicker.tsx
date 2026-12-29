@@ -568,7 +568,6 @@ export function RailPickerPanel({
                       }}
                       onSelect={() => pick(item.value)}
                       item={item}
-                      avatar={item.avatar}
                       title={item.title}
                       sub={item.sub}
                       disabled={!item.available}

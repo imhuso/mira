@@ -32,7 +32,7 @@ export function PluginInstallDialog({
 }: PluginInstallDialogProps) {
   const { t } = useTranslation();
   const [source, setSource] = useState("");
-  const [enable, setEnable] = useState(false);
+  const [enable, setEnable] = useState(true);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const busy = pending !== null;
@@ -40,7 +40,7 @@ export function PluginInstallDialog({
 
   const close = () => {
     setSource("");
-    setEnable(false);
+    setEnable(true);
     setError(null);
     onClose();
   };

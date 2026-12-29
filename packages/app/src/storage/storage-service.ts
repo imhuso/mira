@@ -1,6 +1,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Kernel } from "@mira/kernel";
 import {
   STORAGE_AREA_EXTENSION_POINT,
@@ -22,12 +23,14 @@ import {
 import {
   STORAGE_OVERVIEW_UPDATED_TOPIC,
   STORAGE_RUN_UPDATED_TOPIC,
+  compareReleaseVersions,
   type CallerContext,
   type StorageAreaView,
   type StorageCategoryView,
   type StorageHistoryResult,
   type StorageKeepReason as UiApiKeepReason,
   type StorageLabel as UiApiLabel,
+  type StorageCompressionStatus,
   type StorageOverview,
   type StoragePolicy,
   type StoragePolicyFixedRule,
@@ -65,6 +68,7 @@ import {
   type LayeredConfigService,
 } from "../config/index.ts";
 import type { DaemonService } from "../daemon/daemon-service.ts";
+import { readVersionsSnapshot } from "../daemon/version-layout.ts";
 import { AppError } from "../errors.ts";
 import {
   inferMiraHomeDir,
@@ -91,6 +95,15 @@ export const DEFAULT_PREVIEW_OLDER_THAN_DAYS = 30;
 const DEFAULT_PLAN_TTL_MS = 15 * 60 * 1000;
 const PROGRESS_PERSIST_INTERVAL_MS = 2_000;
 const MAX_CACHED_PLANS_PER_GROUP = 20;
+/** First release that reads compressed events. */
+const COMPRESSED_EVENTS_SINCE = "0.1.18";
+const COMPRESS_ROWS_PER_STEP = 100;
+const COMPRESS_STEP_PAUSE_MS = 20;
+const IDLE_CHECK_INTERVAL_MS = 5_000;
+/** Then compact anyway: the pause is short, and a busy Core may never be idle. */
+const IDLE_WAIT_LIMIT_MS = 30 * 60_000;
+/** Below this, a full compaction is not worth blocking Core for a moment. */
+const COMPACT_MIN_LOOSE_BYTES = 32 * 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 type PlanCallerGroup = "user" | "non_user";
@@ -254,6 +267,7 @@ export class StorageService {
   private activeRunState: ActiveRunState | null = null;
   private history: StorageRun[] = [];
   private disposed = false;
+  private compression: Promise<void> | null = null;
 
   constructor(options: StorageServiceOptions) {
     this.kernel = options.kernel;
@@ -727,7 +741,9 @@ export class StorageService {
       0,
     );
 
+    const { compression } = this.cachedOverview;
     const snapshot: StorageOverview = {
+      ...(compression ? { compression } : {}),
       scanning: false,
       scannedAt: this.nowFn(),
       totalBytes,
@@ -1585,6 +1601,7 @@ export class StorageService {
     const startedAt = this.nowFn();
     const policy = this.getRetentionPolicy();
     const pruned = store.pruneStaleData(nowMs ?? startedAt, policy);
+    this.sessions.forgetPersistedBlobs();
     const counts = pruneResultToCounts(pruned);
     const total = sumCounts(counts);
     const run: StorageRun = {
@@ -1613,6 +1630,72 @@ export class StorageService {
     return pruned;
   }
 
+  /** An automatic or manual rollback must land on a build that can read compressed events. */
+  private canCompressEvents(): boolean {
+    const { versions, pendingUpgrade } = readVersionsSnapshot(this.miraHome);
+    return [
+      ...versions.filter((v) => v.previous).map((v) => v.version),
+      ...(pendingUpgrade ? [pendingUpgrade.fromVersion] : []),
+    ].every((v) => compareReleaseVersions(v, COMPRESSED_EVENTS_SINCE) >= 0);
+  }
+
+  /**
+   * Compresses stored events in small steps so Core stays responsive, then compacts the
+   * database once while no session is running. Continues where it stopped after a restart.
+   */
+  compressEventsInBackground(): Promise<void> {
+    this.compression ??= this.compressEvents()
+      .catch((err: unknown) => {
+        console.warn("[storage] event compression failed:", err);
+      })
+      .finally(() => {
+        this.compression = null;
+      });
+    return this.compression;
+  }
+
+  private setCompressionStatus(status: StorageCompressionStatus): void {
+    const previous = this.cachedOverview.compression;
+    const percent = (value: number) => Math.floor(value * 100);
+    if (
+      previous?.state === status.state &&
+      percent(previous.progress) === percent(status.progress)
+    ) {
+      return;
+    }
+    this.cachedOverview = { ...this.cachedOverview, compression: status };
+    this.kernel.events.emit(STORAGE_OVERVIEW_UPDATED_TOPIC, this.cachedOverview);
+  }
+
+  private async compressEvents(): Promise<void> {
+    const store = this.getStore();
+    if (!store?.compressEvents || !this.canCompressEvents()) return;
+    let progress = store.compressEvents(COMPRESS_ROWS_PER_STEP);
+    const report = (state: StorageCompressionStatus["state"]) =>
+      this.setCompressionStatus({
+        state,
+        progress: progress.progress,
+        savedBytes: progress.savedBytes,
+      });
+    while (!progress.done) {
+      report("running");
+      await sleep(COMPRESS_STEP_PAUSE_MS, undefined, { ref: false });
+      if (this.disposed) return;
+      progress = store.compressEvents(COMPRESS_ROWS_PER_STEP);
+    }
+    if (progress.looseBytes >= COMPACT_MIN_LOOSE_BYTES) {
+      const waitUntil = this.nowFn() + IDLE_WAIT_LIMIT_MS;
+      while (this.sessions.hasRunningTurns() && this.nowFn() < waitUntil) {
+        report("waiting");
+        await sleep(IDLE_CHECK_INTERVAL_MS, undefined, { ref: false });
+        if (this.disposed) return;
+      }
+      this.runDbCompact({ vacuum: true });
+      if (this.cachedOverview.scannedAt !== null) this.getOverview({ refresh: true });
+    }
+    report("done");
+  }
+
   runDbCompact(options?: {
     readonly vacuum?: boolean;
     readonly nowMs?: number;
@@ -1639,6 +1722,7 @@ export class StorageService {
       prune: true,
       policy,
     });
+    this.sessions.forgetPersistedBlobs();
     const counts = pruneResultToCounts(result.pruned);
     const total = sumCounts(counts);
     const run: StorageRun = {

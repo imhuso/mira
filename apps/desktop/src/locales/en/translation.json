@@ -120,7 +120,7 @@
     "update": {
       "available": {
         "title": "Mira v{{version}} is available",
-        "message": "Install it in Settings → General."
+        "message": "Click Update in the Mira sidebar to install it."
       }
     },
     "automation": {
@@ -273,7 +273,6 @@
       "closed": "Closed"
     },
     "openExternalModifierHint": "{{shortcut}}+Click for browser",
-    "topbarControlsLabel": "Background controls",
     "backToPrevious": "Back",
     "backToSessionTooltip": "Back to “{{title}}”",
     "otherSessionWaitingApproval": "Approval waiting"
@@ -333,6 +332,8 @@
   },
   "sidebar": {
     "collapse": "Hide sidebar",
+    "updateAvailable": "v{{version}} available",
+    "updateAction": "Update",
     "projectsHeading": "Projects",
     "statusFilter": "Filter threads by status",
     "threads": "Threads",
@@ -794,6 +795,16 @@
     "processing": "Processing…",
     "responding": "Generating reply…",
     "stopped": "Stopped",
+    "stoppedBy": "Stopped by {{name}}",
+    "stoppedByReason": "Stopped by {{name}}: {{reason}}",
+    "stoppedBySource": {
+      "secretary": "the secretary",
+      "external": "an external tool",
+      "session": "the session itself",
+      "automation": "an automation",
+      "plugin": "a plugin",
+      "system": "Mira"
+    },
     "interruptedTitle": "Response interrupted",
     "interruptedDetail": "Output before the app closed was saved. Continue or start over.",
     "interruptedSystemTitle": "Response interrupted by system",
@@ -1556,7 +1567,8 @@
       "about": "About"
     },
     "storage": {
-      "retry": "Retry",
+      "showAll": "Show all",
+      "showLess": "Show less",
       "offline": "Not connected to the Mira background service. Storage can be checked and cleaned once it is back.",
       "sizeUnknown": "Size unknown",
       "permanent": "Permanently deletes",
@@ -1574,23 +1586,42 @@
         "never": "Not scanned yet",
         "rescan": "Rescan",
         "empty": "Nothing to show yet",
-        "areaFailed": "Could not be measured"
+        "rest_one": "{{count}} more",
+        "rest_other": "{{count}} more",
+        "areaFailed": "Could not be measured",
+        "compressionSaved": "Older session records are compressed, {{size}} saved",
+        "compression": {
+          "running": "Compressing older session records… {{percent}}%",
+          "waiting": "Older session records are compressed. Disk space is freed once running sessions finish, or within 30 minutes.",
+          "done": "Older session records are compressed"
+        }
       },
       "cleanup": {
         "title": "Clean up",
-        "hint": "Choose what to remove and preview it first",
-        "empty": "Nothing can be cleaned here",
-        "anyAge": "Age does not apply.",
+        "hint": "Choose what to remove and check the details first",
+        "empty": "Nothing to clean up right now",
+        "emptyCategories_one": "{{count}} category has nothing to clean up",
+        "emptyCategories_other": "{{count}} categories have nothing to clean up",
         "age": "Not used for at least",
-        "preview": "Preview",
-        "previewing": "Preparing preview…",
-        "clean": "Clean up…"
+        "ageHint": "Only affects: {{names}}",
+        "separator": ", ",
+        "selected_one": "{{count}} category selected",
+        "selected_other": "{{count}} categories selected",
+        "selectedSize_one": "{{count}} category selected, about {{size}}",
+        "selectedSize_other": "{{count}} categories selected, about {{size}}",
+        "busy": "Finish the current cleanup before starting another",
+        "review": "Check and clean up…",
+        "preview": "Show what can be cleaned",
+        "dialogTitle": "Check and clean up",
+        "checking": "Checking what can be cleaned…",
+        "checkingHint": "This can take a minute or two with many files. Nothing is deleted until you confirm."
       },
       "preview": {
         "nothing": "Nothing to remove with this selection",
         "summary_one": "{{count}} item will be removed, about {{size}}",
         "summary_other": "{{count}} items will be removed, about {{size}}",
-        "categorySummary": "Remove {{items}} · about {{size}} · keep {{kept}}",
+        "willRemove": "Remove {{count}}, about {{size}}",
+        "willKeep": "Keep {{count}}",
         "incomplete": "Could not be checked",
         "removes": "Will be removed ({{count}})",
         "keeps": "Will be kept ({{count}})",
@@ -1628,7 +1659,13 @@
         "reject": "Cancel cleanup",
         "stop": "Stop",
         "progress": "{{processed}} of {{total}} · {{size}} freed",
-        "counts": "Removed {{removed}} · skipped {{skipped}} · failed {{failed}} · {{size}} freed",
+        "freed": "{{size}} freed",
+        "removed_one": "{{value}} removed",
+        "removed_other": "{{value}} removed",
+        "skipped_one": "{{value}} skipped",
+        "skipped_other": "{{value}} skipped",
+        "failed_one": "{{value}} failed",
+        "failed_other": "{{value}} failed",
         "failedItems": "Failed",
         "skippedItems": "Skipped",
         "nothing": "Nothing needed to be removed"
@@ -1652,7 +1689,7 @@
         "worktreesOn_other": "Removed after {{count}} days when nothing is uncommitted or unpushed",
         "worktreesOff": "Not removed automatically",
         "openWorktrees": "Change",
-        "fixed": "Always cleaned after",
+        "fixed": "Also cleaned regularly",
         "confirmTitle": "Delete more automatically?",
         "confirmBody_one": "“{{name}}” will apply after {{count}} day. Content that is already older is deleted in the next automatic cleanup and cannot be recovered.",
         "confirmBody_other": "“{{name}}” will apply after {{count}} days. Content that is already older is deleted in the next automatic cleanup and cannot be recovered.",
@@ -1662,6 +1699,8 @@
         "title": "Cleanup history",
         "hint": "What earlier cleanups removed",
         "empty": "No cleanups yet",
+        "quiet": "Recent automatic cleanups found nothing to remove",
+        "latest": "Latest",
         "trigger": {
           "manual": "Manual cleanup",
           "automatic": "Automatic cleanup",
@@ -2717,6 +2756,10 @@
           "title": "Ask User",
           "desc": "Prompt you with structured questions when clarification is needed"
         },
+        "mcp_sign_in": {
+          "title": "Service sign-in",
+          "desc": "Asks you to sign in when a task needs a connected service"
+        },
         "report_outcome": {
           "title": "Turn Outcome",
           "desc": "Record the completion, pending-input, or blocked state of a turn"
@@ -3008,7 +3051,7 @@
       "updateChannelStable": "Stable",
       "updateChannelBeta": "Beta",
       "updateAutoCheckLabel": "Check automatically",
-      "updateAutoCheckHint": "Looks for a new version on GitHub once a day and notifies you. You choose when to install.",
+      "updateAutoCheckHint": "Looks for a new version on GitHub (daily, or hourly on Beta) and notifies you. You choose when to install.",
       "updateDowngradeTitle": "Install the older v{{version}}?",
       "updateDowngradeDescription": "You are running v{{current}}. Data or settings created by the newer version may not work in v{{version}}. Mira checks that the older version can start before switching.",
       "updateErrors": {
@@ -3486,6 +3529,16 @@
           "name": "Issue Board",
           "description": "View, create, claim, and start work on project issues in one place without requiring GitHub."
         },
+        "word-completion": {
+          "name": "Word Completion",
+          "description": "Suggests the rest of the word you are typing as gray text, learned from the messages you sent. Runs on this computer and does not call a model.",
+          "fields": {
+            "learnFromOtherTools": {
+              "label": "Learn from Claude Code and Codex",
+              "description": "Also learns from the prompts you wrote in Claude Code and Codex on this computer. They are not added to the Mira input history."
+            }
+          }
+        },
         "issue-local": {
           "name": "Local Issues",
           "description": "Stores project issues as Markdown files in the repository so any project can use the issue board."
@@ -3680,7 +3733,7 @@
   "models": {
     "identity": {
       "model": "Model",
-      "vendor": "Supplier",
+      "vendor": "Upstream",
       "channel": "Provider",
       "via": "Routed via",
       "lastServed": "Last served by",
@@ -4665,6 +4718,15 @@
     "loadingFile": "Loading file…",
     "markdownPreview": "Preview",
     "markdownSource": "Source",
+    "rangeJumpStart": "Jump to first line",
+    "rangeJumpEnd": "Jump to last line",
+    "rangeJumpTo": "Jump to {{range}}",
+    "rangePrev": "Previous reference",
+    "rangeNext": "Next reference",
+    "rangeOnlyRelevant": "Only relevant sections",
+    "rangeFoldedLines_one": "+{{count}} line",
+    "rangeFoldedLines_other": "+{{count}} lines",
+    "rangeOutOfBounds": "File changed: line {{line}} is out of range (last line is {{total}})",
     "fileNotFound": "File not found in workspace: {{path}}",
     "binaryFile": "Binary file cannot be previewed as text",
     "closeFileTab": "Close file tab",
@@ -4701,7 +4763,6 @@
     "overviewInterrupted": "Interrupted",
     "overviewInterruptedRestart": "Interrupted by restart",
     "overviewInterruptedSystem": "Interrupted by system",
-    "overviewInterruptedUser": "Stopped",
     "overviewTurns_one": "{{count}} turn",
     "overviewTurns_other": "{{count}} turns",
     "overviewCopyId": "Copy session ID",
@@ -4932,6 +4993,17 @@
   "quit": {
     "holdLabel": "Hold {{shortcut}} to quit Mira",
     "ariaLabel": "Hold to quit progress"
+  },
+  "topbarLayout": {
+    "title": "Customize top bar",
+    "open": "Customize top bar…",
+    "hint": "Drag to reorder or move. A tucked-away button still appears while it is running or needs you.",
+    "bar": "In the top bar",
+    "menu": "Behind “⋯”",
+    "showInBar": "{{name}}: keep in the top bar",
+    "settingLabel": "Top bar buttons",
+    "settingHint": "Choose which buttons stay in the bar, which go behind “⋯”, and their order.",
+    "customize": "Customize"
   },
   "statusLine": {
     "ariaLabel": "Session status line",
@@ -5787,6 +5859,7 @@
           "external_author": "External, needs review",
           "blocked_dependency": "Waiting on a dependency",
           "parent_issue": "Parent issue",
+          "missing_required_comment": "Missing a required comment",
           "active_session": "Thread already working",
           "label_mismatch": "Labels don't match",
           "blocking_label": "Held back by a label",
@@ -5800,6 +5873,7 @@
           "external_author": "Approve it on the issue board to queue it.",
           "blocked_dependency": "Finish the issue it depends on first.",
           "parent_issue": "Work on its sub-issues instead.",
+          "missing_required_comment": "Add the comment this project requires before work starts; the issue then queues automatically.",
           "active_session": "Wait for that thread to finish, or open it and continue there.",
           "label_mismatch": "Update the issue labels to queue it.",
           "blocking_label": "Remove the label once the issue can go ahead; it queues automatically.",
@@ -5887,7 +5961,8 @@
       "pr_open": "PR open",
       "failed": "Failed",
       "taken_over": "Taken over by you",
-      "skipped": "Skipped"
+      "skipped": "Skipped",
+      "stopped": "Stopped"
     },
     "stopped": {
       "user": "Stopped by you.",
@@ -5915,6 +5990,7 @@
       "already_claimed": "Already claimed",
       "branch_or_pr_exists": "A branch or PR already exists",
       "parent_issue": "Parent issue, split into sub-issues",
+      "missing_required_comment": "Missing a comment this project requires",
       "path_overlap": "Touches files another thread is changing",
       "not_ready": "Not ready to start",
       "skipped": "Skipped",
@@ -6354,7 +6430,6 @@
       "resumeEverywhereHint": "Resumes scheduled and event triggers in every project and global",
       "emptyProject": "No automations for this project",
       "emptyGlobal": "No global automations",
-      "emptyOtherProjects": "No automations in other projects",
       "openLastSession": "Open last run session",
       "openRunningSession": "Open running session",
       "cancelRun": "Stop run"
@@ -6555,6 +6630,7 @@
       "already_claimed": "Issue already claimed",
       "branch_or_pr_exists": "Branch, worktree or open PR already exists",
       "parent_issue": "Parent issue with open sub-issues",
+      "missing_required_comment": "Missing a comment this project requires",
       "path_overlap": "Overlaps files changed by another active task",
       "not_ready": "Issue is not ready to start"
     },
@@ -6678,6 +6754,10 @@
       "modelLabel": "Model & thinking effort",
       "permissionLabel": "Permission mode",
       "worktreeToggle": "Use isolated Git worktree",
+      "teamModeLabel": "Team mode",
+      "teamModeDefault": "Project default",
+      "teamModeOn": "On",
+      "teamModeOff": "Off",
       "commandPresetLabel": "Command",
       "commandPresetCustom": "Custom command…",
       "commandLabel": "Command ID",
@@ -7090,7 +7170,17 @@
     "previous": "Previous",
     "next": "Next",
     "count_one": "{{count}} item",
-    "count_other": "{{count}} items"
+    "count_other": "{{count}} items",
+    "mcpSignIn": {
+      "title": "Sign in to {{server}} to continue",
+      "hint": "Your browser opens on the computer running Mira. The task continues by itself once you have signed in.",
+      "waiting": "Finish signing in in your browser. You can leave this page; the task continues by itself afterwards.",
+      "failed": "Sign-in did not finish: {{reason}}",
+      "signIn": "Sign in",
+      "retry": "Try again",
+      "openAgain": "Open the browser again",
+      "notNow": "Not now"
+    }
   },
   "inbox": {
     "title": "Inbox",

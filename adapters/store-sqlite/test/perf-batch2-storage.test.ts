@@ -92,10 +92,14 @@ describe("Perf Batch 2: SQLite FTS5 slimming, tiered root pruning & compaction",
       // Active root with referenced prompt blob
       await store.kv.set("prompt_blob:keep", "active prompt");
       await store.kv.set("prompt_blob:orphan", "orphan prompt");
+      await store.kv.set("prefix_snapshot_blob:keep", { v: 1 });
+      await store.kv.set("prefix_snapshot_blob:orphan", { v: 2 });
+      await store.kv.set("team-alert:deleted_sess", []);
       await store.kv.set("session:root_active", {
         id: "root_active",
         archived: false,
         promptBlobKey: "prompt_blob:keep",
+        prefixSnapshotBlobKey: "prefix_snapshot_blob:keep",
       });
 
       // Archived root > 14 days old with thinking/usage/tool/text/user_prompt events
@@ -161,7 +165,9 @@ describe("Perf Batch 2: SQLite FTS5 slimming, tiered root pruning & compaction",
       await store.close();
       const raw = new DatabaseSync(dbPath);
       raw
-        .prepare("UPDATE kv_entries SET updated_at = ? WHERE key IN ('prompt_blob:orphan', 'session.todo:deleted_sess')")
+        .prepare(
+          "UPDATE kv_entries SET updated_at = ? WHERE key LIKE '%blob:%' OR key LIKE '%:deleted_sess'",
+        )
         .run(now - 3 * dayMs);
       raw.close();
 
@@ -189,7 +195,10 @@ describe("Perf Batch 2: SQLite FTS5 slimming, tiered root pruning & compaction",
       // Referenced blob kept, orphan blob & aux KV deleted
       expect(await reopened.kv.get("prompt_blob:keep")).toBe("active prompt");
       expect(await reopened.kv.get("prompt_blob:orphan")).toBeUndefined();
+      expect(await reopened.kv.get("prefix_snapshot_blob:keep")).toEqual({ v: 1 });
+      expect(await reopened.kv.get("prefix_snapshot_blob:orphan")).toBeUndefined();
       expect(await reopened.kv.get("session.todo:deleted_sess")).toBeUndefined();
+      expect(await reopened.kv.get("team-alert:deleted_sess")).toBeUndefined();
 
       // Inline systemPrompt stripped from archived root
       const rootOldSummary = await reopened.kv.get<Record<string, unknown>>(

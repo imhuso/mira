@@ -438,6 +438,47 @@ describe("pre-dispatch capability validation", () => {
         ],
       });
       expect(batch.agents).toHaveLength(1);
+      expect(batch.warnings?.some((w) => w.includes("read-only")) ?? false).toBe(false);
+      await waitFor(() => h.agents.findAgent(batch.agents[0]!.id)?.status === "idle");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("warns immediately when a read-only role brief demands workspace writes or shell commands and exposes clear read-only limits in tool descriptions", async () => {
+    const h = createHarness();
+    try {
+      const tools = await h.agentToolsProvider.listTools();
+      const taskTool = tools.find((t) => t.name === "task");
+      expect(taskTool?.description).toContain("no bash");
+      expect(taskTool?.description).toContain("cannot write workspace files");
+      expect(taskTool?.description).toContain("`reviewer` [read-only: no bash, no workspace writes");
+
+      const lead = await h.sessions.createSession({
+        cwd: h.repoDir,
+        model: { provider: "openai", id: "gpt-5.4" },
+      });
+      h.inbox.markUserAborted(lead.id);
+      h.pushBehavior({ kind: "yield", data: { summary: "reported read-only" } });
+
+      const batch = await h.agents.spawn({
+        parentSessionId: lead.id,
+        cwd: h.repoDir,
+        tasks: [
+          {
+            agent: "reviewer",
+            name: "评审-发版事实表",
+            task: "运行 git diff v0.18.19..HEAD 并写入 temp/release-v0.18.20/facts.md",
+          },
+        ],
+      });
+      expect(batch.agents).toHaveLength(1);
+      const roWarning = batch.warnings?.find((w) => w.includes("read-only"));
+      expect(roWarning).toBeDefined();
+      expect(roWarning).toContain('Role "reviewer"');
+      expect(roWarning).toContain("write");
+      expect(roWarning).toContain("exec");
+      expect(roWarning).toContain("task");
       await waitFor(() => h.agents.findAgent(batch.agents[0]!.id)?.status === "idle");
     } finally {
       h.cleanup();

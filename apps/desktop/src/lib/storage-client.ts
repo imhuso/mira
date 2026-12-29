@@ -25,7 +25,7 @@ export function previewStorage(
   return getCoreClient().query({ name: "storage.preview", params: { categories, olderThanDays } });
 }
 
-/** `confirmPermanent` may only be set by the permanent-deletion dialog. */
+/** `confirmPermanent` may only be set by a dialog that warns about the permanent deletion. */
 export function cleanStorage(planId: string, confirmPermanent: boolean): Promise<StorageRun> {
   return getCoreClient().dispatch({
     name: "storage.clean",

@@ -10,6 +10,12 @@
 /** Distance to the newest line (px) that still counts as "pinned to bottom". */
 export const NEAR_BOTTOM_THRESHOLD_PX = 96;
 
+/** Distance (px) treated as exactly at the bottom, absorbing sub-pixel rounding. */
+const AT_BOTTOM_EPSILON_PX = 4;
+
+/** How long row measurements may keep trickling in after a content change. */
+export const FOLLOW_SETTLE_MS = 200;
+
 export interface ScrollMetrics {
   readonly scrollTop: number;
   readonly clientHeight: number;
@@ -30,6 +36,38 @@ export function resolveNearBottom(params: {
   if (now < jumpAwayUntil) return false;
   const { scrollTop, clientHeight, scrollHeight } = metrics;
   return scrollHeight - scrollTop - clientHeight <= NEAR_BOTTOM_THRESHOLD_PX;
+}
+
+/**
+ * Follow state after the viewport moved. Only the reader moving up releases it:
+ * content growing under a pinned viewport also leaves it far from the bottom.
+ */
+export function resolveFollowOnScroll(params: {
+  readonly wasFollowing: boolean;
+  readonly previous: ScrollMetrics | null;
+  readonly metrics: ScrollMetrics;
+  /** Content is streaming or being measured, so distance alone proves nothing. */
+  readonly contentSettling: boolean;
+  /** A programmatic scroll animation owns the viewport. */
+  readonly animating?: boolean;
+  readonly jumpAwayUntil?: number;
+  readonly now?: number;
+}): boolean {
+  const { wasFollowing, previous, metrics, contentSettling, animating = false } = params;
+  const { jumpAwayUntil = 0, now = Date.now() } = params;
+  if (now < jumpAwayUntil) return false;
+  if (animating) return wasFollowing;
+  const gap = metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight;
+  if (gap <= AT_BOTTOM_EPSILON_PX) return true;
+  if (previous) {
+    // Content removed above the viewport moves it up without the reader's doing.
+    const removed = Math.max(0, previous.scrollHeight - metrics.scrollHeight);
+    if (metrics.scrollTop < previous.scrollTop - removed - 1) return false;
+    // Re-reading an unmoved viewport must not re-attach a reader who just left.
+    if (Math.abs(metrics.scrollTop - previous.scrollTop) <= 1) return wasFollowing;
+  }
+  if (gap <= NEAR_BOTTOM_THRESHOLD_PX) return true;
+  return wasFollowing && contentSettling;
 }
 
 /**

@@ -324,6 +324,106 @@ function runGitSync(cwd: string, args: string[]): string {
   }).trim();
 }
 
+describe("Background event compression", () => {
+  async function setup(previousVersion?: string) {
+    const compactCalls: Array<boolean | undefined> = [];
+    const h = await setupHarness({
+      storeOptions: {
+        onCompact(opts) {
+          compactCalls.push(opts?.vacuum);
+          return {
+            beforeBytes: 2,
+            afterBytes: 1,
+            reclaimedBytes: 1,
+            vacuumed: true,
+            pruned: { inboxDeleted: 0, agentsDeleted: 0, orphanEventsDeleted: 0 },
+          };
+        },
+      },
+    });
+    if (previousVersion) {
+      const dir = path.join(coreVersionsDir(h.miraHome), "old");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, CORE_BINARY_FILENAME), "bin");
+      fs.writeFileSync(
+        path.join(dir, "version.json"),
+        JSON.stringify({ version: previousVersion }),
+      );
+      fs.symlinkSync(path.join("versions", "old"), corePreviousLinkPath(h.miraHome));
+    }
+    const steps: boolean[] = [];
+    const progress = { looseBytes: 64 * 1024 * 1024 };
+    h.store.compressEvents = () => {
+      steps.push(steps.length === 2);
+      return {
+        done: steps.length === 3,
+        progress: steps.length / 3,
+        savedBytes: 10,
+        looseBytes: progress.looseBytes,
+      };
+    };
+    return { h, steps, compactCalls, progress };
+  }
+
+  it("runs to the end and compacts once", async () => {
+    const { h, steps, compactCalls } = await setup("0.1.18");
+    const states: Array<string | undefined> = [];
+    h.kernel.events.on("storage.overview.updated", (o) => {
+      states.push((o as StorageOverview).compression?.state);
+    });
+    await Promise.all([
+      h.storage.compressEventsInBackground(),
+      h.storage.compressEventsInBackground(),
+    ]);
+    expect(steps).toHaveLength(3);
+    expect(compactCalls).toEqual([true]);
+    expect(states).toEqual(["running", "running", "done"]);
+    h.storage.getOverview({ refresh: true });
+    expect((await h.storage.waitForOverviewScan()).compression).toEqual({
+      state: "done",
+      progress: 1,
+      savedBytes: 10,
+    });
+  });
+
+  it("does nothing while a rollback could land on a build that cannot read the result", async () => {
+    const { h, steps, compactCalls } = await setup("0.1.17");
+    await h.storage.compressEventsInBackground();
+    expect(steps).toEqual([]);
+    expect(compactCalls).toEqual([]);
+  });
+
+  it("skips the full compaction when little space would return", async () => {
+    const { h, steps, compactCalls, progress } = await setup();
+    progress.looseBytes = 1024;
+    await h.storage.compressEventsInBackground();
+    expect(steps).toHaveLength(3);
+    expect(compactCalls).toEqual([]);
+  });
+
+  it("waits for running sessions before the full compaction", async () => {
+    const { h, compactCalls } = await setup();
+    const running = vi.spyOn(h.sessions, "hasRunningTurns").mockReturnValue(true);
+    void h.storage.compressEventsInBackground();
+    await vi.waitFor(() => expect(running).toHaveBeenCalled());
+    expect(compactCalls).toEqual([]);
+    expect(h.storage.getOverview().compression?.state).toBe("waiting");
+  });
+
+  it("compacts anyway when sessions never stop running", async () => {
+    const { h, compactCalls } = await setup();
+    const start = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(start);
+    vi.spyOn(h.sessions, "hasRunningTurns").mockImplementation(() => {
+      now.mockReturnValue(start + 31 * 60_000);
+      return true;
+    });
+    await h.storage.compressEventsInBackground();
+    now.mockRestore();
+    expect(compactCalls).toEqual([true]);
+  });
+});
+
 describe("StorageFs safety guard (S4, C3)", () => {
   it("refuses symlinked target, symlinked parent, symlinked root, root itself, outside_root, and S1 deny list", async () => {
     const miraHome = makeTempDir("mira-sfs-home-");

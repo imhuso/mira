@@ -19,6 +19,7 @@ import type {
 } from "@mira/store-api";
 import {
   formatInboxDelivery,
+  isInboxDelivery,
   SessionInboxService,
   SessionService,
   SESSION_EVENT_TOPIC,
@@ -275,6 +276,23 @@ describe("SessionInboxService (T1)", () => {
     expect(formatted.text).not.toMatch(/<(task-result|system-notice|subagent)/i);
     expect(formatted.meta.mergedCount).toBe(1);
     expect(formatted.meta.items[0]?.truncated).toBe(true);
+    expect(isInboxDelivery(formatted.text)).toBe(true);
+  });
+
+  it("recognizes merged and CC-only deliveries, but not what a user writes", () => {
+    const item = (id: string, payload: Record<string, unknown>) => ({
+      id,
+      sessionId: "s1",
+      kind: "agent.result" as const,
+      sourceId: id,
+      payload: { title: id, body: "done", ...payload },
+      createdAt: 1000,
+      attempt: 0,
+    });
+    const merged = formatInboxDelivery([item("a", {}), item("b", {})], 300, "## Background Delivery");
+    expect(isInboxDelivery(merged.text)).toBe(true);
+    expect(isInboxDelivery("## CC Summary (2)\n\n- a\n- b")).toBe(true);
+    expect(isInboxDelivery("## Report: the build\n\nPlease fix it\n- Kind: bug")).toBe(false);
   });
 
   it("merges 3 concurrent results arriving while parent session is busy and delivers them on idle", async () => {

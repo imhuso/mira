@@ -725,7 +725,8 @@ export type AutopilotItemState =
   | "pr_open"
   | "failed"
   | "taken_over"
-  | "skipped";
+  | "skipped"
+  | "stopped";
 
 export type AutopilotEventKind =
   | "ask_pending"
@@ -935,6 +936,15 @@ export type AutomationTrigger =
 
 export type AutomationPermissionMode = "review" | "default" | "auto" | "turbo";
 
+/** Team options any entry point can set when it starts a new session. Unset fields keep the project default. */
+export interface SessionLaunchOptions {
+  /** `true` turns team mode on and locks it for the user; `false` turns it off for this session. */
+  readonly teamMode?: boolean;
+  /** Upward-only rigor raise. */
+  readonly rigor?: "strict";
+  readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+}
+
 export type AutomationAction =
   | {
       readonly kind: "prompt";
@@ -943,6 +953,8 @@ export type AutomationAction =
       readonly model?: string;
       readonly permissionMode?: AutomationPermissionMode;
       readonly worktree?: boolean;
+      /** Only valid with `session: "new"`. */
+      readonly launch?: SessionLaunchOptions;
     }
   | {
       readonly kind: "command";
@@ -1060,6 +1072,7 @@ export const AUTOMATION_SKIP_REASONS = [
   "already_claimed",
   "branch_or_pr_exists",
   "parent_issue",
+  "missing_required_comment",
   "path_overlap",
   "not_ready",
 ] as const;
@@ -1140,10 +1153,12 @@ export interface AutomationStore {
     options?: { readonly limit?: number },
   ): Promise<readonly AutomationRunRecord[]>;
   pruneRuns(automationId: string, keepCount: number): Promise<number>;
+  /** Counts runs started at or after `sinceMs`, optionally filtered by status and excluding triggers. */
   countRunsSince(
     automationId: string,
     sinceMs: number,
     statuses?: readonly AutomationRunStatus[],
+    excludeTriggers?: readonly AutomationRunTrigger[],
   ): Promise<number>;
   hasSeen(automationId: string, itemKey: string): Promise<boolean>;
   listSeen(automationId: string): Promise<readonly AutomationSeenRecord[]>;
@@ -1372,6 +1387,17 @@ export interface StorageCompactResult {
   readonly pruned: StoragePruneResult;
 }
 
+export interface EventCompressionProgress {
+  /** True when every stored event has been looked at. */
+  readonly done: boolean;
+  /** Share of stored events looked at so far, from 0 to 1. */
+  readonly progress: number;
+  /** Bytes saved by compressing older events. */
+  readonly savedBytes: number;
+  /** Bytes a full compaction would return to the disk. Measured only when `done`, otherwise 0. */
+  readonly looseBytes: number;
+}
+
 export interface Store {
   readonly kv: KvStore;
   readonly events: EventLog;
@@ -1397,6 +1423,12 @@ export interface Store {
     readonly prune?: boolean;
     readonly policy?: StorageRetentionPolicy;
   }): StorageCompactResult;
+  /**
+   * Optional event compression. The first call also turns it on for new events; every call
+   * compresses up to `maxRows` older ones and continues where the last call stopped.
+   * Call it only when any build the user may roll back to can read compressed events.
+   */
+  compressEvents?(maxRows: number): EventCompressionProgress;
   /** Optional read-only estimate of reclaimable bytes from SQLite freelist pages. */
   reclaimableBytes?(): number;
   /** Optional hint for SQLite-backed stores to release non-essential page cache memory when idle. */

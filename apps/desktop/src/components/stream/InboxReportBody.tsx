@@ -10,10 +10,8 @@ import { getLocalizedRoleLabel } from "../../lib/role-display.ts";
 import { useAgentHubStore } from "../../store/agent-hub-store.ts";
 import { useSessionStore } from "../../store/session-store.ts";
 import { ModelSwitchNote } from "../agent-hub/ModelSwitchNote.tsx";
-import { ConnectedModelIdentityCard } from "../models/ModelIdentityCard.tsx";
-import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import { resolveModelRefIdentity } from "../models/model-display.ts";
-import { Tooltip } from "../ui/tooltip.tsx";
 import { ReportTruncationNote, StructuredYieldBody } from "./StructuredYieldBody.tsx";
 
 function NoticeContent({ notice }: { readonly notice: ResolvedNotice }) {
@@ -138,23 +136,12 @@ export function InboxReportBody({
         <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--fg-subtle)]">
           <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             {model && (
-              <Tooltip
-                rich
-                touchPopover
-                contentClassName="px-2.5 py-2"
-                content={<ConnectedModelIdentityCard model={model} />}
-                side="top"
-              >
-                <ModelIdentityLabel
-                  model={model}
-                  iconSize={12}
-                  hideVendor
-                  mono
-                  className="min-w-0"
-                  nameClassName="truncate"
-                  vendorClassName="max-w-[80px] truncate"
-                />
-              </Tooltip>
+              <ModelDisplay
+                model={model}
+                iconSize={12}
+                detail
+                className="min-w-0"
+              />
             )}
             {truncation && <ReportTruncationNote truncation={truncation} onOpen={openSession} />}
           </div>

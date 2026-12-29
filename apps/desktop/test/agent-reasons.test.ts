@@ -185,7 +185,7 @@ describe("teammate reasons", () => {
     for (const html of [render(createElement(AgentHubDrawer)), renderBatch(agent)]) {
       expect(html).toContain('data-testid="agent-model-switch"');
       expect(html).toContain("模型已更换");
-      expect(html).toContain("claude-opus-5-5");
+      expect(html).toContain("Claude Opus 5.5");
       expect(html).toContain("deepseek-v4.1-flash");
       expect(html).toContain("Anthropic：编码-界面、主控");
       expect(html).toContain("Google：编码-接口");

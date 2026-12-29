@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { StorageAutomaticSection } from "./StorageAutomaticSection.tsx";
 import { StorageCleanupSection } from "./StorageCleanupSection.tsx";
 import { StorageHistorySection } from "./StorageHistorySection.tsx";
-import { StorageNotice } from "./StorageNotice.tsx";
 import { StorageOverviewSection } from "./StorageOverviewSection.tsx";
 import { StorageRunCard } from "./StorageRunCard.tsx";
+import { SettingsNotice } from "./settings-layout.tsx";
 import { isActiveRun } from "./storage-view.ts";
 import { useStorage } from "./use-storage.ts";
 
@@ -15,6 +15,12 @@ export function StorageSettingsTab() {
   const { overview, runs, connected } = storage;
   /** Last run seen active here; its result stays visible until dismissed. */
   const [watchedId, setWatchedId] = useState<string | null>(null);
+  /** Run started here, brought into view because its card is at the top of the page. */
+  const [startedId, setStartedId] = useState<string | null>(null);
+  const topRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (startedId) topRef.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+  }, [startedId]);
 
   const active = runs?.find(isActiveRun);
   const activeId = active?.id;
@@ -24,8 +30,8 @@ export function StorageSettingsTab() {
   const shown = active ?? runs?.find((run) => run.id === watchedId);
 
   return (
-    <div className="space-y-5">
-      {!connected && <StorageNotice message={t("settings.storage.offline")} />}
+    <div ref={topRef} className="space-y-5">
+      {!connected && <SettingsNotice message={t("settings.storage.offline")} />}
       {(connected || overview) && (
         <>
           {shown && (
@@ -52,6 +58,7 @@ export function StorageSettingsTab() {
               onStarted={(run) => {
                 storage.addRuns([run]);
                 setWatchedId(run.id);
+                setStartedId(run.id);
               }}
             />
           )}

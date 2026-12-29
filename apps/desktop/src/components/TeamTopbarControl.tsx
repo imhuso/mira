@@ -37,9 +37,14 @@ function teamSourceLabelKey(source: TeamModeSource): string {
 /**
  * Persistent topbar team activity indicator ("N running") scoped to the current
  * session and its child sessions. Needs-attention members only tint the
- * indicator; the pending count lives in the inbox.
+ * indicator; the pending count lives in the inbox. `hideWhenIdle` keeps it out
+ * of the bar until members run or need attention.
  */
-export const TeamTopbarStatusButton = memo(function TeamTopbarStatusButton() {
+export const TeamTopbarStatusButton = memo(function TeamTopbarStatusButton({
+  hideWhenIdle = false,
+}: {
+  readonly hideWhenIdle?: boolean;
+}) {
   const { t } = useTranslation();
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const sessionTeamMode = useSessionStore((s) =>
@@ -73,6 +78,7 @@ export const TeamTopbarStatusButton = memo(function TeamTopbarStatusButton() {
     return null;
   }
   const hasAttention = attention > 0;
+  if (hideWhenIdle && running === 0 && !hasAttention) return null;
 
   if (running === 0) {
     return (

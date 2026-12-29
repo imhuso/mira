@@ -209,7 +209,8 @@ export class PluginInstaller {
       });
     }
     fs.mkdirSync(this.pluginsDir, { recursive: true });
-    fs.symlinkSync(dir, linkPath, "dir");
+    // Windows directory symlinks need administrator rights; junctions do not. Other systems ignore the type.
+    fs.symlinkSync(dir, linkPath, "junction");
     this.kernel.register({ ...manifest, builtin: false });
     return this.describe(manifest, dir, source);
   }

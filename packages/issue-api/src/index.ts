@@ -199,6 +199,8 @@ export interface IssueStartCheckResult {
   readonly message?: string;
   /** Structured open prerequisite issues when `code === "blocked_dependency"`. */
   readonly blockers?: readonly IssueBlockerRef[];
+  /** Instructions for a read-only triage session that can make a refused issue startable. */
+  readonly preparePrompt?: string;
   /** Provider has claim locking disabled for this policy (start/triage proceed without a claim). */
   readonly claimsDisabled?: boolean;
 }

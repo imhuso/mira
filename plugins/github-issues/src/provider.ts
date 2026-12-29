@@ -110,6 +110,12 @@ export interface GithubProviderDeps {
     readonly cwd: string;
     readonly input: IssueStartCheckInput;
   }): Promise<IssueStartCheckResult | undefined>;
+  /** Refuses issues without the project's required comment; undefined when the issue may start. */
+  checkRequiredComment?(input: {
+    readonly repo: GithubProviderRepo;
+    readonly issueNumber: number;
+    readonly cwd: string;
+  }): Promise<IssueStartCheckResult | undefined>;
   claimRef?(key: string):
     | { readonly refKey: string; readonly refName: string }
     | undefined;
@@ -585,6 +591,22 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
     ): Promise<IssueStartCheckResult> {
       const target = resolveTarget(scope, key);
       const policy = await deps.getPolicy(target.repo.slug);
+      const checkRequiredComment = async (): Promise<IssueStartCheckResult | undefined> => {
+        if (input.action !== "start" || !deps.checkRequiredComment) return undefined;
+        try {
+          return await deps.checkRequiredComment({
+            repo: target.repo,
+            issueNumber: target.issueNumber,
+            cwd: scope.cwd,
+          });
+        } catch {
+          return {
+            ok: false,
+            code: "not_ready",
+            message: `Issue #${target.issueNumber} 的必需评论检查失败，暂不开工`,
+          };
+        }
+      };
       if (policy.claimMode === "off") {
         if (input.action === "claim") {
           return {
@@ -594,7 +616,7 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
           };
         }
         if (input.action === "start" || input.action === "triage") {
-          return { ok: true, claimsDisabled: true };
+          return (await checkRequiredComment()) ?? { ok: true, claimsDisabled: true };
         }
       }
       let issues = await deps.loadIssues(target.repo.slug);
@@ -624,7 +646,7 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
         }
       }
       if (!issue) {
-        return { ok: true };
+        return (await checkRequiredComment()) ?? { ok: true };
       }
       const status = issueStatusOf(issue, policy.blockingLabels);
       if (status === "done" && input.action !== "triage") {
@@ -641,7 +663,8 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
           message: `Issue #${issue.number} 带有阻塞标签：${issue.labels.join("、")}`,
         };
       }
-      return { ok: true };
+      // Last, so that only issues that could otherwise start are sent for preparation.
+      return (await checkRequiredComment()) ?? { ok: true };
     },
     async onSessionStarted(scope, key, input): Promise<void> {
       if (!deps.onSessionStarted) {

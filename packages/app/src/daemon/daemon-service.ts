@@ -85,6 +85,35 @@ export const DEFAULT_MIRA_CORE_VERSION = "0.0.1";
 
 const BUNDLED_CORE_PATTERN = /\.app\/Contents\/MacOS\/mira-core$/i;
 
+const LOG_TRIM_INTERVAL_MS = 60_000;
+const LOG_MAX_BYTES = 50 * 1024 * 1024;
+const LOG_KEEP_BYTES = 1024 * 1024;
+
+/**
+ * Cuts a log over `maxBytes` down to its last `keepBytes`. The file is truncated in place
+ * because the service manager keeps it open for appending; replacing it would lose later output.
+ */
+export function trimLogFile(
+  logPath: string,
+  maxBytes = LOG_MAX_BYTES,
+  keepBytes = LOG_KEEP_BYTES,
+): boolean {
+  const { size } = fs.statSync(logPath);
+  if (size <= maxBytes) return false;
+  const tail = Buffer.alloc(Math.min(size, keepBytes));
+  const fd = fs.openSync(logPath, "r");
+  let read = 0;
+  try {
+    read = fs.readSync(fd, tail, 0, tail.length, size - tail.length);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const firstLineEnd = tail.subarray(0, read).indexOf(0x0a);
+  fs.truncateSync(logPath, 0);
+  fs.appendFileSync(logPath, tail.subarray(firstLineEnd + 1, read));
+  return true;
+}
+
 /** Source runs (dev/CLI/tests) read the release version from the desktop package. */
 const DESKTOP_PACKAGE_SOURCE_URL = new URL(
   "../../../../apps/desktop/package.json",
@@ -285,6 +314,7 @@ export class DaemonService {
   private inFlightUpgradeVersionId: string | null = null;
   private pendingHandoffUnsub?: () => void;
   private confirmTimer: ReturnType<typeof setTimeout> | null = null;
+  private logTrimTimer: ReturnType<typeof setInterval> | null = null;
   private lifecycleStarted = false;
   private disposed = false;
 
@@ -358,6 +388,17 @@ export class DaemonService {
       }
     } catch {
       // Non-fatal on read-only or virtual test filesystems.
+    }
+    this.trimLogs();
+  }
+
+  private trimLogs(): void {
+    for (const logPath of [this.stdoutLogPath, this.stderrLogPath]) {
+      try {
+        trimLogFile(logPath);
+      } catch {
+        // The log may not exist yet.
+      }
     }
   }
 
@@ -434,6 +475,8 @@ export class DaemonService {
       return;
     }
     this.lifecycleStarted = true;
+    this.logTrimTimer = setInterval(() => this.trimLogs(), LOG_TRIM_INTERVAL_MS);
+    this.logTrimTimer.unref?.();
 
     const rollbackNotice = consumeRollbackNotice(this.miraHome);
     if (rollbackNotice) {
@@ -1400,6 +1443,10 @@ export class DaemonService {
 
   dispose(): void {
     this.disposed = true;
+    if (this.logTrimTimer !== null) {
+      clearInterval(this.logTrimTimer);
+      this.logTrimTimer = null;
+    }
     if (this.confirmTimer !== null) {
       this.clock.clearTimeout(this.confirmTimer);
       this.confirmTimer = null;

@@ -6,7 +6,6 @@ import {
   Cpu,
   GitBranch,
   GitPullRequest,
-  GripVertical,
   Layers,
   PieChart,
   Puzzle,
@@ -16,19 +15,14 @@ import {
   Users,
   Zap,
 } from "lucide-react";
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type PointerEvent as ReactPointerEvent,
-} from "react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../lib/cn.ts";
 import { isDesktopDuplicateStatusId } from "../lib/status-line-layout.ts";
 import { useStatusStore } from "../store/status-store.ts";
 import { CacheHitRing } from "./status-line/CacheHitRing.tsx";
 import { SegmentedControl } from "./ui/segmented-control.tsx";
+import { type SortableItem, SortableZones } from "./ui/sortable-zones.tsx";
 import { Switch } from "./ui/switch.tsx";
 
 const ITEM_META: Readonly<
@@ -85,18 +79,6 @@ const ITEM_META: Readonly<
 };
 
 type SideGroup = "left" | "right";
-
-interface DragState {
-  readonly id: string;
-  readonly label: string;
-  readonly startX: number;
-  readonly startY: number;
-  readonly x: number;
-  readonly y: number;
-  readonly active: boolean;
-  readonly targetGroup: SideGroup | null;
-  readonly targetIndex: number;
-}
 
 export interface StatusLineConfiguratorProps {
   readonly compact?: boolean;
@@ -164,117 +146,21 @@ export function StatusLineConfigurator({
     };
   }, [leftOrder, rightOrder, preset, snapshotsBySession]);
 
-  const [drag, setDrag] = useState<DragState | null>(null);
-  const dragRef = useRef<DragState | null>(null);
-  const zoneRefs = useRef<Record<SideGroup, HTMLDivElement | null>>({
-    left: null,
-    right: null,
-  });
-  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-
-  const orderByGroup: Record<SideGroup, readonly string[]> = {
-    left: mergedLeftOrder,
-    right: mergedRightOrder,
-  };
-
-  useEffect(() => {
-    if (!drag) return;
-
-    const computeDropTarget = (
-      clientX: number,
-      clientY: number,
-      draggingId: string,
-    ): { group: SideGroup | null; index: number } => {
-      for (const group of ["left", "right"] as const) {
-        const zone = zoneRefs.current[group];
-        if (!zone) continue;
-        const zRect = zone.getBoundingClientRect();
-        if (
-          clientX >= zRect.left - 12 &&
-          clientX <= zRect.right + 12 &&
-          clientY >= zRect.top - 10 &&
-          clientY <= zRect.bottom + 10
-        ) {
-          const list = orderByGroup[group].filter((id) => id !== draggingId);
-          let insertAt = list.length;
-          for (let i = 0; i < list.length; i++) {
-            const rowEl = rowRefs.current.get(list[i]!);
-            if (!rowEl) continue;
-            const r = rowEl.getBoundingClientRect();
-            const midY = r.top + r.height / 2;
-            if (clientY < midY) {
-              insertAt = i;
-              break;
-            }
-          }
-          return { group, index: insertAt };
-        }
-      }
-      return { group: null, index: 0 };
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      const cur = dragRef.current;
-      if (!cur) return;
-      const dist = Math.hypot(e.clientX - cur.startX, e.clientY - cur.startY);
-      const active = cur.active || dist >= 4;
-      const target = active
-        ? computeDropTarget(e.clientX, e.clientY, cur.id)
-        : { group: cur.targetGroup, index: cur.targetIndex };
-      const next: DragState = {
-        ...cur,
-        x: e.clientX,
-        y: e.clientY,
-        active,
-        targetGroup: target.group,
-        targetIndex: target.index,
-      };
-      dragRef.current = next;
-      setDrag(next);
-    };
-
-    const onPointerUp = () => {
-      const cur = dragRef.current;
-      dragRef.current = null;
-      setDrag(null);
-      if (cur?.active && cur.targetGroup) {
-        void moveItem(cur.id, cur.targetGroup, cur.targetIndex);
-      }
-    };
-
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
-    return () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
-    };
-  }, [drag !== null, leftOrder, rightOrder, moveItem]);
-
-  const handleRowPointerDown = (
-    id: string,
-    label: string,
-    e: ReactPointerEvent<HTMLDivElement>,
-  ) => {
-    if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('button, [role="switch"]')) {
-      return;
-    }
-    e.preventDefault();
-    const initial: DragState = {
+  const toItem = (id: string): SortableItem => {
+    const meta = ITEM_META[id];
+    const Icon = meta?.icon ?? Puzzle;
+    return {
       id,
-      label,
-      startX: e.clientX,
-      startY: e.clientY,
-      x: e.clientX,
-      y: e.clientY,
-      active: false,
-      targetGroup: null,
-      targetIndex: 0,
+      label: meta ? t(meta.labelKey) : (pluginLabelById.get(id) ?? id),
+      checked: !hidden.includes(id),
+      icon: (className) =>
+        id === "session.cache" ? (
+          <CacheHitRing ratio={0.72} size={14} className={className} />
+        ) : (
+          <Icon className={className} strokeWidth={1.5} />
+        ),
+      ...(meta ? {} : { badge: t("statusLine.pluginBadge") }),
     };
-    dragRef.current = initial;
-    setDrag(initial);
   };
 
   const presetValue: Exclude<StatusLinePreset, "custom"> | "" =
@@ -333,145 +219,15 @@ export function StatusLineConfigurator({
           compact && "max-h-[320px] overflow-y-auto pr-0.5",
         )}
       >
-        {(
-          [
-            { id: "left" as const, labelKey: "statusLine.groupLeft" },
-            { id: "right" as const, labelKey: "statusLine.groupRight" },
-          ] as const
-        ).map((group) => {
-          const rawItems = orderByGroup[group.id];
-          const isDropZone = drag?.active && drag.targetGroup === group.id;
-          const nonDragged = drag?.active
-            ? rawItems.filter((id) => id !== drag.id)
-            : rawItems;
-
-          return (
-            <div
-              key={group.id}
-              ref={(el) => {
-                zoneRefs.current[group.id] = el;
-              }}
-              data-status-dropzone={group.id}
-              className={cn(
-                "py-2 transition-colors duration-[120ms] first:pt-0",
-                isDropZone && "rounded-[8px] bg-[var(--surface)]/55",
-              )}
-            >
-              <div className="mb-1 px-1 text-[11px] font-medium text-[var(--fg-subtle)]">
-                {t(group.labelKey)}
-              </div>
-
-              {nonDragged.length === 0 ? (
-                <div className="py-1.5 text-center text-[11.5px] text-[var(--fg-subtle)]/75">
-                  {t("statusLine.dropHere")}
-                </div>
-              ) : (
-                <div className="space-y-0.5">
-                  {nonDragged.map((id, idx) => {
-                    const visible = !hidden.includes(id);
-                    const meta = ITEM_META[id];
-                    const isPlugin = !meta;
-                    const label = meta
-                      ? t(meta.labelKey)
-                      : (pluginLabelById.get(id) ?? id);
-                    const Icon = meta?.icon ?? Puzzle;
-                    const showLineBefore =
-                      isDropZone && drag?.targetIndex === idx;
-                    const showLineAfter =
-                      isDropZone &&
-                      idx === nonDragged.length - 1 &&
-                      drag?.targetIndex === nonDragged.length;
-
-                    return (
-                      <div key={id}>
-                        {showLineBefore && (
-                          <div className="my-0.5 h-[2px] rounded-full bg-[var(--fg-muted)]" />
-                        )}
-                        <div
-                          ref={(el) => {
-                            if (el) rowRefs.current.set(id, el);
-                            else rowRefs.current.delete(id);
-                          }}
-                          tabIndex={0}
-                          aria-label={label}
-                          data-status-item-row={id}
-                          onPointerDown={(e) => handleRowPointerDown(id, label, e)}
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" && idx > 0) {
-                              e.preventDefault();
-                              void moveItem(id, group.id, idx - 1);
-                            } else if (
-                              e.key === "ArrowDown" &&
-                              idx < rawItems.length - 1
-                            ) {
-                              e.preventDefault();
-                              void moveItem(id, group.id, idx + 1);
-                            }
-                          }}
-                          className="flex h-7 cursor-grab items-center justify-between gap-2 rounded-[7px] px-1.5 transition-colors duration-[120ms] hover:bg-[var(--hover)] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--brand)] active:cursor-grabbing"
-                        >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <GripVertical
-                              className="size-3.5 shrink-0 text-[var(--fg-subtle)]/60"
-                              strokeWidth={1.5}
-                            />
-                            {id === "session.cache" ? (
-                              <CacheHitRing
-                                ratio={0.72}
-                                size={14}
-                                className={
-                                  visible
-                                    ? "text-[var(--fg-muted)]"
-                                    : "text-[var(--fg-subtle)]/60"
-                                }
-                              />
-                            ) : (
-                              Icon && (
-                                <Icon
-                                  className={cn(
-                                    "size-3.5 shrink-0",
-                                    visible
-                                      ? "text-[var(--fg-muted)]"
-                                      : "text-[var(--fg-subtle)]/60",
-                                  )}
-                                  strokeWidth={1.5}
-                                />
-                              )
-                            )}
-                            <span
-                              className={cn(
-                                "truncate text-[12.5px]",
-                                visible
-                                  ? "text-[var(--fg)]"
-                                  : "text-[var(--fg-subtle)]",
-                              )}
-                            >
-                              {label}
-                            </span>
-                            {isPlugin && (
-                              <span className="inline-flex h-[18px] shrink-0 items-center rounded-[5px] border border-[var(--border)] bg-[var(--surface)] px-1.5 text-[10.5px] font-medium text-[var(--fg-subtle)]">
-                                {t("statusLine.pluginBadge")}
-                              </span>
-                            )}
-                          </div>
-                          <Switch
-                            size="sm"
-                            checked={visible}
-                            onCheckedChange={() => void toggleItem(id)}
-                            aria-label={label}
-                          />
-                        </div>
-                        {showLineAfter && (
-                          <div className="my-0.5 h-[2px] rounded-full bg-[var(--fg-muted)]" />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
+        <SortableZones<SideGroup>
+          zones={[
+            { id: "left", label: t("statusLine.groupLeft"), items: mergedLeftOrder.map(toItem) },
+            { id: "right", label: t("statusLine.groupRight"), items: mergedRightOrder.map(toItem) },
+          ]}
+          emptyLabel={t("statusLine.dropHere")}
+          onMove={(id, group, index) => void moveItem(id, group, index)}
+          onToggle={(id) => void toggleItem(id)}
+        />
 
         {/* Fixed center context usage bar row */}
         <div className="flex items-start justify-between gap-3 pt-2.5">
@@ -554,24 +310,6 @@ export function StatusLineConfigurator({
           </div>
         </div>
       </div>
-
-      {/* Floating drag preview */}
-      {drag?.active && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed z-[90] flex h-7 items-center gap-1.5 rounded-[7px] border border-[var(--border-strong)] bg-[var(--surface-raised)] px-2.5 text-[12.5px] font-medium text-[var(--fg)] shadow-[var(--shadow-pop)]"
-          style={{
-            left: drag.x + 10,
-            top: drag.y - 14,
-          }}
-        >
-          <GripVertical
-            className="size-3.5 shrink-0 text-[var(--fg-subtle)]"
-            strokeWidth={1.5}
-          />
-          <span>{drag.label}</span>
-        </div>
-      )}
     </div>
   );
 }

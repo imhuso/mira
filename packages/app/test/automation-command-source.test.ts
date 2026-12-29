@@ -13,6 +13,7 @@ import type {
 import { describe, expect, it } from "vitest";
 import {
   buildMacOsReadOnlySandboxProfile,
+  buildMinimalCommandEnv,
   type CommandAutomationSourceOptions,
   COMMAND_APPROVAL_TTL_MS,
   COMMAND_AUTOMATION_SOURCE_ID,
@@ -970,6 +971,48 @@ describe("Automation built-in command source", () => {
       expect(updateRes.isError).toBe(true);
     } finally {
       await h.dispose();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("sets BUN_BE_BUN=1 in minimal command env only when requested", () => {
+    const plain = buildMinimalCommandEnv();
+    expect(plain.BUN_BE_BUN).toBeUndefined();
+
+    const withBun = buildMinimalCommandEnv({ bunBeBun: true });
+    expect(withBun.BUN_BE_BUN).toBe("1");
+  });
+
+  it("passes BUN_BE_BUN=1 for .ts/.js scripts under Bun so compiled mira-core acts as bun", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-cmd-src-bun-env-"));
+    const source = createCommandAutomationSource(runnable);
+    try {
+      const tsPath = path.join(tmpDir, "check-env.ts");
+      fs.writeFileSync(
+        tsPath,
+        'console.log(JSON.stringify({ key: "ts", title: "ts", data: { bunBeBun: process.env.BUN_BE_BUN ?? null } }));\n',
+        "utf8",
+      );
+      const jsPath = path.join(tmpDir, "check-env.js");
+      fs.writeFileSync(
+        jsPath,
+        'console.log(JSON.stringify({ key: "js", title: "js", data: { bunBeBun: process.env.BUN_BE_BUN ?? null } }));\n',
+        "utf8",
+      );
+
+      const expected = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined" ? "1" : null;
+
+      for (const script of ["check-env.ts", "check-env.js"]) {
+        const prepared = prepareCommandSourceConfig({ script }, tmpDir);
+        const result = await source.poll({
+          config: prepared,
+          cwd: tmpDir,
+          signal: new AbortController().signal,
+        });
+        expect(result.items).toHaveLength(1);
+        expect(result.items[0]?.data?.bunBeBun).toBe(expected);
+      }
+    } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

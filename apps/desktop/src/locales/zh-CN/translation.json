@@ -120,7 +120,7 @@
     "update": {
       "available": {
         "title": "Mira v{{version}} 可以更新了",
-        "message": "可在「设置 → 通用」中安装。"
+        "message": "在 Mira 侧栏点「更新」即可安装。"
       }
     },
     "automation": {
@@ -273,7 +273,6 @@
       "closed": "已关闭"
     },
     "openExternalModifierHint": "{{shortcut}}+点击在浏览器打开",
-    "topbarControlsLabel": "后台与运行控制",
     "backToPrevious": "返回",
     "backToSessionTooltip": "返回至「{{title}}」",
     "otherSessionWaitingApproval": "其他会话在等审批"
@@ -333,6 +332,8 @@
   },
   "sidebar": {
     "collapse": "收起侧栏",
+    "updateAvailable": "新版本 v{{version}}",
+    "updateAction": "更新",
     "projectsHeading": "项目",
     "statusFilter": "按状态筛选会话",
     "threads": "会话",
@@ -794,6 +795,16 @@
     "processing": "处理中…",
     "responding": "正在生成回复…",
     "stopped": "已停止",
+    "stoppedBy": "已被{{name}}停止",
+    "stoppedByReason": "已被{{name}}停止：{{reason}}",
+    "stoppedBySource": {
+      "secretary": "秘书",
+      "external": "外部工具",
+      "session": "会话自身",
+      "automation": "自动化",
+      "plugin": "插件",
+      "system": "Mira"
+    },
     "interruptedTitle": "回复因应用退出中断",
     "interruptedDetail": "已保留中断前的内容，可继续完成或重新开始。",
     "interruptedSystemTitle": "回复被系统中断",
@@ -1556,7 +1567,8 @@
       "about": "关于"
     },
     "storage": {
-      "retry": "重试",
+      "showAll": "显示全部",
+      "showLess": "收起",
       "offline": "未连接到 Mira 后台服务，恢复连接后可查看和清理存储。",
       "sizeUnknown": "大小未知",
       "permanent": "永久删除",
@@ -1574,23 +1586,42 @@
         "never": "尚未扫描",
         "rescan": "重新扫描",
         "empty": "暂无数据",
-        "areaFailed": "无法统计"
+        "rest_one": "其余 {{count}} 项",
+        "rest_other": "其余 {{count}} 项",
+        "areaFailed": "无法统计",
+        "compressionSaved": "旧会话记录已压缩，省出 {{size}}",
+        "compression": {
+          "running": "正在压缩旧会话记录… {{percent}}%",
+          "waiting": "旧会话记录已压缩，等运行中的会话结束后释放磁盘空间，最多等 30 分钟",
+          "done": "旧会话记录已压缩"
+        }
       },
       "cleanup": {
         "title": "清理",
-        "hint": "选择要清理的内容，并先预览",
-        "empty": "没有可清理的内容",
-        "anyAge": "不受时间限制。",
+        "hint": "选择要清理的内容，确认明细后再清理",
+        "empty": "目前没有可清理的内容",
+        "emptyCategories_one": "{{count}} 类目前没有可清理的内容",
+        "emptyCategories_other": "{{count}} 类目前没有可清理的内容",
         "age": "至少多久未使用",
-        "preview": "预览",
-        "previewing": "正在生成预览…",
-        "clean": "清理…"
+        "ageHint": "只影响：{{names}}",
+        "separator": "、",
+        "selected_one": "已选 {{count}} 类",
+        "selected_other": "已选 {{count}} 类",
+        "selectedSize_one": "已选 {{count}} 类，约 {{size}}",
+        "selectedSize_other": "已选 {{count}} 类，约 {{size}}",
+        "busy": "已有清理任务，处理完后才能开始新的清理",
+        "review": "检查并清理…",
+        "preview": "查看可清理的内容",
+        "dialogTitle": "检查并清理",
+        "checking": "正在检查可以清理的内容…",
+        "checkingHint": "文件较多时可能需要一两分钟，确认前不会删除任何内容"
       },
       "preview": {
         "nothing": "当前选择下没有可清理的内容",
         "summary_one": "将清理 {{count}} 项，约 {{size}}",
         "summary_other": "将清理 {{count}} 项，约 {{size}}",
-        "categorySummary": "清理 {{items}} 项 · 约 {{size}} · 保留 {{kept}} 项",
+        "willRemove": "清理 {{count}} 项，约 {{size}}",
+        "willKeep": "保留 {{count}} 项",
         "incomplete": "无法检查",
         "removes": "将清理（{{count}}）",
         "keeps": "将保留（{{count}}）",
@@ -1628,7 +1659,13 @@
         "reject": "取消清理",
         "stop": "停止",
         "progress": "{{processed}} / {{total}} · 已释放 {{size}}",
-        "counts": "已清理 {{removed}} · 跳过 {{skipped}} · 失败 {{failed}} · 释放 {{size}}",
+        "freed": "释放 {{size}}",
+        "removed_one": "清理 {{value}} 项",
+        "removed_other": "清理 {{value}} 项",
+        "skipped_one": "跳过 {{value}} 项",
+        "skipped_other": "跳过 {{value}} 项",
+        "failed_one": "失败 {{value}} 项",
+        "failed_other": "失败 {{value}} 项",
         "failedItems": "失败",
         "skippedItems": "已跳过",
         "nothing": "没有需要清理的内容"
@@ -1652,7 +1689,7 @@
         "worktreesOn_other": "没有未提交或未推送的内容时，{{count}} 天后移除",
         "worktreesOff": "不自动移除",
         "openWorktrees": "修改",
-        "fixed": "固定清理时间",
+        "fixed": "其他定期清理的内容",
         "confirmTitle": "自动删除更多内容？",
         "confirmBody_one": "“{{name}}”将在 {{count}} 天后执行。已超过这个时间的内容会在下次自动清理时删除，且无法恢复。",
         "confirmBody_other": "“{{name}}”将在 {{count}} 天后执行。已超过这个时间的内容会在下次自动清理时删除，且无法恢复。",
@@ -1662,6 +1699,8 @@
         "title": "清理记录",
         "hint": "以往清理删除了什么",
         "empty": "还没有清理记录",
+        "quiet": "最近的自动清理没有发现需要清理的内容",
+        "latest": "最近一次",
         "trigger": {
           "manual": "手动清理",
           "automatic": "自动清理",
@@ -2717,6 +2756,10 @@
           "title": "交互式提问",
           "desc": "需要确认方案或补充信息时向你发起提问"
         },
+        "mcp_sign_in": {
+          "title": "登录外部服务",
+          "desc": "任务需要用到某个外部服务时，请你登录"
+        },
         "report_outcome": {
           "title": "回合结论上报",
           "desc": "标记当前回合的完成、待确认或阻塞状态"
@@ -3008,7 +3051,7 @@
       "updateChannelStable": "正式版",
       "updateChannelBeta": "测试版",
       "updateAutoCheckLabel": "自动检查更新",
-      "updateAutoCheckHint": "每天从 GitHub 检查一次新版本，发现后提醒你，由你决定何时安装。",
+      "updateAutoCheckHint": "自动从 GitHub 检查新版本（正式版每天，测试版每小时），发现后提醒你，由你决定何时安装。",
       "updateDowngradeTitle": "安装较旧的 v{{version}}？",
       "updateDowngradeDescription": "当前运行的是 v{{current}}。新版本产生的数据或设置在 v{{version}} 中可能无法使用。切换前会先检查旧版本能否正常启动。",
       "updateErrors": {
@@ -3486,6 +3529,16 @@
           "name": "需求看板",
           "description": "在一个页面里查看、新建、认领和开工项目需求，不依赖 GitHub 也能使用。"
         },
+        "word-completion": {
+          "name": "输入补全",
+          "description": "打字时用灰色文字提示当前词的剩余部分，从你发送过的消息学习。只在本机运行，不调用模型。",
+          "fields": {
+            "learnFromOtherTools": {
+              "label": "从 Claude Code 和 Codex 学习",
+              "description": "同时学习你在本机 Claude Code 和 Codex 里写过的内容，不会写入 Mira 的输入历史。"
+            }
+          }
+        },
         "issue-local": {
           "name": "本地需求",
           "description": "用项目目录里的 Markdown 文件保存需求，没有 GitHub 的项目也能建立需求看板。"
@@ -3680,7 +3733,7 @@
   "models": {
     "identity": {
       "model": "模型",
-      "vendor": "供应商",
+      "vendor": "上游",
       "channel": "提供方",
       "via": "路由自",
       "lastServed": "最近应答",
@@ -4665,6 +4718,15 @@
     "loadingFile": "正在读取文件…",
     "markdownPreview": "预览",
     "markdownSource": "源码",
+    "rangeJumpStart": "跳到起始行",
+    "rangeJumpEnd": "跳到结束行",
+    "rangeJumpTo": "跳到 {{range}}",
+    "rangePrev": "上一处引用",
+    "rangeNext": "下一处引用",
+    "rangeOnlyRelevant": "仅看相关段落",
+    "rangeFoldedLines_one": "+{{count}} 行",
+    "rangeFoldedLines_other": "+{{count}} 行",
+    "rangeOutOfBounds": "文件已变化：第 {{line}} 行超出范围（共 {{total}} 行）",
     "fileNotFound": "未在当前工作区找到文件：{{path}}",
     "binaryFile": "此文件为二进制格式，暂不支持文本预览",
     "closeFileTab": "关闭文件标签页",
@@ -4701,7 +4763,6 @@
     "overviewInterrupted": "已中断",
     "overviewInterruptedRestart": "重启中断",
     "overviewInterruptedSystem": "系统中断",
-    "overviewInterruptedUser": "已停止",
     "overviewTurns_one": "{{count}} 轮对话",
     "overviewTurns_other": "{{count}} 轮对话",
     "overviewCopyId": "复制会话 ID",
@@ -4932,6 +4993,17 @@
   "quit": {
     "holdLabel": "长按 {{shortcut}} 退出 Mira",
     "ariaLabel": "长按退出进度"
+  },
+  "topbarLayout": {
+    "title": "自定义顶栏",
+    "open": "自定义顶栏…",
+    "hint": "拖动调整顺序和位置。收起的按钮在运行中或需要处理时仍会出现。",
+    "bar": "常驻顶栏",
+    "menu": "收进「⋯」",
+    "showInBar": "{{name}}：常驻顶栏",
+    "settingLabel": "顶栏按钮",
+    "settingHint": "选择哪些按钮常驻、哪些收进「⋯」，以及排列顺序。",
+    "customize": "自定义"
   },
   "statusLine": {
     "ariaLabel": "会话状态行",
@@ -5787,6 +5859,7 @@
           "external_author": "外部提交待审核",
           "blocked_dependency": "依赖未完成",
           "parent_issue": "父需求",
+          "missing_required_comment": "缺必需评论",
           "active_session": "已有会话在处理",
           "label_mismatch": "标签不符",
           "blocking_label": "被标签拦下",
@@ -5800,6 +5873,7 @@
           "external_author": "在需求看板中审核通过后即可排入。",
           "blocked_dependency": "先完成它依赖的需求。",
           "parent_issue": "请推进它的子需求。",
+          "missing_required_comment": "在需求里补上本项目开工前要求的评论后，会自动排入。",
           "active_session": "等当前会话结束，或打开该会话继续处理。",
           "label_mismatch": "调整需求标签后即可排入。",
           "blocking_label": "确认可以开工后去掉该标签，会自动排入。",
@@ -5887,7 +5961,8 @@
       "pr_open": "PR 待合并",
       "failed": "失败",
       "taken_over": "已由你接手",
-      "skipped": "已跳过"
+      "skipped": "已跳过",
+      "stopped": "已停止"
     },
     "stopped": {
       "user": "已由你停止。",
@@ -5915,6 +5990,7 @@
       "already_claimed": "已被认领",
       "branch_or_pr_exists": "已有对应分支或 PR",
       "parent_issue": "父级 Issue，需拆成子项",
+      "missing_required_comment": "缺少本项目开工前要求的评论",
       "path_overlap": "与其他会话正在改的文件重叠",
       "not_ready": "需求当前不可开工",
       "skipped": "已跳过",
@@ -6354,7 +6430,6 @@
       "resumeEverywhereHint": "恢复所有项目与全局的定时和事件触发",
       "emptyProject": "本项目暂无自动化",
       "emptyGlobal": "暂无全局自动化",
-      "emptyOtherProjects": "其他项目暂无自动化",
       "openLastSession": "查看最近一次运行会话",
       "openRunningSession": "查看运行中会话",
       "cancelRun": "停止运行"
@@ -6555,6 +6630,7 @@
       "already_claimed": "Issue 已被认领",
       "branch_or_pr_exists": "已有关联分支、工作区或未关闭 PR",
       "parent_issue": "属于总纲（有未关闭子 Issue）",
+      "missing_required_comment": "缺少本项目开工前要求的评论",
       "path_overlap": "改动范围与其他在途任务重叠",
       "not_ready": "需求当前不可开工"
     },
@@ -6678,6 +6754,10 @@
       "modelLabel": "模型与思考强度",
       "permissionLabel": "权限模式",
       "worktreeToggle": "使用独立 Git Worktree",
+      "teamModeLabel": "团队模式",
+      "teamModeDefault": "跟随项目",
+      "teamModeOn": "开启",
+      "teamModeOff": "关闭",
       "commandPresetLabel": "动作命令",
       "commandPresetCustom": "自定义命令…",
       "commandLabel": "命令名称",
@@ -7090,7 +7170,17 @@
     "previous": "上一项",
     "next": "下一项",
     "count_one": "共 {{count}} 项",
-    "count_other": "共 {{count}} 项"
+    "count_other": "共 {{count}} 项",
+    "mcpSignIn": {
+      "title": "登录 {{server}} 后继续",
+      "hint": "将在运行 Mira 的电脑上打开浏览器，登录完成后任务会自动继续。",
+      "waiting": "请在浏览器中完成登录。你可以先离开此页面，完成后任务会自动继续。",
+      "failed": "登录没有完成：{{reason}}",
+      "signIn": "去登录",
+      "retry": "重试",
+      "openAgain": "重新打开浏览器",
+      "notNow": "暂不登录"
+    }
   },
   "inbox": {
     "title": "待处理",

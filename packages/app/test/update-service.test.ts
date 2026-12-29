@@ -288,6 +288,74 @@ describe("UpdateService", () => {
     expect(h.requests).toHaveLength(checked);
   });
 
+  it("still offers the found version after a restart, and installs it", async () => {
+    const h = harness();
+    await h.service.check();
+    const next = h.create("0.0.9");
+    next.start();
+    expect(next.getStatus().available).toMatchObject({ version: "0.0.10", downgrade: false });
+    await next.install({ wait: true });
+    expect(h.installed()).toBe("0.0.10");
+
+    const updated = h.create("0.0.10");
+    updated.start();
+    expect(updated.getStatus().available).toBeUndefined();
+  });
+
+  it.each([
+    ["stable", 23, 25],
+    ["beta", 0.9, 1.1],
+  ] as const)("on %s, a running Core checks again after %d to %d hours", async (channel, early, due) => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    cleanups.push(() => vi.useRealTimers());
+    const h = harness();
+    h.service.setChannel(channel);
+    h.service.setAutoCheck(true);
+    h.service.start();
+    await vi.waitUntil(() => h.notices.length === 1);
+    const checked = h.requests.length;
+    vi.advanceTimersByTime(early * 3_600_000);
+    expect(h.requests).toHaveLength(checked);
+    vi.advanceTimersByTime((due - early) * 3_600_000);
+    expect(h.requests.length).toBeGreaterThan(checked);
+    await vi.waitUntil(() => h.service.getStatus().phase === "idle");
+    expect(h.notices).toEqual(["0.0.10"]);
+  });
+
+  it("checks when Core starts, unless it just did", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    cleanups.push(() => vi.useRealTimers());
+    const h = harness();
+    h.service.setAutoCheck(true);
+    await h.service.check();
+    const checked = h.requests.length;
+    h.create("0.0.9").start();
+    expect(h.requests).toHaveLength(checked);
+    vi.setSystemTime(Date.now() + 11 * 60_000);
+    h.create("0.0.9").start();
+    expect(h.requests.length).toBeGreaterThan(checked);
+  });
+
+  it("checks the new channel right away when it changes", async () => {
+    const h = harness();
+    h.service.start();
+    h.service.setAutoCheck(true);
+    await vi.waitFor(() => expect(h.notices).toHaveLength(1));
+    h.service.setChannel("beta");
+    await vi.waitFor(() => expect(h.service.getStatus().available?.version).toBe("0.0.10"));
+  });
+
+  it("keeps reporting a rolled-back update after the automatic check", async () => {
+    const h = harness();
+    await h.service.install({ wait: true });
+    fs.rmSync(path.join(h.appPath, "../../.mira/updates/auto-check.json"));
+    const next = h.create("0.0.9");
+    next.setAutoCheck(true);
+    next.start();
+    await vi.waitFor(() => expect(h.notices).toHaveLength(1));
+    expect(next.getStatus().error?.code).toBe("rolled-back");
+  });
+
   it("keeps a failed automatic check silent", async () => {
     const h = harness({ status: 500 });
     h.service.start();
@@ -302,7 +370,7 @@ describe("UpdateService", () => {
     const h = harness({ current: "0.0.11" });
     h.service.start();
     h.service.setAutoCheck(true);
-    // The record is written right before the notification would be sent.
+    // The record is written once the check is over.
     const record = path.join(h.appPath, "../../.mira/updates/auto-check.json");
     await vi.waitFor(() => expect(fs.existsSync(record)).toBe(true));
     expect(h.service.getStatus().available?.downgrade).toBe(true);

@@ -269,6 +269,11 @@ function extractSummaryLine(body: string): string {
   return (firstLine ?? "").slice(0, 160);
 }
 
+/** Whether a text was written by {@link formatInboxDelivery} rather than by the user. */
+export function isInboxDelivery(text: string): boolean {
+  return /^#{2,3} [^\n]+\n\n- Kind: \S+\n- Source: |^## CC Summary \(\d+\)\n/m.test(text);
+}
+
 /**
  * Formats one or more pending inbox records into a single clean Markdown message.
  * Never uses pseudo-XML tags. Truncates individual items exceeding `maxItemChars`
@@ -314,6 +319,7 @@ export function formatInboxDelivery(
       typeof item.payload.continuable === "boolean"
         ? item.payload.continuable
         : undefined;
+    const inPlaceRecoverable = item.payload.inPlaceRecoverable === true;
     const reportedEarly = item.payload.reportedEarly === true;
     const completed =
       typeof item.payload.completed === "boolean"
@@ -381,7 +387,7 @@ export function formatInboxDelivery(
         metaLines.push(`- Duration: ${sec}s`);
       }
       if (refUrl) metaLines.push(`- Reference: \`${refUrl}\``);
-      if (continuable === true && refUrl) {
+      if ((continuable === true || inPlaceRecoverable) && refUrl) {
         metaLines.push(`- Follow-up: Use \`write ${refUrl}\` to continue or ask follow-up questions.`);
       }
 

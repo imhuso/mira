@@ -46,6 +46,7 @@ import {
   SESSION_ASK_REQUEST_TOPIC,
   SESSION_ASK_RESOLVED_TOPIC,
 } from "../session-activity.ts";
+import { describeInterruptedBy } from "../session-interrupt.ts";
 import {
   isUserOnlyApprovalDetail,
   SESSION_APPROVAL_RESOLVED_TOPIC,
@@ -380,6 +381,7 @@ export type AutopilotExcludedReason =
   | "external_author"
   | "blocked_dependency"
   | "parent_issue"
+  | "missing_required_comment"
   | "active_session"
   | "label_mismatch"
   | "other";
@@ -398,6 +400,8 @@ export interface AutopilotExcludedCandidate {
   readonly message: string;
   readonly detail?: Readonly<Record<string, unknown>>;
   readonly action?: AutopilotExcludedAction;
+  /** Instructions for a read-only session that can make the issue startable. */
+  readonly preparePrompt?: string;
 }
 
 export interface AutopilotPlanCandidate {
@@ -468,6 +472,7 @@ export interface AutopilotItemSessionSnapshot {
   readonly status: SessionSummary["status"];
   readonly activityState?: string;
   readonly activityDetail?: string;
+  readonly interruptedBy?: SessionSummary["interruptedBy"];
   readonly outcomeState?: string;
   readonly outcomeSummary?: string;
   readonly lastError?: string;
@@ -734,6 +739,8 @@ interface InternalState {
   refillQueued?: boolean;
   /** The last source poll failed; repeated failures are not logged as new activity. */
   pollFailing?: boolean;
+  /** Issues already sent for preparation in this run; each gets one attempt. */
+  prepared?: Set<string>;
   /** Ran out of issues and announced it; cleared once a session is attached. */
   standby?: boolean;
   /** Last observed queue snapshot, used as fallback while queue provider is hydrating. */
@@ -1018,7 +1025,9 @@ function activityText(
     case "stalled":
       return text("No progress for a while", "较长时间没有进展");
     case "interrupted":
-      return text("Interrupted", "已中断");
+      return summary?.interruptedBy
+        ? describeInterruptedBy(summary.interruptedBy, text)
+        : text("Interrupted", "已中断");
     default:
       return undefined;
   }
@@ -1065,6 +1074,7 @@ function buildSessionSnapshot(
     status: summary.status,
     ...(activityState ? { activityState } : {}),
     ...(activityDetail ? { activityDetail } : {}),
+    ...(summary.interruptedBy ? { interruptedBy: summary.interruptedBy } : {}),
     ...(outcomeState ? { outcomeState } : {}),
     ...(outcomeSummary ? { outcomeSummary } : {}),
     ...(lastError ? { lastError } : {}),
@@ -1590,6 +1600,9 @@ function isSkippedResult(result: unknown): {
   };
 }
 
+/** Preparation sessions one project may have running at a time. */
+const MAX_PREPARATION_SESSIONS = 2;
+
 const TEMPORARY_SKIP_REASONS: Readonly<Record<string, true>> = {
   path_overlap: true,
   claim_conflict: true,
@@ -1599,6 +1612,7 @@ const TEMPORARY_SKIP_REASONS: Readonly<Record<string, true>> = {
 const REPICKABLE_NON_WAITING_SKIP_REASONS: Readonly<Record<string, true>> = {
   not_ready: true,
   blocking_label: true,
+  missing_required_comment: true,
   claim_expired: true,
   claim_bind_failed: true,
 };
@@ -2026,6 +2040,69 @@ export class AutopilotService {
     );
   }
 
+  /** Starts read-only sessions for held-back issues whose source says how to make them startable. */
+  private async dispatchPreparation(state: InternalState): Promise<void> {
+    if (!state.record.enabled || state.record.draining) return;
+    if (!state.excludedCandidates.some((item) => item.preparePrompt)) return;
+    const { cwd } = state.record;
+    const past = (this.options.sessions.listSessions?.({ includeArchived: true }) ?? []).filter(
+      (session) => typeof session.metadata?.autopilotPreparation === "string",
+    );
+    let free =
+      MAX_PREPARATION_SESSIONS -
+      past.filter(
+        (session) =>
+          session.metadata?.autopilotPreparationCwd === cwd &&
+          !session.archived &&
+          session.status === "running",
+      ).length;
+    const prepared = (state.prepared ??= new Set());
+    for (const { issueId, preparePrompt } of state.excludedCandidates) {
+      if (!preparePrompt) continue;
+      if (free <= 0 || this.isGlobalCapReached()) return;
+      if (
+        prepared.has(issueId) ||
+        past.some((session) =>
+          issueIdsMatch(String(session.metadata?.autopilotPreparation), issueId),
+        )
+      ) {
+        continue;
+      }
+      prepared.add(issueId);
+      try {
+        const result = await this.options.dispatchCommand("issue.triage", {
+          id: issueId,
+          cwd,
+          prompt: preparePrompt,
+        });
+        const sessionId = extractAutomationActionSessionIds(result)[0];
+        // Another holder may be working on it, so a skipped attempt is not counted.
+        if (!sessionId) {
+          prepared.delete(issueId);
+          continue;
+        }
+        free -= 1;
+        await this.options.sessions.updateSession(sessionId, {
+          metadata: { autopilotPreparation: issueId, autopilotPreparationCwd: cwd },
+        });
+        this.logActivity({
+          level: "info",
+          tone: "default",
+          title: this.text("Autopilot is preparing an issue", "项目托管正在准备需求"),
+          message: this.text(
+            `${issueId} cannot start yet; session ${sessionId} is preparing it`,
+            `${issueId} 暂不能开工，已由会话 ${sessionId} 做开工前准备`,
+          ),
+          navigate: { kind: "session", sessionId },
+          details: { cwd, issueId, sessionId, event: "preparation_started" },
+          read: true,
+        });
+      } catch (err) {
+        console.error(`[autopilot] preparation dispatch failed for ${issueId}:`, err);
+      }
+    }
+  }
+
   private async pickUpNewIssues(state: InternalState): Promise<void> {
     // These are retried when a session settles; retrying them on every check would only loop.
     const retriedLater = new Set(
@@ -2043,6 +2120,7 @@ export class AutopilotService {
       excluded.map((entry) => `${entry.issueId}:${entry.reason}`).join("|");
     const changed = fingerprint(state.excludedCandidates) !== fingerprint(polled.excluded);
     state.excludedCandidates = polled.excluded;
+    await this.dispatchPreparation(state);
     if (polled.eligible.length === 0) {
       if (changed) this.emitStatus(state);
       return;
@@ -3481,6 +3559,8 @@ export class AutopilotService {
         } else if (!isRepickableItem(item)) {
           settledOrActiveIds.add(item.issueId);
         }
+      } else if (item.state === "stopped") {
+        settledOrActiveIds.add(item.issueId);
       } else {
         if (item.state === "failed") failed += 1;
         else {
@@ -6472,7 +6552,13 @@ export class AutopilotService {
       }
       const hadPersistedWait = item.userWaitRecord !== undefined;
       this.clearItemUserWait(item);
-      if (hadPersistedWait) {
+      if (item.state === "running") {
+        // Nothing manages the item once the run stops (a new run starts with fresh items), so
+        // settle it as stopped instead of leaving it "running" forever or counting it as done.
+        item.state = "stopped";
+        item.finishedAt = this.now();
+        itemsToPersist.push(item);
+      } else if (hadPersistedWait) {
         itemsToPersist.push(item);
       }
     }
@@ -6815,6 +6901,7 @@ export class AutopilotService {
           ? (data.detail as Readonly<Record<string, unknown>>)
           : undefined;
       const action = this.parseExcludedAction(data?.action);
+      const preparePrompt = data?.preparePrompt;
       excluded.push({
         issueId,
         title,
@@ -6823,6 +6910,7 @@ export class AutopilotService {
         message: item.message,
         ...(detail ? { detail } : {}),
         ...(action ? { action } : {}),
+        ...(typeof preparePrompt === "string" && preparePrompt ? { preparePrompt } : {}),
       });
     }
 
@@ -6841,6 +6929,7 @@ export class AutopilotService {
       .map(({ issueId, title }) => ({ issueId, title, fromBoard: true }));
     state.remainingCandidates = polled.eligible.slice(limit);
     state.excludedCandidates = polled.excluded;
+    await this.dispatchPreparation(state);
     return selected;
   }
 
@@ -7839,7 +7928,10 @@ export class AutopilotService {
     if (!state.record.enabled || state.record.mode !== "rolling") return false;
     const windowSize = Math.min(MAX_FAILURE_WINDOW, Math.max(4, state.record.batchSize * 2));
     const settled = state.items
-      .filter((item) => item.state !== "running" && item.state !== "skipped")
+      .filter(
+        (item) =>
+          item.state !== "running" && item.state !== "skipped" && item.state !== "stopped",
+      )
       .map((item, idx) => ({ item, idx }))
       .sort((a, b) => (a.item.finishedAt ?? 0) - (b.item.finishedAt ?? 0) || a.idx - b.idx);
     if (settled.length < windowSize) return false;
@@ -10267,7 +10359,16 @@ export class AutopilotService {
       binding.waitingForDriver = true;
       await this.persistItem(item);
       try {
-        await this.options.sessions.abort?.(sessionId, { cascade: true });
+        await this.options.sessions.abort?.(sessionId, {
+          cascade: true,
+          interruptedBy: {
+            kind: "system",
+            reason:
+              change.status === "closed"
+                ? this.text("The issue was closed", "Issue 已关闭")
+                : this.text("The issue was marked as blocked", "Issue 被标为阻塞"),
+          },
+        });
       } catch (err) {
         console.error(`[autopilot] failed to pause session ${sessionId}:`, err);
       }
@@ -10493,6 +10594,7 @@ export class AutopilotService {
           currentBinding.idleSince = undefined;
           return;
         }
+        const stoppedBy = latest?.interruptedBy;
         await this.recordEvent(currentState, {
           kind: "session_stalled",
           actionable: true,
@@ -10505,9 +10607,12 @@ export class AutopilotService {
             ...(latest?.activity ? { activity: latest.activity } : {}),
             ...(latest?.outcome ? { outcome: latest.outcome } : {}),
             ...(latest?.lastError ? { lastError: latest.lastError } : {}),
+            ...(stoppedBy ? { interruptedBy: stoppedBy } : {}),
             hint: isUnattendedDriver
               ? `Session idle for ${Math.round(idleMs / 1000)}s without progress (unattended driver handles continuation automatically).`
-              : `Session idle for ${Math.round(idleMs / 1000)}s without progress; nudge via \`mira autopilot prompt ${sessionId} "..."\`.`,
+              : stoppedBy
+                ? `${describeInterruptedBy(stoppedBy, (en) => en)}. It was stopped on purpose: resolve the cause or ask the user before resuming via \`mira autopilot prompt ${sessionId} "..."\`.`
+                : `Session idle for ${Math.round(idleMs / 1000)}s without progress; nudge via \`mira autopilot prompt ${sessionId} "..."\`.`,
           },
         });
       });
@@ -10577,6 +10682,7 @@ export class AutopilotService {
       let hasRestoredUserWait = false;
 
       for (const item of state.items) {
+        let needsPersist = false;
         if (item.userWaitRecord) {
           if (
             !run.enabled ||
@@ -10584,11 +10690,22 @@ export class AutopilotService {
             this.isStaleUserWaitRecord(item.userWaitRecord)
           ) {
             this.clearItemUserWait(item);
-            itemsToPersistAfterHydrate.push(item);
+            needsPersist = true;
           } else {
             item.userWaitRestoredFromStore = true;
             hasRestoredUserWait = true;
           }
+        }
+        if (!run.enabled && item.state === "running") {
+          // Runs stopped before stopping settled their items: nothing manages them anymore.
+          item.state = "stopped";
+          item.finishedAt = item.finishedAt ?? run.updatedAt;
+          needsPersist = true;
+          itemsToPersistAfterHydrate.push(item);
+          continue;
+        }
+        if (needsPersist) {
+          itemsToPersistAfterHydrate.push(item);
         }
         if ((item.state === "running" || item.state === "pr_open") && item.sessionId) {
           const summary = this.options.sessions.getSession(item.sessionId);

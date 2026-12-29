@@ -44,6 +44,7 @@ import type {
   AgentReasonCode,
   AgentReasonParams,
   SessionAgentQueueSummary,
+  SessionLaunchOptions,
   AgentModelSwitchRecord,
   AgentTerminationRecord,
   Store,
@@ -58,6 +59,7 @@ import {
   mergePinnedOrder,
   resolvePinToTop,
   type SessionActivity,
+  type SessionInterruptedBy,
   type SessionDeliveryChangedPayload,
   type SessionDeliveryPrChecker,
   type SessionDeliveryPrInfo,
@@ -361,6 +363,7 @@ import {
   transitionSessionActivity,
   type SessionInterruptReason,
 } from "./session-activity.ts";
+import { parseInterruptedBy } from "./session-interrupt.ts";
 import {
   buildExtractiveRecap,
   buildSearchableContent,
@@ -598,9 +601,28 @@ export type SessionStatus = "idle" | "running" | "error" | "disposed";
 export type PermissionSource = "settings" | "session";
 export type ThinkingSource = "settings" | "session";
 
+const IGNORED_ERROR_REPEAT_LOG_MS = 10_000;
+let lastIgnoredError = { line: "", loggedAt: 0, suppressed: 0 };
+
+/** Logs a tolerated error; an identical line repeated in a row is logged at most once per 10s. */
 function logIgnoredError(op: string, err: unknown): void {
   const detail = err instanceof Error ? err.message : String(err);
-  console.debug(`[session-service] ignored error in ${op}: ${detail}`);
+  const line = `[session-service] ignored error in ${op}: ${detail}`;
+  const now = Date.now();
+  if (
+    line === lastIgnoredError.line &&
+    now - lastIgnoredError.loggedAt < IGNORED_ERROR_REPEAT_LOG_MS
+  ) {
+    lastIgnoredError.suppressed += 1;
+    return;
+  }
+  if (lastIgnoredError.suppressed > 0) {
+    console.debug(
+      `${lastIgnoredError.line} (repeated ${lastIgnoredError.suppressed} more times)`,
+    );
+  }
+  lastIgnoredError = { line, loggedAt: now, suppressed: 0 };
+  console.debug(line);
 }
 
 function ignoreError(op: string): (err: unknown) => void {
@@ -922,7 +944,7 @@ export interface SessionWorktreeState {
   readonly suggestedBranch?: string;
 }
 
-export interface CreateSessionOptions extends SessionOptions {
+export interface CreateSessionOptions extends SessionOptions, SessionLaunchOptions {
   /**
    * When true, worktree creation is deferred to the Agent upon starting the
    * session rather than eagerly creating a worktree on disk before a prompt.
@@ -933,16 +955,6 @@ export interface CreateSessionOptions extends SessionOptions {
    * without polluting the visible user prompt.
    */
   readonly worktreeBranch?: string;
-  /**
-   * Optional explicit team mode toggle at session creation time.
-   * When `true`, enables & user-locks team mode before the first turn and trims lead write tools.
-   * When `false`, explicitly disables team mode for this session (overriding project default).
-   */
-  readonly teamMode?: boolean;
-  /** Optional upward-only rigor raise (`strict`) at session creation time. */
-  readonly rigor?: "strict";
-  /** Optional explicit team shape (`solo` | `delegate` | `boost` | `swarm` | `milestone`). */
-  readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
   /** Optional deterministic opening rigor prediction inputs. */
   readonly rigorPredictionInput?: {
     readonly text?: string;
@@ -1093,6 +1105,8 @@ export interface SessionSummary {
   readonly lastError?: string;
   readonly interrupted?: boolean;
   readonly interruptReason?: SessionInterruptReason;
+  /** Set only with `interruptReason: "user"`, when the caller that stopped it is known. */
+  readonly interruptedBy?: SessionInterruptedBy;
   readonly activity?: SessionActivity;
   readonly outcome?: SessionOutcome;
   /** Last fact-based delivery check; refreshed on turn end and before archive. */
@@ -2033,6 +2047,8 @@ interface ManagedSession {
   lastError?: string;
   interrupted?: boolean;
   interruptReason?: SessionInterruptReason;
+  /** Source of the latest abort; meaningful only while `interruptReason` is `"user"`. */
+  interruptedBy?: SessionInterruptedBy;
   activity: SessionActivity;
   outcome?: SessionOutcome;
   /**
@@ -3396,6 +3412,7 @@ export class SessionService {
     readonly outcome?: SessionOutcome;
     readonly interrupted: boolean;
     readonly interruptReason?: SessionInterruptReason;
+    readonly interruptedBy?: SessionInterruptedBy;
     readonly parentSessionId?: string;
     readonly agentQueue?: SessionAgentQueueSummary;
   } {
@@ -3410,6 +3427,9 @@ export class SessionService {
       interrupted: Boolean(managed.interrupted),
       ...(managed.interruptReason
         ? { interruptReason: managed.interruptReason }
+        : {}),
+      ...(managed.interruptReason === "user" && managed.interruptedBy
+        ? { interruptedBy: managed.interruptedBy }
         : {}),
       ...(managed.parentSessionId
         ? { parentSessionId: managed.parentSessionId }
@@ -6008,6 +6028,12 @@ export class SessionService {
   private readonly persistedPrefixBlobKeys = new Set<string>();
   private readonly inFlightPrefixBlobWrites = new Map<string, Promise<void>>();
 
+  /** Cleanup may have deleted shared blobs, so the next save has to write them again. */
+  forgetPersistedBlobs(): void {
+    this.persistedPromptBlobKeys.clear();
+    this.persistedPrefixBlobKeys.clear();
+  }
+
   private ensurePrefixSnapshotBlobStored(
     store: Store,
     snapshot: SessionPrefixSnapshot,
@@ -7089,6 +7115,9 @@ export class SessionService {
       ...(managed.interruptReason
         ? { interruptReason: managed.interruptReason }
         : {}),
+      ...(managed.interruptReason === "user" && managed.interruptedBy
+        ? { interruptedBy: managed.interruptedBy }
+        : {}),
       activity: managed.activity,
       ...(managed.outcome ? { outcome: managed.outcome } : {}),
       ...(managed.delivery ? { delivery: managed.delivery } : {}),
@@ -7456,6 +7485,8 @@ export class SessionService {
                 summary.interruptReason === "system"
               ? summary.interruptReason
               : undefined;
+      const interruptedBy =
+        interruptReason === "user" ? parseInterruptedBy(summary.interruptedBy) : undefined;
       const initialActivity: SessionActivity =
         interrupted
           ? {
@@ -7556,6 +7587,7 @@ export class SessionService {
         lastError: wasRunning ? undefined : summary.lastError,
         ...(interrupted ? { interrupted: true } : {}),
         ...(interruptReason ? { interruptReason } : {}),
+        ...(interruptedBy ? { interruptedBy } : {}),
         activity: initialActivity,
         ...(summary.outcome ? { outcome: summary.outcome } : {}),
         ...(summary.delivery ? { delivery: summary.delivery } : {}),
@@ -8014,7 +8046,7 @@ export class SessionService {
       }
 
       const hasOpenAskTool = [...openTools.values()].some(
-        (name) => name === "ask",
+        (name) => name === "ask" || name === "mcp_sign_in",
       );
       const wasWaitingForUser =
         !hasTurnEnd && (hasOpenAskTool || openApprovals.size > 0);
@@ -9567,6 +9599,7 @@ export class SessionService {
         type: "usage",
         tokens,
         ...(cost !== undefined ? { cost } : {}),
+        background: true,
       };
       const payload: SessionRuntimeEventPayload = { sessionId, event };
       this.kernel.events.emit(SESSION_EVENT_TOPIC, payload);
@@ -10466,6 +10499,23 @@ export class SessionService {
         "NO_MODEL_CONFIGURED",
         -32004,
         "没有可用模型，请在设置→模型里添加",
+      );
+    }
+
+    // A team lead needs Mira's team tools, delivered in-process or over the MCP bridge.
+    // Checked before any worktree or session record exists.
+    const runtimeCaps = runtime.capabilities();
+    if (
+      opts.teamMode === true &&
+      !rawParentSessionId &&
+      runtimeCaps.inProcessTools === false &&
+      !runtimeCaps.mcp
+    ) {
+      throw new AppError(
+        "CAPABILITY_UNSUPPORTED",
+        -32010,
+        `Runtime "${targetRuntimeId}" cannot run team mode: it supports neither in-process tools nor MCP`,
+        { runtimeId: targetRuntimeId, capability: "teamMode" },
       );
     }
 
@@ -14992,6 +15042,12 @@ export class SessionService {
     };
   }
 
+  /** Reconnects one MCP server of a live session; returns the tool names now offered to the model. */
+  async reconnectMcpServer(sessionId: string, name: string): Promise<readonly string[]> {
+    const runtimeSession = this.requireSession(sessionId).runtimeSession;
+    return (await runtimeSession?.reconnectMcpServer?.(name)) ?? [];
+  }
+
   getSession(sessionId: string): SessionSummary | undefined {
     const managed = this.lookupManagedSession(sessionId);
     return managed ? this.toSummary(managed) : undefined;
@@ -15018,10 +15074,17 @@ export class SessionService {
     if (!store || managed.checkpoints.length > 0) {
       return;
     }
-    const rows = await store.events.read<SessionUserPromptPayload>({
-      streamId: managed.id,
-      type: SESSION_USER_PROMPT_TOPIC,
-    });
+    let rows: readonly StoredEvent<SessionUserPromptPayload>[];
+    try {
+      rows = await store.events.read<SessionUserPromptPayload>({
+        streamId: managed.id,
+        type: SESSION_USER_PROMPT_TOPIC,
+      });
+    } catch (err: unknown) {
+      // Retry on the next turn instead of numbering turns from an empty history.
+      managed.checkpointsLoaded = false;
+      throw err;
+    }
     rows.forEach((row, idx) => {
       const payload = row.payload;
       const persisted = payload?.checkpoint;
@@ -16733,6 +16796,22 @@ export class SessionService {
     managed.manualAbort = false;
     managed.activePrompt = run;
     managed.activePromptSource = turnSource;
+    // A failure while preparing the turn skips the turn's own cleanup. Without this,
+    // everything waiting for `activePrompt` to clear would spin on the rejected promise.
+    run.catch((err: unknown) => {
+      if (managed.activePrompt !== run) return;
+      managed.activePrompt = undefined;
+      managed.activePromptSource = undefined;
+      if (managed.status === "running") {
+        managed.status = "error";
+        managed.lastError =
+          (err instanceof Error ? err.message : String(err)) || "Turn failed";
+      }
+      this.refreshActivity(managed, Date.now(), true);
+      this.persistSessionSummary(managed);
+      this.emitActivityChanged(sessionId);
+      this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(managed));
+    });
     this.emitActivityChanged(sessionId);
     return run;
   }
@@ -17089,6 +17168,8 @@ export class SessionService {
       readonly jobs?: boolean;
       readonly wait?: boolean;
       readonly waitTimeoutMs?: number;
+      /** Who stopped the session; omit when unknown. */
+      readonly interruptedBy?: SessionInterruptedBy;
       readonly cascadeTermination?: {
         readonly by?: "user" | "lead" | "watch" | "system";
         readonly trigger?: string;
@@ -17113,6 +17194,10 @@ export class SessionService {
       hadPendingRetry ||
       hadHandoff;
     if (wasRunning) {
+      // A follow-up abort without a source must not erase who stopped the turn first.
+      if (options?.interruptedBy || !managed.manualAbort) {
+        managed.interruptedBy = options?.interruptedBy;
+      }
       managed.manualAbort = true;
       managed.interrupted = true;
       managed.interruptReason = "user";
@@ -20641,7 +20726,7 @@ export class SessionService {
             "team_rigor:",
             "team_plan:",
             "team_events:",
-            "team_alert:",
+            "team-alert:",
             "agent:silence_watch:",
             CACHE_INVALIDATION_KV_PREFIX,
             CACHE_FINGERPRINT_KV_PREFIX,
@@ -21810,6 +21895,9 @@ export class SessionService {
       ...(managed.interrupted ? { interrupted: true } : {}),
       ...(managed.interruptReason
         ? { interruptReason: managed.interruptReason }
+        : {}),
+      ...(managed.interruptReason === "user" && managed.interruptedBy
+        ? { interruptedBy: managed.interruptedBy }
         : {}),
       activity: managed.activity,
       ...(managed.outcome ? { outcome: managed.outcome } : {}),

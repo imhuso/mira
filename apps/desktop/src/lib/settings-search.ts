@@ -197,6 +197,14 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     keywords: ["fontSize", "scale", "compact", "comfortable", "字号", "紧凑", "舒适"],
   },
   {
+    id: "general.topbar",
+    tab: "general",
+    sectionKey: "settings.general.appearance",
+    labelKey: "topbarLayout.settingLabel",
+    hintKey: "topbarLayout.settingHint",
+    keywords: ["topbar", "toolbar", "buttons", "customize", "layout", "顶栏", "工具栏", "按钮", "布局", "自定义"],
+  },
+  {
     id: "general.conversationDisplay",
     tab: "general",
     sectionKey: "settings.general.appearance",
@@ -317,7 +325,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     sectionKey: "settings.general.updateSection",
     labelKey: "settings.general.updateAutoCheckLabel",
     hintKey: "settings.general.updateAutoCheckHint",
-    keywords: ["updates.autoCheck", "automatic", "daily", "自动检查", "更新提醒"],
+    keywords: ["updates.autoCheck", "automatic", "daily", "hourly", "自动检查", "更新提醒"],
   },
 
   // ── General: Background Service ───────────────────────────────────────────

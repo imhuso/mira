@@ -3,13 +3,13 @@ import { useTranslation } from "react-i18next";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import { formatBytesCompact } from "../perf/perf-format.ts";
 import { Badge } from "../ui/badge.tsx";
-import { StorageDisclosure } from "./StorageDisclosure.tsx";
 import {
   STORAGE_LIST,
   STORAGE_LIST_ITEM,
   StorageItemList,
   StorageMoreItems,
 } from "./StorageItemList.tsx";
+import { SettingsDisclosure } from "./settings-layout.tsx";
 import { storageLabel, storageReason } from "./storage-view.ts";
 
 const HEADING = "text-[11.5px] font-medium text-[var(--fg-subtle)]";
@@ -25,38 +25,42 @@ export function StoragePreviewPanel({
   const { t, i18n } = useTranslation();
 
   const details = (category: StoragePreviewCategory) => (
-    <div className="space-y-3">
+    <div className="space-y-3 px-4 pb-3">
       {category.error && (
         <p className="text-[12px] text-[var(--danger)]">{formatUserError(category.error, t)}</p>
       )}
-      <div>
-        <h5 className={HEADING}>
-          {t("settings.storage.preview.removes", { count: category.itemCount })}
-        </h5>
-        <StorageItemList items={category.items} total={category.itemCount} />
-      </div>
-      <div>
-        <h5 className={HEADING}>
-          {t("settings.storage.preview.keeps", { count: category.keptCount })}
-        </h5>
-        <ul className={STORAGE_LIST}>
-          {category.kept.map((item) => (
-            <li key={item.id} className={STORAGE_LIST_ITEM}>
-              <span className="min-w-0 break-words text-[var(--fg)]">{item.label}</span>
-              <span className="max-w-[55%] shrink-0 text-right text-[var(--fg-muted)]">
-                {storageReason(item.reason, t)}
-              </span>
-            </li>
-          ))}
-          <StorageMoreItems shown={category.kept.length} total={category.keptCount} />
-        </ul>
-      </div>
+      {category.itemCount > 0 && (
+        <div>
+          <h5 className={HEADING}>
+            {t("settings.storage.preview.removes", { count: category.itemCount })}
+          </h5>
+          <StorageItemList items={category.items} total={category.itemCount} />
+        </div>
+      )}
+      {category.keptCount > 0 && (
+        <div>
+          <h5 className={HEADING}>
+            {t("settings.storage.preview.keeps", { count: category.keptCount })}
+          </h5>
+          <ul className={STORAGE_LIST}>
+            {category.kept.map((item) => (
+              <li key={item.id} className={STORAGE_LIST_ITEM}>
+                <span className="min-w-0 break-words text-[var(--fg)]">{item.label}</span>
+                <span className="max-w-[55%] shrink-0 text-right text-[var(--fg-muted)]">
+                  {storageReason(item.reason, t)}
+                </span>
+              </li>
+            ))}
+            <StorageMoreItems shown={category.kept.length} total={category.keptCount} />
+          </ul>
+        </div>
+      )}
     </div>
   );
 
   return (
-    <div className="border-t border-[var(--border)]">
-      <p role="status" className="px-4 py-3 text-[12.5px] font-medium text-[var(--fg)]">
+    <div>
+      <p role="status" className="px-4 py-3 text-[13px] font-medium text-[var(--fg)]">
         {preview.itemCount === 0
           ? t("settings.storage.preview.nothing")
           : t("settings.storage.preview.summary", {
@@ -68,7 +72,7 @@ export function StoragePreviewPanel({
         {preview.categories.map((category) => {
           const view = categories.find((item) => item.id === category.id);
           return (
-            <StorageDisclosure
+            <SettingsDisclosure
               key={category.id}
               summary={
                 <>
@@ -84,17 +88,23 @@ export function StoragePreviewPanel({
                     )}
                   </span>
                   <span className="block text-[11.5px] tabular-nums text-[var(--fg-muted)]">
-                    {t("settings.storage.preview.categorySummary", {
-                      items: category.itemCount,
-                      size: formatBytesCompact(category.bytes),
-                      kept: category.keptCount,
-                    })}
+                    {[
+                      category.itemCount > 0 &&
+                        t("settings.storage.preview.willRemove", {
+                          count: category.itemCount,
+                          size: formatBytesCompact(category.bytes),
+                        }),
+                      category.keptCount > 0 &&
+                        t("settings.storage.preview.willKeep", { count: category.keptCount }),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || t("settings.storage.run.nothing")}
                   </span>
                 </>
               }
             >
               {details(category)}
-            </StorageDisclosure>
+            </SettingsDisclosure>
           );
         })}
       </div>

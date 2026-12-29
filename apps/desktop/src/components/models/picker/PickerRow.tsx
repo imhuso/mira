@@ -5,9 +5,8 @@ import { cn } from "../../../lib/cn.ts";
 import { Tooltip } from "../../ui/tooltip.tsx";
 import { EffortMeterIcon } from "../EffortMeterIcon.tsx";
 import { ModelCapabilityBadges } from "../ModelCapabilityBadges.tsx";
+import { ModelDisplay } from "../ModelDisplay.tsx";
 import { ModelHealthBadge } from "../ModelHealthBadge.tsx";
-import { ModelVendorBadge } from "../ModelVendorBadge.tsx";
-import { resolveModelBrandIcon } from "../ProviderIcon.tsx";
 import { getLocalizedReasoningLabel, resolveDefaultReasoningLevel } from "../model-display.ts";
 import { RedirectChain } from "../RedirectChain.tsx";
 import type { PickItem } from "./types.ts";
@@ -112,39 +111,36 @@ export function PickerRow({
     >
       <div className="flex min-w-0 flex-1 flex-col justify-center">
         <div className="flex min-w-0 items-center gap-2">
-          {avatar}
-          <span
-            data-pick-title
-            className={cn(
-              "min-w-0 truncate font-medium leading-5 tracking-[-0.005em] text-[var(--fg)]",
-              compactLayout ? "shrink text-[14px]" : "max-w-[256px] shrink-0 text-[13px]",
-            )}
-          >
-            {title}
-          </span>
-          {compactLayout && item?.vendor && (
-            <ModelVendorBadge
-              vendor={item.vendor}
-              owner={item.owner}
-              ownerIcon={item.ownerIcon}
-              providerId={item.providerId}
-              providerLabel={item.providerLabel}
-              providerApi={item.providerApi}
-              providerBaseUrl={item.providerBaseUrl}
-              modelBrand={resolveModelBrandIcon({
-                modelId: item.entry.id,
-                modelName: item.entry.name,
-                displayName: item.title,
-                owner: item.owner,
-                providerId: item.providerId,
-                providerLabel: item.providerLabel,
-                providerApi: item.providerApi,
-                providerBaseUrl: item.providerBaseUrl,
-              })}
-              size={13}
-              showTextDot={false}
-              textClassName="min-w-0 max-w-[104px] shrink truncate text-[11.5px] leading-5"
+          {item ? (
+            <ModelDisplay
+              mode="row"
+              entry={item.entry}
+              model={item.entry.ref}
+              name={title}
+              iconSize={18}
+              pickTitle
+              qualifier={compactLayout ? "vendor" : undefined}
+              showVendorTextDot={false}
+              className="min-w-0 gap-2"
+              nameClassName={cn(
+                "font-medium leading-5 tracking-[-0.005em] text-[var(--fg)]",
+                compactLayout ? "shrink text-[14px]" : "max-w-[256px] shrink-0 text-[13px]",
+              )}
+              qualifierClassName="min-w-0 max-w-[104px] shrink truncate text-[11.5px] leading-5"
             />
+          ) : (
+            <>
+              {avatar}
+              <span
+                data-pick-title
+                className={cn(
+                  "min-w-0 truncate font-medium leading-5 tracking-[-0.005em] text-[var(--fg)]",
+                  compactLayout ? "shrink text-[14px]" : "max-w-[256px] shrink-0 text-[13px]",
+                )}
+              >
+                {title}
+              </span>
+            </>
           )}
           {badge && (
             <span className="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-[var(--surface)] px-1.5 text-[10.5px] leading-none text-[var(--fg-muted)]">

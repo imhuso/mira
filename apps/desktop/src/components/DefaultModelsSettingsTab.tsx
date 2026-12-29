@@ -24,8 +24,7 @@ import {
   getModelDisplayName,
   getModelVendorLabel,
 } from "./models/model-display.ts";
-import { ConnectedModelIdentityCard } from "./models/ModelIdentityCard.tsx";
-import { ModelIdentityLabel } from "./models/ModelIdentityLabel.tsx";
+import { ModelDisplay } from "./models/ModelDisplay.tsx";
 import { parseRefString } from "./models/presets.ts";
 import { UnifiedModelEffortControl } from "./UnifiedModelEffortControl.tsx";
 import {
@@ -285,9 +284,10 @@ export function DefaultModelsSettingsTab({
                 <span className="w-3.5 shrink-0 text-right font-mono tabular-nums text-[var(--fg-subtle)]">
                   {idx + 1}.
                 </span>
-                <ModelIdentityLabel
+                <ModelDisplay
                   model={fbRef}
                   iconSize={11}
+                  qualifier="provider"
                   className="min-w-0 text-[11px] text-[var(--fg)]"
                 />
               </li>
@@ -296,38 +296,26 @@ export function DefaultModelsSettingsTab({
         </div>
       ) : undefined;
     return (
-      <Tooltip
-        rich
-        touchPopover
-        side="top"
-        contentClassName="px-2.5 py-2"
-        content={
-          <ConnectedModelIdentityCard
-            entry={targetEntry ?? null}
-            model={targetRef}
-            title={t("models.redirectsMappedFrom", {
+      <span className="inline-flex max-w-full cursor-default items-center gap-1 text-[11px] leading-4 text-[var(--fg-subtle)]">
+        <span className="shrink-0">{t("models.redirectsExecutedAs")}</span>
+        <ArrowRight
+          className="size-2.5 shrink-0"
+          strokeWidth={1.75}
+        />
+        <ModelDisplay
+          entry={targetEntry ?? null}
+          model={targetRef}
+          iconSize={11}
+          detail={{
+            title: t("models.redirectsMappedFrom", {
               source: sourceName,
               provider: sourceProvider,
-            })}
-            footer={fallbackFooter}
-          />
-        }
-      >
-        <span className="inline-flex max-w-full cursor-default items-center gap-1 text-[11px] leading-4 text-[var(--fg-subtle)]">
-          <span className="shrink-0">{t("models.redirectsExecutedAs")}</span>
-          <ArrowRight
-            className="size-2.5 shrink-0"
-            strokeWidth={1.75}
-          />
-          <ModelIdentityLabel
-            entry={targetEntry ?? null}
-            model={targetRef}
-            iconSize={11}
-            hideVendor
-            className="min-w-0 text-[11px] text-[var(--fg-muted)]"
-          />
-        </span>
-      </Tooltip>
+            }),
+            footer: fallbackFooter,
+          }}
+          className="min-w-0 text-[11px] text-[var(--fg-muted)]"
+        />
+      </span>
     );
   };
 
@@ -1230,9 +1218,12 @@ export function DefaultModelsSettingsTab({
             </div>
             {overrideAllow.map((spec) => (
               <div key={spec} className="flex items-center justify-between gap-2">
-                <span className="min-w-0 truncate font-mono text-[12px] text-[var(--fg)]">
-                  {spec}
-                </span>
+                <ModelDisplay
+                  model={spec}
+                  iconSize={13}
+                  detail
+                  className="min-w-0 text-[12px] text-[var(--fg)]"
+                />
                 <IconButton
                   small
                   label={t("models.leadOverrideAllowRemove")}

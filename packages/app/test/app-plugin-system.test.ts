@@ -537,7 +537,7 @@ describe("AppPluginHost.sessions.abort and SessionService.abort wait", () => {
     }
   });
 
-  it("does not cascade, kill jobs, or wait when plugin abort() is called without options, and forwards explicit options verbatim", async () => {
+  it("does not cascade, kill jobs, or wait when plugin abort() is called without options, and forwards explicit options with the plugin as the source", async () => {
     const kernel = createKernel();
     const { runtime } = createStubRuntime();
     kernel.services.register("runtime", runtime, "test");
@@ -549,7 +549,6 @@ describe("AppPluginHost.sessions.abort and SessionService.abort wait", () => {
     const router = new CoreRpcRouter(kernel);
     const receivedCalls: Array<{
       readonly sessionId: string;
-      readonly argsLength: number;
       readonly options: unknown;
     }> = [];
     const origAbort = router.sessions.abort.bind(router.sessions);
@@ -559,7 +558,6 @@ describe("AppPluginHost.sessions.abort and SessionService.abort wait", () => {
     ) => {
       receivedCalls.push({
         sessionId,
-        argsLength: options === undefined ? 1 : 2,
         options,
       });
       return { stoppedAgentsCount: 0, stoppedJobsCount: 0 };
@@ -574,11 +572,18 @@ describe("AppPluginHost.sessions.abort and SessionService.abort wait", () => {
     });
 
     expect(receivedCalls).toEqual([
-      { sessionId: "sess-default", argsLength: 1, options: undefined },
+      {
+        sessionId: "sess-default",
+        options: { interruptedBy: { kind: "plugin", id: "github-issues" } },
+      },
       {
         sessionId: "sess-explicit",
-        argsLength: 2,
-        options: { cascade: true, jobs: true, wait: true },
+        options: {
+          cascade: true,
+          jobs: true,
+          wait: true,
+          interruptedBy: { kind: "plugin", id: "github-issues" },
+        },
       },
     ]);
 

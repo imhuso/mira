@@ -194,6 +194,8 @@ interface HarnessOptions {
     number: number,
     args: Record<string, unknown>,
   ) => unknown | Promise<unknown>;
+  /** Issue numbers the board holds back but says how to prepare. */
+  readonly preparable?: readonly number[];
   readonly sourceConfigSchema?: unknown;
   readonly isEnglish?: boolean;
   readonly now?: () => number;
@@ -263,6 +265,13 @@ function createHarness(options: HarnessOptions = {}): Harness {
       poll: async (input: { config?: unknown }) => {
         pollConfigs.push(input.config);
         return {
+          excluded: (options.preparable ?? []).map((number) => ({
+            key: `local:${number}`,
+            title: `Issue ${number}`,
+            reason: "missing_required_comment",
+            message: "missing",
+            data: { issueId: `local:${number}`, preparePrompt: "Write the design notes" },
+          })),
           items: pollItems.map((entry) => {
             const issueId = `local:${entry.number}`;
             return {
@@ -1410,12 +1419,62 @@ describe("AutopilotService delivery target", () => {
     harness.service.dispose();
   });
 
-  it("keeps real progress after the user stops early", async () => {
+  it("keeps real progress after the user stops early and settles running items to stopped", async () => {
     const harness = createHarness({ pollItems: six });
     await harness.service.start({ cwd: harness.cwd, batchSize: 1, target: 5 });
     await merge(harness, 1);
     const status = await harness.service.stop({ cwd: harness.cwd });
-    expect(status.progress).toMatchObject({ done: 1, total: 5, target: 5 });
+    expect(status.enabled).toBe(false);
+    expect(status.stoppedReason).toBe("user");
+    expect(status.progress).toMatchObject({ done: 1, running: 0, total: 5, target: 5 });
+    const item2 = status.items.find((item) => item.issueId === "local:2");
+    expect(item2?.state).toBe("stopped");
+    expect(item2?.finishedAt).toBeTypeOf("number");
+    harness.service.dispose();
+  });
+
+  it("settles legacy running items on a stopped run during hydration", async () => {
+    const store = createMemoryAutopilotStore();
+    const cwd = "/tmp/ap-hydrate-stopped";
+    await store.saveRun({
+      cwd,
+      enabled: false,
+      mode: "rolling",
+      batchSize: 1,
+      currentBatch: 1,
+      driverId: "external",
+      driverLabel: "Oh My Pi",
+      driverEpoch: 1,
+      stoppedReason: "user",
+      pausedAutomationIds: [],
+      consecutiveHighFailureBatches: 0,
+      updatedAt: 2_000,
+    });
+    await store.saveItem({
+      cwd,
+      batch: 1,
+      issueId: "github:imhuso/mira#1135",
+      title: "Stale running item",
+      sessionId: "sess-stale",
+      state: "running",
+      retries: 0,
+      startedAt: 1_500,
+    });
+
+    const harness = createHarness({ cwd, store, pollItems: [] });
+    await harness.service.hydrateFromStore();
+    const rawStatus = await harness.service.status({ cwd });
+    expect(Array.isArray(rawStatus)).toBe(false);
+    if (Array.isArray(rawStatus)) throw new Error("expected single status");
+    expect(rawStatus.enabled).toBe(false);
+    expect(rawStatus.progress?.running).toBe(0);
+    expect(rawStatus.progress?.done).toBe(0);
+    const settled = rawStatus.items.find((item) => item.issueId === "github:imhuso/mira#1135");
+    expect(settled?.state).toBe("stopped");
+    expect(settled?.finishedAt).toBe(2_000);
+    const persisted = await store.listItems(cwd);
+    expect(persisted[0]?.state).toBe("stopped");
+    expect(persisted[0]?.finishedAt).toBe(2_000);
     harness.service.dispose();
   });
 
@@ -3038,6 +3097,48 @@ describe("AutopilotService external start suggestions", () => {
       (await service.events({ cwd, after: 0, kinds: ["session_stalled"] })).events,
     ).toHaveLength(1);
 
+    service.dispose();
+  });
+
+  it("reports who stopped a session and does not suggest a blind resume", async () => {
+    let clock = 10_000;
+    const harness = createHarness({
+      pollItems: [{ number: 1, title: "Stopped by the driver" }],
+      now: () => clock,
+      stallThresholdMs: 5_000,
+      stallCheckIntervalMs: 60_000,
+    });
+    const { cwd, kernel, service } = harness;
+    registerBuiltinAutopilotDrivers(kernel, {
+      unattended: { set: harness.unattendedSet } as unknown as UnattendedService,
+    });
+    await service.start({ cwd, batchSize: 1, driver: "external" });
+    await harness.flush();
+
+    const interruptedBy = { kind: "external", label: "Antigravity", reason: "Wrong model" } as const;
+    const stopped = {
+      ...harness.sessions.get("sess-1"),
+      id: "sess-1",
+      status: "idle",
+      interrupted: true,
+      interruptReason: "user",
+      interruptedBy,
+      activity: { state: "interrupted", detail: "user", since: 10_000, lastEventAt: 10_000 },
+    };
+    harness.sessions.set("sess-1", stopped);
+    kernel.events.emit(SESSION_UPDATED_TOPIC, stopped);
+    clock = 16_000;
+    service.checkStalledSessions();
+    await harness.flush();
+
+    const { events } = await service.events({ cwd, after: 0, kinds: ["session_stalled"] });
+    expect(events).toHaveLength(1);
+    expect(events[0]?.payload).toMatchObject({
+      interruptedBy,
+      hint: expect.stringContaining("stopped on purpose"),
+    });
+    const status = (await service.status({ cwd })) as AutopilotStatus;
+    expect(status.items[0]?.currentActivity).toContain("Wrong model");
     service.dispose();
   });
 
@@ -5148,7 +5249,10 @@ describe("AutopilotService running issue changes", () => {
     await h.change(patch);
     await h.change({});
     expect(h.abort).toHaveBeenCalledTimes(1);
-    expect(h.abort).toHaveBeenCalledWith("sess-1", { cascade: true });
+    expect(h.abort).toHaveBeenCalledWith("sess-1", {
+      cascade: true,
+      interruptedBy: { kind: "system", reason: expect.any(String) },
+    });
     const events = await h.holds();
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ actionable: true, payload: { reason } });
@@ -5188,6 +5292,41 @@ describe("AutopilotService running issue changes", () => {
 });
 
 describe("AutopilotService excluded candidates", () => {
+  it("prepares held-back issues once each, two at a time, and never starts them", async () => {
+    const harness = createHarness({
+      pollItems: [],
+      preparable: [7, 8, 9],
+      refillCheckIntervalMs: 10,
+      onDispatch: (command, args) => {
+        if (command !== "issue.triage") return undefined;
+        expect(args.prompt).toBe("Write the design notes");
+        const sessionId = `prepare-${String(args.id)}`;
+        harness.sessions.set(sessionId, { id: sessionId, status: "running", metadata: {} });
+        return { ok: true, sessionId };
+      },
+    });
+    const triaged = () =>
+      harness.dispatch.mock.calls
+        .filter(([command]) => command === "issue.triage")
+        .map(([, args]) => args.id);
+
+    await harness.service.start({ cwd: harness.cwd, batchSize: 2, mode: "rolling" });
+    await vi.waitFor(() => expect(triaged()).toEqual(["local:7", "local:8"]));
+
+    const polls = harness.pollConfigs.length;
+    await vi.waitFor(() => expect(harness.pollConfigs.length).toBeGreaterThan(polls + 2));
+    expect(triaged()).toHaveLength(2);
+
+    // A finished session frees a slot; its issue is not prepared again.
+    harness.sessions.set("prepare-local:7", {
+      ...harness.sessions.get("prepare-local:7"),
+      status: "idle",
+    });
+    await vi.waitFor(() => expect(triaged()).toEqual(["local:7", "local:8", "local:9"]));
+    expect(harness.dispatch.mock.calls.some(([command]) => command === "issue.start")).toBe(false);
+    harness.service.dispose();
+  });
+
   it("surfaces excluded candidates in plan(), status(), and autopilot.updated even when available is 0", async () => {
     const cwd = makeProjectDir();
     const kernel = createKernel();

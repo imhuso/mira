@@ -356,10 +356,12 @@ export async function startCore(
       pruneStartupTimer = setTimeout(() => {
         pruneStartupTimer = undefined;
         router.storage.runScheduledPrune();
+        void router.storage.compressEventsInBackground();
       }, 15_000);
       pruneStartupTimer.unref?.();
       prunePeriodicTimer = setInterval(() => {
         router.storage.runScheduledPrune();
+        void router.storage.compressEventsInBackground();
       }, 24 * 60 * 60 * 1_000);
       prunePeriodicTimer.unref?.();
     }

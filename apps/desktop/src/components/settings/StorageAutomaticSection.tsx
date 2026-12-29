@@ -11,8 +11,14 @@ import { ConfirmDialog } from "../ui/confirm-dialog.tsx";
 import { Select } from "../ui/select.tsx";
 import { ListSkeleton } from "../ui/skeleton.tsx";
 import { Switch } from "../ui/switch.tsx";
-import { StorageNotice } from "./StorageNotice.tsx";
-import { STORAGE_CARD, STORAGE_LABEL, STORAGE_ROW, storageIdText } from "./storage-view.ts";
+import {
+  SettingsCard,
+  SettingsDisclosure,
+  SettingsNotice,
+  SettingsRow,
+  SettingsSection,
+} from "./settings-layout.tsx";
+import { storageIdText } from "./storage-view.ts";
 
 const RULES: readonly StorageRuleId[] = [
   "subagentSessions",
@@ -77,66 +83,58 @@ export function StorageAutomaticSection({
     const label = t(`settings.storage.automatic.rules.${rule}`);
     const days = [...new Set([...DAY_CHOICES, current.days, defaultDays])].sort((a, b) => a - b);
     return (
-      <div key={rule} className={STORAGE_ROW}>
-        <div className="min-w-0 flex-1 basis-[200px]">
-          <div className="text-[13px] font-medium text-[var(--fg)]">{label}</div>
-          <p className="mt-0.5 text-[11.5px] text-[var(--fg-muted)]">
-            {t(`settings.storage.automatic.rules.${rule}Hint`)}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Select
-            size="sm"
-            aria-label={t("settings.storage.automatic.keepFor", { name: label })}
-            value={String(current.days)}
-            disabled={!editable || saving || !current.enabled}
-            onValueChange={(value) => {
-              if (Number(value) !== current.days) change(rule, current, { days: Number(value) });
-            }}
-            options={days.map((value) => ({
-              value: String(value),
-              label:
-                value === defaultDays
-                  ? t("settings.storage.automatic.defaultDays", { count: value })
-                  : t("settings.storage.days", { count: value }),
-            }))}
-          />
-          <Switch
-            aria-label={label}
-            checked={current.enabled}
-            disabled={!editable || saving}
-            onCheckedChange={(enabled) => change(rule, current, { enabled })}
-          />
-        </div>
-      </div>
+      <SettingsRow
+        key={rule}
+        title={label}
+        hint={t(`settings.storage.automatic.rules.${rule}Hint`)}
+      >
+        <Select
+          size="sm"
+          aria-label={t("settings.storage.automatic.keepFor", { name: label })}
+          value={String(current.days)}
+          disabled={!editable || saving || !current.enabled}
+          onValueChange={(value) => {
+            if (Number(value) !== current.days) change(rule, current, { days: Number(value) });
+          }}
+          options={days.map((value) => ({
+            value: String(value),
+            label:
+              value === defaultDays
+                ? t("settings.storage.automatic.defaultDays", { count: value })
+                : t("settings.storage.days", { count: value }),
+          }))}
+        />
+        <Switch
+          aria-label={label}
+          checked={current.enabled}
+          disabled={!editable || saving}
+          onCheckedChange={(enabled) => change(rule, current, { enabled })}
+        />
+      </SettingsRow>
     );
   };
 
   return (
-    <section data-setting-id="storage.automatic" className="space-y-2">
-      <h3 className={STORAGE_LABEL}>{t("settings.storage.automatic.title")}</h3>
-      {error && <StorageNotice message={error} onRetry={onRetry} />}
+    <SettingsSection id="storage.automatic" title={t("settings.storage.automatic.title")}>
+      {error && <SettingsNotice message={error} onRetry={onRetry} />}
       {!policy && !error && (
-        <div className={STORAGE_CARD}>
+        <SettingsCard>
           <ListSkeleton rows={3} />
-        </div>
+        </SettingsCard>
       )}
       {policy && (
-        <div className={STORAGE_CARD}>
+        <SettingsCard>
           {RULES.map((rule) => ruleRow(rule, policy[rule], policy.defaults[rule].days))}
-          <div className={STORAGE_ROW}>
-            <div className="min-w-0 flex-1 basis-[200px]">
-              <div className="text-[13px] font-medium text-[var(--fg)]">
-                {t("settings.storage.automatic.worktrees")}
-              </div>
-              <p className="mt-0.5 text-[11.5px] text-[var(--fg-muted)]">
-                {policy.worktrees.archivedDays > 0
-                  ? t("settings.storage.automatic.worktreesOn", {
-                      count: policy.worktrees.archivedDays,
-                    })
-                  : t("settings.storage.automatic.worktreesOff")}
-              </p>
-            </div>
+          <SettingsRow
+            title={t("settings.storage.automatic.worktrees")}
+            hint={
+              policy.worktrees.archivedDays > 0
+                ? t("settings.storage.automatic.worktreesOn", {
+                    count: policy.worktrees.archivedDays,
+                  })
+                : t("settings.storage.automatic.worktreesOff")
+            }
+          >
             <Button
               variant="secondary"
               size="sm"
@@ -145,13 +143,16 @@ export function StorageAutomaticSection({
             >
               {t("settings.storage.automatic.openWorktrees")}
             </Button>
-          </div>
+          </SettingsRow>
           {policy.fixedRules.length > 0 && (
-            <div className="border-t border-[var(--border)] px-4 py-3">
-              <h4 className="text-[11.5px] font-medium text-[var(--fg-subtle)]">
-                {t("settings.storage.automatic.fixed")}
-              </h4>
-              <ul className="mt-1.5 space-y-1 text-[12px]">
+            <SettingsDisclosure
+              summary={
+                <span className="text-[12px] text-[var(--fg-muted)]">
+                  {t("settings.storage.automatic.fixed")}
+                </span>
+              }
+            >
+              <ul className="space-y-1 px-4 pb-3 text-[12px]">
                 {policy.fixedRules.map((rule) => (
                   <li key={rule.id} className="flex justify-between gap-3">
                     <span className="min-w-0 break-words text-[var(--fg)]">
@@ -163,9 +164,9 @@ export function StorageAutomaticSection({
                   </li>
                 ))}
               </ul>
-            </div>
+            </SettingsDisclosure>
           )}
-        </div>
+        </SettingsCard>
       )}
       <ConfirmDialog
         open={pending !== null}
@@ -187,6 +188,6 @@ export function StorageAutomaticSection({
         }}
         onCancel={closeConfirm}
       />
-    </section>
+    </SettingsSection>
   );
 }
