@@ -19,6 +19,7 @@ import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
 import {
   getLocalizedRoleLabel,
   stripRedundantRolePrefix,
+  type RoleLabelLookup,
 } from "../../lib/role-display.ts";
 import {
   parseAgentModelSwitch,
@@ -33,6 +34,7 @@ import {
   isReportFailureOrInterruptStatus,
   parseYieldData,
 } from "../../lib/inbox-report-format.ts";
+import { formatFieldsPreview } from "../../lib/report-fields.ts";
 import { stripSubagentPromptBoilerplate } from "../../lib/prompt-display.ts";
 import { extractToolOutput } from "../../lib/tool-display.ts";
 import {
@@ -73,7 +75,7 @@ import {
   AgentFollowUpDisclosure,
   AgentRecoveryActions,
 } from "./AgentRecoveryActions.tsx";
-import { StructuredYieldBody } from "./StructuredYieldBody.tsx";
+import { ReportTruncationNote, StructuredYieldBody } from "./StructuredYieldBody.tsx";
 import { useStreamDisclosureItem } from "./stream-disclosure-context.tsx";
 import { useDisclosurePresence } from "../../lib/use-ui-motion.ts";
 
@@ -363,11 +365,15 @@ const LiveAgentElapsed = memo(function LiveAgentElapsed({
   return <>{formatElapsed(startedAt, endedAt, now)}</>;
 });
 
-function formatYieldFirstLine(yieldData: unknown): string | undefined {
+function formatYieldFirstLine(
+  yieldData: unknown,
+  t: TFunction,
+  roleLabels: RoleLabelLookup,
+): string | undefined {
   const parsed = parseYieldData(yieldData);
   if (!parsed) return undefined;
   if (parsed.kind === "structured") {
-    const text = parsed.primaryText ?? parsed.fields.map((f) => f.value).find(Boolean) ?? "";
+    const text = parsed.primaryText ?? formatFieldsPreview(parsed.fields, t, roleLabels);
     return text.trim().split(/\r?\n/)[0]?.slice(0, 120) || undefined;
   }
   return parsed.content.trim().split(/\r?\n/)[0]?.slice(0, 120) || undefined;
@@ -698,7 +704,10 @@ export const AgentBatchCard = memo(function AgentBatchCard({
                   ? (liveActivity ?? t("agentHub.status.reportedEarlyHint"))
                   : active
                     ? liveActivity
-                    : (verdictSummary ?? formatYieldFirstLine(yieldData) ?? entry.summary ?? liveActivity));
+                    : (verdictSummary ??
+                      formatYieldFirstLine(yieldData, t, roleLabels) ??
+                      entry.summary ??
+                      liveActivity));
             const reqDisplay = live
               ? live.requestBudget
                 ? t("agentHub.metrics.stepsBudget", {
@@ -1123,6 +1132,15 @@ export const AgentBatchCard = memo(function AgentBatchCard({
                           <StructuredYieldBody
                             parsed={parsedYield}
                             className={cn((hasMeta || localizedError) && "mt-2")}
+                          />
+                        )}
+                        {parsedYield?.truncation && (
+                          <ReportTruncationNote
+                            truncation={parsedYield.truncation}
+                            onOpen={
+                              childSid && onOpenSession ? () => onOpenSession(childSid) : undefined
+                            }
+                            className="mt-1.5 block"
                           />
                         )}
 

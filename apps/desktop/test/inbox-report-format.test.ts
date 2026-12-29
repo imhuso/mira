@@ -5,16 +5,18 @@ import {
   extractMergedItemBodies,
   extractReportPreview,
   formatDurationMs,
-  formatHumanFieldLabel,
   formatShortModel,
   groupInboxReportItems,
   humanizeReportNoticeText,
+  localizeDurationText,
   parseInlineAgentRef,
   parseYieldData,
   resolveReportItemStatus,
   stripDeliveryEnvelope,
   unwrapStructuredReportBody,
 } from "../src/lib/inbox-report-format.ts";
+import { i18n } from "../src/i18n/index.ts";
+import { formatFieldLabel } from "../src/lib/report-fields.ts";
 
 describe("inbox-report-format", () => {
   it("cleanReportDisplayName strips status prefixes and duplicate role suffix", () => {
@@ -96,9 +98,11 @@ Review the following completed updates from your background agents or jobs and c
         },
       ]);
     }
-    expect(formatHumanFieldLabel("blocked_reason", true)).toBe("阻塞原因");
-    expect(formatHumanFieldLabel("blocked_reason", false)).toBe("Blocked reason");
-    expect(formatHumanFieldLabel("custom_check_name", false)).toBe("Custom check name");
+    const zh = i18n.getFixedT("zh-CN");
+    const en = i18n.getFixedT("en");
+    expect(formatFieldLabel("blocked_reason", zh)).toBe("阻塞原因");
+    expect(formatFieldLabel("blockedReason", en)).toBe("Blocked reason");
+    expect(formatFieldLabel("custom_check_name", en)).toBeUndefined();
   });
 
   it("extractReportPreview produces clean one-line summary instead of json fence", () => {
@@ -124,7 +128,13 @@ Review the following completed updates from your background agents or jobs and c
 
   it("formatDurationMs and formatShortModel format compact metadata", () => {
     expect(formatDurationMs(6400)).toBe("6.4s");
-    expect(formatDurationMs(125000)).toBe("2m5s");
+    expect(formatDurationMs(125000)).toBe("2m 5s");
+    expect(formatDurationMs(1_406_000, true)).toBe("23 分 26 秒");
+    expect(formatDurationMs(59_990, true)).toBe("1 分钟");
+    expect(formatDurationMs(3_720_000, true)).toBe("1 小时 2 分");
+    expect(localizeDurationText("23m26s", true)).toBe("23 分 26 秒");
+    expect(localizeDurationText("6.4s", true)).toBe("6.4 秒");
+    expect(localizeDurationText("soon", true)).toBe("soon");
     expect(formatDurationMs(undefined)).toBeUndefined();
     expect(formatShortModel("magpie/group/team-chore")).toBe("team-chore");
     expect(formatShortModel("gpt-5")).toBe("gpt-5");
@@ -192,20 +202,20 @@ Review the following completed updates from your background agents or jobs and c
         'Agent "2304严谨评审3" reached 4943282 tokens context usage (handoffNoticeAt=95000 tokens).',
         true,
       ),
-    ).toBe("上下文已达 494万 tokens（提醒阈值 9.5万 tokens）");
+    ).toBe("上下文已达 494万 Token（提醒阈值 9.5万）");
     expect(
       humanizeReportNoticeText(
         'Agent "2304严谨评审3" reached 4943282 tokens context usage (handoffNoticeAt=95000 tokens).',
         false,
       ),
-    ).toBe("Context reached 494万 tokens (threshold 9.5万 tokens)");
+    ).toBe("Context reached 4.94M tokens (reminder at 95K)");
 
     expect(
       humanizeReportNoticeText(
         'Agent "修复评审P1" has had no activity for 16m (stallMinutes=15m).',
         true,
       ),
-    ).toBe("已 16m 无活动（超时阈值 15m）");
+    ).toBe("已 16 分钟无活动（提醒阈值 15 分钟）");
 
     expect(
       humanizeReportNoticeText(

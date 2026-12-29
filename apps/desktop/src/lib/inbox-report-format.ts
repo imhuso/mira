@@ -1,14 +1,22 @@
-import { formatTokenCount } from "@mira/ui-api";
 import type { TFunction } from "i18next";
+import { i18n } from "../i18n/index.ts";
 import type { InboxDeliveryItemMeta } from "../store/session/types.ts";
 import { formatAgentTermination, type AgentTerminationView } from "./agent-reasons.ts";
-
-export interface StructuredField {
-  readonly key: string;
-  readonly value: string;
-  readonly items?: readonly string[];
-  readonly tone?: "default" | "warning" | "danger";
-}
+import {
+  describeNotice,
+  parseLegacyNoticeText,
+  resolveItemNotice,
+  stripLeadInstructions,
+} from "./inbox-notice.ts";
+import {
+  buildStructuredReport,
+  formatFieldsPreview,
+  mergeTruncation,
+  type ReportTruncation,
+  type StructuredField,
+} from "./report-fields.ts";
+import { isPlainObject, readReportJson, stripTruncationNote } from "./report-json.ts";
+import type { RoleLabelLookup } from "./role-display.ts";
 
 export type ParsedReportBody =
   | {
@@ -17,10 +25,12 @@ export type ParsedReportBody =
       readonly fields: readonly StructuredField[];
       readonly extraMarkdown?: string;
       readonly rawJson: string;
+      readonly truncation?: ReportTruncation;
     }
   | {
       readonly kind: "markdown";
       readonly content: string;
+      readonly truncation?: ReportTruncation;
     };
 
 const TITLE_PREFIX_RE =
@@ -44,15 +54,35 @@ export function cleanReportDisplayName(title: string, name?: string, role?: stri
   return cleaned || title.trim();
 }
 
-export function formatDurationMs(durationMs?: number): string | undefined {
+/** The UI loads only the active language, which is also the one `isZh` describes. */
+function fixedT(isZh: boolean): TFunction {
+  return i18n.getFixedT(isZh ? "zh-CN" : "en");
+}
+
+export function formatDurationMs(durationMs?: number, isZh = false): string | undefined {
   if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) {
     return undefined;
   }
-  const sec = durationMs / 1000;
-  if (sec < 60) return `${sec.toFixed(1)}s`;
-  const min = Math.floor(sec / 60);
-  const rem = Math.round(sec % 60);
-  return `${min}m${rem}s`;
+  const t = fixedT(isZh);
+  const key = "stream.inboxReport.duration";
+  if (durationMs < 59_950) return t(`${key}.seconds`, { seconds: (durationMs / 1000).toFixed(1) });
+  const total = Math.round(durationMs / 1000);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours > 0) {
+    return minutes > 0 ? t(`${key}.hoursMinutes`, { hours, minutes }) : t(`${key}.hours`, { hours });
+  }
+  return seconds > 0 ? t(`${key}.minutesSeconds`, { minutes, seconds }) : t(`${key}.minutes`, { minutes });
+}
+
+/** Localizes a duration written by Core (`6.4s`, `23m26s`); other text is returned as is. */
+export function localizeDurationText(text: string, isZh: boolean): string {
+  const match = /^(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+(?:\.\d+)?)s)?$/.exec(text.trim());
+  if (!match?.[0]) return text;
+  const [, hours = 0, minutes = 0, seconds = 0] = match;
+  const total = Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
+  return formatDurationMs(total * 1000, isZh) ?? text;
 }
 
 export function formatShortModel(model?: string): string | undefined {
@@ -161,148 +191,6 @@ export function extractMergedItemBodies(rawText: string): ReadonlyMap<number, st
   return result;
 }
 
-const PRIMARY_JSON_KEYS = ["summary", "result", "output", "message", "error"] as const;
-
-const HIDDEN_JSON_KEYS = new Set(["informalDelivery", "reportedEarly"]);
-
-const FIELD_LABELS: Readonly<Record<string, { readonly zh: string; readonly en: string }>> = {
-  summary: { zh: "摘要", en: "Summary" },
-  result: { zh: "结果", en: "Result" },
-  output: { zh: "输出", en: "Output" },
-  message: { zh: "说明", en: "Message" },
-  blocked_reason: { zh: "阻塞原因", en: "Blocked reason" },
-  blockedreason: { zh: "阻塞原因", en: "Blocked reason" },
-  blocker: { zh: "阻塞项", en: "Blocker" },
-  blockers: { zh: "阻塞项", en: "Blockers" },
-  error: { zh: "错误", en: "Error" },
-  errors: { zh: "错误", en: "Errors" },
-  warning: { zh: "注意事项", en: "Warning" },
-  warnings: { zh: "注意事项", en: "Warnings" },
-  issue: { zh: "问题", en: "Issue" },
-  issues: { zh: "发现的问题", en: "Issues" },
-  next_steps: { zh: "后续建议", en: "Next steps" },
-  nextsteps: { zh: "后续建议", en: "Next steps" },
-  recommendation: { zh: "建议", en: "Recommendation" },
-  recommendations: { zh: "建议", en: "Recommendations" },
-  findings: { zh: "核查发现", en: "Findings" },
-  files: { zh: "相关文件", en: "Files" },
-  changed_files: { zh: "变更文件", en: "Changed files" },
-  changedfiles: { zh: "变更文件", en: "Changed files" },
-  decisions: { zh: "决策说明", en: "Decisions" },
-  details: { zh: "详细说明", en: "Details" },
-  notes: { zh: "补充说明", en: "Notes" },
-  status: { zh: "状态", en: "Status" },
-  tests: { zh: "测试结果", en: "Tests" },
-  test_results: { zh: "测试结果", en: "Test results" },
-  testresults: { zh: "测试结果", en: "Test results" },
-  exitcode: { zh: "退出码", en: "Exit code" },
-  exit_code: { zh: "退出码", en: "Exit code" },
-};
-
-const WARNING_FIELD_KEYS = new Set([
-  "blocked_reason",
-  "blockedreason",
-  "blocker",
-  "blockers",
-  "warning",
-  "warnings",
-  "issue",
-  "issues",
-]);
-
-const DANGER_FIELD_KEYS = new Set(["error", "errors"]);
-
-/**
- * Convert technical yield field names (e.g. `blocked_reason`, `nextSteps`)
- * into friendly, non-technical labels in Chinese or English.
- */
-export function formatHumanFieldLabel(key: string, isZh: boolean): string {
-  const normalized = key.trim().toLowerCase();
-  const compact = normalized.replace(/[\s-]+/g, "_");
-  const entry = FIELD_LABELS[compact] ?? FIELD_LABELS[normalized.replace(/[_\s-]+/g, "")];
-  if (entry) return isZh ? entry.zh : entry.en;
-  // Convert camelCase / snake_case into readable words
-  const spaced = key
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[_-]+/g, " ")
-    .trim();
-  return spaced ? spaced[0]!.toUpperCase() + spaced.slice(1) : key;
-}
-
-function getFieldTone(key: string): "default" | "warning" | "danger" {
-  const compact = key
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_");
-  if (DANGER_FIELD_KEYS.has(compact)) return "danger";
-  if (WARNING_FIELD_KEYS.has(compact)) return "warning";
-  return "default";
-}
-
-function formatScalarValue(value: unknown): string {
-  if (value === null || value === undefined) return "";
-  if (typeof value === "string") return value.trim();
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  if (typeof value === "object" && !Array.isArray(value)) {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .map(([k, v]) => {
-        const str = formatScalarValue(v);
-        return str ? `${k}: ${str}` : "";
-      })
-      .filter(Boolean);
-    return entries.join(" · ");
-  }
-  return JSON.stringify(value);
-}
-
-function buildStructuredFields(rec: Record<string, unknown>): {
-  readonly primaryText?: string;
-  readonly fields: readonly StructuredField[];
-} {
-  let primaryKey: string | undefined;
-  let primaryText: string | undefined;
-  for (const key of PRIMARY_JSON_KEYS) {
-    const val = rec[key];
-    if (typeof val === "string" && val.trim()) {
-      primaryKey = key;
-      primaryText = val.trim();
-      break;
-    }
-  }
-
-  const fields: StructuredField[] = [];
-  for (const [key, val] of Object.entries(rec)) {
-    if (key === primaryKey || HIDDEN_JSON_KEYS.has(key)) continue;
-    if (val === null || val === undefined) continue;
-    const tone = getFieldTone(key);
-    if (Array.isArray(val)) {
-      const items = val.map((item) => formatScalarValue(item)).filter(Boolean);
-      if (items.length === 0) continue;
-      fields.push({
-        key,
-        value: items.join(", "),
-        ...(items.length > 1 ? { items } : {}),
-        ...(tone !== "default" ? { tone } : {}),
-      });
-      continue;
-    }
-    const formatted = formatScalarValue(val);
-    if (!formatted) continue;
-    fields.push({
-      key,
-      value: formatted,
-      ...(tone !== "default" ? { tone } : {}),
-    });
-  }
-
-  return {
-    ...(primaryText ? { primaryText } : {}),
-    fields,
-  };
-}
-
 /**
  * Parse a live `yieldData` value (object, string, or JSON string) into
  * the unified human-readable `ParsedReportBody` representation.
@@ -313,35 +201,25 @@ export function parseYieldData(yieldData: unknown): ParsedReportBody | null {
     const trimmed = yieldData.trim();
     return trimmed ? unwrapStructuredReportBody(trimmed) : null;
   }
-  if (typeof yieldData === "object" && !Array.isArray(yieldData)) {
-    const rec = yieldData as Record<string, unknown>;
-    const { primaryText, fields } = buildStructuredFields(rec);
-    if (primaryText || fields.length > 0) {
-      return {
-        kind: "structured",
-        ...(primaryText ? { primaryText } : {}),
-        fields,
-        rawJson: JSON.stringify(rec, null, 2),
-      };
-    }
-    return null;
+  if (typeof yieldData !== "object") return { kind: "markdown", content: String(yieldData) };
+  if (Object.keys(yieldData).length === 0) return null;
+  return parseJsonValue(yieldData, JSON.stringify(yieldData, null, 2));
+}
+
+function parseJsonValue(value: unknown, rawJson: string, title?: string): ParsedReportBody {
+  if (Array.isArray(value) && value.every((v) => typeof v !== "object")) {
+    return { kind: "markdown", content: value.map((v) => `- ${String(v)}`).join("\n") };
   }
-  if (Array.isArray(yieldData)) {
-    const items = yieldData.map((v) => formatScalarValue(v)).filter(Boolean);
-    if (items.length === 0) return null;
-    return {
-      kind: "markdown",
-      content: items.map((item) => `- ${item}`).join("\n"),
-    };
-  }
-  return { kind: "markdown", content: String(yieldData) };
+  const rec = isPlainObject(value) ? value : { items: value };
+  return { kind: "structured", ...buildStructuredReport(rec, title), rawJson };
 }
 
 /**
  * Unwraps JSON-wrapped subagent yield payloads (e.g. ```` ```json\n{"summary": "..."}\n``` ````)
- * into clean human-readable primary text + optional secondary fields.
+ * into clean human-readable primary text + optional secondary fields. JSON that was cut or
+ * damaged is recovered as far as possible and never returned as prose.
  */
-export function unwrapStructuredReportBody(rawBody: string): ParsedReportBody {
+export function unwrapStructuredReportBody(rawBody: string, title?: string): ParsedReportBody {
   const cleanedLines = rawBody.trim().split(/\r?\n/);
   while (cleanedLines.length > 0 && INFORMAL_DELIVERY_LINE_RE.test(cleanedLines[0]!.trim())) {
     cleanedLines.shift();
@@ -349,108 +227,47 @@ export function unwrapStructuredReportBody(rawBody: string): ParsedReportBody {
       cleanedLines.shift();
     }
   }
-  const trimmed = cleanedLines.join("\n").trim();
-  if (!trimmed) {
-    return { kind: "markdown", content: "" };
-  }
-
-  let jsonCandidate: string | undefined;
-  let extraMarkdown: string | undefined;
-
-  const fenceMatch = /^```(?:json)?\s*\n([\s\S]*?)\n```(?:\s*\n([\s\S]*))?$/i.exec(trimmed);
-  if (fenceMatch) {
-    jsonCandidate = fenceMatch[1]!.trim();
-    const tail = fenceMatch[2]?.trim();
-    if (tail) extraMarkdown = tail;
-  } else if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-    jsonCandidate = trimmed;
-  }
-
-  if (jsonCandidate?.startsWith("{")) {
-    try {
-      const parsed: unknown = JSON.parse(jsonCandidate);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const rec = parsed as Record<string, unknown>;
-        const { primaryText, fields } = buildStructuredFields(rec);
-        if (primaryText || fields.length > 0) {
-          return {
-            kind: "structured",
-            ...(primaryText ? { primaryText } : {}),
-            fields,
-            ...(extraMarkdown ? { extraMarkdown } : {}),
-            rawJson: jsonCandidate,
-          };
-        }
+  const { text, truncated } = stripTruncationNote(cleanedLines.join("\n").trim());
+  const found = readReportJson(text);
+  const parsed: ParsedReportBody = found
+    ? {
+        ...parseJsonValue(found.value, found.json, title),
+        ...(found.rest ? { extraMarkdown: found.rest } : {}),
       }
-    } catch {
-      // Not valid JSON — fall back to standard markdown rendering
-    }
-  }
-
-  return { kind: "markdown", content: trimmed };
+    : { kind: "markdown", content: text };
+  const truncation = mergeTruncation(parsed.truncation, truncated ? {} : undefined);
+  return truncation ? { ...parsed, truncation } : parsed;
 }
 
 const INFORMAL_DELIVERY_LINE_RE = /^_?\(?\s*Informal delivery\b[^)\n]*\)?_?$/i;
 
-function formatTokenUsageLabel(raw: string): string {
-  const trimmed = raw.trim();
-  const tokensMatch = /^([\d,]+)\s*tokens?$/i.exec(trimmed);
-  if (tokensMatch) {
-    return `${formatTokenCount(Number(tokensMatch[1]!.replace(/,/g, "")))} tokens`;
-  }
-  return trimmed;
+/** Body of an inbox item as shown to people: notice text loses its advice to the lead model. */
+export function parseReportItemBody(
+  item: InboxDeliveryItemMeta | undefined,
+  rawBody: string,
+  isZh: boolean,
+): ParsedReportBody {
+  const parsed = unwrapStructuredReportBody(rawBody, item?.title);
+  if (item?.kind !== "system.notice" || parsed.kind !== "markdown") return parsed;
+  return {
+    ...parsed,
+    content: humanizeReportNoticeText(stripLeadInstructions(parsed.content), isZh),
+  };
 }
 
 /**
- * Translate verbose internal watch / system notice messages into concise,
- * user-friendly one-line summaries without leaking internal config keys or
+ * Fallback for text recorded without a structured notice: turns verbose internal watch /
+ * system messages into concise one-line summaries without leaking internal config keys or
  * repeating the agent name.
  */
 export function humanizeReportNoticeText(text: string, isZh: boolean): string {
   const trimmed = text.trim();
   if (!trimmed) return "";
 
-  // 1. Context handoff threshold notice:
-  // Agent "foo" reached 4943282 tokens context usage (handoffNoticeAt=95000 tokens).
-  const handoffMatch =
-    /^Agent\s+"[^"]+"\s+reached\s+(.+?)\s+context usage\s+\(handoffNoticeAt=(.+?)\)\.?$/i.exec(
-      trimmed,
-    );
-  if (handoffMatch) {
-    const usage = formatTokenUsageLabel(handoffMatch[1]!);
-    const threshold = formatTokenUsageLabel(handoffMatch[2]!);
-    return isZh
-      ? `上下文已达 ${usage}（提醒阈值 ${threshold}）`
-      : `Context reached ${usage} (threshold ${threshold})`;
-  }
-
-  // 2. Stall / inactivity notice:
-  // Agent "foo" has had no activity for 16m (stallMinutes=15m).
-  const stallMatch =
-    /^Agent\s+"[^"]+"\s+has had no activity for\s+([^\s(]+)\s+\(stallMinutes=([^)]+)\)\.?$/i.exec(
-      trimmed,
-    );
-  if (stallMatch) {
-    const elapsed = stallMatch[1]!;
-    const limit = stallMatch[2]!;
-    return isZh
-      ? `已 ${elapsed} 无活动（超时阈值 ${limit}）`
-      : `No activity for ${elapsed} (limit ${limit})`;
-  }
-
-  // 3. External wait notice:
-  // Agent "foo" has been waiting for approval/external input for 12m (limit 10m).
-  const extWaitMatch =
-    /^Agent\s+"[^"]+"\s+has been waiting for approval\/external input for\s+([^\s(]+)\s+\(limit\s+([^)]+)\)\.?$/i.exec(
-      trimmed,
-    );
-  if (extWaitMatch) {
-    const elapsed = extWaitMatch[1]!;
-    const limit = extWaitMatch[2]!;
-    return isZh
-      ? `等待审批/外部输入已达 ${elapsed}（上限 ${limit}）`
-      : `Waiting for input for ${elapsed} (limit ${limit})`;
-  }
+  // 1-3. Context handoff, stall and external wait share the structured notice wording.
+  const legacyNotice = parseLegacyNoticeText(trimmed);
+  const described = legacyNotice && describeNotice(legacyNotice, { t: fixedT(isZh), isZh });
+  if (described) return described.line;
 
   // 4. Blocked sleep polling:
   // Blocked sleep polling (`sleep 30` >= 3s) in agent "foo".
@@ -539,22 +356,22 @@ export function extractReportPreview(
   item: InboxDeliveryItemMeta | undefined,
   rawText: string,
   isZh = false,
+  roleLabels?: RoleLabelLookup,
 ): string {
-  const rawBody = item?.body ?? stripDeliveryEnvelope(rawText).body;
-  const parsed = unwrapStructuredReportBody(rawBody);
-  if (parsed.kind === "structured") {
-    const text = parsed.primaryText ?? parsed.fields.map((f) => `${f.key}: ${f.value}`).join(" · ");
-    const firstLine =
-      text
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .find((l) => l.length > 0 && !INFORMAL_DELIVERY_LINE_RE.test(l)) ?? "";
-    return humanizeReportNoticeText(firstLine, isZh).slice(0, 140);
-  }
+  const t = fixedT(isZh);
+  const notice = resolveItemNotice(item, { t, isZh, roleLabels });
+  if (notice) return notice.line || (notice.title ?? "");
 
-  const candidate = parsed.content || item?.summary || "";
+  const rawBody = item?.body || stripDeliveryEnvelope(rawText).body || item?.summary || "";
+  const parsed = unwrapStructuredReportBody(rawBody, item?.title);
+  const text =
+    parsed.kind === "structured"
+      ? parsed.primaryText || formatFieldsPreview(parsed.fields, t, roleLabels) || parsed.extraMarkdown
+      : parsed.content;
+  if (!text) return parsed.truncation ? t("stream.inboxReport.truncatedHint") : "";
+  const content = item?.kind === "system.notice" ? stripLeadInstructions(text) : text;
   const firstLine =
-    candidate
+    content
       .split(/\r?\n/)
       .map((l) => l.trim())
       .find(
