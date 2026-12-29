@@ -340,6 +340,9 @@
     "wait": {
       "approval": "Needs approval",
       "answer": "Needs your answer",
+      "stalled": "Stalled",
+      "stalledFor": "{{minutes}} min",
+      "stalledForTool": "{{minutes}} min · {{tool}}",
       "subagent": "Subagent needs you",
       "failed": "Failed",
       "automationFailed": "Automation failed",

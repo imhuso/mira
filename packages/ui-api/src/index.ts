@@ -2385,6 +2385,7 @@ export type AttentionKind =
   | "ask"
   | "unattended-blocker"
   | "failed"
+  | "stalled"
   | "automation-error"
   | "agent-attention"
   | "secretary-report"

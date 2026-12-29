@@ -340,6 +340,9 @@
     "wait": {
       "approval": "等你批准",
       "answer": "等你回答",
+      "stalled": "已停滞",
+      "stalledFor": "{{minutes}} 分钟",
+      "stalledForTool": "{{minutes}} 分钟 · {{tool}}",
       "subagent": "子代理需要你处理",
       "failed": "运行失败",
       "automationFailed": "自动化失败",

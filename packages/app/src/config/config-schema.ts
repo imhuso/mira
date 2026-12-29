@@ -1911,6 +1911,7 @@ export const unifiedNamespacesSchema = z.object({
             "ask",
             "unattended-blocker",
             "failed",
+            "stalled",
             "automation-error",
             "agent-attention",
             "secretary-report",
@@ -2357,7 +2358,7 @@ export const CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
 
     // remoteControl (global-only)
     keyDoc("remoteControl.approvalRemote", G, "是否允许在远程设备上处理审批。", "Allow approvals to be handled from remote devices.", { values: [val("on", "允许（默认值）", "Allowed (default)"), val("off", "只能在本机处理", "Only on this machine")], example: "on" }),
-    keyDoc("remoteControl.cardKinds", G, "推送到远程设备的卡片类型。", "Card kinds pushed to remote devices.", { values: [val("approval", "审批", "Approvals"), val("ask", "提问", "Questions"), val("unattended-blocker", "无人值守阻塞", "Unattended blockers"), val("failed", "失败", "Failures"), val("automation-error", "自动化出错", "Automation errors"), val("agent-attention", "队员需要关注", "Agent attention"), val("secretary-report", "秘书报告", "Secretary reports"), val("outcome", "结果摘要", "Outcomes"), val("alert", "系统告警", "System alerts")], example: '["approval","ask"]' }),
+    keyDoc("remoteControl.cardKinds", G, "推送到远程设备的卡片类型。", "Card kinds pushed to remote devices.", { values: [val("approval", "审批", "Approvals"), val("ask", "提问", "Questions"), val("unattended-blocker", "无人值守阻塞", "Unattended blockers"), val("failed", "失败", "Failures"), val("stalled", "已停滞", "Stalled sessions"), val("automation-error", "自动化出错", "Automation errors"), val("agent-attention", "队员需要关注", "Agent attention"), val("secretary-report", "秘书报告", "Secretary reports"), val("outcome", "结果摘要", "Outcomes"), val("alert", "系统告警", "System alerts")], example: '["approval","ask"]' }),
 
     // browser
     keyDoc("browser.rules", GPL, "浏览器操作规则：按网址模式设为 allow / ask / deny。", "Browser actuation rules: per URL pattern allow / ask / deny.", { example: '[{"pattern":"*.bank.com","policy":"deny"}]' }),

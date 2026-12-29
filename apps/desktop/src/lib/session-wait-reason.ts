@@ -8,6 +8,7 @@ const KIND_PRIORITY: readonly AttentionKind[] = [
   "approval",
   "ask",
   "unattended-blocker",
+  "stalled",
   "agent-attention",
   "failed",
   "automation-error",
@@ -18,6 +19,7 @@ const KIND_LABEL: Partial<Record<AttentionKind, string>> = {
   approval: "sidebar.wait.approval",
   ask: "sidebar.wait.answer",
   "unattended-blocker": "sidebar.wait.answer",
+  stalled: "sidebar.wait.stalled",
   "agent-attention": "sidebar.wait.subagent",
   failed: "sidebar.wait.failed",
   "automation-error": "sidebar.wait.automationFailed",
@@ -61,6 +63,30 @@ function approvalObject(item: AttentionItem, t: TFunction): string | undefined {
   return t(intentKeyForKind(kind), { name });
 }
 
+function stalledObject(item: AttentionItem, t: TFunction): string | undefined {
+  const detail = parseDetail(item.detail) as
+    | { readonly minutes?: unknown; readonly toolName?: unknown }
+    | undefined;
+  const minutes =
+    typeof detail?.minutes === "number" &&
+    Number.isFinite(detail.minutes) &&
+    detail.minutes > 0
+      ? detail.minutes
+      : undefined;
+  const toolRaw =
+    typeof detail?.toolName === "string" && detail.toolName.trim() !== ""
+      ? detail.toolName.trim()
+      : item.subject?.replace(/\s+/g, " ").trim();
+  const tool = toolRaw || undefined;
+  if (minutes !== undefined && tool) {
+    return t("sidebar.wait.stalledForTool", { minutes, tool });
+  }
+  if (minutes !== undefined) {
+    return t("sidebar.wait.stalledFor", { minutes });
+  }
+  return tool;
+}
+
 /**
  * The one-line reason a thread waits for the user, or `undefined` when nothing is pending.
  * Built from the item's kind and structured fields; titles and summaries are not shown.
@@ -84,9 +110,11 @@ export function describeWaitReason(
   const object =
     top.kind === "approval"
       ? approvalObject(top, t)
-      : KIND_LABEL[top.kind]
-        ? top.subject?.replace(/\s+/g, " ").trim()
-        : undefined;
+      : top.kind === "stalled"
+        ? stalledObject(top, t)
+        : KIND_LABEL[top.kind]
+          ? top.subject?.replace(/\s+/g, " ").trim()
+          : undefined;
   const text = object ? t("sidebar.wait.withObject", { label, object }) : label;
   return items.length > 1 ? t("sidebar.wait.multiple", { count: items.length, text }) : text;
 }

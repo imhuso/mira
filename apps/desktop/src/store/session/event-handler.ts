@@ -1032,6 +1032,7 @@ export function createUiEventHandler(
       if (uiEvent.topic === "session.activity.changed") {
         const payload = uiEvent.payload as {
           sessionId?: string;
+          parentSessionId?: string;
           activity?: SessionActivity;
         };
         if (typeof payload?.sessionId === "string" && payload.activity) {
@@ -1053,7 +1054,9 @@ export function createUiEventHandler(
           }
           if (
             nextActivity.state === "stalled" &&
-            prevActivityState !== "stalled"
+            prevActivityState !== "stalled" &&
+            !payload.parentSessionId &&
+            !prevSession?.parentSessionId
           ) {
             const formatted = formatSystemNotification({
               statusKind: "stalled",

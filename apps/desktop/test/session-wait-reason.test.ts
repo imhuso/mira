@@ -55,6 +55,36 @@ describe("describeWaitReason", () => {
     expect(describeWaitReason([], t)).toBeUndefined();
     expect(groupAttentionBySession([item("alert", { sessionId: undefined })]).size).toBe(0);
   });
+
+  it("describes stalled sessions from structured duration and tool without raw text", async () => {
+    const prevLang = i18n.language;
+    try {
+      await i18n.changeLanguage("en");
+      const withTool = item("stalled", {
+        subject: "bash",
+        detail: JSON.stringify({ minutes: 12, toolName: "bash" }),
+      });
+      const quietOnly = item("stalled", {
+        detail: JSON.stringify({ minutes: 10 }),
+      });
+      const enWithTool = describeWaitReason([withTool], t)!;
+      expect(enWithTool).toBe("Stalled · 12 min · bash");
+      expect(enWithTool).not.toMatch(/secret|SERVER-TITLE/);
+      expect(describeWaitReason([quietOnly], t)).toBe("Stalled · 10 min");
+
+      // Urgency: stalled outranks failed/agent-attention, yields to approval.
+      expect(describeWaitReason([item("failed"), withTool], t)).toContain("Stalled");
+      expect(describeWaitReason([withTool, bashApproval], t)).toContain(
+        t("sidebar.wait.approval"),
+      );
+
+      await i18n.changeLanguage("zh-CN");
+      expect(describeWaitReason([withTool], t)).toBe("已停滞 · 12 分钟 · bash");
+      expect(describeWaitReason([quietOnly], t)).toBe("已停滞 · 10 分钟");
+    } finally {
+      await i18n.changeLanguage(prevLang);
+    }
+  });
 });
 
 describe("collapsed subagents", () => {
