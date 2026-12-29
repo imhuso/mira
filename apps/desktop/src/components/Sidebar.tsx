@@ -62,7 +62,7 @@ import {
   readPinnedSectionCollapsed,
   writePinnedSectionCollapsed,
 } from "../lib/pinned-section-pref.ts";
-import { clearComposerDraft } from "../lib/session-drafts.ts";
+import { discardSessionDrafts } from "../lib/composer-drafts.ts";
 import {
   isPinnedSectionSession,
   PIN_DROPZONE_HEIGHT,
@@ -903,9 +903,7 @@ export const Sidebar = memo(function Sidebar({
           removeWorktrees: pendingConfirm.removeWorktrees,
           removeSchedules: pendingConfirm.removeSchedules,
         });
-        for (const sid of projectSessionIds) {
-          clearComposerDraft(sid);
-        }
+        discardSessionDrafts(projectSessionIds);
         if (activeBelongsToRemoved) {
           const { projects: nextProjects, activeProjectId: nextActiveProjId } =
             useProjectsStore.getState();

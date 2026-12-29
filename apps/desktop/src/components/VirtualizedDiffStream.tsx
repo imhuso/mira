@@ -46,7 +46,8 @@ import {
   type ParsedDiffHunk,
   type ParsedFileDiff,
 } from "../lib/diff-parser.ts";
-import { splitFileDisplay, type LineReviewComment } from "./DiffViewer.tsx";
+import { splitFileDisplay } from "./DiffViewer.tsx";
+import type { LineReviewComment } from "../lib/draft-items.ts";
 import { OpenInControl } from "./OpenInControl.tsx";
 import { Button } from "./ui/button.tsx";
 import { FileTypeIcon } from "./ui/file-type-icon.tsx";

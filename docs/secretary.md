@@ -30,7 +30,9 @@ The panel next to the conversation lists what waits for the user, the projects t
 
 The secretary looks up settings with their current values, commands and plugins in the running Mira before it answers questions about Mira.
 
-When the user asks, it can change notification and display settings itself, and turn a single notification channel on or off. Each change is recorded in `mira secretary audit`. Permissions, plugins, remote access, models and secrets stay with the user; the secretary gives the command instead.
+When the user asks, it can change notification and display settings itself, and turn a single notification channel on or off. For a temporary change, such as muting notifications for two hours, Mira restores the previous value on time. Each change is recorded in `mira secretary audit`. It can also run commands that are easy to undo: rename, pin, archive or restore a session, pin or rename a project, dismiss attention items, pause or resume all automations, and change how many issues a running autopilot handles. It does this only when asked, and only for projects it can see.
+
+Enabling automations, deleting, installing updates, permissions, plugins, remote access, models and secrets stay with the user; the secretary gives the command instead.
 
 ## Attention order
 

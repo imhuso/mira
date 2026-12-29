@@ -30,7 +30,7 @@ import { Fragment, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { CapabilitySummaryView } from "../../lib/capabilities-client.ts";
 import { cn } from "../../lib/cn.ts";
-import type { ReferencedSessionChip } from "../../lib/session-drag.ts";
+import type { ReferencedSessionChip } from "../../lib/draft-items.ts";
 import { FileTypeIcon } from "../ui/file-type-icon.tsx";
 import {
   extractWorkspaceFolders,

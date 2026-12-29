@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { i18n } from "../i18n/index.ts";
+import { discardSessionDrafts } from "../lib/composer-drafts.ts";
 import { formatUserError } from "../lib/humanize-error.ts";
-import { clearComposerDraft } from "../lib/session-drafts.ts";
 import { useSessionStore } from "./session-store.ts";
 import { toast } from "./toast-store.ts";
 
@@ -87,7 +87,7 @@ export const useCleanSessionsStore = create<CleanSessionsDialogState>((set, get)
         includeUndelivered: true,
       });
       const done = new Set(res.sessionIds);
-      for (const id of done) clearComposerDraft(id);
+      discardSessionDrafts(done);
       const stillOpen = get().scope !== null;
       set({
         archiving: null,

@@ -75,7 +75,11 @@ import {
   SECRETARY_DRIVING_ACTION_TOOL_NAMES,
   SECRETARY_DRIVING_TOOL_NAMES,
 } from "./driving-tools.ts";
-import { buildSecretaryProductTools, SECRETARY_PRODUCT_TOOL_NAMES } from "./product-tools.ts";
+import {
+  buildSecretaryProductTools,
+  SECRETARY_PRODUCT_TOOL_NAMES,
+  type SettingRestore,
+} from "./product-tools.ts";
 import { ReportBridge } from "./report-bridge.ts";
 import { SecretaryNotes } from "./secretary-notes.ts";
 import {
@@ -153,6 +157,7 @@ const SECRETARY_SIDE_EFFECT_TOOLS: Readonly<Record<string, true>> = {
   session_clean: true,
   mira_setting_set: true,
   mira_notification_channel_set: true,
+  mira_run: true,
   ...Object.fromEntries(
     SECRETARY_DRIVING_ACTION_TOOL_NAMES.map((name) => [name, true] as const),
   ),
@@ -1381,6 +1386,45 @@ export class SecretaryService {
       runningDispatches,
       pendingProposals: pendingProposals.length,
     };
+  }
+
+  /**
+   * The restore is fixed while the user is asking and Core runs it as a plain command, so it needs
+   * neither the model nor permission to change settings from a scheduled turn.
+   */
+  private async scheduleSettingRestore(
+    restore: SettingRestore,
+    afterMinutes: number | undefined,
+  ): Promise<number | undefined> {
+    const targetName = String(restore.args[restore.target]);
+    let args = restore.args;
+    for (const auto of this.deps.automations.list()) {
+      const { action } = auto;
+      if (
+        !(auto.description ?? "").startsWith(SECRETARY_AUTOMATION_TAG) ||
+        action.kind !== "command" ||
+        action.command !== restore.command ||
+        action.args?.[restore.target] !== targetName
+      ) {
+        continue;
+      }
+      // Still pending: the value in place is the temporary one, so keep the original.
+      if (auto.enabled && auto.state.completedAt === undefined) args = action.args;
+      await this.deps.automations.remove(auto.id);
+    }
+    if (afterMinutes === undefined) return undefined;
+    const at = this.now() + afterMinutes * 60_000;
+    await this.deps.automations.create({
+      name: `Restore ${targetName}`,
+      description: `${SECRETARY_AUTOMATION_TAG} ${restore.command} ${JSON.stringify(args)}`,
+      scope: { kind: "global" },
+      trigger: { kind: "once", at },
+      action: { kind: "command", command: restore.command, args: { ...args } },
+      policy: { catchUp: "once", jitterSeconds: 0 },
+      metadata: { alwaysRun: true },
+    });
+    this.deps.kernel.events.emit(SECRETARY_CHANGED_TOPIC, { timestamp: this.now() });
+    return at;
   }
 
   listSecretarySchedules(): readonly SecretaryScheduleView[] {
@@ -3084,6 +3128,31 @@ export class SecretaryService {
             status: "executed",
             detail,
           }),
+        assertSessionVisible: async (sessionId) => {
+          const session = this.deps.sessions.getSession(sessionId);
+          const visible = await this.dispatch.listVisibleWorkspaces();
+          if (
+            session &&
+            !session.parentSessionId &&
+            session.metadata?.role !== "secretary" &&
+            this.dispatch.isSessionInVisibleProjects(session, visible)
+          ) {
+            return;
+          }
+          throw new Error(`Session "${sessionId}" not found.`);
+        },
+        resolveProjectPath: async (ref) =>
+          (await this.dispatch.resolveVisibleWorkspace(ref)).path,
+        recordRun: (originSessionId, command, args) =>
+          this.dispatch.recordAudit({
+            originSessionId,
+            action: "mira_run",
+            targetId: command,
+            status: "executed",
+            detail: { args },
+          }),
+        scheduleRestore: (restore, afterMinutes) =>
+          this.scheduleSettingRestore(restore, afterMinutes),
       }),
     );
 

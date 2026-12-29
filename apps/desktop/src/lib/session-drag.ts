@@ -1,5 +1,6 @@
 import { comparePinnedOrder } from "@mira/ui-api";
 import { pathKey } from "../store/projects-store.ts";
+import type { ReferencedSessionChip } from "./draft-items.ts";
 import type { ChatMessage, SessionSummary } from "../store/session/types.ts";
 import {
   isSessionActivelyRunning,
@@ -265,11 +266,6 @@ export interface ActiveSessionDragPreview {
   readonly sessionId: string;
   readonly title: string;
   readonly hoveringComposer: boolean;
-}
-
-export interface ReferencedSessionChip {
-  readonly sessionId: string;
-  readonly title: string;
 }
 
 const dragPreviewListeners = new Set<

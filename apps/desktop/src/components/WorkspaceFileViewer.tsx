@@ -71,7 +71,7 @@ import {
 import { inlineArtifactAssets } from "../lib/html-artifact.ts";
 import { sanitizeSvg, svgToLightboxDataUrl } from "../lib/svg-sanitize.ts";
 import { useDelayedLoading } from "../lib/use-ui-motion.ts";
-import type { LineReviewComment } from "./DiffViewer.tsx";
+import type { LineReviewComment } from "../lib/draft-items.ts";
 import { HtmlArtifactFrame } from "./HtmlArtifactFrame.tsx";
 import { openImageLightbox } from "./ImageLightbox.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";

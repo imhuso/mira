@@ -430,11 +430,73 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
       expect(
         (await runTool("mira_setting_set", { key: "permissionMode", value: "turbo" })).isError,
       ).toBe(true);
+
+      // Reversible commands run on request; everything else, extra arguments included, is refused
+      const run = (command: string, args: Record<string, unknown> = {}) =>
+        runTool("mira_run", { command, args });
+      expect((await run("automation.pauseAll")).isError).toBe(false);
+      expect((await run("automation.resumeAll")).isError).toBe(false);
+      expect((await run("workspace.pin", { target: wsAlpha.id, pinned: true })).isError).toBe(false);
+      expect((await run("workspace.pin", { target: "/nope", pinned: true })).isError).toBe(true);
+      expect((await run("session.archive", { sessionId: opened.sessionId })).isError).toBe(true);
+      expect((await run("session.archive", { sessionId: "x", force: true })).data.error).toContain("force");
+      for (const denied of ["session.dispose", "automation.enable", "plugin.enable", "constructor"]) {
+        expect((await run(denied)).isError).toBe(true);
+      }
+
+      // Temporary changes: Core restores the original value, even outside a user turn
+      const read = async (key: string) =>
+        ((await router.dispatch("config.get", { key })) as { value: unknown }).value;
+      const restores = () =>
+        router.automations.list().filter((a) => a.name.startsWith("Restore "));
+      const mute = (restoreAfterMinutes?: number) =>
+        runTool("mira_setting_set", {
+          key: "notifications.enabled",
+          value: "false",
+          ...(restoreAfterMinutes ? { restoreAfterMinutes } : {}),
+        });
+      await runTool("mira_notification_channel_set", { channel: "desktop", enabled: true });
+      expect((await mute(120)).data.restoresAt).toBeDefined();
+      expect((await mute(60)).isError).toBe(false);
+      expect(restores()).toHaveLength(1);
+      await runTool("mira_notification_channel_set", { ...popupsOff, restoreAfterMinutes: 60 });
+      expect((await mute(0.5)).isError).toBe(true);
       kernel.events.emit("session.event", {
         sessionId: opened.sessionId,
         event: { type: "turn.end", reason: "done" },
       });
       expect((await runTool("mira_setting_set", { key: "theme", value: "light" })).isError).toBe(true);
+      expect((await run("automation.pauseAll")).isError).toBe(true);
+      expect((await run("update.status")).isError).toBe(false);
+      expect(await read("notifications.enabled")).toBe(false);
+      // Neither the global pause nor a spent token budget may leave notifications muted
+      await router.automations.setPausedAll(true);
+      Object.assign(router.automations, {
+        evaluateDailyBudgetGate: async () => ({ exceeded: true, scope: "global", used: 2, limit: 1 }),
+      });
+      for (const auto of restores()) await router.automations.triggerRun(auto.id, { trigger: "schedule" });
+      Reflect.deleteProperty(router.automations, "evaluateDailyBudgetGate");
+      await router.automations.setPausedAll(false);
+      expect(await read("notifications.enabled")).toBe(true);
+      expect(await popups()).toBe(true);
+
+      // A lasting change cancels the pending restore
+      kernel.events.emit("session.user_prompt", {
+        sessionId: opened.sessionId,
+        text: "一直静音",
+        source: "user",
+      });
+      await mute(60);
+      await mute();
+      expect(restores().filter((a) => a.name === "Restore notifications.enabled")).toEqual([]);
+      const privacy = await runTool("mira_help", { query: "privacy.personal" });
+      expect(privacy.data.settings).toContainEqual(
+        expect.objectContaining({ key: "privacy.personal", currentValue: expect.any(Boolean) }),
+      );
+      kernel.events.emit("session.event", {
+        sessionId: opened.sessionId,
+        event: { type: "turn.end", reason: "done" },
+      });
 
       // 3. Invoke Secretary's `session_create` tool while the user is present on an untrusted project -> pending proposal
       const createTool = secOpts.tools!.find((t) => t.name === "session_create")!;

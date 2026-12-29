@@ -5,8 +5,8 @@ import {
 } from "../store/session/stream-reducers.ts";
 import {
   formatReferencedSessionsPrompt,
-  type ReferencedSessionChip,
 } from "./session-drag.ts";
+import type { ReferencedSessionChip } from "./draft-items.ts";
 
 /** Prompt text with the content of the referenced threads, loading history that is not in memory. */
 export async function promptWithReferences(

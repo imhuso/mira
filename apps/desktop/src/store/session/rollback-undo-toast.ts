@@ -1,7 +1,7 @@
 import { requestComposerDraft } from "../../lib/composer-focus.ts";
 import { RpcError } from "../../lib/core-client.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
-import { readComposerDraft } from "../../lib/session-drafts.ts";
+import { readComposerDraft } from "../../lib/composer-drafts.ts";
 import { i18n } from "../../i18n/index.ts";
 import { toast } from "../toast-store.ts";
 import type { RollbackUndoResult } from "./types.ts";
