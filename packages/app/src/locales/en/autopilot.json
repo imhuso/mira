@@ -88,6 +88,7 @@
   "errors": {
     "noProjectEnabled": "No project currently has autopilot enabled.",
     "notRunning": "Project autopilot is not currently enabled for this project.",
+    "intakePaused": "Taking new issues is turned off for this project. Do not start or adopt anything new; only finish the work in flight. Only the user decides when to turn it back on.",
     "targetTooSmall": "Target cannot be less than {{committed}} (already delivered and running). Use stop with afterCurrent to finish current work without starting new issues.",
     "sessionNotManaged": "Session \"{{sessionId}}\" is not currently managed by an active autopilot run.",
     "sessionAlreadySettled": "Session \"{{sessionId}}\" has already settled in autopilot.",
