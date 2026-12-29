@@ -4,7 +4,6 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import type { Kernel } from "@mira/kernel";
 import type { ToolContext, ToolDefinition, ToolResult } from "@mira/tool-api";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import { defaultSessionFileLedger } from "./file-ledger.ts";
 import { computeContentTag, formatHashLine } from "./hashline.ts";
 import { parseInternalUrl, readVirtualUrlText } from "./internal-url.ts";
@@ -141,9 +140,6 @@ export async function executeGrepTool(
   ctx?: ToolContext,
   kernel?: Kernel,
 ): Promise<ToolResult> {
-  const isEn = isEnglishUiLanguage(
-    kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-  );
   const pattern = typeof args.pattern === "string" ? args.pattern : "";
   if (!pattern) {
     return {
@@ -212,7 +208,7 @@ export async function executeGrepTool(
         content: [
           {
             type: "text",
-            text: isEn ? `Search path not found: ${cleanP}` : `未找到搜索路径：${cleanP}`,
+            text: `Search path not found: ${cleanP}`,
           },
         ],
         isError: true,
@@ -230,9 +226,7 @@ export async function executeGrepTool(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Virtual URL cannot be searched or was not found: ${vUrl}`
-              : `虚拟 URL 无法搜索或未找到：${vUrl}`,
+            text: `Virtual URL cannot be searched or was not found: ${vUrl}`,
           },
         ],
         isError: true,
@@ -254,9 +248,7 @@ export async function executeGrepTool(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Invalid grep pattern: ${err instanceof Error ? err.message : String(err)}`
-              : `无效的 grep 模式：${err instanceof Error ? err.message : String(err)}`,
+            text: `Invalid grep pattern: ${err instanceof Error ? err.message : String(err)}`,
           },
         ],
         isError: true,
@@ -333,7 +325,7 @@ export async function executeGrepTool(
 
   if (parsedRows.length === 0) {
     return {
-      content: [{ type: "text", text: isEn ? "No matches found." : "未找到匹配项。" }],
+      content: [{ type: "text", text: "No matches found." }],
     };
   }
 
@@ -351,9 +343,7 @@ export async function executeGrepTool(
       content: [
         {
           type: "text",
-          text: isEn
-            ? `No matches after skip=${skip} (total matches: ${totalMatches}).`
-            : `跳过 ${skip} 条后无匹配项（总匹配数：${totalMatches}）。`,
+          text: `No matches after skip=${skip} (total matches: ${totalMatches}).`,
         },
       ],
     };

@@ -185,21 +185,21 @@ describe("SessionAgentTabs self-explanatory active teammate metadata pill", () =
       formatRoleDisplayLabel(
         "coder-lite",
         { "coder-lite": { name: "coder-lite", labels: { "zh-CN": "编码·简单", en: "Simple Coder" } } },
-        true,
+        "zh-CN",
       ),
     ).toBe("编码·简单");
     expect(
       formatRoleDisplayLabel(
         "coder-lite",
         { "coder-lite": { name: "coder-lite", labels: { "zh-CN": "编码·简单", en: "Simple Coder" } } },
-        false,
+        "en",
       ),
     ).toBe("Simple Coder");
-    expect(formatRoleDisplayLabel("scout", {}, true)).toBe("代码检索");
-    expect(formatRoleDisplayLabel("scout", {}, false)).toBe("Codebase Scout");
-    expect(formatRoleDisplayLabel("reviewer", {}, true)).toBe("代码评审");
-    expect(formatRoleDisplayLabel("reviewer", {}, false)).toBe("Code Reviewer");
-    expect(formatRoleDisplayLabel("security-reviewer", {}, true)).toBe("安全审计");
+    expect(formatRoleDisplayLabel("scout", {}, "zh-CN")).toBe("代码检索");
+    expect(formatRoleDisplayLabel("scout", {}, "en")).toBe("Codebase Scout");
+    expect(formatRoleDisplayLabel("reviewer", {}, "zh-CN")).toBe("代码评审");
+    expect(formatRoleDisplayLabel("reviewer", {}, "en")).toBe("Code Reviewer");
+    expect(formatRoleDisplayLabel("security-reviewer", {}, "zh-CN")).toBe("安全审计");
     expect(resolveRoleDescriptionKey("coder")).toBe("agentHub.roleDesc.coder");
     expect(resolveRoleDescriptionKey("scout")).toBe("agentHub.roleDesc.scout");
     expect(resolveRoleDescriptionKey("security-reviewer")).toBe("agentHub.roleDesc.reviewer");

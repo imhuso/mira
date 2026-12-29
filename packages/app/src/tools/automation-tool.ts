@@ -1,5 +1,4 @@
 import type { Kernel } from "@mira/kernel";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import type {
   AutomationAction,
   AutomationPermissionMode,
@@ -219,9 +218,6 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
       return [AUTOMATION_TOOL_DEFINITION];
     },
     async callTool(call: ToolCall, ctx?: ToolContext): Promise<ToolResult> {
-      const isEn = isEnglishUiLanguage(
-        kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-      );
       const automations =
         kernel.services.tryGet<AutomationService>("automations");
       if (!automations) {
@@ -230,9 +226,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? "AutomationService is not available"
-                : "自动化服务（AutomationService）不可用",
+              text: "AutomationService is not available",
             },
           ],
         };
@@ -248,9 +242,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? "The automation tool is only available in main sessions"
-                : "自动化工具仅在主会话中可用",
+              text: "The automation tool is only available in main sessions",
             },
           ],
         };
@@ -313,7 +305,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn ? `Automation "${id}" not found` : `未找到自动化任务 "${id}"`,
+                  text: `Automation "${id}" not found`,
                 },
               ],
             };
@@ -336,9 +328,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? `User denied enabling automation "${target.name}"`
-                    : `用户拒绝启用自动化任务 "${target.name}"`,
+                  text: `User denied enabling automation "${target.name}"`,
                 },
               ],
             };
@@ -409,9 +399,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? `User denied creating automation "${name}"`
-                    : `用户拒绝创建自动化任务 "${name}"`,
+                  text: `User denied creating automation "${name}"`,
                 },
               ],
             };
@@ -457,7 +445,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn ? `Automation "${id}" not found` : `未找到自动化任务 "${id}"`,
+                  text: `Automation "${id}" not found`,
                 },
               ],
             };
@@ -541,9 +529,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? `User denied updating automation "${existing.name}"`
-                    : `用户拒绝更新自动化任务 "${existing.name}"`,
+                  text: `User denied updating automation "${existing.name}"`,
                 },
               ],
             };
@@ -576,9 +562,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Unsupported action "${op}": expected list | create | update | enable | disable | run`
-              : `不支持的操作 "${op}"：期望 list | create | update | enable | disable | run`,
+            text: `Unsupported action "${op}": expected list | create | update | enable | disable | run`,
           },
         ],
       };

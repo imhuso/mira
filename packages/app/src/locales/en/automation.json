@@ -1,0 +1,39 @@
+{
+  "onceSkipReason": {
+    "overlap": "the previous run is still in progress",
+    "active_sessions_full": "too many sessions are already running",
+    "outside_window": "it was outside the allowed time window",
+    "paused": "all automations are paused",
+    "quota_exceeded": "today's run limit was reached",
+    "budget_exceeded": "today's token limit was reached",
+    "claim_conflict": "the issue is already being handled",
+    "claim_expired": "the previous claim on the issue has expired",
+    "claim_bind_failed": "the issue could not be claimed",
+    "blocked_by_dependencies": "the issue has unfinished dependencies",
+    "blocking_label": "the issue has a hold label",
+    "unauthorized": "the issue is not authorized to start",
+    "pending_review": "the issue is awaiting review",
+    "already_claimed": "the issue is already claimed",
+    "branch_or_pr_exists": "the issue already has a branch or pull request",
+    "parent_issue": "the issue has open sub-issues",
+    "path_overlap": "its files overlap with other work in progress",
+    "not_ready": "the issue is not ready to start"
+  },
+  "onceSkippedMessage": "The scheduled time arrived but the task did not start: {{reason}}. It will not retry automatically.",
+  "budget": {
+    "autoWarnTitle": "Automation \"{{name}}\" token budget warning",
+    "autoWarnMessage": "Used {{used}} / {{limit}} tokens today ({{pct}}%), approaching the daily limit.",
+    "globalWarnTitle": "Global automation token budget warning",
+    "globalWarnMessage": "All automations used {{used}} / {{limit}} tokens today ({{pct}}%), approaching the global daily limit.",
+    "perRunBlockerPoint": "Per-run token budget exceeded",
+    "perRunBlockerSummary": "Automation \"{{name}}\" exceeded per-run token limit ({{used}} / {{limit}} tokens)",
+    "perRunStoppedTitle": "Automation \"{{name}}\" stopped (token limit)",
+    "perRunStoppedMessage": "Run used {{used}} tokens (limit {{limit}}); sessions were stopped.",
+    "globalDailyPausedTitle": "Automations paused (global daily token limit)",
+    "globalDailyPausedMessage": "All automations used {{used}} / {{limit}} tokens today. \"{{name}}\" will resume automatically tomorrow.",
+    "autoDailyPausedTitle": "Automation \"{{name}}\" reached today's token limit",
+    "autoDailyPausedMessage": "Used {{used}} / {{limit}} tokens today. New runs will resume automatically tomorrow.",
+    "globalDailyManualError": "Global daily automation token limit exceeded ({{used}} / {{limit}} tokens)",
+    "autoDailyManualError": "Automation \"{{name}}\" exceeded its daily token limit ({{used}} / {{limit}} tokens)"
+  }
+}

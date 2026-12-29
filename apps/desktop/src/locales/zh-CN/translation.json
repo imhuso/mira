@@ -255,7 +255,9 @@
     "loading": "加载中…",
     "enabled": "已启用",
     "disabled": "已禁用",
-    "fieldHint": "查看「{{label}}」的说明"
+    "fieldHint": "查看「{{label}}」的说明",
+    "justNow": "刚刚",
+    "justNowCap": "刚刚"
   },
   "app": {
     "expandSidebar": "展开侧栏",
@@ -897,7 +899,13 @@
       "authEndpoint": "自建实例",
       "answerHeading": "检索摘要",
       "sourcesHeading": "来源",
-      "openSource": "在浏览器中打开 {{url}}"
+      "openSource": "在浏览器中打开 {{url}}",
+      "ageMinutes": "{{count}}分钟前",
+      "ageHours": "{{count}}小时前",
+      "ageDays": "{{count}}天前",
+      "ageWeeks": "{{count}}周前",
+      "ageMonths": "{{count}}个月前",
+      "ageYears": "{{count}}年前"
     },
     "memoryRetain": {
       "savingTitle": "正在保存记忆…",
@@ -907,7 +915,11 @@
       "scopeGlobal": "全局",
       "showMoreItems_one": "展开其余 {{count}} 条记忆",
       "showMoreItems_other": "展开其余 {{count}} 条记忆",
-      "collapseItems": "收起其余记忆"
+      "collapseItems": "收起其余记忆",
+      "countOnly_one": "{{count}} 条记忆",
+      "countOnly_other": "{{count}} 条记忆",
+      "countWithPreview_one": "{{count}} 条 · {{preview}}",
+      "countWithPreview_other": "{{count}} 条 · {{preview}}"
     },
     "changedFilesCount_one": "{{count}} 个文件改动",
     "changedFilesCount_other": "{{count}} 个文件改动",
@@ -1177,6 +1189,49 @@
         "agentsResumed": "重启后已自动恢复 {{count}} 个子 Agent",
         "agentsInterrupted": "重启中断了 {{count}} 个子 Agent",
         "agentsWaitingOnLead": "{{count}} 个队员在等你回复"
+      },
+      "fieldLabels": {
+        "summary": "摘要",
+        "result": "结果",
+        "output": "输出",
+        "message": "说明",
+        "blockedReason": "阻塞原因",
+        "blocker": "阻塞项",
+        "blockers": "阻塞项",
+        "error": "错误",
+        "errors": "错误",
+        "warning": "注意事项",
+        "warnings": "注意事项",
+        "issue": "问题",
+        "issues": "发现的问题",
+        "nextSteps": "后续建议",
+        "recommendation": "建议",
+        "recommendations": "建议",
+        "findings": "核查发现",
+        "files": "相关文件",
+        "changedFiles": "变更文件",
+        "decisions": "决策说明",
+        "details": "详细说明",
+        "notes": "补充说明",
+        "status": "状态",
+        "tests": "测试结果",
+        "testResults": "测试结果",
+        "exitCode": "退出码"
+      },
+      "humanized": {
+        "contextHandoff": "上下文已达 {{usage}}（提醒阈值 {{threshold}}）",
+        "stall": "已 {{elapsed}} 无活动（超时阈值 {{limit}}）",
+        "externalWait": "等待审批/外部输入已达 {{elapsed}}（上限 {{limit}}）",
+        "sleepPolling": "已拦截轮询等待（{{cmd}}）",
+        "replyTooLong": "回复超长（{{actual}} 字，上限 {{limit}}）",
+        "turnInterruptedWithReason": "执行已中止（{{reason}}）",
+        "turnInterrupted": "执行已中止",
+        "resumedAfterRestart": "重启后已自动恢复，继续执行中",
+        "interruptedByRestart": "已被重启中断，未自动恢复",
+        "restoreFailedRoleMissing": "重启后未能恢复（缺少角色与权限限制），请先检查是否已有部分改动再重新派发",
+        "restoreFailedSessionMissing": "重启后未能恢复（会话记录缺失），请先检查是否已有部分改动再重新派发",
+        "restoreFailedGeneric": "重启后未能恢复，请先检查是否已有部分改动再重新派发",
+        "agentsResumedAfterRestart": "重启后已自动恢复进行中的队员"
       }
     },
     "rewindUnsupportedHint": "当前会话使用的执行引擎不支持对话回滚",
@@ -1261,7 +1316,8 @@
       "miraSettings": "设置",
       "miraWorkspace": "工作区",
       "miraNewSession": "新建会话",
-      "miraPlugin": "插件"
+      "miraPlugin": "插件",
+      "openConversation": "打开会话：{{title}}"
     },
     "table": {
       "chart": "图表",

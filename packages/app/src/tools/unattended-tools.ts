@@ -8,7 +8,6 @@ import {
   type ToolProvider,
   type ToolResult,
 } from "@mira/tool-api";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import type { SessionService } from "../session-service.ts";
 import type { UnattendedService } from "../unattended-service.ts";
 
@@ -17,7 +16,7 @@ export const CORE_UNATTENDED_TOOLS_PROVIDER_ID = "mira.core.unattended";
 export const UNATTENDED_MODE_TOOL_DEFINITION: ToolDefinition = {
   name: "unattended_mode",
   description:
-    "开启、关闭或查询无人值守模式（仅主会话，且仅当用户明确要求进入/退出无人值守时调用；仅讨论或单件事免确认时禁调）。action=off 返回报告与恢复指令。",
+    "Enable, disable, or query unattended mode (main session only, and only when the user explicitly asks to enter/exit unattended mode; do not call when merely discussing it or skipping confirmation for a single action). action=off returns the report and resume instructions.",
   toolClass: "read-only",
   inputSchema: {
     type: "object",
@@ -37,7 +36,7 @@ export const UNATTENDED_MODE_TOOL_DEFINITION: ToolDefinition = {
 export const UNATTENDED_LOG_TOOL_DEFINITION: ToolDefinition = {
   name: "unattended_log",
   description:
-    "无人值守台账：decision 登记自主决策（必填 topic/choice/basis）；blocked 登记待决阻塞（必填 point/question/options>=2/recommend/resume，返回 B1…）；resolved 核销阻塞（必填 id/choice）。",
+    "Unattended ledger: decision records an autonomous decision (requires topic/choice/basis); blocked records a pending blocker (requires point/question/options>=2/recommend/resume, returns B1…); resolved clears a blocker (requires id/choice).",
   toolClass: "read-only",
   inputSchema: {
     type: "object",
@@ -130,9 +129,6 @@ export function createCoreUnattendedToolProvider(kernel: Kernel): ToolProvider {
       return [UNATTENDED_MODE_TOOL_DEFINITION, UNATTENDED_LOG_TOOL_DEFINITION];
     },
     async callTool(call: ToolCall, ctx?: ToolContext): Promise<ToolResult> {
-      const isEn = isEnglishUiLanguage(
-        kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-      );
       const unattended = kernel.services.tryGet<UnattendedService>("unattended");
       if (!unattended) {
         return {
@@ -140,9 +136,7 @@ export function createCoreUnattendedToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? "UnattendedService is not available"
-                : "无人值守服务（UnattendedService）不可用",
+              text: "UnattendedService is not available",
             },
           ],
         };
@@ -159,7 +153,7 @@ export function createCoreUnattendedToolProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: "子代理不能切换无人值守模式，须由主会话决定。",
+                text: "Subagents cannot toggle unattended mode; only the main session may decide.",
               },
             ],
           };
@@ -179,9 +173,7 @@ export function createCoreUnattendedToolProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Invalid action "${String(action)}": expected on | off | status`
-                  : `无效的操作 "${String(action)}"：期望 on | off | status`,
+                text: `Invalid action "${String(action)}": expected on | off | status`,
               },
             ],
           };
@@ -217,7 +209,7 @@ export function createCoreUnattendedToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: 'kind="resolved" 需要同时提供 id（如 B1）与 choice（用户最终选择）。',
+                  text: 'kind="resolved" requires both "id" (e.g. B1) and "choice" (the user\'s final decision).',
                 },
               ],
             };
@@ -239,7 +231,7 @@ export function createCoreUnattendedToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: res.error ?? `未找到未决阻塞 "${id}"。`,
+                  text: res.error ?? `Pending blocker "${id}" not found.`,
                 },
               ],
             };
@@ -252,8 +244,8 @@ export function createCoreUnattendedToolProvider(kernel: Kernel): ToolProvider {
                   ok: true,
                   ...res,
                   message: res.clearedRepo
-                    ? `已解除阻塞 ${res.entry?.code ?? id}。本次无人值守阻塞已全部解除，台账已了结。`
-                    : `已解除阻塞 ${res.entry?.code ?? id}。`,
+                    ? `Resolved blocker ${res.entry?.code ?? id}. All unattended blockers are now resolved and the ledger is closed.`
+                    : `Resolved blocker ${res.entry?.code ?? id}.`,
                 },
               },
             ],
@@ -270,9 +262,7 @@ export function createCoreUnattendedToolProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Invalid kind "${String(rawKind)}": expected decision | blocked | resolved`
-                  : `无效的类型 "${String(rawKind)}"：期望 decision | blocked | resolved`,
+                text: `Invalid kind "${String(rawKind)}": expected decision | blocked | resolved`,
               },
             ],
           };
@@ -345,7 +335,7 @@ export function createCoreUnattendedToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: 'kind="decision" 需要提供 topic、choice、basis（或非空 summary / eventKey）。',
+                  text: 'kind="decision" requires topic, choice, and basis (or a non-empty summary / eventKey).',
                 },
               ],
             };
@@ -368,7 +358,7 @@ export function createCoreUnattendedToolProvider(kernel: Kernel): ToolProvider {
                 content: [
                   {
                     type: "text",
-                    text: 'kind="blocked" 需要同时提供 point、question、options（至少 2 项）、recommend 与 resume。',
+                    text: 'kind="blocked" requires point, question, options (at least 2 items), recommend, and resume.',
                   },
                 ],
               };
@@ -379,7 +369,7 @@ export function createCoreUnattendedToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: 'kind="blocked" 需要提供完整结构化字段（point、question、options≥2、recommend、resume）或非空 summary。',
+                  text: 'kind="blocked" requires full structured fields (point, question, options >= 2, recommend, resume) or a non-empty summary.',
                 },
               ],
             };
@@ -428,8 +418,8 @@ export function createCoreUnattendedToolProvider(kernel: Kernel): ToolProvider {
                 entry,
                 message:
                   normalizedKind === "decision"
-                    ? "已登记自行决策，请继续推进。"
-                    : `已登记阻塞 ${entry.code ?? entry.id}。请转做其他不依赖它的工作；关联 Issue 时按项目约定同步阻塞状态。`,
+                    ? "Autonomous decision recorded; continue proceeding."
+                    : `Blocker ${entry.code ?? entry.id} recorded. Switch to other work that does not depend on it; if linked to an issue, sync the blocked status per project conventions.`,
               },
             },
           ],
@@ -441,9 +431,7 @@ export function createCoreUnattendedToolProvider(kernel: Kernel): ToolProvider {
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Unknown unattended tool: ${call.name}`
-              : `未知的无人值守工具：${call.name}`,
+            text: `Unknown unattended tool: ${call.name}`,
           },
         ],
       };

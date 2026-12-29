@@ -170,7 +170,6 @@ function getStatusTextColorClass(status?: string, isNotice?: boolean): string {
 function formatReportStatus(
   t: (key: string) => string,
   status: string,
-  _isZh: boolean,
 ): string {
   switch (status) {
     case "notice":
@@ -406,8 +405,7 @@ function SecondaryReportList({
   readonly liveAgentStatus?: string;
   readonly allNotices: boolean;
 }) {
-  const { t, i18n } = useTranslation();
-  const isZh = (i18n.language || "").toLowerCase().startsWith("zh");
+  const { t } = useTranslation();
   const [expandedSubId, setExpandedSubId] = useState<string | null>(null);
 
   if (items.length === 0) return null;
@@ -423,8 +421,8 @@ function SecondaryReportList({
         {items.map((sub) => {
           const notice = isReportNoticeItem(sub);
           const status = resolveReportItemStatus(sub, liveAgentStatus);
-          const statusLabel = status ? formatReportStatus(t, status, isZh) : undefined;
-          const preview = extractReportPreview(sub, "", isZh);
+          const statusLabel = status ? formatReportStatus(t, status) : undefined;
+          const preview = extractReportPreview(sub, "", t);
           const rawBody = (sub.body ?? sub.summary ?? "").trim();
           const parsedSub = unwrapStructuredReportBody(rawBody);
           const hasExpandableDetail =
@@ -500,7 +498,6 @@ export const InboxReportCard = memo(function InboxReportCard({
   inboxMeta,
 }: InboxReportCardProps) {
   const { t, i18n } = useTranslation();
-  const isZh = (i18n.language || "").toLowerCase().startsWith("zh");
   const groupRows = useStreamDisclosureRows(`inbox-group:${disclosureId}:`);
   const [showAllGroups, setShowAllGroups] = useState(false);
   const [followUpKey, setFollowUpKey] = useState<string | null>(null);
@@ -729,13 +726,13 @@ export const InboxReportCard = memo(function InboxReportCard({
                     : displayName;
                 const notice = isReportNoticeItem(item);
                 const status = resolveReportItemStatus(item, liveAgent?.status, liveAgent);
-                const statusLabel = status ? formatReportStatus(t, status, isZh) : undefined;
+                const statusLabel = status ? formatReportStatus(t, status) : undefined;
                 const isFailureRow = !notice && isReportFailureOrInterruptStatus(status);
                 const durationText = formatDurationMs(item.durationMs);
                 const childSessionId =
                   resolveChildSessionId(item) ??
                   group.secondaryItems.map(resolveChildSessionId).find(Boolean);
-                const rawPreview = extractReportPreview(item, "", isZh);
+                const rawPreview = extractReportPreview(item, "", t);
                 const terminationText = isFailureRow
                   ? formatAgentTermination(t, {
                       status,
@@ -765,7 +762,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                   failureReason ?? (isPreviewRedundant(rawPreview, statusLabel) ? "" : rawPreview);
                 if (!preview && group.secondaryItems.length > 0) {
                   const fallbackSecondary = group.secondaryItems[group.secondaryItems.length - 1];
-                  const secPreview = extractReportPreview(fallbackSecondary, "", isZh);
+                  const secPreview = extractReportPreview(fallbackSecondary, "", t);
                   if (!isPreviewRedundant(secPreview, statusLabel)) {
                     preview = secPreview;
                   }
@@ -1037,11 +1034,11 @@ export const InboxReportCard = memo(function InboxReportCard({
   const status = primary
     ? resolveReportItemStatus(primary, liveAgent?.status, liveAgent)
     : undefined;
-  const statusLabel = status ? formatReportStatus(t, status, isZh) : undefined;
+  const statusLabel = status ? formatReportStatus(t, status) : undefined;
   const isFailureCard = !notice && isReportFailureOrInterruptStatus(status);
   const durationText = formatDurationMs(primary?.durationMs) ?? fallbackEnvelope?.durationText;
   const childSessionId = resolveChildSessionId(primary);
-  const rawPreview = primaryNoticeTitle ? "" : extractReportPreview(primary, text, isZh);
+  const rawPreview = primaryNoticeTitle ? "" : extractReportPreview(primary, text, t);
   const terminationText = isFailureCard
     ? formatAgentTermination(t, {
         status,

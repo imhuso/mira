@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import type { Kernel } from "@mira/kernel";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import {
   TOOL_READ_INSPECTOR_POINT,
   type ReadFormatInspector,
@@ -101,7 +100,6 @@ async function readSqliteFile(
   displayPath: string,
   sqlQuery?: string,
   signal?: AbortSignal,
-  isEn = false,
 ): Promise<ToolResult> {
   try {
     const isSelectOnly =
@@ -111,9 +109,7 @@ async function readSqliteFile(
         content: [
           {
             type: "text",
-            text: isEn
-              ? "SQLite read tool only allows read-only SELECT/PRAGMA/WITH queries."
-              : "SQLite 读取工具仅允许只读的 SELECT/PRAGMA/WITH 查询。",
+            text: "SQLite read tool only allows read-only SELECT/PRAGMA/WITH queries.",
           },
         ],
         isError: true,
@@ -145,9 +141,7 @@ async function readSqliteFile(
       content: [
         {
           type: "text",
-          text: isEn
-            ? `Failed to inspect SQLite database ${displayPath}: ${err instanceof Error ? err.message : String(err)}`
-            : `检查 SQLite 数据库 ${displayPath} 失败：${err instanceof Error ? err.message : String(err)}`,
+          text: `Failed to inspect SQLite database ${displayPath}: ${err instanceof Error ? err.message : String(err)}`,
         },
       ],
       isError: true,
@@ -160,7 +154,6 @@ async function readArchiveFile(
   displayPath: string,
   rawInnerPath?: string,
   signal?: AbortSignal,
-  isEn = false,
 ): Promise<ToolResult> {
   const lower = absPath.toLowerCase();
   const parsedInner = rawInnerPath
@@ -252,9 +245,7 @@ async function readArchiveFile(
       content: [
         {
           type: "text",
-          text: isEn
-            ? `Failed to read archive ${displayPath}: ${err instanceof Error ? err.message : String(err)}`
-            : `读取压缩包 ${displayPath} 失败：${err instanceof Error ? err.message : String(err)}`,
+          text: `Failed to read archive ${displayPath}: ${err instanceof Error ? err.message : String(err)}`,
         },
       ],
       isError: true,
@@ -266,7 +257,6 @@ async function readDocxFile(
   absPath: string,
   displayPath: string,
   signal?: AbortSignal,
-  isEn = false,
 ): Promise<ToolResult> {
   try {
     const { stdout: xml } = await execFileAsync(
@@ -303,9 +293,7 @@ async function readDocxFile(
       content: [
         {
           type: "text",
-          text: isEn
-            ? `Failed to read DOCX ${displayPath}: ${err instanceof Error ? err.message : String(err)}`
-            : `读取 DOCX ${displayPath} 失败：${err instanceof Error ? err.message : String(err)}`,
+          text: `Failed to read DOCX ${displayPath}: ${err instanceof Error ? err.message : String(err)}`,
         },
       ],
       isError: true,
@@ -427,9 +415,7 @@ function readJupyterNotebook(
   }
 }
 
-export function createBuiltinReadInspectors(
-  isEn = false,
-): readonly ReadFormatInspector[] {
+export function createBuiltinReadInspectors(): readonly ReadFormatInspector[] {
   return [
     {
       id: "mira.core.inspector.sqlite",
@@ -438,7 +424,7 @@ export function createBuiltinReadInspectors(
       priority: 10,
       canHandle: (inp) => SQLITE_EXTS.has(inp.ext) && !inp.rawBuf,
       inspect: (inp) =>
-        readSqliteFile(inp.absPath, inp.displayPath, inp.query, inp.signal, isEn),
+        readSqliteFile(inp.absPath, inp.displayPath, inp.query, inp.signal),
     },
     {
       id: "mira.core.inspector.docx",
@@ -446,7 +432,7 @@ export function createBuiltinReadInspectors(
       extensions: [".docx"],
       priority: 10,
       canHandle: (inp) => inp.ext === ".docx" && !inp.rawBuf,
-      inspect: (inp) => readDocxFile(inp.absPath, inp.displayPath, inp.signal, isEn),
+      inspect: (inp) => readDocxFile(inp.absPath, inp.displayPath, inp.signal),
     },
     {
       id: "mira.core.inspector.archive",
@@ -460,7 +446,6 @@ export function createBuiltinReadInspectors(
           inp.displayPath,
           inp.innerPath,
           inp.signal,
-          isEn,
         ),
     },
     {
@@ -487,7 +472,7 @@ export function createBuiltinReadInspectors(
 }
 
 export const BUILTIN_READ_INSPECTORS: readonly ReadFormatInspector[] =
-  createBuiltinReadInspectors(false);
+  createBuiltinReadInspectors();
 
 export function listEffectiveReadInspectors(kernel?: Kernel): readonly {
   readonly id: string;
@@ -548,10 +533,7 @@ export async function tryReadRichFormat(
       )
     : [];
 
-  const isEn = isEnglishUiLanguage(
-    kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-  );
-  for (const inspector of [...contributed, ...createBuiltinReadInspectors(isEn)]) {
+  for (const inspector of [...contributed, ...BUILTIN_READ_INSPECTORS]) {
     const extMatches =
       !inspector.extensions ||
       inspector.extensions.length === 0 ||

@@ -23,6 +23,7 @@ const STEPS: readonly CheckStep[] = [
     args: ["lint"],
   },
   { name: "check:design", cmd: "bun", args: ["scripts/check-design-system.ts"] },
+  { name: "check:i18n", cmd: "bun", args: ["scripts/check-i18n.ts"] },
 ];
 
 interface StepOutcome {
@@ -77,4 +78,4 @@ for (const o of outcomes) {
 if (failed) {
   process.exit(1);
 }
-console.log(`check: all 4 gates passed in ${totalMs.toFixed(0)}ms`);
+console.log(`check: all ${STEPS.length} gates passed in ${totalMs.toFixed(0)}ms`);

@@ -625,7 +625,7 @@ describe("NotificationService activity & runtime log", () => {
     ]);
 
     const autopilot = new AutopilotService(kernel, {
-      isEnglish: () => false,
+      getLanguage: () => "zh-CN",
       sessions: {
         getSession: (id: string) => sessionsMap.get(id) as never,
         updateSession: async () => ({}) as never,

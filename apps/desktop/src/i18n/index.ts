@@ -113,4 +113,11 @@ export function applyLanguage(pref: LanguagePref): void {
   if (typeof document !== "undefined") document.documentElement.lang = lng;
 }
 
+export function pickLocalizedText(
+  text: { readonly en: string; readonly zh: string },
+  language: string = i18n.language,
+): string {
+  return language.toLowerCase().startsWith("zh") ? text.zh : text.en;
+}
+
 export { i18n };

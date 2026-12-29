@@ -4,7 +4,6 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Kernel } from "@mira/kernel";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import { GITHUB_APP_SERVICE_NAME, type GithubAppService } from "../github-app-service.ts";
 import {
   HEAVY_SLOT_TOKEN_ENV_VAR,
@@ -984,20 +983,12 @@ export function detectBroadFilesystemScanCommand(
 
 function buildBroadScanBlockedMessage(
   match: BroadFilesystemScanMatch,
-  isEn: boolean,
 ): string {
-  if (isEn) {
-    return [
-      `Blocked broad recursive scan (\`${match.tool}\` on \`${match.target}\`).`,
-      "Scanning `/`, `~`, `$HOME`, `/Users`, or `~/Library` recursively can hang indefinitely, spike CPU, and trigger repeated macOS privacy prompts (e.g. Google Drive / CloudStorage, Downloads, Desktop, Documents).",
-      "Scope the search to your workspace or a specific subdirectory (use `glob`/`grep`, `find . -name ...`, or `git worktree list`), limit depth with `-maxdepth 2`, or on macOS use Spotlight (`mdfind -name \"<file>\"`).",
-    ].join(" ");
-  }
   return [
-    `已拦截无约束的全盘/家目录递归扫描（\`${match.tool}\` 目标 \`${match.target}\`）。`,
-    "递归扫描 `/`、`~`、`$HOME`、`/Users` 或 `~/Library` 极易长时间卡死、占满 CPU，并在 macOS 上反复触发系统隐私权限弹窗（如 Google Drive / CloudStorage、下载、桌面、文稿等）。",
-    "请改用 `glob`/`grep` 工具或把目录限定到当前工作区/具体子目录（如 `find . -name ...`、`git worktree list`），若只需查看顶层结构请加 `-maxdepth 2`；在 macOS 上跨目录按文件名查找可改用 `mdfind -name \"<文件名>\"`。",
-  ].join("");
+    `Blocked broad recursive scan (\`${match.tool}\` on \`${match.target}\`).`,
+    "Scanning `/`, `~`, `$HOME`, `/Users`, or `~/Library` recursively can hang indefinitely, spike CPU, and trigger repeated macOS privacy prompts (e.g. Google Drive / CloudStorage, Downloads, Desktop, Documents).",
+    "Scope the search to your workspace or a specific subdirectory (use `glob`/`grep`, `find . -name ...`, or `git worktree list`), limit depth with `-maxdepth 2`, or on macOS use Spotlight (`mdfind -name \"<file>\"`).",
+  ].join(" ");
 }
 
 function buildUnboundedFollowHint(kind: string, backgroundJobId?: string): string {
@@ -1335,7 +1326,7 @@ export class BashJobManager {
     job.backgroundDeadlineAt = undefined;
   }
 
-  private scheduleBackgroundTimeout(job: InternalBashJob, isEn: boolean): void {
+  private scheduleBackgroundTimeout(job: InternalBashJob): void {
     if (job.kind !== "job" || this.maxBackgroundJobMs <= 0) return;
     this.clearBackgroundTimeout(job);
     const limitMs = this.maxBackgroundJobMs;
@@ -1347,9 +1338,7 @@ export class BashJobManager {
         limitMs >= 60_000
           ? `${Math.round(limitMs / 60_000)}m`
           : `${Math.max(1, Math.round(limitMs / 1000))}s`;
-      const notice = isEn
-        ? `\n[background:${job.id}] Terminated after reaching the ${limitLabel} background job limit.\n`
-        : `\n[background:${job.id}] 后台任务已达到 ${limitLabel} 运行上限并被自动终止。\n`;
+      const notice = `\n[background:${job.id}] Terminated after reaching the ${limitLabel} background job limit.\n`;
       job.output = (job.output + notice).slice(-MAX_JOB_LOG_CHARS);
       this.killJob(job.id, job.sessionId);
       this.emitNotification(job, "completed");
@@ -1451,9 +1440,6 @@ export class BashJobManager {
   ): Promise<ToolResult> {
     const action =
       typeof args.action === "string" ? args.action.toLowerCase() : "run";
-    const isEn = isEnglishUiLanguage(
-      this.kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-    );
     const sessionId =
       (typeof ctx?.metadata?.sessionId === "string" && ctx.metadata.sessionId) ||
       (typeof args.sessionId === "string" && args.sessionId) ||
@@ -1466,9 +1452,7 @@ export class BashJobManager {
           content: [
             {
               type: "text",
-              text: isEn
-                ? "No background jobs or services."
-                : "没有后台任务或服务。",
+              text: "No background jobs or services.",
             },
           ],
         };
@@ -1497,9 +1481,7 @@ export class BashJobManager {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Job or service "${target}" not found.`
-                : `未找到任务或服务 "${target}"。`,
+              text: `Job or service "${target}" not found.`,
             },
           ],
           isError: true,
@@ -1539,9 +1521,7 @@ export class BashJobManager {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Job or service "${target}" not found.`
-                : `未找到任务或服务 "${target}"。`,
+              text: `Job or service "${target}" not found.`,
             },
           ],
           isError: true,
@@ -1551,9 +1531,7 @@ export class BashJobManager {
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Stopped ${killed.kind} ${killed.id}${killed.name ? ` (${killed.name})` : ""}.`
-              : `已停止 ${killed.kind} ${killed.id}${killed.name ? ` (${killed.name})` : ""}。`,
+            text: `Stopped ${killed.kind} ${killed.id}${killed.name ? ` (${killed.name})` : ""}.`,
           },
         ],
       };
@@ -1570,7 +1548,7 @@ export class BashJobManager {
           content: [
             {
               type: "text",
-              text: isEn ? `Service "${target}" not found.` : `未找到服务 "${target}"。`,
+              text: `Service "${target}" not found.`,
             },
           ],
           isError: true,
@@ -1629,9 +1607,7 @@ export class BashJobManager {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Invalid notify regex "${notifyPattern}": ${err instanceof Error ? err.message : String(err)}`
-                : `无效的通知正则表达式 "${notifyPattern}"：${err instanceof Error ? err.message : String(err)}`,
+              text: `Invalid notify regex "${notifyPattern}": ${err instanceof Error ? err.message : String(err)}`,
             },
           ],
           isError: true,
@@ -1672,9 +1648,7 @@ export class BashJobManager {
           ...ctx,
           cwd: recovered,
         });
-        const notice = isEn
-          ? `[Working directory "${cwd}" no longer exists; ran in recovered directory "${recovered}".]`
-          : `[工作目录 "${cwd}" 已不存在，已在恢复后的目录 "${recovered}" 中执行。]`;
+        const notice = `[Working directory "${cwd}" no longer exists; ran in recovered directory "${recovered}".]`;
         return {
           ...res,
           content: [{ type: "text", text: notice }, ...res.content],
@@ -1682,21 +1656,13 @@ export class BashJobManager {
       }
       const nearest = nearestExistingDirectory(cwd);
       const sessionHint = liveSessionId ?? sessionId;
-      const text = isEn
-        ? [
-            `Working directory "${cwd}" does not exist on disk (it may have been deleted, e.g. after a worktree cleanup) and could not be recovered automatically.`,
-            nearest ? `Nearest existing parent directory: ${nearest}.` : undefined,
-            `Do not retry bash in this session: every call fails before it runs, even with \`cd\` or \`git -C\`. Use \`read\`/\`grep\`/\`glob\` with absolute paths, or ask the user to run \`mira session move ${sessionHint !== "default" ? sessionHint : "<session-id>"} ${nearest ?? "<existing-dir>"}\` to move the session.`,
-          ]
-            .filter((s): s is string => Boolean(s))
-            .join(" ")
-        : [
-            `工作目录 "${cwd}" 在磁盘上不存在（可能已被删除，例如工作树清理后），且无法自动恢复。`,
-            nearest ? `最近存在的上级目录：${nearest}。` : undefined,
-            `请勿重复调用 bash：本会话内每次调用都会在执行前失败，加 \`cd\` 或 \`git -C\` 也无效。请用 \`read\`/\`grep\`/\`glob\` 加绝对路径继续，或请用户运行 \`mira session move ${sessionHint !== "default" ? sessionHint : "<会话 id>"} ${nearest ?? "<存在目录>"}\` 切换会话工作目录。`,
-          ]
-            .filter((s): s is string => Boolean(s))
-            .join("");
+      const text = [
+        `Working directory "${cwd}" does not exist on disk (it may have been deleted, e.g. after a worktree cleanup) and could not be recovered automatically.`,
+        nearest ? `Nearest existing parent directory: ${nearest}.` : undefined,
+        `Do not retry bash in this session: every call fails before it runs, even with \`cd\` or \`git -C\`. Use \`read\`/\`grep\`/\`glob\` with absolute paths, or ask the user to run \`mira session move ${sessionHint !== "default" ? sessionHint : "<session-id>"} ${nearest ?? "<existing-dir>"}\` to move the session.`,
+      ]
+        .filter((s): s is string => Boolean(s))
+        .join(" ");
       return {
         content: [{ type: "text", text }],
         isError: true,
@@ -1712,7 +1678,7 @@ export class BashJobManager {
         content: [
           {
             type: "text",
-            text: buildBroadScanBlockedMessage(broadScan, isEn),
+            text: buildBroadScanBlockedMessage(broadScan),
           },
         ],
         isError: true,
@@ -1875,7 +1841,7 @@ export class BashJobManager {
           content: [
             {
               type: "text",
-              text: isEn ? "Command aborted." : "命令已中止。",
+              text: "Command aborted.",
             },
           ],
           isError: true,
@@ -1978,7 +1944,7 @@ export class BashJobManager {
             queuedJob.startedAt = Date.now();
             attachHeavyLeaseToProc(queuedJob, proc, lease);
             void wireJobProcEvents(queuedJob, proc);
-            this.scheduleBackgroundTimeout(queuedJob, isEn);
+            this.scheduleBackgroundTimeout(queuedJob);
             this.emitChanged(sessionId);
           },
           () => {
@@ -2012,7 +1978,7 @@ export class BashJobManager {
           content: [
             {
               type: "text",
-              text: isEn ? "Command aborted." : "命令已中止。",
+              text: "Command aborted.",
             },
           ],
           isError: true,
@@ -2053,7 +2019,7 @@ export class BashJobManager {
             content: [
               {
                 type: "text",
-                text: isEn ? "Command aborted." : "命令已中止。",
+                text: "Command aborted.",
               },
             ],
             isError: true,
@@ -2067,7 +2033,7 @@ export class BashJobManager {
           content: [
             {
               type: "text",
-              text: isEn ? "Command aborted." : "命令已中止。",
+              text: "Command aborted.",
             },
           ],
           isError: true,
@@ -2114,7 +2080,7 @@ export class BashJobManager {
           content: [
             {
               type: "text",
-              text: isEn ? "Command aborted." : "命令已中止。",
+              text: "Command aborted.",
             },
           ],
           isError: true,
@@ -2306,7 +2272,7 @@ export class BashJobManager {
     // Immediate async background job
     if (runAsync) {
       this.jobs.set(job.id, job);
-      this.scheduleBackgroundTimeout(job, isEn);
+      this.scheduleBackgroundTimeout(job);
       this.emitChanged(sessionId);
       return {
         content: [
@@ -2358,9 +2324,7 @@ export class BashJobManager {
         sessionId,
         jobId: job.id,
       });
-      const baseText = isEn
-        ? `Command aborted.\n${formatted.text}`
-        : `命令已中止。\n${formatted.text}`;
+      const baseText = `Command aborted.\n${formatted.text}`;
       const hints = unboundedFollow ? `\n\n${buildUnboundedFollowHint(unboundedFollow)}` : "";
       return {
         content: [
@@ -2376,7 +2340,7 @@ export class BashJobManager {
     if (outcome === "timeout") {
       job.promotedToBackground = true;
       this.jobs.set(job.id, job);
-      this.scheduleBackgroundTimeout(job, isEn);
+      this.scheduleBackgroundTimeout(job);
       this.emitChanged(sessionId);
       const preview = job.output.slice(-2000);
       const hints: string[] = [];
@@ -2505,7 +2469,7 @@ export class BashJobManager {
 
 export function createCoreBashToolProvider(
   manager: BashJobManager,
-  kernel?: Kernel,
+  _kernel?: Kernel,
 ): ToolProvider {
   return {
     id: CORE_BASH_TOOL_PROVIDER_ID,
@@ -2514,14 +2478,11 @@ export function createCoreBashToolProvider(
     },
     async callTool(call: ToolCall, ctx?: ToolContext): Promise<ToolResult> {
       if (call.name !== "bash") {
-        const isEn = isEnglishUiLanguage(
-          kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-        );
         return {
           content: [
             {
               type: "text",
-              text: isEn ? `Unknown bash tool: "${call.name}"` : `未知的 bash 工具："${call.name}"`,
+              text: `Unknown bash tool: "${call.name}"`,
             },
           ],
           isError: true,

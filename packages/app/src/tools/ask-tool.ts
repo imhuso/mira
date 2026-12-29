@@ -1,6 +1,5 @@
 import * as crypto from "node:crypto";
 import type { Kernel } from "@mira/kernel";
-import { isEnglishUiLanguage } from "../mira-config.ts";
 import {
   TOOL_EXTENSION_POINT,
   type ToolCall,
@@ -89,7 +88,7 @@ function buildUnattendedAskInterceptResult(): ToolResult {
             intercepted: true,
             unattended: true,
             message:
-              "无人值守模式已开启：用户不在电脑前，`ask` 提问不可用。请按无人值守规则处理：(1) 若有推荐项、行业共识或项目先例，且改动可回退、不触碰生产写操作与他人在途工作，请自行选择最稳妥项并调用 `unattended_log`（kind=\"decision\"，提供 topic、choice、basis）登记后继续推进；(2) 若涉及业务意图分歧、生产写操作、高风险变更或缺少外部前置条件，请调用 `unattended_log`（kind=\"blocked\"，提供 point、question、options≥2、recommend、resume）登记结构化阻塞，随后转做其他不依赖它的工作。",
+              'Unattended mode is active: the user is away, so `ask` is unavailable. Follow unattended mode rules: (1) If there is a recommended option, industry consensus, or project precedent, and the change is reversible without touching production writes or others\' in-flight work, choose the safest option, record it via `unattended_log` (kind="decision" with topic, choice, basis), and proceed; (2) If it involves ambiguous business intent, production writes, high-risk changes, or missing external prerequisites, record a structured blocker via `unattended_log` (kind="blocked" with point, question, options>=2, recommend, resume), then move on to other independent work.',
           },
           null,
           2,
@@ -955,7 +954,7 @@ export class AskManager {
   }
 }
 
-export function createCoreAskToolProvider(manager: AskManager, kernel?: Kernel): ToolProvider {
+export function createCoreAskToolProvider(manager: AskManager, _kernel?: Kernel): ToolProvider {
   return {
     id: CORE_ASK_TOOL_PROVIDER_ID,
     listTools(): readonly ToolDefinition[] {
@@ -963,14 +962,11 @@ export function createCoreAskToolProvider(manager: AskManager, kernel?: Kernel):
     },
     async callTool(call: ToolCall, ctx?: ToolContext): Promise<ToolResult> {
       if (call.name !== "ask") {
-        const isEn = isEnglishUiLanguage(
-          kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-        );
         return {
           content: [
             {
               type: "text",
-              text: isEn ? `Unknown ask tool: "${call.name}"` : `未知的 ask 工具："${call.name}"`,
+              text: `Unknown ask tool: "${call.name}"`,
             },
           ],
           isError: true,

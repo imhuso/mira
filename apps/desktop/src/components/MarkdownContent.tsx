@@ -1149,8 +1149,7 @@ function InlineSessionChip({
   readonly labelText?: string;
   readonly children?: ReactNode;
 }) {
-  const { t, i18n } = useTranslation();
-  const isZh = (i18n.language || "").toLowerCase().startsWith("zh");
+  const { t } = useTranslation();
   const session = useSessionStore(
     (s) =>
       s.sessionsById[sessionRef.sessionId] ??
@@ -1186,9 +1185,9 @@ function InlineSessionChip({
     sessionRef.turnIndex !== undefined ? `#${sessionRef.turnIndex + 1}` : undefined;
 
   const tooltipParts: string[] = [
-    isZh
-      ? `打开会话：${resolvedTitle || displayTitle}`
-      : `Open conversation: ${resolvedTitle || displayTitle}`,
+    t("markdown.links.openConversation", {
+      title: resolvedTitle || displayTitle,
+    }),
   ];
   if (projectName) tooltipParts.push(projectName);
   if (isArchived) {

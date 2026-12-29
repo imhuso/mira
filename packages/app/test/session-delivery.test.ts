@@ -255,12 +255,14 @@ describe("autopilot language wiring", () => {
   it("follows the configured interface language in the production router", async () => {
     const env = setup();
     const { autopilot } = env.router as unknown as {
-      autopilot: { text(english: string, chinese: string): string };
+      autopilot: {
+        t(): (key: "userWait.title") => string;
+      };
     };
     env.setLanguage("en");
-    expect(autopilot.text("en", "zh")).toBe("en");
+    expect(autopilot.t()("userWait.title")).toBe("Waiting for your action");
     env.setLanguage("zh-CN");
-    expect(autopilot.text("en", "zh")).toBe("zh");
+    expect(autopilot.t()("userWait.title")).toBe("有任务等你处理");
     await env.cleanup();
   });
 });

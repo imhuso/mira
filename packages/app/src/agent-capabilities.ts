@@ -1,5 +1,13 @@
 import type { AgentFailureReason } from "@mira/store-api";
+import { createScopedTranslator } from "./i18n/index.ts";
+import agentEnCatalog from "./locales/en/agent.json";
+import agentZhCnCatalog from "./locales/zh-CN/agent.json";
 import type { RoleDescriptor } from "./role-registry.ts";
+
+const AGENT_LOCALE_CATALOGS = {
+  en: agentEnCatalog,
+  "zh-CN": agentZhCnCatalog,
+} as const;
 import {
   isToolExcludedForSubagentRole,
   READ_ONLY_TOOL_NAMES,
@@ -166,10 +174,9 @@ export function findCapableRoles(
 
 export function formatCapableRoleCandidates(
   candidates: readonly CapableRoleCandidate[],
-  isEn: boolean,
 ): string {
   if (candidates.length === 0) {
-    return isEn ? "(none)" : "（无）";
+    return "(none)";
   }
   return candidates
     .map((c) => `${c.role.name} [${c.capabilities.join(", ")}]`)
@@ -190,18 +197,19 @@ export function formatLocalHHMM(ts: number): string {
 
 export function formatFailureReasonLabel(
   reason: AgentFailureReason,
-  isEn: boolean,
+  language?: unknown,
 ): string {
+  const t = createScopedTranslator(AGENT_LOCALE_CATALOGS, language);
   switch (reason) {
     case "capability":
-      return isEn ? "insufficient role capability" : "角色能力不足";
+      return t("failureReason.capability");
     case "permission":
-      return isEn ? "permission denied" : "权限拒绝";
+      return t("failureReason.permission");
     case "quota_model":
-      return isEn ? "quota or model error (transient)" : "额度或模型故障（临时）";
+      return t("failureReason.quota_model");
     case "timeout":
-      return isEn ? "timeout (transient)" : "执行超时（临时）";
+      return t("failureReason.timeout");
     case "task_failed":
-      return isEn ? "task itself failed" : "任务本身失败";
+      return t("failureReason.task_failed");
   }
 }

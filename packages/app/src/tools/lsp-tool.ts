@@ -12,7 +12,6 @@ import {
   type ToolProvider,
   type ToolResult,
 } from "@mira/tool-api";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import { LspWorkspaceService } from "./lsp-service.ts";
 import { defaultWorkspaceFileIndex } from "./workspace-index.ts";
 
@@ -91,9 +90,6 @@ export async function executeLspTool(
   ctx?: ToolContext,
   kernel?: Kernel,
 ): Promise<ToolResult> {
-  const isEn = isEnglishUiLanguage(
-    kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-  );
   const action = typeof args.action === "string" ? args.action.trim() : "";
   const rawPath = typeof args.path === "string" ? args.path.trim() : "";
   if (!action || !rawPath) {
@@ -101,9 +97,7 @@ export async function executeLspTool(
       content: [
         {
           type: "text",
-          text: isEn
-            ? 'Missing required parameters "action" and "path".'
-            : '缺少必填参数 "action" 和 "path"。',
+          text: 'Missing required parameters "action" and "path".',
         },
       ],
       isError: true,
@@ -122,7 +116,7 @@ export async function executeLspTool(
       content: [
         {
           type: "text",
-          text: isEn ? `File not found: ${rawPath}` : `文件不存在：${rawPath}`,
+          text: `File not found: ${rawPath}`,
         },
       ],
       isError: true,

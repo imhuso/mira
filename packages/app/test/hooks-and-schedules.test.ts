@@ -158,7 +158,7 @@ describe("M5 HookService (danger-floor) & ScheduleService", () => {
       expect(zhResult.blockedBy).toBe("plugin.slow-closed");
       expect(zhResult.reason).toContain("GitHub 认领守卫");
       expect(zhResult.reason).toContain("0.03");
-      expect(zhResult.reason).toContain("重试");
+      expect(zhResult.reason).toContain("Try again later");
       expect(zhResult.reason).toContain("mira hook list");
       expect(zhResult.reason).not.toContain("plugin.slow-closed");
 

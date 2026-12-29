@@ -46,6 +46,7 @@ import {
   SESSION_USER_PROMPT_TOPIC,
 } from "../src/session-service.ts";
 import { SessionInboxService } from "../src/session-inbox.ts";
+import { createCoreTranslator } from "../src/i18n/index.ts";
 import { buildSecretaryDrivingTools } from "../src/secretary/driving-tools.ts";
 import {
   UNATTENDED_CHANGED_TOPIC,
@@ -366,7 +367,7 @@ function createHarness(options?: {
         return {};
       },
       hasCommand: (id) => id === "issue.start" || id === "issue.list",
-      isEnglish: () => options?.isEnglish ?? true,
+      getLanguage: () => ((options?.isEnglish ?? true) ? "en" : "zh-CN"),
       now: () => harness.clock,
       stallThresholdMs: 60_000,
       stallCheckIntervalMs: 0,
@@ -3011,7 +3012,7 @@ describe("Secretary driver delivery", () => {
     const answer = buildSecretaryDrivingTools({
       autopilot: () => h.service,
       asks: () => asks,
-      isEnglish: () => true,
+      getTranslator: () => createCoreTranslator("en"),
       assertEnabled: () => {},
       sessions: {} as never,
       unattended: {} as never,

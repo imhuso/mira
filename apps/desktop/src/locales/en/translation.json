@@ -255,7 +255,9 @@
     "loading": "Loading…",
     "enabled": "Enabled",
     "disabled": "Disabled",
-    "fieldHint": "Show explanation for {{label}}"
+    "fieldHint": "Show explanation for {{label}}",
+    "justNow": "just now",
+    "justNowCap": "Just now"
   },
   "app": {
     "expandSidebar": "Show sidebar",
@@ -897,7 +899,13 @@
       "authEndpoint": "Self-hosted",
       "answerHeading": "Summary",
       "sourcesHeading": "Sources",
-      "openSource": "Open {{url}} in browser"
+      "openSource": "Open {{url}} in browser",
+      "ageMinutes": "{{count}}m ago",
+      "ageHours": "{{count}}h ago",
+      "ageDays": "{{count}}d ago",
+      "ageWeeks": "{{count}}w ago",
+      "ageMonths": "{{count}}mo ago",
+      "ageYears": "{{count}}y ago"
     },
     "memoryRetain": {
       "savingTitle": "Saving memory…",
@@ -907,7 +915,11 @@
       "scopeGlobal": "Global",
       "showMoreItems_one": "Show {{count}} more memory",
       "showMoreItems_other": "Show {{count}} more memories",
-      "collapseItems": "Show fewer memories"
+      "collapseItems": "Show fewer memories",
+      "countOnly_one": "{{count}} memory item",
+      "countOnly_other": "{{count}} memory items",
+      "countWithPreview_one": "{{count}} item · {{preview}}",
+      "countWithPreview_other": "{{count}} items · {{preview}}"
     },
     "changedFilesCount_one": "{{count}} file changed",
     "changedFilesCount_other": "{{count}} files changed",
@@ -1177,6 +1189,49 @@
         "agentsResumed": "Resumed {{count}} subagent(s) after restart",
         "agentsInterrupted": "Restart interrupted {{count}} subagent(s)",
         "agentsWaitingOnLead": "{{count}} teammate(s) waiting for your reply"
+      },
+      "fieldLabels": {
+        "summary": "Summary",
+        "result": "Result",
+        "output": "Output",
+        "message": "Message",
+        "blockedReason": "Blocked reason",
+        "blocker": "Blocker",
+        "blockers": "Blockers",
+        "error": "Error",
+        "errors": "Errors",
+        "warning": "Warning",
+        "warnings": "Warnings",
+        "issue": "Issue",
+        "issues": "Issues",
+        "nextSteps": "Next steps",
+        "recommendation": "Recommendation",
+        "recommendations": "Recommendations",
+        "findings": "Findings",
+        "files": "Files",
+        "changedFiles": "Changed files",
+        "decisions": "Decisions",
+        "details": "Details",
+        "notes": "Notes",
+        "status": "Status",
+        "tests": "Tests",
+        "testResults": "Test results",
+        "exitCode": "Exit code"
+      },
+      "humanized": {
+        "contextHandoff": "Context reached {{usage}} (threshold {{threshold}})",
+        "stall": "No activity for {{elapsed}} (limit {{limit}})",
+        "externalWait": "Waiting for input for {{elapsed}} (limit {{limit}})",
+        "sleepPolling": "Blocked sleep polling ({{cmd}})",
+        "replyTooLong": "Reply too long ({{actual}} chars, limit {{limit}})",
+        "turnInterruptedWithReason": "Turn interrupted ({{reason}})",
+        "turnInterrupted": "Turn interrupted",
+        "resumedAfterRestart": "Resumed after restart",
+        "interruptedByRestart": "Interrupted by restart, not resumed",
+        "restoreFailedRoleMissing": "Could not restore after restart (role and permission restrictions missing); check for partial changes before re-dispatching",
+        "restoreFailedSessionMissing": "Could not restore after restart (session record missing); check for partial changes before re-dispatching",
+        "restoreFailedGeneric": "Could not restore after restart; check for partial changes before re-dispatching",
+        "agentsResumedAfterRestart": "In-progress agents resumed after restart"
       }
     },
     "rewindUnsupportedHint": "Conversation rewind is not supported by this session's runtime",
@@ -1261,7 +1316,8 @@
       "miraSettings": "Settings",
       "miraWorkspace": "Workspace",
       "miraNewSession": "New Session",
-      "miraPlugin": "Plugin"
+      "miraPlugin": "Plugin",
+      "openConversation": "Open conversation: {{title}}"
     },
     "table": {
       "chart": "Chart",

@@ -1,0 +1,203 @@
+{
+  "title": {
+    "projectAutopilot": "项目托管"
+  },
+  "activity": {
+    "thinking": "正在思考",
+    "runningCommands": "正在运行命令",
+    "editingFiles": "正在修改文件",
+    "readingCode": "正在查看代码",
+    "searchingWeb": "正在查资料",
+    "working": "正在处理",
+    "waitingTeammates": "正在等待协作成员",
+    "waitingAnswer": "等待你回答",
+    "waitingApproval": "等待你批准",
+    "stalled": "较长时间没有进展",
+    "interrupted": "已中断"
+  },
+  "duration": {
+    "lessThanMinute": "不足 1 分钟",
+    "minutes": "{{mins}} 分钟",
+    "hours": "{{hours}} 小时",
+    "hoursMinutes": "{{hours}} 小时 {{mins}} 分钟"
+  },
+  "prompts": {
+    "retry": "上一次运行失败或停滞了。请从中断处继续处理分配给你的 Issue，完成后汇报结果。",
+    "issueResumed": "需求已恢复。请重新阅读正文和评论，再从中断处继续。"
+  },
+  "background": {
+    "taskFailedTitle": "项目托管后台任务异常",
+    "taskFailedMessage": "项目 {{cwd}}：后台任务执行异常（{{error}}）"
+  },
+  "heldByLabel": {
+    "itemWithLabel": "{{ref}}（{{label}}）",
+    "separator": "、",
+    "moreSuffix": " 等",
+    "summary": "{{count}} 个被标签拦下：{{items}}{{more}}"
+  },
+  "standby": {
+    "message": "项目 {{cwd}}：暂时没有可开工的需求，有新的会自动接手",
+    "messageWithHeld": "项目 {{cwd}}：暂时没有可开工的需求，有新的会自动接手。{{held}}"
+  },
+  "driver": {
+    "superseded": "该项目托管已被驾驶员「{{label}}」（{{id}}）接管，旧驾驶员操作已失效。",
+    "unavailableTitle": "项目托管驾驶员不可用",
+    "unavailableEventMessage": "驾驶员 \"{{driverId}}\" 已关闭或未安装，事件 {{eventKind}} 未能送达。请重新启用或切换驾驶员。",
+    "unavailableAttachMessage": "驾驶员 \"{{driverId}}\" 已关闭或未安装，已跳过会话接入回调。请重新启用或切换驾驶员。",
+    "unavailableNotifyMessage": "项目 {{cwd}} 当前使用的驾驶员 \"{{driverId}}\" 已关闭或未安装，事件暂无法送达，请重新启用或切换驾驶员。",
+    "unknown": "未知的自动驾驶驾驶员 \"{{id}}\"，可运行 `mira autopilot drivers` 查看可用驾驶员。",
+    "hookFailedTitle": "项目托管驾驶员回调异常",
+    "hookFailedMessage": "驾驶员 \"{{driverId}}\" 处理事件 {{eventKind}} 失败：{{error}}",
+    "eventDeliveryFailedTitle": "项目托管事件写入异常",
+    "eventDeliveryFailedMessage": "项目 {{cwd}}：记录事件 {{eventKind}} 失败（{{error}}）",
+    "attachFailedTitle": "项目托管驾驶员挂载失败",
+    "attachFailedMessage": "驾驶员 \"{{driverId}}\" 挂载项目 {{cwd}} 失败：{{error}}",
+    "detachFailedTitle": "项目托管驾驶员卸载异常",
+    "detachFailedMessage": "驾驶员 \"{{driverId}}\" 卸载项目 {{cwd}} 失败：{{error}}",
+    "notExternal": "只有外部驾驶员需要上报心跳，该项目当前的驾驶员是「{{label}}」（{{id}}）。",
+    "notRespondingTitle": "外部驾驶员无响应",
+    "notRespondingMessage": "项目 {{cwd}}：有 {{dutyCount}} 项事项已等待 {{minutes}} 分钟，秘书不可用，驾驶员保持不变。请处理这些事项或切换驾驶员。",
+    "secretaryTookOverTitle": "秘书已接手项目托管",
+    "secretaryTookOverMessage": "项目 {{cwd}}：外部驾驶员「{{fromLabel}}」已 {{minutes}} 分钟无响应，仍有 {{dutyCount}} 项待处理，现由秘书驾驶。",
+    "rollbackFailedTitle": "项目托管驾驶员回退失败",
+    "rollbackFailedLogMessage": "项目 {{cwd}}：切换失败后恢复原驾驶员「{{label}}」也失败（{{error}}），已保留原驾驶员记录。",
+    "rollbackFailedNotifyMessage": "项目 {{cwd}}：切换驾驶员失败后未能恢复「{{label}}」，请检查项目状态。",
+    "switchFailedTitle": "项目托管更换驾驶员失败",
+    "switchFailedLogMessage": "项目 {{cwd}}：无法从「{{from}}」切换为「{{to}}」，仍由原驾驶员「{{from}}」继续托管。",
+    "switchFailedLogMessageWithRollbackError": "项目 {{cwd}}：无法从「{{from}}」切换为「{{to}}」，仍由原驾驶员「{{from}}」继续托管。恢复原驾驶员时也出现异常。",
+    "switchFailedError": "无法切换为驾驶员「{{to}}」，仍由原驾驶员「{{from}}」继续托管。",
+    "postSwitchErrorTitle": "项目托管切换驾驶员后续步骤异常",
+    "postSwitchErrorMessage": "项目 {{cwd}}：已切换为「{{label}}」，但后续步骤「{{step}}」出现异常。",
+    "switchedTitle": "项目托管已更换驾驶员",
+    "switchedMessage": "项目 {{cwd}}：已将驾驶员从「{{from}}」切换为「{{to}}」",
+    "switchUnexpectedErrorTitle": "项目托管更换驾驶员异常",
+    "switchUnexpectedErrorLogMessage": "项目 {{cwd}}：更换项目托管驾驶员时发生意外错误。",
+    "switchUnexpectedError": "更换项目托管驾驶员时发生意外错误。"
+  },
+  "start": {
+    "alreadyRunningDriver": "该项目正在由「{{label}}」（{{id}}）托管运行中，未切换驾驶员。如需在不中断会话的情况下更换驾驶员，请执行：{{switchCommand}}",
+    "issueBoardRequired": "项目托管需要「需求看板」插件，请先安装并启用后再试。",
+    "startedTitle": "项目托管已启动",
+    "startedMessage": "项目 {{cwd}}：已开启托管（模式：{{mode}}，并发上限 {{batchSize}} 个，驾驶员：{{driver}}）",
+    "startedMessageConfirmBatches": "项目 {{cwd}}：已开启托管（模式：{{mode}}，并发上限 {{batchSize}} 个，驾驶员：{{driver}}，启用批间确认）",
+    "alreadyRunningPrefix": "自动驾驶已在运行。",
+    "ignoredLiveOptions": "以下参数没有生效：{{names}}。可在运行中直接调整：{{commands}}",
+    "ignoredRestartOptions": "以下参数没有生效：{{names}}。它们只在重新启动后生效：先执行 {{restart}} 做完当前任务，结束后再带上这些参数启动。",
+    "stillScopedToIds": "本次运行仍只做启动时指定的任务。如需在不停止的情况下扩大到全部任务，请执行：mira autopilot clear-scope {{cwdArg}}"
+  },
+  "errors": {
+    "noProjectEnabled": "当前没有开启项目托管的项目。",
+    "notRunning": "当前项目尚未开启项目托管。",
+    "targetTooSmall": "本次目标不能小于已完成和进行中的数量（至少为 {{committed}}）。如果想做完当前需求后不再补位，请使用「做完当前后停止」（stop --afterCurrent）。",
+    "sessionNotManaged": "会话 \"{{sessionId}}\" 当前不在活跃的项目托管中。",
+    "sessionAlreadySettled": "会话 \"{{sessionId}}\" 在项目托管中已结算。",
+    "sessionNotFoundAdopt": "找不到会话 \"{{sessionId}}\"，无法交回项目托管。",
+    "subagentNotAdoptable": "子智能体会话 \"{{sessionId}}\" 不能交回项目托管。",
+    "archivedNotAdoptable": "会话 \"{{sessionId}}\" 已归档或已释放，无法交回项目托管。",
+    "itemAlreadySettledAdopt": "会话 \"{{sessionId}}\"（{{issueId}}）已完成结算，无法再次交回托管。",
+    "mergedPrNotAdoptable": "会话 \"{{sessionId}}\" 的 PR 已合并，无法交回项目托管。",
+    "issueAlreadySettledAdopt": "需求 {{issueId}} 在项目托管中已完成结算，无法交回。",
+    "issueManagedByOtherSession": "需求 {{issueId}} 已由另一个活跃会话（{{otherSessionId}}）托管。",
+    "sessionNoIssueAdopt": "会话 \"{{sessionId}}\" 未绑定需求，无法交回项目托管。",
+    "globalCapAdopt": "已达到跨项目总并发上限（{{limit}}），暂时无法将「{{sessionId}}」交回托管。",
+    "attachDriverFailed": "将会话 \"{{sessionId}}\" 交回项目托管驾驶员失败。",
+    "attachDriverFailedWithDetail": "将会话 \"{{sessionId}}\" 交回项目托管驾驶员失败：{{detail}}。",
+    "noIssueSource": "当前项目没有可用的需求来源，请先配置需求来源，或使用「来源:编号」格式指定需求。",
+    "multipleIssueSources": "当前项目有多个需求来源（{{names}}），请使用「来源:编号」格式指定需求。",
+    "noPendingBatch": "当前没有等待确认的下一批任务。"
+  },
+  "config": {
+    "targetUpdatedTitle": "项目托管目标已调整",
+    "targetUpdatedUnlimited": "项目 {{cwd}}：不限数量，做完为止",
+    "targetUpdatedValue": "项目 {{cwd}}：本次目标改为 {{target}} 个",
+    "scopeClearedTitle": "项目托管已扩大到全部任务",
+    "scopeClearedMessage": "项目 {{cwd}}：不再只做启动时指定的任务",
+    "batchSizeUpdatedTitle": "项目托管并发数已调整",
+    "batchSizeUpdatedMessage": "项目 {{cwd}}：同时最多 {{batchSize}} 个"
+  },
+  "session": {
+    "driverPromptFailedTitle": "项目托管驱动指令发送失败",
+    "driverPromptFailedMessage": "向 {{issueId}}（{{sessionId}}）发送驱动指令失败：{{error}}",
+    "driverPromptSentTitle": "项目托管驾驶员已介入会话",
+    "driverPromptSentMessage": "已向 {{issueId}} 发送驱动指令：{{preview}}",
+    "reattachedTitle": "会话已交回项目托管",
+    "reattachedMessage": "第 {{batch}} 批已将会话 {{sessionId}} 交回项目托管（{{issueId}}）",
+    "attachFailedTitle": "项目托管绑定会话失败",
+    "attachFailedMessage": "驾驶员 \"{{driverId}}\" 绑定会话 {{sessionId}}（{{issueId}}）失败：{{error}}",
+    "adoptedExistingTitle": "项目托管接管已有会话",
+    "adoptedExistingMessage": "第 {{batch}} 批已将现有会话 {{sessionId}} 纳入托管（{{issueId}}）"
+  },
+  "drain": {
+    "finishingTitle": "项目托管开始收尾",
+    "finishingMessage": "项目 {{cwd}}：不再接新需求，当前需求做完后自动停止",
+    "resumedTitle": "项目托管继续接单",
+    "resumedMessage": "项目 {{cwd}}：已取消收尾，继续接手新需求"
+  },
+  "source": {
+    "configInvalidTitle": "项目托管需求源配置无效",
+    "configInvalidMessage": "项目 {{cwd}} 的需求源 \"{{sourceId}}\" 配置校验失败：{{error}}",
+    "pollFailedTitle": "项目托管拉取候选需求失败",
+    "pollFailedMessage": "项目 {{cwd}} 从 \"{{sourceId}}\" 拉取候选需求失败：{{error}}"
+  },
+  "dispatch": {
+    "waitingTitle": "项目托管等待会话槽位",
+    "waitingMessage": "项目 {{cwd}}：第 {{batch}} 批暂挂，等待占用中的会话结束后自动继续",
+    "resumedFromWaitingTitle": "项目托管已恢复派发",
+    "resumedFromWaitingMessage": "项目 {{cwd}}：槽位已释放，继续推进第 {{batch}} 批",
+    "failedTitle": "项目托管派发需求失败",
+    "failedMessage": "第 {{batch}} 批开工 {{issueId}} 失败：{{error}}",
+    "skippedTitle": "项目托管已跳过需求",
+    "skippedMessage": "第 {{batch}} 批跳过 {{issueId}}",
+    "skippedMessageWithReason": "第 {{batch}} 批跳过 {{issueId}}（原因：{{reason}}）",
+    "noSessionTitle": "项目托管开工未返回会话",
+    "noSessionMessage": "第 {{batch}} 批对 {{issueId}} 调用 issue.start 后未返回有效会话 ID",
+    "batchApprovedTitle": "项目托管批间确认已放行",
+    "batchApprovedMessage": "项目 {{cwd}}：已确认放行第 {{nextBatch}} 批（{{count}} 个需求）"
+  },
+  "queueHold": {
+    "heldTitle": "项目托管因队员排队暂缓开工",
+    "heldMessage": "项目 {{cwd}}：因队员排队暂缓开工（排队 {{queued}} 人，占用 {{occupancy}}，降到 {{resumeAt}} 人后自动继续）",
+    "clearedTitle": "项目托管已解除排队暂缓",
+    "resumedTitle": "项目托管已恢复开工",
+    "resumedDisabledMessage": "项目 {{cwd}}：已关闭排队暂缓配置（排队 {{queued}} 人，占用 {{occupancy}}），继续自动开工",
+    "clearedNothingToStartMessage": "项目 {{cwd}}：已解除排队暂缓——当前暂无可开工任务（排队 {{queued}} 人，占用 {{occupancy}}）",
+    "resumedEasedMessage": "项目 {{cwd}}：队员排队已缓解（排队 {{queued}} 人，占用 {{occupancy}}），继续自动开工"
+  },
+  "retry": {
+    "retryingTitle": "项目托管正在自动重试失败需求",
+    "retryingMessage": "第 {{batch}} 批 {{issueId}} 触发自动重试（第 1 次）",
+    "sendFailedTitle": "项目托管自动重试发送失败",
+    "sendFailedMessage": "向 {{issueId}}（{{sessionId}}）发送重试指令失败：{{error}}",
+    "rejectedTitle": "项目托管自动重试执行失败",
+    "rejectedMessage": "{{issueId}}（{{sessionId}}）自动重试被拒绝：{{error}}"
+  },
+  "userWait": {
+    "title": "有任务等你处理",
+    "kindApproval": "审批",
+    "kindQuestion": "提问",
+    "singleMessage": "[{{proj}}]「{{title}}」正在等你处理{{kind}}（已等待 {{wait}}）。",
+    "sameProjectItem": "「{{title}}」（已等待 {{wait}}）",
+    "multiProjectItem": "[{{proj}}]「{{title}}」（已等待 {{wait}}）",
+    "listSeparator": "、",
+    "overflowSuffix": "等共 {{total}} 项",
+    "sameProjectMessage": "[{{proj}}] 有 {{count}} 个任务正在等你处理：{{items}}{{suffix}}。",
+    "multiProjectMessage": "{{projects}} 个项目共有 {{count}} 个任务正在等你处理：{{items}}{{suffix}}。"
+  },
+  "batch": {
+    "startedWithTarget": "项目 {{cwd}}：已开工 {{count}} 个需求，本次目标 {{target}} 个",
+    "startedRollingWithTotal": "项目 {{cwd}}：已启动滚动托管（当前并发 {{count}} 个，共 {{total}} 个需求）",
+    "startedRolling": "项目 {{cwd}}：已启动滚动托管（{{count}} 个需求）",
+    "startedBatch": "项目 {{cwd}}：第 {{batch}} 批已开始（{{count}} 个需求）",
+    "completedMessage": "第 {{batch}} 批已完成：合并 {{merged}}，已完成 {{completed}}，PR 待合并 {{prOpen}}，失败 {{failed}}，接手 {{takenOver}}，跳过 {{skipped}}"
+  },
+  "stop": {
+    "reasonUser": "已由用户停止",
+    "reasonTargetReached": "目标已达成，共完成 {{done}} 个",
+    "reasonDrained": "当前需求已做完，共完成 {{done}} 个",
+    "reasonNoItems": "没有可选择的需求",
+    "reasonFailureRateRolling": "近期已完成需求失败占比超过 50%",
+    "reasonFailureRateBatch": "连续两批失败占比超过 50%",
+    "message": "项目 {{cwd}}：项目托管已停止（{{reason}}）",
+    "messageWithHeld": "项目 {{cwd}}：项目托管已停止（{{reason}}）。{{held}}"
+  }
+}

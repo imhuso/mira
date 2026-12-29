@@ -31,7 +31,7 @@ import {
 } from "../rpc/privacy-rpc.ts";
 import type { RuntimeService } from "../runtime-service.ts";
 import type { AskManager, PendingAskView } from "./ask-tool.ts";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
+import type { MiraConfigStore } from "../mira-config.ts";
 
 export const CORE_PRIVACY_TOOL_PROVIDER_ID = "mira.core.privacy";
 
@@ -157,11 +157,6 @@ function splitTerms(raw: string): string[] {
 }
 
 export function createCorePrivacyToolProvider(kernel: Kernel): ToolProvider {
-  const isEnglish = () =>
-    isEnglishUiLanguage(
-      kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-    );
-
   const service = () => kernel.services.tryGet<PrivacyService>("privacy");
   const configHost = (): PrivacyToolHost | undefined => {
     const configService = kernel.services.tryGet<LayeredConfigService>("config.layered");
@@ -215,9 +210,7 @@ export function createCorePrivacyToolProvider(kernel: Kernel): ToolProvider {
     const fields: PendingAskView["fields"] = [
       {
         name: ASK_TERMS_FIELD,
-        label: isEnglish()
-          ? "Words or phrases that must never be sent to a model (one per line)"
-          : "绝不能发给模型的词或短语（每行一个）",
+        label: "Words or phrases that must never be sent to a model (one per line)",
         type: "text",
         required: true,
       },
@@ -227,12 +220,9 @@ export function createCorePrivacyToolProvider(kernel: Kernel): ToolProvider {
         asks.openDecision(
           {
             sessionId,
-            title: isEnglish()
-              ? "Privacy: words to mask before sending"
-              : "隐私：发送前需要脱敏的词",
-            description: isEnglish()
-              ? "These values stay on this Mac. They are matched exactly and replaced with placeholders."
-              : "这些内容只保存在本机，发送前会被替换成占位符。",
+            title: "Privacy: words to mask before sending",
+            description:
+              "These values stay on this Mac. They are matched exactly and replaced with placeholders.",
             fields,
             userOnly: true,
             secretAnswers: true,
@@ -255,12 +245,9 @@ export function createCorePrivacyToolProvider(kernel: Kernel): ToolProvider {
       if (call.name !== "privacy") {
         return errorResult(`Unknown tool "${call.name}"`);
       }
-      const isEn = isEnglish();
       const svc = service();
       if (!svc) {
-        return errorResult(
-          isEn ? "Privacy masking is not available in this Core" : "当前 Core 未启用隐私脱敏服务",
-        );
+        return errorResult("Privacy masking is not available in this Core");
       }
       const host = configHost();
       const args = call.arguments;
@@ -295,9 +282,7 @@ export function createCorePrivacyToolProvider(kernel: Kernel): ToolProvider {
               const cwd = ctx?.cwd;
               if (!cwd) {
                 return errorResult(
-                  isEn
-                    ? "action=preview with a path needs the session workspace; no working directory is available."
-                    : "action=preview 的文件模式需要会话工作目录；当前没有可用的工作目录。",
+                  "action=preview with a path needs the session workspace; no working directory is available.",
                 );
               }
               const file = readPreviewFile(args.path, cwd);
@@ -420,11 +405,7 @@ export function createCorePrivacyToolProvider(kernel: Kernel): ToolProvider {
             if (values.length === 0) {
               const asks = kernel.services.tryGet<AskManager>("asks");
               if (!asks || !sessionId) {
-                return errorResult(
-                  isEn
-                    ? "request_terms needs a session to ask the user in"
-                    : "request_terms 需要在有效会话中向用户提问",
-                );
+                return errorResult("request_terms needs a session to ask the user in");
               }
               const typed = await askForTerms(asks, sessionId);
               if (typed === undefined) {
@@ -461,11 +442,7 @@ export function createCorePrivacyToolProvider(kernel: Kernel): ToolProvider {
   };
 
   function failHost(): never {
-    throw new Error(
-      isEnglish()
-        ? "Privacy settings are read-only: configuration service unavailable"
-        : "隐私设置不可写：配置服务未就绪",
-    );
+    throw new Error("Privacy settings are read-only: configuration service unavailable");
   }
 }
 

@@ -7,7 +7,6 @@ import {
   type ToolProvider,
   type ToolResult,
 } from "@mira/tool-api";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import type { TeamModeService } from "../team-mode-service.ts";
 
 export const CORE_TEAM_MODE_TOOL_PROVIDER_ID = "core.team-mode";
@@ -46,25 +45,19 @@ export const TEAM_MODE_TOOL_DEFINITION: ToolDefinition = {
 };
 
 export function createCoreTeamModeToolProvider(kernel: Kernel): ToolProvider {
-  const isEnglish = () =>
-    isEnglishUiLanguage(
-      kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-    );
-
   return {
     id: CORE_TEAM_MODE_TOOL_PROVIDER_ID,
     listTools(): readonly ToolDefinition[] {
       return [TEAM_MODE_TOOL_DEFINITION];
     },
     async callTool(call: ToolCall, ctx?: ToolContext): Promise<ToolResult> {
-      const isEn = isEnglish();
       const teamMode = kernel.services.tryGet<TeamModeService>("teamMode");
       if (!teamMode) {
         return {
           content: [
             {
               type: "text",
-              text: isEn ? "TeamModeService is not available." : "团队模式服务不可用。",
+              text: "TeamModeService is not available.",
             },
           ],
           isError: true,
@@ -79,8 +72,8 @@ export function createCoreTeamModeToolProvider(kernel: Kernel): ToolProvider {
           ? call.arguments.action.trim().toLowerCase()
           : "status";
 
-      const errorResult = (en: string, zh: string): ToolResult => ({
-        content: [{ type: "text", text: isEn ? en : zh }],
+      const errorResult = (text: string): ToolResult => ({
+        content: [{ type: "text", text }],
         isError: true,
       });
       const rawTo =
@@ -91,7 +84,6 @@ export function createCoreTeamModeToolProvider(kernel: Kernel): ToolProvider {
         if (to !== "standard" && to !== "strict") {
           return errorResult(
             `Invalid "to" for raise_rigor: "${to}". Expected standard or strict.`,
-            `raise_rigor 的 to「${to}」无效，仅支持 standard、strict。`,
           );
         }
         const level = teamMode.raiseRigor(sessionId, to);
@@ -99,9 +91,7 @@ export function createCoreTeamModeToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Session rigor floor is now **${level}** (raise only; never lowered by this action). Read \`team://rigor\` for merge readiness.`
-                : `会话严谨度下限现为 **${level}**（只升不降）。合并就绪状态请读取 \`team://rigor\`。`,
+              text: `Session rigor floor is now **${level}** (raise only; never lowered by this action). Read \`team://rigor\` for merge readiness.`,
             },
           ],
         };
@@ -111,16 +101,12 @@ export function createCoreTeamModeToolProvider(kernel: Kernel): ToolProvider {
         if (rawTo !== "self" && rawTo !== "standard") {
           return errorResult(
             `lower_rigor requires "to": self or standard (got "${rawTo}").`,
-            `lower_rigor 需要 to 为 self 或 standard（当前为「${rawTo}」）。`,
           );
         }
         const reason =
           typeof call.arguments.reason === "string" ? call.arguments.reason.trim() : "";
         if (!reason) {
-          return errorResult(
-            'lower_rigor requires a non-empty "reason".',
-            "lower_rigor 需要填写非空的 reason。",
-          );
+          return errorResult('lower_rigor requires a non-empty "reason".');
         }
         try {
           const res = await teamMode.requestRigorLower({
@@ -132,16 +118,13 @@ export function createCoreTeamModeToolProvider(kernel: Kernel): ToolProvider {
           if (!res.approved) {
             return errorResult(
               `The user did not approve lowering rigor for ${res.headSha.slice(0, 8)}; the rigor level is unchanged. Do not retry without new information from the user.`,
-              `用户未批准将 ${res.headSha.slice(0, 8)} 的严谨度下调，严谨度保持不变；没有用户的新意见前不要重复发起。`,
             );
           }
           return {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `The user approved lowering rigor to **${res.override.to}** for HEAD ${res.override.headSha.slice(0, 8)} (expires when the commit changes).`
-                  : `用户已批准将 HEAD ${res.override.headSha.slice(0, 8)} 的严谨度下调为 **${res.override.to}**（提交变更后自动失效）。`,
+                text: `The user approved lowering rigor to **${res.override.to}** for HEAD ${res.override.headSha.slice(0, 8)} (expires when the commit changes).`,
               },
             ],
           };
@@ -169,9 +152,7 @@ export function createCoreTeamModeToolProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Invalid action "${rawAction}". Expected one of: on, off, status, raise_rigor, lower_rigor.`
-                  : `无效的操作「${rawAction}」，仅支持：on、off、status、raise_rigor、lower_rigor。`,
+                text: `Invalid action "${rawAction}". Expected one of: on, off, status, raise_rigor, lower_rigor.`,
               },
             ],
             isError: true,
@@ -191,31 +172,21 @@ export function createCoreTeamModeToolProvider(kernel: Kernel): ToolProvider {
       });
       const rigorLevel = rigor.raised ?? rigor.default;
       const lines = [
-        isEn
-          ? `Team mode: **${state.mode}** · Rigor: **${rigorLevel}** · Lead guard: **${state.guardEnabled ? "on" : "off"}** · Locked: **${state.userLocked ? "yes" : "no"}** · Source: **${state.source}**`
-          : `团队模式：**${state.mode}** · 严谨度：**${rigorLevel}** · 主控护栏：**${state.guardEnabled ? "开启" : "关闭"}** · 锁定：**${state.userLocked ? "是" : "否"}** · 来源：**${state.source}**`,
+        `Team mode: **${state.mode}** · Rigor: **${rigorLevel}** · Lead guard: **${state.guardEnabled ? "on" : "off"}** · Locked: **${state.userLocked ? "yes" : "no"}** · Source: **${state.source}**`,
       ];
       if (state.escalationReason) {
-        lines.push(
-          isEn
-            ? `Escalation: ${state.escalationReason}`
-            : `升级原因：${state.escalationReason}`,
-        );
+        lines.push(`Escalation: ${state.escalationReason}`);
       }
       if (state.configErrors.length > 0) {
         lines.push(
-          isEn
-            ? `Config warnings:\n${state.configErrors.map((e) => `- ${e}`).join("\n")}`
-            : `配置警告：\n${state.configErrors.map((e) => `- ${e}`).join("\n")}`,
+          `Config warnings:\n${state.configErrors.map((e) => `- ${e}`).join("\n")}`,
         );
       }
       if (state.userLocked) {
         // Surface the user-owned switches clearly so the lead never
         // retries turning team mode off or runs CLI unlock commands via bash.
         lines.push(
-          isEn
-            ? `Locked by the user (user-only switch — do NOT execute via bash yourself): ask the user to toggle team mode in the UI, or have the user run \`mira session team off --session ${state.sessionId}\` (exit team mode) or \`mira team guard off --session ${state.sessionId}\` (keep team mode, disable only the lead guard) in their terminal.`
-            : `已由用户锁定（用户专属开关，代理切勿自行通过 bash 执行）：请提示用户在界面切换团队模式，或由用户在终端运行 \`mira session team off --session ${state.sessionId}\`（退出团队模式）或 \`mira team guard off --session ${state.sessionId}\`（保留团队模式、仅关闭主控护栏）。`,
+          `Locked by the user (user-only switch — do NOT execute via bash yourself): ask the user to toggle team mode in the UI, or have the user run \`mira session team off --session ${state.sessionId}\` (exit team mode) or \`mira team guard off --session ${state.sessionId}\` (keep team mode, disable only the lead guard) in their terminal.`,
         );
       }
       if (state.mode === "on" && typeof teamMode.ensureSessionLeadContext === "function") {

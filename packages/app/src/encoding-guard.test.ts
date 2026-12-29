@@ -58,7 +58,7 @@ describe("incomingWriteText", () => {
 });
 
 describe("core.encoding-guard hook", () => {
-  const hook = createEncodingGuardHook({ isEnglish: () => false });
+  const hook = createEncodingGuardHook();
 
   it("write 含转义中文被拒，原因含片段与改法", async () => {
     const verdict = await hook.run({

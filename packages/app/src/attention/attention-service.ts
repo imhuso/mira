@@ -20,9 +20,11 @@ import {
   isTransientSourcePollFailure,
 } from "../automation-service.ts";
 import { AppError } from "../errors.ts";
+import { createScopedTranslator } from "../i18n/index.ts";
+import attentionEn from "../locales/en/attention.json";
+import attentionZhCn from "../locales/zh-CN/attention.json";
 import {
   computeProjectStorageId,
-  isEnglishUiLanguage,
   type MiraConfigStore,
   resolveCanonicalProjectRoot,
 } from "../mira-config.ts";
@@ -175,6 +177,11 @@ function deriveProjectMeta(cwd: string | undefined): {
   return resolved;
 }
 
+const ATTENTION_CATALOGS = { en: attentionEn, "zh-CN": attentionZhCn };
+type AttentionTranslator = ReturnType<
+  typeof createScopedTranslator<typeof attentionEn>
+>;
+
 function buildAgentAttentionPresentation(
   agent: {
     readonly id: string;
@@ -182,7 +189,7 @@ function buildAgentAttentionPresentation(
     readonly role: string;
   },
   reason: Exclude<AgentAttentionReason, "approval">,
-  isEn: boolean,
+  t: AttentionTranslator,
 ): {
   readonly title: string;
   readonly summary: string;
@@ -192,21 +199,19 @@ function buildAgentAttentionPresentation(
   switch (reason) {
     case "failed_capability":
       return {
-        title: isEn ? `Teammate failed · ${who}` : `队员执行失败 · ${who}`,
-        summary: isEn
-          ? "This role lacks the permissions or tools required for the task."
-          : "当前角色权限或工具不足，无法完成这项任务。",
+        title: t("agent.failedCapability.title", { who }),
+        summary: t("agent.failedCapability.summary"),
         actions: [
           {
             id: "tell_lead",
-            label: isEn ? "Hand to lead" : "交给主控处理",
+            label: t("actions.tellLead"),
             command: "agents.tellLead",
             params: { id: agent.id },
             primary: true,
           },
           {
             id: "dismiss",
-            label: isEn ? "Dismiss" : "忽略",
+            label: t("actions.dismiss"),
             command: "agents.dismiss",
             params: { id: agent.id },
           },
@@ -214,21 +219,19 @@ function buildAgentAttentionPresentation(
       };
     case "failed":
       return {
-        title: isEn ? `Teammate failed · ${who}` : `队员执行失败 · ${who}`,
-        summary: isEn
-          ? "Teammate failed and the lead has stopped; decide how to proceed."
-          : "队员执行失败，主控已停下，需要你决定下一步。",
+        title: t("agent.failed.title", { who }),
+        summary: t("agent.failed.summary"),
         actions: [
           {
             id: "redispatch",
-            label: isEn ? "Redispatch" : "重新派发",
+            label: t("actions.redispatch"),
             command: "agents.redispatch",
             params: { id: agent.id },
             primary: true,
           },
           {
             id: "dismiss",
-            label: isEn ? "Dismiss" : "忽略",
+            label: t("actions.dismiss"),
             command: "agents.dismiss",
             params: { id: agent.id },
           },
@@ -236,21 +239,19 @@ function buildAgentAttentionPresentation(
       };
     case "conflict":
       return {
-        title: isEn ? `Merge conflict · ${who}` : `合并冲突 · ${who}`,
-        summary: isEn
-          ? "Changes conflicted during merge and the lead has stopped."
-          : "改动合并时发生冲突，主控已停下。",
+        title: t("agent.conflict.title", { who }),
+        summary: t("agent.conflict.summary"),
         actions: [
           {
             id: "tell_lead",
-            label: isEn ? "Hand to lead" : "交给主控处理",
+            label: t("actions.tellLead"),
             command: "agents.tellLead",
             params: { id: agent.id },
             primary: true,
           },
           {
             id: "discard_isolation",
-            label: isEn ? "Discard changes" : "放弃改动",
+            label: t("actions.discardChanges"),
             command: "agents.isolation",
             params: { id: agent.id, action: "discard" },
             destructive: true,
@@ -259,21 +260,19 @@ function buildAgentAttentionPresentation(
       };
     case "unmerged":
       return {
-        title: isEn ? `Unmerged changes · ${who}` : `改动未合并 · ${who}`,
-        summary: isEn
-          ? "The lead has stopped with unmerged changes remaining."
-          : "主控已停下，还有改动尚未合并。",
+        title: t("agent.unmerged.title", { who }),
+        summary: t("agent.unmerged.summary"),
         actions: [
           {
             id: "apply_isolation",
-            label: isEn ? "Merge changes" : "合并改动",
+            label: t("actions.mergeChanges"),
             command: "agents.isolation",
             params: { id: agent.id, action: "apply" },
             primary: true,
           },
           {
             id: "discard_isolation",
-            label: isEn ? "Discard changes" : "放弃改动",
+            label: t("actions.discardChanges"),
             command: "agents.isolation",
             params: { id: agent.id, action: "discard" },
             destructive: true,
@@ -282,14 +281,12 @@ function buildAgentAttentionPresentation(
       };
     case "stalled":
       return {
-        title: isEn ? `Teammate stalled · ${who}` : `队员已停滞 · ${who}`,
-        summary: isEn
-          ? "Teammate has stopped making progress and the lead has stopped."
-          : "队员长时间无进展，主控已停下。",
+        title: t("agent.stalled.title", { who }),
+        summary: t("agent.stalled.summary"),
         actions: [
           {
             id: "stop",
-            label: isEn ? "Stop subagent" : "停止子代理",
+            label: t("actions.stopSubagent"),
             command: "agents.stop",
             params: { id: agent.id },
             destructive: true,
@@ -298,21 +295,19 @@ function buildAgentAttentionPresentation(
       };
     case "hard_cap":
       return {
-        title: isEn ? `Request cap reached · ${who}` : `达到请求上限 · ${who}`,
-        summary: isEn
-          ? "Teammate reached the request cap and the lead has stopped without taking over."
-          : "队员已达请求上限，主控已停下且无人接手。",
+        title: t("agent.hardCap.title", { who }),
+        summary: t("agent.hardCap.summary"),
         actions: [
           {
             id: "tell_lead",
-            label: isEn ? "Hand to lead" : "交给主控处理",
+            label: t("actions.tellLead"),
             command: "agents.tellLead",
             params: { id: agent.id },
             primary: true,
           },
           {
             id: "stop",
-            label: isEn ? "Stop subagent" : "停止子代理",
+            label: t("actions.stopSubagent"),
             command: "agents.stop",
             params: { id: agent.id },
             destructive: true,
@@ -408,8 +403,9 @@ export class AttentionService {
     await store.kv.set(DISMISSED_KV_KEY, obj);
   }
 
-  private isEnglish(): boolean {
-    return isEnglishUiLanguage(
+  private createTranslator() {
+    return createScopedTranslator(
+      ATTENTION_CATALOGS,
       this.deps.kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
     );
   }
@@ -738,7 +734,7 @@ export class AttentionService {
     const pendingAskSessions = new Set(
       (askManager?.listPending() ?? []).map((a) => a.sessionId),
     );
-    const isEn = this.isEnglish();
+    const t = this.createTranslator();
     for (const session of candidateSessions) {
       const outcome = session.outcome;
       if (
@@ -757,9 +753,7 @@ export class AttentionService {
       const proj = deriveProjectMeta(session.projectCwd ?? session.cwd);
       const label = session.title || session.id.slice(0, 8);
       const stateLabel =
-        outcome.state === "blocked"
-          ? isEn ? "Blocked" : "受阻"
-          : isEn ? "Needs you" : "需要你处理";
+        outcome.state === "blocked" ? t("outcome.blocked") : t("outcome.needsUser");
       items.push({
         id,
         kind: "outcome",
@@ -774,14 +768,14 @@ export class AttentionService {
         actions: [
           {
             id: "continue",
-            label: isEn ? "Continue" : "继续",
+            label: t("actions.continue"),
             command: "session.continue",
             params: { sessionId: session.id, force: true },
             primary: true,
           },
           {
             id: "archive",
-            label: isEn ? "Archive" : "归档",
+            label: t("actions.archive"),
             command: "session.archive",
             params: { sessionId: session.id },
           },
@@ -1107,7 +1101,7 @@ export class AttentionService {
       const { title, summary, actions } = buildAgentAttentionPresentation(
         agent,
         att.reason,
-        isEn,
+        t,
       );
 
       items.push({
@@ -1162,7 +1156,7 @@ export class AttentionService {
           actions: [
             {
               id: "dismiss",
-              label: isEn ? "Dismiss" : "忽略",
+              label: t("actions.dismiss"),
               command: "attention.dismiss",
               params: { id: alert.id },
             },

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -1402,42 +1401,6 @@ export const VALID_PROJECT_SORT_ORDERS: readonly ProjectSortOrder[] = [
 
 export function isValidLanguagePreference(v: unknown): v is LanguagePreference {
   return typeof v === "string" && (VALID_LANGUAGES as readonly string[]).includes(v);
-}
-
-let macPrimaryLanguage: string | undefined;
-
-/** Apps launched from Finder get no locale variables, so ask macOS for its first language (cached). */
-function readMacPrimaryLanguage(): string {
-  if (macPrimaryLanguage === undefined) {
-    try {
-      const out = execFileSync("/usr/bin/defaults", ["read", "-g", "AppleLanguages"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        timeout: 2000,
-      });
-      macPrimaryLanguage = /[A-Za-z][\w-]*/.exec(out)?.[0] ?? "";
-    } catch {
-      macPrimaryLanguage = "";
-    }
-  }
-  return macPrimaryLanguage;
-}
-
-function systemLanguage(): string {
-  for (const value of [process.env.LC_ALL, process.env.LC_MESSAGES, process.env.LANG]) {
-    if (value && !/^(c|posix)(\.|$)/i.test(value)) return value;
-  }
-  return process.platform === "darwin" ? readMacPrimaryLanguage() : "";
-}
-
-/**
- * Whether user-facing Core text should be English. Only an explicit `system` follows the OS
- * locale; an unset or invalid language uses `DEFAULT_LANGUAGE`.
- */
-export function isEnglishUiLanguage(language: unknown): boolean {
-  const pref = isValidLanguagePreference(language) ? language : DEFAULT_LANGUAGE;
-  if (pref !== "system") return pref === "en";
-  return !systemLanguage().toLowerCase().startsWith("zh");
 }
 
 export function isValidFontSizeScale(v: unknown): v is FontSizeScale {

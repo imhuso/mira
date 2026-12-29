@@ -276,7 +276,7 @@ describe("AutomationService & AutopilotService skip reasons and blockers", () =>
         disable: async () => ({}) as never,
         enable: async () => ({}) as never,
       } as never,
-      isEnglish: () => false,
+      getLanguage: () => "zh-CN",
       dispatchCommand: async (_cmd, args) => {
         const id = (args?.ids as string[])?.[0] ?? "";
         dispatchLog.push(id);
@@ -376,7 +376,7 @@ describe("AutomationService & AutopilotService skip reasons and blockers", () =>
         disable: async () => ({}) as never,
         enable: async () => ({}) as never,
       } as never,
-      isEnglish: () => false,
+      getLanguage: () => "zh-CN",
       dispatchCommand: async () => {
         eligible = false;
         return {

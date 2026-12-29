@@ -1,0 +1,39 @@
+{
+  "onceSkipReason": {
+    "overlap": "上一次运行还未结束",
+    "active_sessions_full": "同时运行的会话已满",
+    "outside_window": "不在允许的运行时段内",
+    "paused": "所有自动化已暂停",
+    "quota_exceeded": "已达今日运行次数上限",
+    "budget_exceeded": "已达今日 token 上限",
+    "claim_conflict": "该 Issue 已有会话在处理",
+    "claim_expired": "该 Issue 的原认领已过期",
+    "claim_bind_failed": "认领该 Issue 失败",
+    "blocked_by_dependencies": "该 Issue 还有未完成的依赖",
+    "blocking_label": "该 Issue 带有暂缓处理的标签",
+    "unauthorized": "该 Issue 未获授权开工",
+    "pending_review": "该 Issue 正在等待审核",
+    "already_claimed": "该 Issue 已被认领",
+    "branch_or_pr_exists": "该 Issue 已有分支或 PR",
+    "parent_issue": "该 Issue 还有未完成的子 Issue",
+    "path_overlap": "涉及的文件与进行中的工作重叠",
+    "not_ready": "该 Issue 当前不可开工"
+  },
+  "onceSkippedMessage": "已到执行时间，但任务没有开始：{{reason}}。不会自动重试。",
+  "budget": {
+    "autoWarnTitle": "自动化「{{name}}」今日用量预警",
+    "autoWarnMessage": "今日已消耗 {{used}} / {{limit}} tokens（{{pct}}%），接近每日上限。",
+    "globalWarnTitle": "自动化全局今日用量预警",
+    "globalWarnMessage": "所有自动化今日累计消耗 {{used}} / {{limit}} tokens（{{pct}}%），接近全局每日上限。",
+    "perRunBlockerPoint": "超出单次运行 token 上限",
+    "perRunBlockerSummary": "自动化「{{name}}」超出单次运行 token 上限（{{used}} / {{limit}} tokens）",
+    "perRunStoppedTitle": "自动化「{{name}}」超出单次用量上限",
+    "perRunStoppedMessage": "本次运行已消耗 {{used}} tokens（单次上限 {{limit}}），会话已自动中断。",
+    "globalDailyPausedTitle": "已达所有自动化今日 token 上限",
+    "globalDailyPausedMessage": "所有自动化今日已累计使用 {{used}} / {{limit}} tokens，「{{name}}」已暂停新运行，明天自动恢复。",
+    "autoDailyPausedTitle": "自动化「{{name}}」已达今日 token 上限",
+    "autoDailyPausedMessage": "今日已使用 {{used}} / {{limit}} tokens，已暂停新运行，明天自动恢复。",
+    "globalDailyManualError": "已达所有自动化每日 token 上限（{{used}} / {{limit}} tokens）",
+    "autoDailyManualError": "自动化「{{name}}」已达今日 token 上限（{{used}} / {{limit}} tokens）"
+  }
+}

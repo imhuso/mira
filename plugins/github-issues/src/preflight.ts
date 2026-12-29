@@ -140,6 +140,17 @@ const TEXT = {
       unknown: "未能识别",
     } satisfies Record<CredentialKind, string>,
     credentialLine: (k: string) => `当前凭证：${k}`,
+    guidanceHeader: (perms: string) => `修复方法（缺少：${perms}）：`,
+    guidanceApp: (perms: string) =>
+      `- GitHub App：GitHub → Settings → Developer settings → GitHub Apps → 该 App → Permissions & events → Repository permissions，勾选 ${perms} → Save changes；保存后到该 App 的 Installation 页面确认接受新权限（组织仓库需要组织 owner 批准）。`,
+    guidanceFineGrained: (perms: string, slug: string) =>
+      `- 细粒度令牌（fine-grained PAT）：GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → 编辑该 token → Repository permissions，勾选 ${perms}（Metadata 自动为只读）→ Update token；并确认 ${slug} 在该 token 的仓库范围内。`,
+    guidanceClassic:
+      "- 经典令牌 / gh 登录：需要 `repo` scope（包含 `repo:status`）。经典令牌请到 Settings → Developer settings → Personal access tokens (classic) 编辑并勾选 `repo`（另请确认组织已授权 SSO、令牌未过期）。gh 登录可直接刷新权限：\n\n```bash\ngh auth refresh -s repo\n```",
+    guidanceSelfCheck: (slug: string, ref: string) =>
+      `只读自检（使用你自己的 gh 登录）：\n\n\`\`\`bash\ngh api repos/${slug}/commits/${ref}/status\ngh api repos/${slug}/commits/${ref}/check-runs\n\`\`\`\n\n注意：这两条用的是你自己的 gh 登录，能读到不代表 Mira 实际使用的凭证（App 安装令牌或已配置的令牌）也能读到；请运行以下命令用 Mira 自己的凭证检测：\n\n\`\`\`bash\nmira github preflight --repo ${slug}\n\`\`\``,
+    ciPermissionRefused: (status?: number) =>
+      `CI 状态查询被拒绝${status ? `（HTTP ${status}）` : ""}：这是 Mira 所用 GitHub 凭证的权限问题，不是仓库没配 CI。`,
   },
   en: {
     labels: {
@@ -184,6 +195,17 @@ const TEXT = {
       unknown: "Unknown",
     } satisfies Record<CredentialKind, string>,
     credentialLine: (k: string) => `Credential: ${k}`,
+    guidanceHeader: (perms: string) => `How to fix (missing: ${perms}):`,
+    guidanceApp: (perms: string) =>
+      `- GitHub App: GitHub → Settings → Developer settings → GitHub Apps → your App → Permissions & events → Repository permissions, set ${perms} → Save changes. Then open the App's installation page and accept the new permissions (organization repositories need an owner to approve).`,
+    guidanceFineGrained: (perms: string, slug: string) =>
+      `- Fine-grained personal access token: GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → edit this token → Repository permissions, set ${perms} (Metadata is read-only automatically) → Update token. Make sure ${slug} is in the token's repository access.`,
+    guidanceClassic:
+      "- Classic token / gh login: needs the `repo` scope (includes `repo:status`). For a classic token, edit it under Settings → Developer settings → Personal access tokens (classic) and tick `repo` (also verify SSO authorization and expiration). For gh login, refresh scopes:\n\n```bash\ngh auth refresh -s repo\n```",
+    guidanceSelfCheck: (slug: string, ref: string) =>
+      `Read-only self-check (uses your own gh login):\n\n\`\`\`bash\ngh api repos/${slug}/commits/${ref}/status\ngh api repos/${slug}/commits/${ref}/check-runs\n\`\`\`\n\nNote: these use your own gh login. Succeeding there does not mean the credential Mira uses (App installation token or configured token) can read them. Check with Mira's own credential:\n\n\`\`\`bash\nmira github preflight --repo ${slug}\n\`\`\``,
+    ciPermissionRefused: (status?: number) =>
+      `CI status query was refused${status ? ` (HTTP ${status})` : ""}: this is a permission problem with Mira's GitHub credential, not a repository without CI.`,
   },
 } as const;
 
@@ -616,6 +638,7 @@ function permissionList(missing: readonly PreflightItemId[]): string {
  */
 export function buildGithubPermissionGuidance(input: PermissionGuidanceInput): string {
   const lang = input.lang ?? "zh";
+  const t = TEXT[lang];
   const missing =
     input.missing && input.missing.length > 0
       ? input.missing
@@ -625,50 +648,18 @@ export function buildGithubPermissionGuidance(input: PermissionGuidanceInput): s
   const slug = `${input.owner}/${input.repo}`;
   const kind = input.credentialKind;
   const showAll = kind === "unknown" || kind === "anonymous";
-  const sections: string[] = [];
+  const sections: string[] = [t.guidanceHeader(perms)];
 
-  if (lang === "en") {
-    sections.push(`How to fix (missing: ${perms}):`);
-    if (showAll || kind === "app") {
-      sections.push(
-        `- GitHub App: GitHub → Settings → Developer settings → GitHub Apps → your App → Permissions & events → Repository permissions, set ${perms} → Save changes. Then open the App's installation page and accept the new permissions (organization repositories need an owner to approve).`,
-      );
-    }
-    if (showAll || kind === "fine_grained") {
-      sections.push(
-        `- Fine-grained personal access token: GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → edit this token → Repository permissions, set ${perms} (Metadata is read-only automatically) → Update token. Make sure ${slug} is in the token's repository access.`,
-      );
-    }
-    if (showAll || kind === "classic") {
-      sections.push(
-        "- Classic token / gh login: needs the `repo` scope (includes `repo:status`). For a classic token, edit it under Settings → Developer settings → Personal access tokens (classic) and tick `repo` (also verify SSO authorization and expiration). For gh login, refresh scopes:\n\n```bash\ngh auth refresh -s repo\n```",
-      );
-    }
-    sections.push(
-      `Read-only self-check (uses your own gh login):\n\n\`\`\`bash\ngh api repos/${slug}/commits/${ref}/status\ngh api repos/${slug}/commits/${ref}/check-runs\n\`\`\`\n\nNote: these use your own gh login. Succeeding there does not mean the credential Mira uses (App installation token or configured token) can read them. Check with Mira's own credential:\n\n\`\`\`bash\nmira github preflight --repo ${slug}\n\`\`\``,
-    );
-    return sections.join("\n\n");
-  }
-
-  sections.push(`修复方法（缺少：${perms}）：`);
   if (showAll || kind === "app") {
-    sections.push(
-      `- GitHub App：GitHub → Settings → Developer settings → GitHub Apps → 该 App → Permissions & events → Repository permissions，勾选 ${perms} → Save changes；保存后到该 App 的 Installation 页面确认接受新权限（组织仓库需要组织 owner 批准）。`,
-    );
+    sections.push(t.guidanceApp(perms));
   }
   if (showAll || kind === "fine_grained") {
-    sections.push(
-      `- 细粒度令牌（fine-grained PAT）：GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → 编辑该 token → Repository permissions，勾选 ${perms}（Metadata 自动为只读）→ Update token；并确认 ${slug} 在该 token 的仓库范围内。`,
-    );
+    sections.push(t.guidanceFineGrained(perms, slug));
   }
   if (showAll || kind === "classic") {
-    sections.push(
-      "- 经典令牌 / gh 登录：需要 `repo` scope（包含 `repo:status`）。经典令牌请到 Settings → Developer settings → Personal access tokens (classic) 编辑并勾选 `repo`（另请确认组织已授权 SSO、令牌未过期）。gh 登录可直接刷新权限：\n\n```bash\ngh auth refresh -s repo\n```",
-    );
+    sections.push(t.guidanceClassic);
   }
-  sections.push(
-    `只读自检（使用你自己的 gh 登录）：\n\n\`\`\`bash\ngh api repos/${slug}/commits/${ref}/status\ngh api repos/${slug}/commits/${ref}/check-runs\n\`\`\`\n\n注意：这两条用的是你自己的 gh 登录，能读到不代表 Mira 实际使用的凭证（App 安装令牌或已配置的令牌）也能读到；请运行以下命令用 Mira 自己的凭证检测：\n\n\`\`\`bash\nmira github preflight --repo ${slug}\n\`\`\``,
-  );
+  sections.push(t.guidanceSelfCheck(slug, ref));
   return sections.join("\n\n");
 }
 
@@ -680,9 +671,6 @@ export function formatCiPermissionGateHint(
   input: Omit<PermissionGuidanceInput, "missing"> & { readonly status?: number },
 ): string {
   const lang = input.lang ?? "zh";
-  const head =
-    lang === "en"
-      ? `CI status query was refused${input.status ? ` (HTTP ${input.status})` : ""}: this is a permission problem with Mira's GitHub credential, not a repository without CI.`
-      : `CI 状态查询被拒绝${input.status ? `（HTTP ${input.status}）` : ""}：这是 Mira 所用 GitHub 凭证的权限问题，不是仓库没配 CI。`;
+  const head = TEXT[lang].ciPermissionRefused(input.status);
   return `${head}\n${buildGithubPermissionGuidance({ ...input, missing: ["checks_read", "statuses_read"] })}`;
 }

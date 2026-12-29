@@ -171,7 +171,7 @@ function createHarness(options: { readonly refillCheckIntervalMs?: number } = {}
       return { ok: true, sessionIds: [id], actions: [{ sessionId: id }] };
     },
     hasCommand: (id) => id === "issue.start" || id === "issue.list",
-    isEnglish: () => true,
+    getLanguage: () => "en",
     now: () => state.clock,
     stallThresholdMs: 60_000,
     stallCheckIntervalMs: 0,

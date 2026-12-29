@@ -1,0 +1,178 @@
+{
+  "common": {
+    "listSeparator": ", "
+  },
+  "session": {
+    "outcome": {
+      "done": "Session completed",
+      "failed": "Session failed",
+      "blocked": "Session blocked",
+      "needs_user": "Session needs your input",
+      "background": "Session running in background",
+      "can_close": "Session wrapped up",
+      "default": "Session status changed"
+    },
+    "delivery": {
+      "prMergedTitle": "Session PR merged",
+      "updatedTitle": "Session delivery updated",
+      "message": "{{pr}} is {{state}}",
+      "messageWithTitle": "{{pr}} is {{state}} ({{title}})"
+    },
+    "modelFallback": {
+      "revertedTitle": "Reverted to primary model",
+      "switchedTitle": "Model fallback switched",
+      "message": "{{from}} → {{to}}",
+      "messageWithReason": "{{from}} → {{to}} ({{reason}})"
+    },
+    "retry": {
+      "title": "Session retry scheduled",
+      "delaySuffix": " in {{seconds}}s",
+      "reasonSuffix": ": {{reason}}",
+      "message": "Attempt {{attempt}}{{delay}}{{reason}}"
+    },
+    "approval": {
+      "highRiskTitle": "High-risk approval requested",
+      "title": "Approval requested",
+      "defaultAction": "operation",
+      "message": "Action {{action}} requires approval"
+    },
+    "approvalResolved": {
+      "title": "Approval resolved",
+      "statusAllowed": "allowed",
+      "statusDenied": "denied",
+      "statusExpired": "expired",
+      "message": "Approval {{requestId}} {{status}}",
+      "messageNoId": "Approval {{status}}"
+    }
+  },
+  "config": {
+    "updatedTitle": "Configuration updated",
+    "updatedMessage": "Updated setting: {{key}}"
+  },
+  "autopilot": {
+    "batchApprovalPendingTitle": "Autopilot waiting for batch approval",
+    "batchApprovalPendingMessage": "Batch {{batch}} ready for approval ({{count}} candidates)",
+    "batchApprovalPendingMessageWithList": "Batch {{batch}} ready for approval ({{count}} candidates: {{list}})",
+    "itemStartedTitle": "Autopilot issue started",
+    "itemStartedMessage": "Started {{item}}",
+    "itemMergedTitle": "Autopilot issue merged",
+    "itemMergedMessage": "Batch {{batch}} merged {{item}}",
+    "itemCompletedTitle": "Autopilot issue completed",
+    "itemCompletedMessage": "Batch {{batch}} completed {{item}} ({{reason}})",
+    "itemPrMergedTitle": "Autopilot PR merged (task still active)",
+    "itemPrMergedMessage": "Batch {{batch}} {{pr}} merged for {{item}}, keeping session managed ({{reason}})",
+    "prOpenTitle": "Autopilot PR opened",
+    "prOpenMessage": "Batch {{batch}} opened {{pr}} for {{item}}",
+    "userInterjectedTitle": "User interjected in autopilot session",
+    "userInterjectedMessage": "Batch {{batch}} user sent a message to {{item}} (still managed)",
+    "takeoverReasonUnattendedDisabled": "unattended mode disabled",
+    "takeoverReasonUserCommand": "manual takeover",
+    "takeoverReasonUserMessage": "manual user message",
+    "itemTakenOverTitle": "Autopilot item taken over",
+    "itemTakenOverMessage": "Batch {{batch}} handed off {{item}} ({{reason}})",
+    "sessionFailedTitle": "Autopilot item failed",
+    "sessionFailedMessage": "Batch {{batch}} failed {{item}}",
+    "sessionFailedMessageWithError": "Batch {{batch}} failed {{item}}: {{error}}",
+    "sessionBlockedTitle": "Autopilot item blocked",
+    "sessionBlockedMessage": "Batch {{batch}} blocked on {{item}}",
+    "sessionBlockedMessageWithSummary": "Batch {{batch}} blocked on {{item}}: {{summary}}",
+    "issueOnHoldTitle": "Autopilot paused a changed issue",
+    "issueOnHoldClosed": "{{item}} was closed; its thread is paused and changes are kept",
+    "issueOnHoldBlocked": "{{item}} was marked as blocked; its thread is paused and changes are kept",
+    "sessionStalledTitle": "Autopilot session stalled",
+    "sessionStalledMessage": "Batch {{batch}} {{item}} idle without progress",
+    "sessionStalledMessageWithIdle": "Batch {{batch}} {{item}} idle without progress ({{seconds}}s)",
+    "sessionInterruptedRestartTitle": "Autopilot session interrupted by restart",
+    "sessionInterruptedTitle": "Autopilot session interrupted",
+    "sessionInterruptedMessage": "Batch {{batch}} {{item}} interrupted ({{reason}}), awaiting driver resume",
+    "askPendingTitle": "Autopilot session waiting for answer",
+    "askPendingMessage": "Batch {{batch}} {{item}} asked {{count}} question(s)",
+    "askPendingMessageNoCount": "Batch {{batch}} {{item}} asked 1 question(s)",
+    "approvalPendingHighRiskTitle": "Autopilot high-risk approval required",
+    "approvalPendingTitle": "Autopilot approval required",
+    "approvalPendingMessage": "Batch {{batch}} {{item}} requires approval",
+    "approvalPendingMessageWithAction": "Batch {{batch}} {{item}} requires approval ({{action}})",
+    "driverChangedTitle": "Autopilot driver changed",
+    "driverChangedMessage": "Project {{item}}: switched driver from \"{{from}}\" to \"{{to}}\""
+  },
+  "automation": {
+    "startedTitle": "Automation started",
+    "startedMessage": "{{name}} started ({{trigger}})",
+    "timedOutTitle": "Automation timed out",
+    "failedTitle": "Automation failed",
+    "cancelledTitle": "Automation cancelled",
+    "skippedTitle": "Automation skipped",
+    "finishedTitle": "Automation finished",
+    "finishedMessage": "{{name}} {{status}}",
+    "finishedMessageWithError": "{{name}} {{status}}: {{error}}"
+  },
+  "unattended": {
+    "scopeGlobal": "global",
+    "enabledTitle": "Unattended mode enabled",
+    "disabledTitle": "Unattended mode disabled",
+    "enabledMessage": "Enabled unattended mode ({{scope}})",
+    "enabledMessageWithNote": "Enabled unattended mode ({{scope}}): {{note}}",
+    "disabledMessage": "Disabled unattended mode ({{scope}})"
+  },
+  "changeGate": {
+    "passedTitle": "Change gate passed",
+    "blockedTitle": "Change gate blocked",
+    "passedMessage": "{{key}} passed change gate",
+    "blockedMessage": "{{key}} matched {{count}} high-risk finding(s)",
+    "blockedMessageWithRules": "{{key}} matched {{count}} high-risk finding(s): {{rules}}"
+  },
+  "teamGate": {
+    "blockedTitle": "Team gate blocked",
+    "passedTitle": "Team gate passed",
+    "statusBlocked": "blocked",
+    "statusPassed": "passed",
+    "message": "Run {{runId}} step {{stepId}} {{status}}",
+    "messageWithReason": "Run {{runId}} step {{stepId}} {{status}}: {{reason}}"
+  },
+  "teamGuard": {
+    "title": "Team lead guard fail-open",
+    "defaultTool": "tool",
+    "message": "Guard {{hookId}} failed open for {{tool}}",
+    "messageWithError": "Guard {{hookId}} failed open for {{tool}}: {{error}}"
+  },
+  "modelHealth": {
+    "cooldownTitle": "Model entered cooldown",
+    "cooldownMessage": "{{target}} marked {{kind}}",
+    "cooldownMessageWithReason": "{{target}} marked {{kind}}: {{reason}}",
+    "recoveredTitle": "Model health recovered",
+    "recoveredMessage": "{{target}} cleared from cooldown ({{kind}})"
+  },
+  "plugin": {
+    "reloadedTitle": "Plugins reloaded",
+    "reloadedMessage": "Reloaded plugins",
+    "reloadedMessageWithCount": "Reloaded plugins ({{count}} changed paths)"
+  },
+  "remote": {
+    "errorTitle": "Remote access error",
+    "listeningTitle": "Remote access listening",
+    "stoppedTitle": "Remote access stopped",
+    "defaultAddress": "private network",
+    "listeningMessage": "Listening on {{address}}",
+    "stoppedMessage": "Remote listener is not running"
+  },
+  "device": {
+    "pairedTitle": "Remote device paired",
+    "pairedMessage": "Paired device: {{name}}",
+    "revokedTitle": "Remote device revoked",
+    "revokedMessage": "Revoked device: {{name}}"
+  },
+  "daemon": {
+    "upgradeStagedTitle": "Daemon upgrade staged",
+    "upgradeStagedMessage": "Upgrading daemon to v{{version}}",
+    "installedTitle": "Background daemon installed",
+    "uninstalledTitle": "Background daemon uninstalled",
+    "installedMessage": "Daemon installed ({{mode}}, v{{version}})",
+    "uninstalledMessage": "Background daemon removed",
+    "pendingRestartTitle": "Daemon waiting to restart",
+    "pendingRestartMessage": "Draining active turns before daemon restart"
+  },
+  "secretary": {
+    "dispatchedTitle": "Secretary dispatched task",
+    "dispatchedMessage": "Dispatched work to session {{sessionId}}"
+  }
+}

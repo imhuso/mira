@@ -1,5 +1,4 @@
 import type { Kernel } from "@mira/kernel";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import type { Store } from "@mira/store-api";
 import {
   TOOL_EXTENSION_POINT,
@@ -333,11 +332,7 @@ export class TodoManager {
             content: [
               {
                 type: "text",
-                text: isEnglishUiLanguage(
-                  this.kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-                )
-                  ? `Pass either "all": true or "id" for drop, not both.`
-                  : `drop 请只传 "all": true 或 "id" 其中之一，不要同时传入。`,
+                text: `Pass either "all": true or "id" for drop, not both.`,
               },
             ],
             isError: true,
@@ -355,11 +350,7 @@ export class TodoManager {
             content: [
               {
                 type: "text",
-                text: isEnglishUiLanguage(
-                  this.kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-                )
-                  ? `Missing required parameter "id" for ${action}.`
-                  : `${action} 缺少必填参数 "id"。`,
+                text: `Missing required parameter "id" for ${action}.`,
               },
             ],
             isError: true,
@@ -371,11 +362,7 @@ export class TodoManager {
             content: [
               {
                 type: "text",
-                text: isEnglishUiLanguage(
-                  this.kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-                )
-                  ? `Todo item "${targetId}" not found.`
-                  : `未找到待办项 "${targetId}"。`,
+                text: `Todo item "${targetId}" not found.`,
               },
             ],
             isError: true,
@@ -411,11 +398,7 @@ export class TodoManager {
         content: [
           {
             type: "text",
-            text: isEnglishUiLanguage(
-              this.kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-            )
-              ? "Todo list is empty."
-              : "待办列表为空。",
+            text: "Todo list is empty.",
           },
         ],
       };
@@ -437,7 +420,7 @@ export class TodoManager {
   }
 }
 
-export function createCoreTodoToolProvider(manager: TodoManager, kernel?: Kernel): ToolProvider {
+export function createCoreTodoToolProvider(manager: TodoManager, _kernel?: Kernel): ToolProvider {
   return {
     id: CORE_TODO_TOOL_PROVIDER_ID,
     listTools(): readonly ToolDefinition[] {
@@ -445,14 +428,11 @@ export function createCoreTodoToolProvider(manager: TodoManager, kernel?: Kernel
     },
     async callTool(call: ToolCall, ctx?: ToolContext): Promise<ToolResult> {
       if (call.name !== "todo") {
-        const isEn = isEnglishUiLanguage(
-          kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-        );
         return {
           content: [
             {
               type: "text",
-              text: isEn ? `Unknown todo tool: "${call.name}"` : `未知的 todo 工具："${call.name}"`,
+              text: `Unknown todo tool: "${call.name}"`,
             },
           ],
           isError: true,

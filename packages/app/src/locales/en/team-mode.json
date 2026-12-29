@@ -1,0 +1,13 @@
+{
+  "timeline": {
+    "contractPublished": "Contract \"{{id}}\" published (v{{version}})",
+    "contractUpdated": "Contract \"{{id}}\" updated to v{{version}}"
+  },
+  "rigor": {
+    "lowerAction": "Lower rigor to {{to}}",
+    "lowerSummary": "Request to lower rigor for commit {{shortSha}} to \"{{to}}\". Reason: {{reason}}{{conflictPart}} (expires automatically when commit changes).",
+    "lowerConflictPart": "; conflicting commits & author models: {{conflictSummary}}",
+    "lowerPendingMessage": "Sent rigor-lowering approval card ({{shortSha}} → {{to}}), waiting for user approval in session.",
+    "lowerDeniedMessage": "User did not approve lowering rigor."
+  }
+}

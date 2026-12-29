@@ -5,14 +5,15 @@ export interface ToolPolicyOptions {
   readonly availableTools?: readonly string[];
   readonly readOnly?: boolean;
   readonly planState?: "off" | "planning" | "awaiting_approval" | "executing";
+  /** @deprecated Tool policy is always generated in English. */
   readonly lang?: "zh" | "en";
 }
 
 export const CORE_TOOL_POLICY_HEADING = "# Tool policy";
+/** @deprecated Legacy heading kept for compatibility with re-exports and persisted prompts. */
 export const CORE_TOOL_POLICY_HEADING_ZH = "# 工具使用规则";
 
-const AVAILABLE_TOOLS_LINE_PREFIX_EN = "- Available tools in this session:";
-const AVAILABLE_TOOLS_LINE_PREFIX_ZH = "- 本会话可用工具：";
+const AVAILABLE_TOOLS_LINE_PREFIX = "- Available tools in this session:";
 
 export function hasCoreToolPolicyHeading(prompt: string): boolean {
   return (
@@ -25,7 +26,6 @@ const WIDGET_POLICY_LINE =
   "- Visuals in replies: ```mermaid and ```svg fences render inline. When an interactive chart, calculator, or simulation explains something better than text, put a self-contained HTML fragment in a ```widget fence. It runs in a sandbox without network access: inline all CSS, JS, and data, load nothing from a CDN, and use the theme variables `--fg`, `--fg-muted`, `--bg`, `--surface`, `--border`, `--brand`, `--success`, `--warning`, `--danger`. A button may call `sendPrompt(\"...\")` to put a follow-up in the user's input box. Write pages and reports the user should keep as `.html` files instead; Mira previews them.";
 
 export function buildCoreToolPolicy(options?: ToolPolicyOptions): string {
-  const lang = options?.lang ?? "en";
   const uniqueTools = options?.availableTools
     ? Array.from(
         new Set(
@@ -48,104 +48,6 @@ export function buildCoreToolPolicy(options?: ToolPolicyOptions): string {
   const hasRemindMe = toolSet ? toolSet.has("remind_me") : true;
   const hasTodo = toolSet ? toolSet.has("todo") : true;
   const hasBrowser = toolSet ? toolSet.has("browser") || toolSet.has("task") : true;
-
-  if (lang === "zh") {
-    const lines: string[] = [CORE_TOOL_POLICY_HEADING_ZH];
-    lines.push(
-      "- 技能（skills）：任务与可用技能列表中某个技能的描述相符时，必须先用 `read` 读取其 `SKILL.md` 并严格按其流程执行，再开始行动；多个相符时都读。用户消息里已附带的技能正文无需重复读取。",
-    );
-
-    if (hasWriteTools) {
-      lines.push(
-        "- 优先使用专用工具，不要用 shell 替代：`read`（不用 cat/head/tail/sed -n/ls）、`grep`（不用 bash 跑 grep/rg）、`glob`（不用 bash 跑 find/fd）、`edit` / `write`（不用 sed -i、echo > 或 heredoc）。",
-      );
-    } else {
-      lines.push(
-        "- 优先使用只读专用工具：`read`、`grep`、`glob`（不要调用 shell 命令或写文件工具）。",
-      );
-    }
-
-    if (hasBash) {
-      lines.push(
-        "- 仅在需要执行程序时使用 `bash`：构建、测试、git、包管理器与脚本。命令输出过大被落盘到 `proc://spill/<id>` 时，用 `read`（`proc://spill/<id>:100-200`）或 `grep` 按切片查看，不要重跑命令。",
-      );
-    } else {
-      lines.push(
-        "- 本会话中 `bash` 不可用。严禁调用 `bash` 或任何写入/命令执行工具，仅使用下方列出的本会话可用工具完成任务。",
-      );
-    }
-
-    if ((readOnly || !hasBash) && uniqueTools && uniqueTools.length > 0) {
-      lines.push(
-        `${AVAILABLE_TOOLS_LINE_PREFIX_ZH}${uniqueTools.map((t) => `\`${t}\``).join("、")}。`,
-      );
-    }
-
-    if (hasWriteTools) {
-      lines.push(
-        "- 修改前先定位：`read` 与 `grep` 均返回 `[path#TAG]` 头部和 `line:hash|text` 锚点，因此 `grep` 返回的行可直接用于 `edit`，无需重复 `read`。面对不熟悉的大文件时先用 `read` 的 `path:outline` 看结构，再读目标 `:start-end` 片段；多文件读取可用 `;` 批量合并（`a.ts:1-40;b.ts:10-30`）；上下文里已有且未变动的片段或用户消息已内联附带的图片附件不要重复 `read`。",
-      );
-    } else {
-      lines.push(
-        "- 面对不熟悉的大文件时先用 `read` 的 `path:outline` 看结构，再读目标 `:start-end` 片段；多文件读取可用 `;` 批量合并（`a.ts:1-40;b.ts:10-30`）；上下文里已有且未变动的片段或用户消息已内联附带的图片附件不要重复 `read`。",
-      );
-    }
-
-    lines.push(
-      hasBash
-        ? "- 在同一轮内并行发起互不依赖的工具调用；不要为了省调用而把无关命令用 `&&` 串起来。"
-        : "- 在同一轮内并行发起互不依赖的只读/检索工具调用。",
-    );
-
-    if (hasSelectModel) {
-      lines.push(
-        "- 会话处于自动模型模式时，可在会话初期用 `select_model`（`fast` | `default` | `strong`）或派发子代理用 `task`（`effort`: `lo` | `med` | `hi`）匹配复杂度；已积累较长上下文后不要为短期小步骤调用 `select_model` 降档切模，以免丢失提示缓存造成更高重算成本。",
-      );
-    }
-
-    if (hasRemindMe) {
-      lines.push(
-        "- 需要等待 CI、部署、评审或外部结果时，调用 `remind_me`（`after`/`at`/`cron` + 自包含的 `prompt`）并结束本轮，到期后会话会自动被唤醒。禁止 `sleep`、循环轮询或长时间 `--watch`。",
-      );
-    }
-
-    if (hasTodo) {
-      lines.push(
-        "- 多步骤任务用 `todo` 维护清单：任务有 3 步以上或用户列出多项要求时，开工第一轮就 `init`（用户的每一项单独列出）；每完成一步立即 `done` 并 `start` 下一步，与该轮实际操作同轮调用；中途发现的新事项用 `append` 补进，放弃的用 `drop`。清单仍有未完成项时不得宣称完成。",
-      );
-    }
-
-    lines.push(
-      "- 子代理与后台任务结果会通过会话收件箱自动送达；不要循环轮询 `read agent://` 或 `wait`。",
-    );
-    if (hasBrowser) {
-      lines.push(
-        "- 查资料与真实浏览器分工：检索信息、查文档、看新闻或读网页内容，一律用 `web_search` 找来源、`web_fetch` 读正文，**不要**为此开 `browser`。只有需要真实页面交互才用 `browser`：前端 UI/响应式验收、点击与表单流程、需要登录态的页面、截图取证、控制台/网络排错，或用户明确要求「用浏览器看」。本轮启动了本地服务需要验收时，委派专职 `browser` 子代理（目标 URL、Profile 与背景直接写入任务描述，因 `browser` 角色无 `read` 权限）。若子代理结论与交付信封中的宿主核验记录 `hostFacts` 冲突，一律以 `hostFacts` 为准。",
-      );
-    }
-    lines.push(
-      "- 通过 `read` 访问虚拟资源：跨会话搜索/记录（`session://search/<query>`、`session://list`、`session://<sessionId>[?turn=<n>]`）、Git 状态（`git://status`、`git://diff`、`git://show/<ref>:<path>`），以及启用时的 GitHub Issue/PR（`issue://<n>`、`pr://<n>[/files|/diff|/comments]`）。回复中引用其他 Mira 会话时使用 `[<会话标题>](mira://session/<sessionId>)` 格式。",
-    );
-    lines.push(
-      "- 向用户提供由用户本人执行的 shell / CLI 命令时，每条可执行命令单独放在独立的 ```bash 代码块中（不要只写行内反引号），以便用户在对话界面一键点击运行。",
-    );
-    if (!readOnly) lines.push(WIDGET_POLICY_LINE);
-    if (options?.planState === "planning" || options?.planState === "awaiting_approval") {
-      lines.push(
-        "- 计划模式（只读）：当前处于计划阶段，禁止修改工作区文件或执行写类 shell 命令，仅可只读调研或派发只读调研子代理。使用 `plan_write` 将方案写入会话 `plan.md`（须含目标、现状证据、改动清单、风险、验证步骤、待决问题六段），完成后调用 `exit_plan_mode` 提交用户审批。",
-      );
-    } else if (options?.planState === "executing") {
-      lines.push(
-        "- 计划执行期：严格按已批准方案执行；若需改动清单之外的文件，先用 `plan_write` 更新计划再动手。每完成一项立即更新 `todo`，回合结束报告逐项对照计划待办。",
-      );
-    } else if (toolSet?.has("enter_plan_mode")) {
-      lines.push(
-        "- 计划模式：遇到跨多文件、架构复杂或高风险任务时，可调用 `enter_plan_mode` 建议用户先进入计划模式对齐方案（需用户确认后生效，模型不可自行解锁写权限）。",
-      );
-    }
-
-    return lines.join("\n");
-  }
 
   const lines: string[] = [CORE_TOOL_POLICY_HEADING];
   lines.push(
@@ -174,7 +76,7 @@ export function buildCoreToolPolicy(options?: ToolPolicyOptions): string {
 
   if ((readOnly || !hasBash) && uniqueTools && uniqueTools.length > 0) {
     lines.push(
-      `${AVAILABLE_TOOLS_LINE_PREFIX_EN} ${uniqueTools.map((t) => `\`${t}\``).join(", ")}.`,
+      `${AVAILABLE_TOOLS_LINE_PREFIX} ${uniqueTools.map((t) => `\`${t}\``).join(", ")}.`,
     );
   }
 
@@ -252,18 +154,13 @@ export function buildCoreToolPolicy(options?: ToolPolicyOptions): string {
 export function syncAvailableToolsInPolicyPrompt(
   prompt: string,
   availableTools: readonly string[],
-  lang?: "zh" | "en",
+  _lang?: "zh" | "en",
 ): string {
   const uniqueTools = Array.from(
     new Set(availableTools.map((t) => t.trim()).filter((t) => t.length > 0)),
   );
   if (uniqueTools.length === 0) return prompt;
-  const isZh =
-    lang === "zh" ||
-    (lang === undefined && prompt.includes(CORE_TOOL_POLICY_HEADING_ZH));
-  const line = isZh
-    ? `${AVAILABLE_TOOLS_LINE_PREFIX_ZH}${uniqueTools.map((t) => `\`${t}\``).join("、")}。`
-    : `${AVAILABLE_TOOLS_LINE_PREFIX_EN} ${uniqueTools.map((t) => `\`${t}\``).join(", ")}.`;
+  const line = `${AVAILABLE_TOOLS_LINE_PREFIX} ${uniqueTools.map((t) => `\`${t}\``).join(", ")}.`;
 
   const existingEnRe = /^- Available tools in this session:.*$/m;
   if (existingEnRe.test(prompt)) {
@@ -284,4 +181,4 @@ export function syncAvailableToolsInPolicyPrompt(
   return `${prompt}\n\n${line}`;
 }
 
-export const CORE_TOOL_POLICY = buildCoreToolPolicy({ lang: "en" });
+export const CORE_TOOL_POLICY = buildCoreToolPolicy();

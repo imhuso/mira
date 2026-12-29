@@ -53,7 +53,6 @@ import {
   isValidPermissionMode,
   legacyProjectLocalConfigPath,
   MiraConfigStore,
-  isEnglishUiLanguage,
   projectConfigPath,
   projectSkillsDir,
   resolveDefaultMiraTrustPath,
@@ -2343,16 +2342,11 @@ export class WorkspaceCapabilityService {
             } catch (err) {
               const message =
                 err instanceof Error ? err.message : String(err);
-              const isEn = isEnglishUiLanguage(
-                this.kernel.services
-                  .tryGet<MiraConfigStore>("mira.config.store")
-                  ?.read().language,
-              );
               return {
                 content: [
                   {
                     type: "text",
-                    text: isEn ? `Tool error: ${message}` : `工具错误：${message}`,
+                    text: `Tool error: ${message}`,
                   },
                 ],
                 isError: true,

@@ -9,7 +9,6 @@ import {
   type ToolResult,
 } from "@mira/tool-api";
 import type { AutomationService } from "../automation-service.ts";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 
 export const CORE_REMINDER_TOOL_PROVIDER_ID = "mira.core.reminders";
 
@@ -96,34 +95,22 @@ export function formatLocalReminderTime(ms: number): string {
 }
 
 export function createCoreReminderToolProvider(kernel: Kernel): ToolProvider {
-  const isEnglish = () =>
-    isEnglishUiLanguage(
-      kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-    );
-
   return {
     id: CORE_REMINDER_TOOL_PROVIDER_ID,
     listTools(): readonly ToolDefinition[] {
       return REMINDER_TOOL_DEFINITIONS;
     },
     async callTool(call: ToolCall, ctx?: ToolContext): Promise<ToolResult> {
-      const isEn = isEnglish();
       const automations = kernel.services.tryGet<AutomationService>("automations");
       if (!automations) {
-        return errorResult(
-          isEn
-            ? "Reminders are not available (automation service missing)"
-            : "提醒功能不可用（自动化服务未就绪）",
-        );
+        return errorResult("Reminders are not available (automation service missing)");
       }
       const sessionId =
         typeof ctx?.metadata?.sessionId === "string" && ctx.metadata.sessionId !== "default"
           ? ctx.metadata.sessionId
           : undefined;
       if (!sessionId) {
-        return errorResult(
-          isEn ? "Reminders require a session" : "设置提醒需要在有效会话中进行",
-        );
+        return errorResult("Reminders require a session");
       }
       const args = call.arguments;
       try {
@@ -144,9 +131,7 @@ export function createCoreReminderToolProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Reminder ${view.id} set for ${dueText}${view.cron ? ` (repeats ${view.cron})` : ""}. End your turn now; this session will be woken with your prompt.`
-                  : `已设置提醒 ${view.id}，将于 ${dueText} 触发${view.cron ? `（重复规则：${view.cron}）` : ""}。请立即结束本轮，到时将自动唤醒本会话并执行你的提醒指令。`,
+                text: `Reminder ${view.id} set for ${dueText}${view.cron ? ` (repeats ${view.cron})` : ""}. End your turn now; this session will be woken with your prompt.`,
               },
             ],
           };
@@ -164,17 +149,13 @@ export function createCoreReminderToolProvider(kernel: Kernel): ToolProvider {
                 content: [
                   {
                     type: "text",
-                    text: isEn ? `Reminder ${id} cancelled.` : `已取消提醒 ${id}。`,
+                    text: `Reminder ${id} cancelled.`,
                   },
                 ],
               }
-            : errorResult(
-                isEn
-                  ? `No reminder "${id}" in this session`
-                  : `当前会话中未找到提醒「${id}」`,
-              );
+            : errorResult(`No reminder "${id}" in this session`);
         }
-        return errorResult(isEn ? `Unknown tool "${call.name}"` : `未知工具「${call.name}」`);
+        return errorResult(`Unknown tool "${call.name}"`);
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }

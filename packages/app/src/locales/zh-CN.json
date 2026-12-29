@@ -1,0 +1,80 @@
+{
+  "core": {
+    "startedTitle": "Mira 核心服务已启动",
+    "startedMessage": "服务已就绪（PID {{pid}}，{{platform}}/{{arch}}）"
+  },
+  "projectPolicy": {
+    "header": "项目策略：{{cwd}}",
+    "from": "来源",
+    "change": "修改"
+  },
+  "notification": {
+    "openInMira": "在 Mira 中打开",
+    "summaryHeader": "汇总通知（共 {{count}} 条）",
+    "summaryMore": "• ……另有 {{count}} 条更新"
+  },
+  "teamWatch": {
+    "waitingTitle": "队员等待外部响应：{{name}}",
+    "stalledTitle": "队员停滞：{{name}}",
+    "waitingMessage": "队员 {{name}} 正在等待外部响应（已持续 {{minutes}} 分钟）",
+    "stalledMessage": "队员 {{name}} 已超过 {{minutes}} 分钟无进展"
+  },
+  "unattended": {
+    "ledgerClearedSuffix": "，台账已自动清理",
+    "pendingTitle": "存在待处理阻塞项",
+    "pendingMessage": "{{repo}} 有 {{count}} 项待处理事项"
+  },
+  "browser": {
+    "allowAccessAction": "允许浏览器访问 {{origin}}",
+    "waitingSignInTitle": "浏览器等待人工登录或验证（{{profile}}）",
+    "waitingSignInSummary": "请在右侧浏览器面板完成登录或验证后点击继续执行。",
+    "resumeLabel": "已完成，继续执行",
+    "takeoverLabel": "停止并手动接管",
+    "challengeReason": "该网站要求验证，请在浏览器中完成，通过后任务会自动继续。"
+  },
+  "changeGate": {
+    "listSeparator": "、",
+    "semiSeparator": "；",
+    "touchesHighRiskPaths": "改动了高风险路径：{{paths}}",
+    "noHighRiskPaths": "未改动高风险路径",
+    "sqlContentUnavailable": "{{path}}（无法读取改动内容，按高风险处理）",
+    "sqlViolationItem": "{{path}}（{{violations}}）",
+    "destructiveSql": "包含破坏性 SQL：{{violations}}",
+    "sqlScanPassed": "已扫描 {{count}} 个 SQL/迁移文件，未发现破坏性操作",
+    "blockedLabelsMatched": "带有需要你批准的标签：{{labels}}",
+    "noBlockedLabels": "未带需要批准的标签",
+    "extensionPassed": "扩展检查通过",
+    "extensionFlagged": "扩展检查发现风险",
+    "extensionError": "扩展检查运行出错（按高风险处理）：{{error}}"
+  },
+  "git": {
+    "notRepo": "工作目录不是 Git 仓库",
+    "pathNotInRepo": "「{{cwd}}」不在 Git 仓库内",
+    "emptyBranch": "工作副本分支名不能为空",
+    "invalidBranch": "无效的 Git 分支名「{{branch}}」",
+    "branchInMain": "分支「{{branch}}」已在仓库主检出「{{path}}」中检出，请使用独立的工作副本分支名。",
+    "worktreeExists": "工作副本目录已存在：{{path}}",
+    "worktreeCreateFailed": "无法在「{{path}}」创建 Git 工作副本"
+  },
+  "secretary": {
+    "instructTopic": "向 {{issueId}} 下达指令",
+    "releaseBatchTopic": "放行 {{workspace}} 的下一批",
+    "queuedCandidates": "排队中的候选任务",
+    "completeTopic": "标记 {{issueId}} 完成",
+    "completed": "已完成"
+  },
+  "delivery": {
+    "notFinished": "交付检查：这个任务还没有完成交付。",
+    "branch": "分支：{{branch}}",
+    "path": "路径：{{path}}",
+    "unpushedCommits": "未推送的提交：{{count}} 个",
+    "uncommittedFiles": "本会话未提交的文件：{{files}}",
+    "checkResult": "检查结果：{{detail}}",
+    "finishRemaining": "请完成剩余的交付步骤，然后汇报结果。",
+    "stepUncommitted": "本会话写入的文件还没有提交。请只提交这些文件（工作区里的其他改动属于别人），推送分支；如果项目通过 PR 交付，再创建 PR。",
+    "stepUnpushed": "分支上还有提交没有推送到远端。请推送；如果项目通过 PR 交付，再创建 PR。",
+    "stepNoPr": "分支已推送，但没有打开或已合并的 PR。请创建 PR，并关联本会话绑定的 Issue。",
+    "stepPrOpen": "PR 还没有合并。请检查评审和 CI 状态，在允许的情况下推进合并；不能合并时说明卡在哪里。",
+    "stepUnknown": "暂时无法确定交付情况。请检查仓库和 PR 状态，并说明还缺什么。"
+  }
+}

@@ -1,5 +1,6 @@
 import { formatTokenCount } from "@mira/ui-api";
 import type { TFunction } from "i18next";
+import { i18n } from "../i18n/index.ts";
 import type { InboxDeliveryItemMeta } from "../store/session/types.ts";
 import { formatAgentTermination, type AgentTerminationView } from "./agent-reasons.ts";
 
@@ -165,38 +166,38 @@ const PRIMARY_JSON_KEYS = ["summary", "result", "output", "message", "error"] as
 
 const HIDDEN_JSON_KEYS = new Set(["informalDelivery", "reportedEarly"]);
 
-const FIELD_LABELS: Readonly<Record<string, { readonly zh: string; readonly en: string }>> = {
-  summary: { zh: "摘要", en: "Summary" },
-  result: { zh: "结果", en: "Result" },
-  output: { zh: "输出", en: "Output" },
-  message: { zh: "说明", en: "Message" },
-  blocked_reason: { zh: "阻塞原因", en: "Blocked reason" },
-  blockedreason: { zh: "阻塞原因", en: "Blocked reason" },
-  blocker: { zh: "阻塞项", en: "Blocker" },
-  blockers: { zh: "阻塞项", en: "Blockers" },
-  error: { zh: "错误", en: "Error" },
-  errors: { zh: "错误", en: "Errors" },
-  warning: { zh: "注意事项", en: "Warning" },
-  warnings: { zh: "注意事项", en: "Warnings" },
-  issue: { zh: "问题", en: "Issue" },
-  issues: { zh: "发现的问题", en: "Issues" },
-  next_steps: { zh: "后续建议", en: "Next steps" },
-  nextsteps: { zh: "后续建议", en: "Next steps" },
-  recommendation: { zh: "建议", en: "Recommendation" },
-  recommendations: { zh: "建议", en: "Recommendations" },
-  findings: { zh: "核查发现", en: "Findings" },
-  files: { zh: "相关文件", en: "Files" },
-  changed_files: { zh: "变更文件", en: "Changed files" },
-  changedfiles: { zh: "变更文件", en: "Changed files" },
-  decisions: { zh: "决策说明", en: "Decisions" },
-  details: { zh: "详细说明", en: "Details" },
-  notes: { zh: "补充说明", en: "Notes" },
-  status: { zh: "状态", en: "Status" },
-  tests: { zh: "测试结果", en: "Tests" },
-  test_results: { zh: "测试结果", en: "Test results" },
-  testresults: { zh: "测试结果", en: "Test results" },
-  exitcode: { zh: "退出码", en: "Exit code" },
-  exit_code: { zh: "退出码", en: "Exit code" },
+const FIELD_LABEL_KEYS: Readonly<Record<string, string>> = {
+  summary: "summary",
+  result: "result",
+  output: "output",
+  message: "message",
+  blocked_reason: "blockedReason",
+  blockedreason: "blockedReason",
+  blocker: "blocker",
+  blockers: "blockers",
+  error: "error",
+  errors: "errors",
+  warning: "warning",
+  warnings: "warnings",
+  issue: "issue",
+  issues: "issues",
+  next_steps: "nextSteps",
+  nextsteps: "nextSteps",
+  recommendation: "recommendation",
+  recommendations: "recommendations",
+  findings: "findings",
+  files: "files",
+  changed_files: "changedFiles",
+  changedfiles: "changedFiles",
+  decisions: "decisions",
+  details: "details",
+  notes: "notes",
+  status: "status",
+  tests: "tests",
+  test_results: "testResults",
+  testresults: "testResults",
+  exitcode: "exitCode",
+  exit_code: "exitCode",
 };
 
 const WARNING_FIELD_KEYS = new Set([
@@ -214,13 +215,18 @@ const DANGER_FIELD_KEYS = new Set(["error", "errors"]);
 
 /**
  * Convert technical yield field names (e.g. `blocked_reason`, `nextSteps`)
- * into friendly, non-technical labels in Chinese or English.
+ * into friendly, non-technical labels via i18n.
  */
-export function formatHumanFieldLabel(key: string, isZh: boolean): string {
+export function formatHumanFieldLabel(
+  key: string,
+  t: TFunction = i18n.t.bind(i18n),
+): string {
   const normalized = key.trim().toLowerCase();
   const compact = normalized.replace(/[\s-]+/g, "_");
-  const entry = FIELD_LABELS[compact] ?? FIELD_LABELS[normalized.replace(/[_\s-]+/g, "")];
-  if (entry) return isZh ? entry.zh : entry.en;
+  const labelKey =
+    FIELD_LABEL_KEYS[compact] ??
+    FIELD_LABEL_KEYS[normalized.replace(/[_\s-]+/g, "")];
+  if (labelKey) return t(`stream.inboxReport.fieldLabels.${labelKey}`);
   // Convert camelCase / snake_case into readable words
   const spaced = key
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -406,7 +412,10 @@ function formatTokenUsageLabel(raw: string): string {
  * user-friendly one-line summaries without leaking internal config keys or
  * repeating the agent name.
  */
-export function humanizeReportNoticeText(text: string, isZh: boolean): string {
+export function humanizeReportNoticeText(
+  text: string,
+  t: TFunction = i18n.t.bind(i18n),
+): string {
   const trimmed = text.trim();
   if (!trimmed) return "";
 
@@ -419,9 +428,10 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
   if (handoffMatch) {
     const usage = formatTokenUsageLabel(handoffMatch[1]!);
     const threshold = formatTokenUsageLabel(handoffMatch[2]!);
-    return isZh
-      ? `上下文已达 ${usage}（提醒阈值 ${threshold}）`
-      : `Context reached ${usage} (threshold ${threshold})`;
+    return t("stream.inboxReport.humanized.contextHandoff", {
+      usage,
+      threshold,
+    });
   }
 
   // 2. Stall / inactivity notice:
@@ -433,9 +443,7 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
   if (stallMatch) {
     const elapsed = stallMatch[1]!;
     const limit = stallMatch[2]!;
-    return isZh
-      ? `已 ${elapsed} 无活动（超时阈值 ${limit}）`
-      : `No activity for ${elapsed} (limit ${limit})`;
+    return t("stream.inboxReport.humanized.stall", { elapsed, limit });
   }
 
   // 3. External wait notice:
@@ -447,9 +455,7 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
   if (extWaitMatch) {
     const elapsed = extWaitMatch[1]!;
     const limit = extWaitMatch[2]!;
-    return isZh
-      ? `等待审批/外部输入已达 ${elapsed}（上限 ${limit}）`
-      : `Waiting for input for ${elapsed} (limit ${limit})`;
+    return t("stream.inboxReport.humanized.externalWait", { elapsed, limit });
   }
 
   // 4. Blocked sleep polling:
@@ -461,7 +467,7 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
     );
   if (sleepMatch) {
     const cmd = sleepMatch[1]!.trim();
-    return isZh ? `已拦截轮询等待（${cmd}）` : `Blocked sleep polling (${cmd})`;
+    return t("stream.inboxReport.humanized.sleepPolling", { cmd });
   }
 
   // 5. Yield reply length exceeded:
@@ -473,9 +479,7 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
   if (replyLenMatch) {
     const actual = Number(replyLenMatch[1]!.replace(/,/g, "")).toLocaleString("en-US");
     const limit = Number(replyLenMatch[2]!.replace(/,/g, "")).toLocaleString("en-US");
-    return isZh
-      ? `回复超长（${actual} 字，上限 ${limit}）`
-      : `Reply too long (${actual} chars, limit ${limit})`;
+    return t("stream.inboxReport.humanized.replyTooLong", { actual, limit });
   }
 
   // 6. Turn aborted / interrupted:
@@ -484,17 +488,19 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
   if (abortMatch) {
     const reason = abortMatch[1]?.trim();
     if (reason && !/^request aborted$/i.test(reason)) {
-      return isZh ? `执行已中止（${reason}）` : `Turn interrupted (${reason})`;
+      return t("stream.inboxReport.humanized.turnInterruptedWithReason", {
+        reason,
+      });
     }
-    return isZh ? "执行已中止" : "Turn interrupted";
+    return t("stream.inboxReport.humanized.turnInterrupted");
   }
 
   // 7. Core restart recovery (agent activity, errors, lead notices).
   if (/^Resuming after Core restart$/i.test(trimmed)) {
-    return isZh ? "重启后已自动恢复，继续执行中" : "Resumed after restart";
+    return t("stream.inboxReport.humanized.resumedAfterRestart");
   }
   if (/^Interrupted by Core restart\b/i.test(trimmed)) {
-    return isZh ? "已被重启中断，未自动恢复" : "Interrupted by restart, not resumed";
+    return t("stream.inboxReport.humanized.interruptedByRestart");
   }
   const restartRestoreDetailMatch =
     /^(?:(?:执行失败|Error)[:：]\s*)?Child session could not be restored after Core restart\s*\(([^)]+)\)/i.exec(
@@ -503,29 +509,23 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
   if (restartRestoreDetailMatch) {
     const detail = restartRestoreDetailMatch[1] ?? "";
     if (/role and permission restrictions/i.test(detail)) {
-      return isZh
-        ? "重启后未能恢复（缺少角色与权限限制），请先检查是否已有部分改动再重新派发"
-        : "Could not restore after restart (role and permission restrictions missing); check for partial changes before re-dispatching";
+      return t("stream.inboxReport.humanized.restoreFailedRoleMissing");
     }
-    return isZh
-      ? "重启后未能恢复（会话记录缺失），请先检查是否已有部分改动再重新派发"
-      : "Could not restore after restart (session record missing); check for partial changes before re-dispatching";
+    return t("stream.inboxReport.humanized.restoreFailedSessionMissing");
   }
   if (
     /^(?:(?:执行失败|Error)[:：]\s*)?(Failed to restore after restart|Child session could not be restored after Core restart)\.?$/i.test(
       trimmed,
     )
   ) {
-    return isZh
-      ? "重启后未能恢复，请先检查是否已有部分改动再重新派发"
-      : "Could not restore after restart; check for partial changes before re-dispatching";
+    return t("stream.inboxReport.humanized.restoreFailedGeneric");
   }
   if (
     /^The following (subagents|agents) (were|have been) automatically resumed after (Core )?restart/i.test(
       trimmed,
     )
   ) {
-    return isZh ? "重启后已自动恢复进行中的队员" : "In-progress agents resumed after restart";
+    return t("stream.inboxReport.humanized.agentsResumedAfterRestart");
   }
 
   // 8. Generic leading `Agent "name" ...` cleanup for other watch notices
@@ -538,7 +538,7 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
 export function extractReportPreview(
   item: InboxDeliveryItemMeta | undefined,
   rawText: string,
-  isZh = false,
+  t: TFunction = i18n.t.bind(i18n),
 ): string {
   const rawBody = item?.body ?? stripDeliveryEnvelope(rawText).body;
   const parsed = unwrapStructuredReportBody(rawBody);
@@ -549,7 +549,7 @@ export function extractReportPreview(
         .split(/\r?\n/)
         .map((l) => l.trim())
         .find((l) => l.length > 0 && !INFORMAL_DELIVERY_LINE_RE.test(l)) ?? "";
-    return humanizeReportNoticeText(firstLine, isZh).slice(0, 140);
+    return humanizeReportNoticeText(firstLine, t).slice(0, 140);
   }
 
   const candidate = parsed.content || item?.summary || "";
@@ -566,7 +566,7 @@ export function extractReportPreview(
           !INFORMAL_DELIVERY_LINE_RE.test(l),
       ) ?? "";
   const unwrapped = firstLine.replace(/^_\((.*)\)_$/, "$1").trim();
-  return humanizeReportNoticeText(unwrapped, isZh).slice(0, 140);
+  return humanizeReportNoticeText(unwrapped, t).slice(0, 140);
 }
 
 export type ReportStatusBucket = "completed" | "notice" | "error" | "running" | "other";

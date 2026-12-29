@@ -102,8 +102,8 @@ describe("PromptTemplateRegistry single-source English defaults & user overrides
       readOnly: true,
       availableTools: ["read", "grep", "glob", "yield"],
     });
-    expect(zhReadOnly).toContain("本会话中 `bash` 不可用");
-    expect(zhReadOnly).toContain("本会话可用工具：`read`、`grep`、`glob`、`yield`。");
+    expect(zhReadOnly).toContain("`bash` is unavailable in this session");
+    expect(zhReadOnly).toContain("Available tools in this session: `read`, `grep`, `glob`, `yield`.");
 
     const enReadOnly = buildCoreToolPolicy({
       lang: "en",

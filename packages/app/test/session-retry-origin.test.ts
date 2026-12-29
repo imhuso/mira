@@ -926,7 +926,7 @@ describe("session.prompt retryTurnIndex origin restoration", () => {
         }
         return { ok: true };
       },
-      isEnglish: () => true,
+      getLanguage: () => "en",
       hasCommand: () => true,
       now: () => 5000,
     });

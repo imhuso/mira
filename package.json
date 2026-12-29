@@ -34,6 +34,7 @@
     "depcheck": "depcruise apps packages adapters plugins --config .dependency-cruiser.cjs",
     "lint": "biome lint",
     "check:design": "bun scripts/check-design-system.ts",
+    "check:i18n": "bun scripts/check-i18n.ts",
     "format:check": "biome format",
     "check": "bun scripts/check.ts",
     "test": "vitest run",

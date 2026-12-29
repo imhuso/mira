@@ -1,0 +1,63 @@
+{
+  "failureReason": {
+    "capability": "角色能力不足",
+    "permission": "权限拒绝",
+    "quota_model": "额度或模型故障（临时）",
+    "timeout": "执行超时（临时）",
+    "task_failed": "任务本身失败"
+  },
+  "delivery": {
+    "failureReason": "失败原因：{{reason}}（{{label}}）\n{{error}}"
+  },
+  "event": {
+    "autoMerged": "已自动合入独立副本改动 (+{{added}}/-{{removed}})",
+    "merged": "已合入独立副本改动 (+{{added}}/-{{removed}})",
+    "submittedFixRecheck": "{{author}} 已提交返修 → {{reviewer}} 复核",
+    "resumed": "续写唤醒 {{name}}：{{snippet}}",
+    "continued": "续写唤醒 {{name}}：{{snippet}}",
+    "resumedInPlaceOnModel": "原地续跑 {{name}}（切换模型至 {{model}}）",
+    "resumedInPlace": "原地续跑 {{name}}"
+  },
+  "error": {
+    "mergingInProgress": "正在合入，请稍后。",
+    "reclaimingWorktree": "独立工作副本正在回收，请重新派发。",
+    "reclaimingWorktreeRetry": "独立工作副本正在回收，请稍后。",
+    "worktreeDiscarded": "独立工作副本改动已放弃，请重新派发。",
+    "worktreeCleanedUp": "工作副本已清理，请重新派发。",
+    "notIsolated": "队员 \"{{name}}\"（{{id}}）未使用独立工作副本。",
+    "activeCannotMerge": "队员 \"{{name}}\" 正在运行中（{{status}}），请先等它交付后再合入。",
+    "cannotContinueMissingRestrictions": "队员 \"{{name}}\"（{{id}}）的子会话缺少角色与权限限制，无法原地继续（历史仍可通过 history://{{id}} 查看）。请先检查工作区是否已有部分改动，再运行 `mira agents redispatch {{id}}` 从头重新派发。",
+    "noActiveChildSession": "队员 \"{{name}}\" 没有可复用的子会话，请重新派发。",
+    "cannotSwitchModelMissingRestrictions": "队员 \"{{name}}\"（{{id}}）的子会话缺少角色与权限限制，无法原地切模型或续跑。请先检查工作区是否已有部分改动，再运行 `mira agents redispatch {{id}} --model {{model}}` 从头重新派发。",
+    "runtimeNoInTurnModelSwitch": "队员 \"{{name}}\" 当前运行时不支持在运行中切换模型。",
+    "cannotSwitchModelInPlace": "队员 \"{{name}}\"（{{status}}）当前运行时或副本不支持保留进度原地续跑，请改用重新派发从头开始。",
+    "cannotRecoverInPlaceRoleChange": "更换角色时无法原地保留上下文续跑，请重新派发新队员。",
+    "nonTransientInPlaceBlocked": "队员「{{name}}」（{{id}}，角色「{{role}}」）因非临时原因 failureReason=\"{{reason}}\" 失败，禁止同角色同任务书原样重派；请更换角色或修改任务书。",
+    "cannotRecoverInPlaceRuntime": "队员 \"{{name}}\" 当前运行时或副本不支持原地续跑，请改用从头重新派发。"
+  },
+  "userAction": {
+    "listSeparator": "、",
+    "moreTargets": " 等共 {{total}} 名",
+    "modelSuffix": "（模型 {{model}}）",
+    "continuedSuffix": "（并继续运行）",
+    "unknownModel": "未知",
+    "redispatchInPlace": "{{time}} 用户原地重派队员「{{name}}」（{{role}}）{{modelPart}}",
+    "redispatchToResult": "{{time}} 用户重新派发队员「{{name}}」（{{role}}）→ {{resultRole}}（{{resultName}}）",
+    "redispatch": "{{time}} 用户重新派发队员「{{name}}」（{{role}}）",
+    "stop": "{{time}} 用户停止队员「{{name}}」（{{role}}）",
+    "stopAll": "{{time}} 用户全部停止 {{count}} 名队员：{{targets}}",
+    "switchModel": "{{time}} 用户切换队员「{{name}}」（{{role}}）模型 → {{model}}{{continuedPart}}",
+    "kill": "{{time}} 用户终止队员「{{name}}」（{{role}}）",
+    "killAll": "{{time}} 用户全部终止 {{count}} 名队员：{{targets}}"
+  },
+  "notifyLead": {
+    "takenOverByLead": "，已由主控接手",
+    "takenOverByAgent": "，已由 {{taker}} 接手",
+    "failureReasonPart": "，失败原因={{reason}}",
+    "title": "用户请求主控处理队员「{{name}}」（{{role}}）",
+    "body": "用户要求你处理或确认队员「{{name}}」（角色：{{role}}，状态：{{status}}{{reasonLabel}}{{takeoverLabel}}）的工作，请不要重复派发已在进行的同一工作。",
+    "bodyWithNote": "用户要求你处理或确认队员「{{name}}」（角色：{{role}}，状态：{{status}}{{reasonLabel}}{{takeoverLabel}}）的工作，请不要重复派发已在进行的同一工作。\n\n用户备注：{{note}}",
+    "eventSummary": "{{time}} 用户通知主控处理队员「{{name}}」（{{role}}）",
+    "eventSummaryWithNote": "{{time}} 用户通知主控处理队员「{{name}}」（{{role}}）：{{note}}"
+  }
+}

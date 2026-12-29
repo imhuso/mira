@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { i18n } from "../src/i18n/index.ts";
 import {
   classifyReportStatusBucket,
   cleanReportDisplayName,
@@ -96,9 +97,11 @@ Review the following completed updates from your background agents or jobs and c
         },
       ]);
     }
-    expect(formatHumanFieldLabel("blocked_reason", true)).toBe("阻塞原因");
-    expect(formatHumanFieldLabel("blocked_reason", false)).toBe("Blocked reason");
-    expect(formatHumanFieldLabel("custom_check_name", false)).toBe("Custom check name");
+    const tZh = i18n.getFixedT("zh-CN");
+    const tEn = i18n.getFixedT("en");
+    expect(formatHumanFieldLabel("blocked_reason", tZh)).toBe("阻塞原因");
+    expect(formatHumanFieldLabel("blocked_reason", tEn)).toBe("Blocked reason");
+    expect(formatHumanFieldLabel("custom_check_name", tEn)).toBe("Custom check name");
   });
 
   it("extractReportPreview produces clean one-line summary instead of json fence", () => {
@@ -140,31 +143,33 @@ Review the following completed updates from your background agents or jobs and c
   });
 
   it("humanizeReportNoticeText maps Core restart recovery states", () => {
-    expect(humanizeReportNoticeText("Resuming after Core restart", true)).toBe(
+    const tZh = i18n.getFixedT("zh-CN");
+    const tEn = i18n.getFixedT("en");
+    expect(humanizeReportNoticeText("Resuming after Core restart", tZh)).toBe(
       "重启后已自动恢复，继续执行中",
     );
-    expect(humanizeReportNoticeText("Resuming after Core restart", false)).toBe(
+    expect(humanizeReportNoticeText("Resuming after Core restart", tEn)).toBe(
       "Resumed after restart",
     );
     expect(
-      humanizeReportNoticeText("Interrupted by Core restart (restoreOnRestart=false)", true),
+      humanizeReportNoticeText("Interrupted by Core restart (restoreOnRestart=false)", tZh),
     ).toBe("已被重启中断，未自动恢复");
     expect(
-      humanizeReportNoticeText("Child session could not be restored after Core restart", true),
+      humanizeReportNoticeText("Child session could not be restored after Core restart", tZh),
     ).toBe("重启后未能恢复，请先检查是否已有部分改动再重新派发");
     expect(
-      humanizeReportNoticeText("Failed to restore after restart", false),
+      humanizeReportNoticeText("Failed to restore after restart", tEn),
     ).toBe("Could not restore after restart; check for partial changes before re-dispatching");
     expect(
       humanizeReportNoticeText(
         "Child session could not be restored after Core restart (persisted session record is missing). Check whether any partial changes were left in the workspace, then run `mira agents redispatch agent_1` to start a fresh run with the original assignment.",
-        true,
+        tZh,
       ),
     ).toBe("重启后未能恢复（会话记录缺失），请先检查是否已有部分改动再重新派发");
     expect(
       humanizeReportNoticeText(
         "Child session could not be restored after Core restart (persisted session record is missing). Check whether any partial changes were left in the workspace, then run `mira agents redispatch agent_1` to start a fresh run with the original assignment.",
-        false,
+        tEn,
       ),
     ).toBe(
       "Could not restore after restart (session record missing); check for partial changes before re-dispatching",
@@ -172,68 +177,71 @@ Review the following completed updates from your background agents or jobs and c
     expect(
       humanizeReportNoticeText(
         "执行失败：Child session could not be restored after Core restart (role and permission restrictions are missing from the recovered session; history remains readable). Check whether any partial changes were left in the workspace, then run `mira agents redispatch agent_1` to start a fresh run with the original assignment.",
-        true,
+        tZh,
       ),
     ).toBe("重启后未能恢复（缺少角色与权限限制），请先检查是否已有部分改动再重新派发");
     expect(
       humanizeReportNoticeText(
         "Child session could not be restored after Core restart (role and permission restrictions are missing from the recovered session; history remains readable). Check whether any partial changes were left in the workspace, then run `mira agents redispatch agent_1` to start a fresh run with the original assignment.",
-        false,
+        tEn,
       ),
     ).toBe(
       "Could not restore after restart (role and permission restrictions missing); check for partial changes before re-dispatching",
     );
-    expect(humanizeReportNoticeText("Continuing task", true)).toBe("Continuing task");
+    expect(humanizeReportNoticeText("Continuing task", tZh)).toBe("Continuing task");
   });
 
   it("humanizeReportNoticeText formats watch notices cleanly in zh and en", () => {
+    const tZh = i18n.getFixedT("zh-CN");
+    const tEn = i18n.getFixedT("en");
     expect(
       humanizeReportNoticeText(
         'Agent "2304严谨评审3" reached 4943282 tokens context usage (handoffNoticeAt=95000 tokens).',
-        true,
+        tZh,
       ),
     ).toBe("上下文已达 494万 tokens（提醒阈值 9.5万 tokens）");
     expect(
       humanizeReportNoticeText(
         'Agent "2304严谨评审3" reached 4943282 tokens context usage (handoffNoticeAt=95000 tokens).',
-        false,
+        tEn,
       ),
     ).toBe("Context reached 494万 tokens (threshold 9.5万 tokens)");
 
     expect(
       humanizeReportNoticeText(
         'Agent "修复评审P1" has had no activity for 16m (stallMinutes=15m).',
-        true,
+        tZh,
       ),
     ).toBe("已 16m 无活动（超时阈值 15m）");
 
     expect(
       humanizeReportNoticeText(
         'Blocked sleep polling (`sleep 30` >= 3s) in agent "2304差量门禁".',
-        true,
+        tZh,
       ),
     ).toBe("已拦截轮询等待（sleep 30）");
 
     expect(
       humanizeReportNoticeText(
         'Repeated sleep polling (attempt #3, `sleep 30` >= 3s) in agent "B".',
-        true,
+        tZh,
       ),
     ).toBe("已拦截轮询等待（sleep 30）");
 
     expect(
       humanizeReportNoticeText(
         "Yield reply length (2257 chars) exceeds replyMaxChars (900). Write full details to a file and return a concise summary + path.",
-        true,
+        tZh,
       ),
     ).toBe("回复超长（2,257 字，上限 900）");
 
-    expect(humanizeReportNoticeText("Turn was aborted/interrupted (Request aborted).", true)).toBe(
+    expect(humanizeReportNoticeText("Turn was aborted/interrupted (Request aborted).", tZh)).toBe(
       "执行已中止",
     );
   });
 
   it("extractReportPreview and unwrapStructuredReportBody skip informal delivery preamble", () => {
+    const tZh = i18n.getFixedT("zh-CN");
     const body =
       "_(Informal delivery — agent did not call `yield`)_\n\n已完成全部 P1 问题修复并通过单测。";
     expect(
@@ -246,7 +254,7 @@ Review the following completed updates from your background agents or jobs and c
           body,
         },
         "",
-        true,
+        tZh,
       ),
     ).toBe("已完成全部 P1 问题修复并通过单测。");
 
@@ -370,7 +378,7 @@ _(Informal delivery — agent did not call \`yield\`)_
           body: bodies.get(1),
         },
         "",
-        true,
+        i18n.getFixedT("zh-CN"),
       ),
     ).toBe("复审结论：全部检查项通过，无阻断问题。");
   });

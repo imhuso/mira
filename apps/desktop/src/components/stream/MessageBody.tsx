@@ -169,8 +169,7 @@ export function formatRelativeTurnTime(
   if (!timestamp || !Number.isFinite(timestamp)) return "";
   const diffSec = Math.max(0, Math.floor((now - timestamp) / 1000));
   if (diffSec < 60) return justNowLabel;
-  const isZh = lang.toLowerCase().startsWith("zh");
-  const rtf = getRelativeTimeFormatter(isZh ? "zh-CN" : "en");
+  const rtf = getRelativeTimeFormatter(lang || "en");
   const mins = Math.floor(diffSec / 60);
   if (mins < 60) return rtf.format(-mins, "minute");
   const hours = Math.floor(mins / 60);

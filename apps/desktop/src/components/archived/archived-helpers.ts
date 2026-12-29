@@ -1,3 +1,4 @@
+import { i18n } from "../../i18n/index.ts";
 import {
   defaultProjectName,
   pathKey,
@@ -107,12 +108,12 @@ export function formatArchivedRelativeTime(
   lang: string,
   now = Date.now(),
 ): string {
-  const locale = lang.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+  const locale = lang || i18n.language || "en";
   const diffSec = Math.max(0, Math.floor((now - timestamp) / 1000));
 
   try {
     if (diffSec < 60) {
-      return locale === "zh-CN" ? "刚刚" : "Just now";
+      return i18n.getFixedT(locale)("common.justNowCap");
     }
     const rtf = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
     if (diffSec < 3600) {
@@ -141,7 +142,7 @@ export function formatArchivedFullDateTime(
   timestamp: number,
   lang: string,
 ): string {
-  const locale = lang.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+  const locale = lang || i18n.language || "en";
   try {
     return new Intl.DateTimeFormat(locale, {
       year: "numeric",

@@ -8,7 +8,6 @@ import {
   type ToolResult,
 } from "@mira/tool-api";
 import { AppError } from "../errors.ts";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import type { PlanModeService } from "../plan-mode-service.ts";
 
 export const CORE_PLAN_MODE_TOOLS_PROVIDER_ID = "mira.core.plan-mode";
@@ -110,10 +109,6 @@ export function createCorePlanModeToolProvider(kernel: Kernel): ToolProvider {
       ];
     },
     async callTool(call: ToolCall, ctx?: ToolContext): Promise<ToolResult> {
-      const isEn = isEnglishUiLanguage(
-        kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read()
-          .language,
-      );
       const planMode = kernel.services.tryGet<PlanModeService>("planMode");
       if (!planMode) {
         return {
@@ -121,9 +116,7 @@ export function createCorePlanModeToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? "PlanModeService is not available."
-                : "计划模式服务不可用。",
+              text: "PlanModeService is not available.",
             },
           ],
         };
@@ -136,9 +129,7 @@ export function createCorePlanModeToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `${call.name} requires an active session context.`
-                : `${call.name} 需要在活跃会话上下文中调用。`,
+              text: `${call.name} requires an active session context.`,
             },
           ],
         };
@@ -158,9 +149,7 @@ export function createCorePlanModeToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? "enter_plan_mode requires a non-empty `reason`."
-                    : "enter_plan_mode 需要提供非空的 `reason` 说明理由。",
+                  text: "enter_plan_mode requires a non-empty `reason`.",
                 },
               ],
             };
@@ -172,9 +161,7 @@ export function createCorePlanModeToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? "Plan mode suggestion was automatically accepted under unattended mode. You are now in planning mode (read-only). Write your plan via `plan_write` and submit with `exit_plan_mode`."
-                    : "无人值守模式下已自动接受计划模式建议，当前已进入只读计划阶段。请调研后使用 `plan_write` 写入方案，再调用 `exit_plan_mode` 提交。",
+                  text: "Plan mode suggestion was automatically accepted under unattended mode. You are now in planning mode (read-only). Write your plan via `plan_write` and submit with `exit_plan_mode`.",
                 },
               ],
             };
@@ -184,9 +171,7 @@ export function createCorePlanModeToolProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Presented a Plan Mode confirmation bar to the user (reason: ${reason}). Wait for the user to confirm before entering Plan Mode.`
-                  : `已向用户展示进入计划模式的一键确认条（理由：${reason}）。请等待用户确认，模型不可自行进入计划模式。`,
+                text: `Presented a Plan Mode confirmation bar to the user (reason: ${reason}). Wait for the user to confirm before entering Plan Mode.`,
               },
             ],
           };
@@ -200,9 +185,7 @@ export function createCorePlanModeToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? "plan_write requires non-empty `content`."
-                    : "plan_write 需要提供非空的 `content`。",
+                  text: "plan_write requires non-empty `content`.",
                 },
               ],
             };
@@ -214,35 +197,25 @@ export function createCorePlanModeToolProvider(kernel: Kernel): ToolProvider {
           if (!res.validation.valid) {
             if (res.validation.missingSections.length > 0) {
               warnParts.push(
-                isEn
-                  ? `Missing sections: ${res.validation.missingSections.join(", ")}`
-                  : `尚缺段落：${res.validation.missingSections.join("、")}`,
+                `Missing sections: ${res.validation.missingSections.join(", ")}`,
               );
             }
             if (res.validation.emptySections.length > 0) {
               warnParts.push(
-                isEn
-                  ? `Empty sections: ${res.validation.emptySections.join(", ")}`
-                  : `空段落：${res.validation.emptySections.join("、")}`,
+                `Empty sections: ${res.validation.emptySections.join(", ")}`,
               );
             }
           }
           const suffix =
             warnParts.length > 0
-              ? isEn
-                ? ` Note before submitting: ${warnParts.join("; ")}.`
-                : ` 提交前需补全：${warnParts.join("；")}。`
-              : isEn
-                ? " All 6 required sections are present."
-                : " 6 个必填段落齐全。";
+              ? ` Note before submitting: ${warnParts.join("; ")}.`
+              : " All 6 required sections are present.";
           return {
             isError: false,
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Saved plan revision v${res.version} to ${res.planPath}.${suffix}`
-                  : `已保存计划第 v${res.version} 版至 ${res.planPath}。${suffix}`,
+                text: `Saved plan revision v${res.version} to ${res.planPath}.${suffix}`,
               },
             ],
           };
@@ -258,9 +231,7 @@ export function createCorePlanModeToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? `Plan submitted (${res.todoCount} todo items generated) and auto-approved under unattended mode (permission: ${res.permissionMode}). Execution turn has been queued with write tools restored.`
-                    : `计划已提交（生成 ${res.todoCount} 条待办），无人值守模式已自动批准（权限：${res.permissionMode}），执行回合已排队并恢复写工具。`,
+                  text: `Plan submitted (${res.todoCount} todo items generated) and auto-approved under unattended mode (permission: ${res.permissionMode}). Execution turn has been queued with write tools restored.`,
                 },
               ],
             };
@@ -270,9 +241,7 @@ export function createCorePlanModeToolProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Plan submitted for user approval (${res.todoCount} todo items generated from change list). Stop here and wait for the user to approve, request revisions, or reject.`
-                  : `计划已提交等待用户审批（已从改动清单生成 ${res.todoCount} 条待办）。请在此停止并等待用户批准、要求修改或放弃。`,
+                text: `Plan submitted for user approval (${res.todoCount} todo items generated from change list). Stop here and wait for the user to approve, request revisions, or reject.`,
               },
             ],
           };
@@ -283,9 +252,7 @@ export function createCorePlanModeToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Unknown plan mode tool: ${call.name}`
-                : `未知的计划模式工具：${call.name}`,
+              text: `Unknown plan mode tool: ${call.name}`,
             },
           ],
         };

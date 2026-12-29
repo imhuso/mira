@@ -419,7 +419,7 @@ function createHarness(options: HarnessOptions = {}): Harness {
       command: string,
       args: Record<string, unknown>,
     ) => Promise<unknown>,
-    isEnglish: () => options.isEnglish === true,
+    getLanguage: () => (options.isEnglish === true ? "en" : "zh-CN"),
     now,
     hasCommand: () => options.issueBoardAvailable !== false,
     ...(options.stallThresholdMs !== undefined
@@ -3121,7 +3121,7 @@ describe("AutopilotService external start suggestions", () => {
 
     // Simulate Core restart hydrating from the same store
     const restarted = new AutopilotService(kernel, {
-      isEnglish: () => false,
+      getLanguage: () => "zh-CN",
       sessions: {
         getSession: harness.getSession,
         updateSession: harness.updateSession,
@@ -5274,7 +5274,7 @@ describe("AutopilotService excluded candidates", () => {
         return { ok: true, sessionId: "sess-1" };
       },
       hasCommand: () => true,
-      isEnglish: () => false,
+      getLanguage: () => "zh-CN",
       refillCheckIntervalMs: 0,
       deliveryReconcileIntervalMs: 0,
       issueWatchIntervalMs: 0,
@@ -6151,7 +6151,7 @@ describe("Autopilot interjection, explicit takeover and hand-back adoption", () 
         }
         return { ok: true };
       },
-      isEnglish: () => false,
+      getLanguage: () => "zh-CN",
       hasCommand: () => true,
       stallCheckIntervalMs: 0,
       deliveryReconcileIntervalMs: 0,

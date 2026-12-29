@@ -171,7 +171,6 @@ function findPendingApprovalForAgent(
 
 export const AgentHubDrawer = memo(function AgentHubDrawer() {
   const { t, i18n } = useTranslation();
-  const isZhLocale = (i18n.resolvedLanguage ?? i18n.language ?? "").startsWith("zh");
   const hubOpen = useAgentHubStore((s) => s.hubOpen);
   const closeHub = useAgentHubStore((s) => s.closeHub);
   const filter = useAgentHubStore((s) => s.hubFilter);
@@ -575,7 +574,7 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
     const sameAsName = roleLabel.toLowerCase() === agent.name.trim().toLowerCase();
     const activity = humanizeReportNoticeText(
       activityByAgentId[agent.id]?.text ?? agent.lastActivity ?? "",
-      isZhLocale,
+      t,
     );
     const assignment = cleanAssignmentText(agent.assignment);
     const active = isAgentEffectivelyActive(agent);
@@ -2008,7 +2007,7 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
                     const assignmentText = cleanAssignmentText(agent.assignment);
                     const liveActivityText = humanizeReportNoticeText(
                       activityByAgentId[agent.id]?.text ?? agent.lastActivity ?? "",
-                      isZhLocale,
+                      t,
                     );
                     const showLiveActivity =
                       Boolean(liveActivityText) &&
@@ -2046,7 +2045,7 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
                         reasonCode: agent.stalled ? agent.reasonCode : undefined,
                         reasonParams: agent.reasonParams,
                       }) ??
-                      (alert ? humanizeReportNoticeText(alert.message, isZhLocale) : undefined) ??
+                      (alert ? humanizeReportNoticeText(alert.message, t) : undefined) ??
                       t("agentHub.attention.stalledFallback");
                     const durationMs = Math.max(
                       0,

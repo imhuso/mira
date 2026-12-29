@@ -1,0 +1,178 @@
+{
+  "common": {
+    "listSeparator": "、"
+  },
+  "session": {
+    "outcome": {
+      "done": "会话已完成",
+      "failed": "会话执行失败",
+      "blocked": "会话已阻塞",
+      "needs_user": "会话等待你的确认",
+      "background": "会话在后台继续运行",
+      "can_close": "会话已收尾，可以关闭",
+      "default": "会话状态已更新"
+    },
+    "delivery": {
+      "prMergedTitle": "会话 PR 已合并",
+      "updatedTitle": "会话交付状态已更新",
+      "message": "{{pr}} 状态：{{state}}",
+      "messageWithTitle": "{{pr}} 状态：{{state}}（{{title}}）"
+    },
+    "modelFallback": {
+      "revertedTitle": "已自动切回主模型",
+      "switchedTitle": "已自动切换备用模型",
+      "message": "{{from}} → {{to}}",
+      "messageWithReason": "{{from}} → {{to}}（{{reason}}）"
+    },
+    "retry": {
+      "title": "会话已安排自动重试",
+      "delaySuffix": "（等待 {{seconds}} 秒）",
+      "reasonSuffix": "：{{reason}}",
+      "message": "第 {{attempt}} 次重试{{delay}}{{reason}}"
+    },
+    "approval": {
+      "highRiskTitle": "等待高危操作人工审批",
+      "title": "会话请求操作审批",
+      "defaultAction": "未知操作",
+      "message": "操作 {{action}} 等待审批"
+    },
+    "approvalResolved": {
+      "title": "审批已处理",
+      "statusAllowed": "放行",
+      "statusDenied": "拒绝",
+      "statusExpired": "过期",
+      "message": "审批 {{requestId}} 已{{status}}",
+      "messageNoId": "审批已{{status}}"
+    }
+  },
+  "config": {
+    "updatedTitle": "配置已更新",
+    "updatedMessage": "已更新配置项：{{key}}"
+  },
+  "autopilot": {
+    "batchApprovalPendingTitle": "项目托管等待批间确认",
+    "batchApprovalPendingMessage": "第 {{batch}} 批待确认（{{count}} 个候选需求）",
+    "batchApprovalPendingMessageWithList": "第 {{batch}} 批待确认（{{count}} 个候选需求：{{list}}）",
+    "itemStartedTitle": "项目托管已补位开工",
+    "itemStartedMessage": "已补位开工 {{item}}",
+    "itemMergedTitle": "项目托管需求已合并",
+    "itemMergedMessage": "第 {{batch}} 批已合并 {{item}}",
+    "itemCompletedTitle": "项目托管需求已完成",
+    "itemCompletedMessage": "第 {{batch}} 批已完成 {{item}}（{{reason}}）",
+    "itemPrMergedTitle": "项目托管 PR 已合并（任务未完结）",
+    "itemPrMergedMessage": "第 {{batch}} 批 {{item}} 的 {{pr}} 已合并，保持托管等待后续步骤（{{reason}}）",
+    "prOpenTitle": "项目托管已提交 PR",
+    "prOpenMessage": "第 {{batch}} 批已为 {{item}} 打开 {{pr}}",
+    "userInterjectedTitle": "用户在托管会话中插话",
+    "userInterjectedMessage": "第 {{batch}} 批用户在 {{item}} 中插话（保持托管）",
+    "takeoverReasonUnattendedDisabled": "无人值守已关闭",
+    "takeoverReasonUserCommand": "手动接管",
+    "takeoverReasonUserMessage": "人工消息介入",
+    "itemTakenOverTitle": "项目托管需求已被接管",
+    "itemTakenOverMessage": "第 {{batch}} 批 {{item}} 已被接管（{{reason}}）",
+    "sessionFailedTitle": "项目托管需求执行失败",
+    "sessionFailedMessage": "第 {{batch}} 批 {{item}} 执行失败",
+    "sessionFailedMessageWithError": "第 {{batch}} 批 {{item}} 执行失败：{{error}}",
+    "sessionBlockedTitle": "项目托管需求已阻塞",
+    "sessionBlockedMessage": "第 {{batch}} 批 {{item}} 已阻塞",
+    "sessionBlockedMessageWithSummary": "第 {{batch}} 批 {{item}} 已阻塞：{{summary}}",
+    "issueOnHoldTitle": "需求有变，已暂停处理",
+    "issueOnHoldClosed": "{{item}} 已被关闭，对应会话已暂停，改动保留",
+    "issueOnHoldBlocked": "{{item}} 已被标为阻塞，对应会话已暂停，改动保留",
+    "sessionStalledTitle": "项目托管会话停滞",
+    "sessionStalledMessage": "第 {{batch}} 批 {{item}} 长时间无进展",
+    "sessionStalledMessageWithIdle": "第 {{batch}} 批 {{item}} 长时间无进展（已空闲 {{seconds}} 秒）",
+    "sessionInterruptedRestartTitle": "项目托管会话因重启中断",
+    "sessionInterruptedTitle": "项目托管会话已中断",
+    "sessionInterruptedMessage": "第 {{batch}} 批 {{item}} 已中断（{{reason}}），等待驾驶员续推",
+    "askPendingTitle": "项目托管会话等待回复提问",
+    "askPendingMessage": "第 {{batch}} 批 {{item}} 发起了提问（{{count}} 项）",
+    "askPendingMessageNoCount": "第 {{batch}} 批 {{item}} 发起了提问",
+    "approvalPendingHighRiskTitle": "项目托管等待高危人工审批",
+    "approvalPendingTitle": "项目托管等待操作审批",
+    "approvalPendingMessage": "第 {{batch}} 批 {{item}} 等待审批",
+    "approvalPendingMessageWithAction": "第 {{batch}} 批 {{item}} 等待审批（{{action}}）",
+    "driverChangedTitle": "项目托管已更换驾驶员",
+    "driverChangedMessage": "项目 {{item}}：驾驶员已从「{{from}}」切换为「{{to}}」"
+  },
+  "automation": {
+    "startedTitle": "自动化开始执行",
+    "startedMessage": "「{{name}}」开始执行（触发方式：{{trigger}}）",
+    "timedOutTitle": "自动化执行超时",
+    "failedTitle": "自动化执行失败",
+    "cancelledTitle": "自动化已取消",
+    "skippedTitle": "自动化本次已跳过",
+    "finishedTitle": "自动化执行完成",
+    "finishedMessage": "「{{name}}」状态：{{status}}",
+    "finishedMessageWithError": "「{{name}}」状态：{{status}}（{{error}}）"
+  },
+  "unattended": {
+    "scopeGlobal": "全局",
+    "enabledTitle": "无人值守已开启",
+    "disabledTitle": "无人值守已关闭",
+    "enabledMessage": "已开启无人值守（范围：{{scope}}）",
+    "enabledMessageWithNote": "已开启无人值守（范围：{{scope}}）：{{note}}",
+    "disabledMessage": "已关闭无人值守（范围：{{scope}}）"
+  },
+  "changeGate": {
+    "passedTitle": "改动门禁已通过",
+    "blockedTitle": "改动门禁拦截高危变更",
+    "passedMessage": "{{key}} 已通过改动门禁",
+    "blockedMessage": "{{key}} 命中 {{count}} 项高危规则",
+    "blockedMessageWithRules": "{{key}} 命中 {{count}} 项高危规则：{{rules}}"
+  },
+  "teamGate": {
+    "blockedTitle": "团队门禁已拦截",
+    "passedTitle": "团队门禁已通过",
+    "statusBlocked": "被拦截",
+    "statusPassed": "已通过",
+    "message": "团队任务 {{runId}} 步骤 {{stepId}} {{status}}",
+    "messageWithReason": "团队任务 {{runId}} 步骤 {{stepId}} {{status}}：{{reason}}"
+  },
+  "teamGuard": {
+    "title": "团队主控护栏异常放行",
+    "defaultTool": "工具",
+    "message": "护栏 {{hookId}} 对 {{tool}} 异常放行",
+    "messageWithError": "护栏 {{hookId}} 对 {{tool}} 异常放行：{{error}}"
+  },
+  "modelHealth": {
+    "cooldownTitle": "模型已进入熔断冷却",
+    "cooldownMessage": "{{target}} 进入冷却（{{kind}}）",
+    "cooldownMessageWithReason": "{{target}} 进入冷却（{{kind}}）：{{reason}}",
+    "recoveredTitle": "模型健康状态已恢复",
+    "recoveredMessage": "{{target}} 已解除冷却（原原因：{{kind}}）"
+  },
+  "plugin": {
+    "reloadedTitle": "插件已重新加载",
+    "reloadedMessage": "插件重载完成",
+    "reloadedMessageWithCount": "插件重载完成（涉及 {{count}} 个变更路径）"
+  },
+  "remote": {
+    "errorTitle": "远程访问监听异常",
+    "listeningTitle": "远程访问已开启监听",
+    "stoppedTitle": "远程访问已停止",
+    "defaultAddress": "私网地址",
+    "listeningMessage": "正在监听 {{address}}",
+    "stoppedMessage": "远程监听未运行"
+  },
+  "device": {
+    "pairedTitle": "已配对新远程设备",
+    "pairedMessage": "已配对设备：{{name}}",
+    "revokedTitle": "已吊销远程设备",
+    "revokedMessage": "已吊销设备：{{name}}"
+  },
+  "daemon": {
+    "upgradeStagedTitle": "后台服务已进入升级切换",
+    "upgradeStagedMessage": "后台服务正在升级至 v{{version}}",
+    "installedTitle": "已安装后台常驻服务",
+    "uninstalledTitle": "已卸载后台常驻服务",
+    "installedMessage": "后台常驻服务已安装（{{mode}}，v{{version}}）",
+    "uninstalledMessage": "后台常驻服务已移除",
+    "pendingRestartTitle": "后台服务等待回合结束后重启",
+    "pendingRestartMessage": "正在等待进行中的回合收口后重启后台服务"
+  },
+  "secretary": {
+    "dispatchedTitle": "秘书已派发任务",
+    "dispatchedMessage": "已向会话 {{sessionId}} 派发任务"
+  }
+}

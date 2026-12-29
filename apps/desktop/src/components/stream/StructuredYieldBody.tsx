@@ -48,8 +48,7 @@ export const StructuredYieldBody = memo(function StructuredYieldBody({
   readonly parsed: ParsedReportBody;
   readonly className?: string;
 }) {
-  const { i18n } = useTranslation();
-  const isZh = (i18n.language || "").toLowerCase().startsWith("zh");
+  const { t } = useTranslation();
 
   if (parsed.kind === "markdown") {
     if (!parsed.content) return null;
@@ -93,7 +92,7 @@ export const StructuredYieldBody = memo(function StructuredYieldBody({
               style={{ color: colorVar }}
             >
               <Icon className="size-3 shrink-0" strokeWidth={1.75} />
-              <span>{formatHumanFieldLabel(field.key, isZh)}</span>
+              <span>{formatHumanFieldLabel(field.key, t)}</span>
             </div>
             {field.items ? (
               <ul className="list-disc space-y-0.5 pl-4 text-[var(--fg)]">
@@ -120,7 +119,7 @@ export const StructuredYieldBody = memo(function StructuredYieldBody({
               className="grid grid-cols-[minmax(64px,auto)_1fr] items-baseline gap-x-2.5"
             >
               <dt className="text-[11.5px] font-medium text-[var(--fg-subtle)]">
-                {formatHumanFieldLabel(field.key, isZh)}
+                {formatHumanFieldLabel(field.key, t)}
               </dt>
               <dd className="min-w-0 break-words text-[var(--fg-muted)]">
                 {field.items ? (
