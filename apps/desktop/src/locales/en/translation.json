@@ -337,6 +337,17 @@
     "moreFiles": "{{count}} more"
   },
   "sidebar": {
+    "wait": {
+      "approval": "Needs approval",
+      "answer": "Needs your answer",
+      "subagent": "Subagent needs you",
+      "failed": "Failed",
+      "automationFailed": "Automation failed",
+      "input": "Waiting for you",
+      "other": "Needs your attention",
+      "withObject": "{{label}} · {{object}}",
+      "multiple": "{{count}} items · {{text}}"
+    },
     "collapse": "Hide sidebar",
     "updateAvailable": "v{{version}} available",
     "updateAction": "Update",
