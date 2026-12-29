@@ -135,6 +135,8 @@ export interface ProviderView {
   readonly accountSignIn: boolean;
   /** For runtime providers: whether the runtime has a stored credential. */
   readonly runtimeAuth?: boolean;
+  /** Signed-in account (e.g. its email), when the owning runtime reports it. */
+  readonly accountName?: string;
 }
 
 export interface ProviderRefreshResult {
@@ -1480,6 +1482,10 @@ export class ModelService {
               : undefined
           : undefined;
 
+      const accountName = runtimeAuth
+        ? owningRuntime?.modelProviderAccountName?.(rawProviderId)
+        : undefined;
+
       views.push({
         id: provider.id,
         key: providerKey,
@@ -1507,6 +1513,7 @@ export class ModelService {
           : {}),
         accountSignIn: Boolean(provider.accountSignIn),
         ...(runtimeAuth !== undefined ? { runtimeAuth } : {}),
+        ...(accountName ? { accountName } : {}),
       });
     }
     return views;

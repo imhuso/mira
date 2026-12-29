@@ -4023,6 +4023,7 @@
     "deviceCodeLabel": "设备码",
     "copyDeviceCode": "复制设备码",
     "deviceCodeCopied": "已复制",
+    "signedInAccount": "当前账号",
     "authRecovery": {
       "runInPowerShell": "打开 PowerShell，粘贴下面的命令并回车；完成后回到这里重试：",
       "runInTerminal": "打开终端，粘贴下面的命令并回车；完成后回到这里重试：",

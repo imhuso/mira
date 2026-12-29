@@ -1939,6 +1939,9 @@ export class AgyRuntime implements AgentRuntime {
   private lastKnownAuth = false;
   /** Bumped on sign-in/out so a model probe started before it cannot restore old state. */
   private authEpoch = 0;
+  private accountName?: string;
+  /** Model snapshot `accountName` was read with; a newer snapshot means reading it again. */
+  private accountReadFor?: AgyRuntime["cachedModels"];
 
   constructor(options: AgyRuntimeOptions = {}) {
     this.customPath = options.command?.trim() || undefined;
@@ -2273,6 +2276,7 @@ export class AgyRuntime implements AgentRuntime {
       return [];
     }
     const models = await this.listModels(options);
+    await this.refreshAccountName(cmd);
     return [
       {
         id: AGY_BUILTIN_PROVIDER_ID,
@@ -2285,6 +2289,36 @@ export class AgyRuntime implements AgentRuntime {
         requiresApiKey: false,
       },
     ];
+  }
+
+  private async refreshAccountName(cmd: string): Promise<void> {
+    const snapshot = this.cachedModels;
+    if (!this.lastKnownAuth || !snapshot || snapshot === this.accountReadFor) {
+      return;
+    }
+    this.accountReadFor = snapshot;
+    const epoch = this.authEpoch;
+    // Releases without `login` would take the arguments for something else.
+    const version = await this.commandRunner(cmd, [...this.commandArgs, "--version"]);
+    if (!version.ok || !supportsAccountCommands(version.stdout)) {
+      return;
+    }
+    const status = await this.commandRunner(cmd, [
+      ...this.commandArgs,
+      "login",
+      "--status",
+    ]);
+    if (epoch !== this.authEpoch) {
+      return;
+    }
+    // "Signed in as user@example.com (Google OAuth)."
+    this.accountName = status.ok
+      ? /signed in as (\S+)/i.exec(status.stdout)?.[1]?.replace(/\.$/, "")
+      : undefined;
+  }
+
+  modelProviderAccountName(providerId: string): string | undefined {
+    return providerId === AGY_BUILTIN_PROVIDER_ID ? this.accountName : undefined;
   }
 
   hasModelProviderAuth(providerId: string): boolean {
@@ -2362,6 +2396,7 @@ export class AgyRuntime implements AgentRuntime {
   /** Drops cached account state. A client with open sessions stays: closing it would break them. */
   private async resetAccountState(): Promise<void> {
     this.authEpoch += 1;
+    this.accountName = undefined;
     this.cachedModels = undefined;
     this.lastKnownAuth = false;
     if (this.sessions.size === 0) {

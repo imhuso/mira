@@ -1222,6 +1222,8 @@ export interface AgentRuntime {
   ): Promise<readonly RuntimeBuiltinProviderInfo[]>;
   /** Whether the runtime provider has a stored account credential or API key. */
   hasModelProviderAuth?(providerId: string): boolean;
+  /** Name of the signed-in account (e.g. its email) as last seen, when the runtime knows it. */
+  modelProviderAccountName?(providerId: string): string | undefined;
   /** Store or update an API key credential for a runtime-builtin model provider. */
   setModelProviderApiKey?(providerId: string, apiKey: string): Promise<void>;
   /** Sign in to a runtime model provider through its account (OAuth/subscription) flow. */

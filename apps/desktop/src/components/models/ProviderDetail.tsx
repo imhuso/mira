@@ -1317,6 +1317,19 @@ export function ProviderDetail({
       {/* Connection config: subtle inline note for readOnly; hairline collapsible section for manual/plugin */}
       {provider.source === "runtime" ? (
         <div className="space-y-2.5 border-b border-[var(--border)] pb-3.5">
+          {provider.accountName && (
+            <div className="flex min-w-0 items-baseline gap-2 text-[12px] leading-5">
+              <span className="shrink-0 text-[var(--fg-muted)]">
+                {t("models.signedInAccount")}
+              </span>
+              <span
+                className="select-text truncate font-medium text-[var(--fg)]"
+                title={provider.accountName}
+              >
+                {provider.accountName}
+              </span>
+            </div>
+          )}
           <p className="text-[12px] leading-5 text-[var(--fg-subtle)]">
             {provider.accountSignIn
               ? t("models.runtimeAccountIdentityNotice", {

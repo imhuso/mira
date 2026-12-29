@@ -4023,6 +4023,7 @@
     "deviceCodeLabel": "Device code",
     "copyDeviceCode": "Copy device code",
     "deviceCodeCopied": "Copied",
+    "signedInAccount": "Signed in as",
     "authRecovery": {
       "runInPowerShell": "Open PowerShell, paste this command and press Enter, then come back and try again:",
       "runInTerminal": "Open a terminal, paste this command and press Enter, then come back and try again:",

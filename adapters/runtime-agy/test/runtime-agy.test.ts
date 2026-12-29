@@ -209,7 +209,8 @@ describe("@mira/runtime-agy", () => {
     let calls = 0;
     const rt = createAgyRuntime({
       command: "/fake/agy",
-      commandRunner: async () => {
+      commandRunner: async (_cmd, args) => {
+        if (args[0] !== "models") return { ok: true, stdout: "", stderr: "" };
         const stdout = outputs[Math.min(calls, outputs.length - 1)]!;
         calls += 1;
         return { ok: true, stdout, stderr: "" };
@@ -1140,7 +1141,11 @@ describe("@mira/runtime-agy", () => {
           const key = args.join(" ");
           calls.push(key);
           if (key === "--version") return options.version ?? ok("1.6.4\n");
-          if (key === "login --status") return state.signedIn ? ok() : fail("not signed in");
+          if (key === "login --status") {
+            return state.signedIn
+              ? ok("Signed in as user@example.com (Google OAuth).\n")
+              : fail("not signed in");
+          }
           if (key === "logout") {
             state.signedIn = false;
             return options.logout ?? ok("Signed out.\n");
@@ -1174,7 +1179,11 @@ describe("@mira/runtime-agy", () => {
       ]);
       expect(runtime.hasModelProviderAuth("antigravity")).toBe(true);
 
+      await runtime.listBuiltinProviders();
+      expect(runtime.modelProviderAccountName("antigravity")).toBe("user@example.com");
+
       expect(await runtime.logoutModelProvider("antigravity")).toEqual({ removed: true });
+      expect(runtime.modelProviderAccountName("antigravity")).toBeUndefined();
       expect(runtime.hasModelProviderAuth("antigravity")).toBe(false);
       expect(await runtime.listModels()).toEqual([]);
     });
@@ -1201,6 +1210,13 @@ describe("@mira/runtime-agy", () => {
         },
       });
       expect(calls).toEqual(["--version"]);
+    });
+
+    it("does not ask a CLI without account commands for the account name", async () => {
+      const { runtime, calls } = setup({ signedIn: true, version: ok("1.5.27") });
+      await runtime.listBuiltinProviders();
+      expect(calls).toEqual(["models", "--version"]);
+      expect(runtime.modelProviderAccountName("antigravity")).toBeUndefined();
     });
 
     it("reports a missing executable as not installed", async () => {

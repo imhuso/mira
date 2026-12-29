@@ -11,6 +11,7 @@ This is the first public version of Mira. Changes made before it are not listed.
 ### Added
 
 - Antigravity: when the `agy` command is missing, Mira can download, verify and install it, from **Add provider** or the runtime settings.
+- Antigravity: the model settings show which account is signed in.
 
 ### Fixed
 

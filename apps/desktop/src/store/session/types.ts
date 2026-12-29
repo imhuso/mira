@@ -515,6 +515,7 @@ export interface DesktopProviderView {
   readonly apiKeyNotPersisted?: boolean;
   readonly accountSignIn: boolean;
   readonly runtimeAuth?: boolean;
+  readonly accountName?: string;
 }
 
 export interface DesktopProviderRefreshResult {

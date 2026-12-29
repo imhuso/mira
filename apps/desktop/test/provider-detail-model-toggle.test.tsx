@@ -117,6 +117,16 @@ describe("ProviderDetail model enable/disable toggle", () => {
   });
   afterEach(() => cleanup());
 
+  it("shows which account is signed in", () => {
+    renderDetail(vi.fn(async () => {}), {
+      ...provider,
+      accountSignIn: true,
+      runtimeAuth: true,
+      accountName: "user@example.com",
+    });
+    expect(screen.getByText("user@example.com")).toBeTruthy();
+  });
+
   it("shows the command to run, or an install button, when sign-out cannot finish", async () => {
     const signedIn = { ...provider, accountSignIn: true, runtimeAuth: true };
     const failure = (data: Record<string, unknown>) =>
