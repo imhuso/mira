@@ -4,19 +4,18 @@ import type { AutopilotStatusView } from "../../store/autopilot-store.ts";
 import { useSecretaryStore } from "../../store/secretary-store.ts";
 import { formatRelativeTimestamp } from "../unattended/unattended-helpers.ts";
 
-/** External driver activity and the latest automatic takeover of a running project. */
+/** Automatic takeovers of a running project, and what they need to work. */
 export function AutopilotDriverStatus({ status }: { readonly status: AutopilotStatusView }) {
   const { t, i18n } = useTranslation();
   // `null` means unknown, which is not the same as unavailable.
   const secretaryOff = useSecretaryStore((s) => s.enabled === false);
   const external = status.driver?.id === "external";
-  const lastActivity = external ? status.driverLastActivityAt : undefined;
   const takeovers = status.driverTakeovers ?? [];
   const takeover = takeovers.at(-1);
   const earlier = takeovers.slice(0, -1).reverse();
   const needsSecretary = external && secretaryOff;
   const [showEarlier, setShowEarlier] = useState(false);
-  if (lastActivity === undefined && !takeover && !needsSecretary) return null;
+  if (!takeover && !needsSecretary) return null;
 
   const ago = (ts: number) => formatRelativeTimestamp(ts, i18n.language);
 
@@ -33,9 +32,6 @@ export function AutopilotDriverStatus({ status }: { readonly status: AutopilotSt
       data-testid="autopilot-driver-status"
       className="mt-2 space-y-0.5 text-[11px] leading-4 text-[var(--fg-muted)]"
     >
-      {lastActivity !== undefined && (
-        <p>{t("autopilot.driverStatus.lastActivity", { time: ago(lastActivity) })}</p>
-      )}
       {takeover && <p>{takeoverText(takeover)}</p>}
       {earlier.length > 0 && (
         <>

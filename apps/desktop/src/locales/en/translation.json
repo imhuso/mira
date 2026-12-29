@@ -5896,7 +5896,7 @@
   },
   "autopilot": {
     "driverStatus": {
-      "lastActivity": "External driver last active {{time}}",
+      "lastActivity": "last active {{time}}",
       "takeover": "The secretary took over {{time}}: {{driver}} did not respond for over {{minutes}} min, {{count}} waiting.",
       "needsSecretary": "Automatic takeover needs the secretary plugin."
     },
@@ -6118,6 +6118,7 @@
       "intake": "Take new issues",
       "settings": "Run settings",
       "settingsSummaryAll": "{{size}} at a time · everything",
+      "settingsSummaryScoped": "{{size}} at a time · chosen issues",
       "settingsSummaryTarget": "{{size}} at a time · goal {{target}}",
       "intakeOnHint": "Turn off to stop once current work is done",
       "intakeOffHint": "No new issues; stops when current work is done",
