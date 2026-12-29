@@ -5214,6 +5214,7 @@ export class SqliteStore implements Store {
     let subagentSessionsDeleted = 0;
     let subagentTranscriptEventsDeleted = 0;
     let kvMutated = false;
+    const usageBackfillPending = !this.usageStore.getBackfillStatus().done;
     try {
       const r1 = this.db
         .prepare(
@@ -5233,7 +5234,7 @@ export class SqliteStore implements Store {
         }
       };
 
-      if (subagentSessionsRule.enabled) {
+      if (subagentSessionsRule.enabled && !usageBackfillPending) {
         // Collect child_session_id values of expired terminal agents before deleting them
         // so their `session:<childId>` KV summary, usage snapshot, and FTS docs are
         // cascade-cleaned (allowing their `event_log` stream to be reclaimed below).
@@ -5351,7 +5352,7 @@ export class SqliteStore implements Store {
         }
       }
 
-      if (subagentTranscriptsRule.enabled) {
+      if (subagentTranscriptsRule.enabled && !usageBackfillPending) {
         // Reclaim heavy subagent `event_log` transcripts for archived child sessions
         // whose archive age exceeds the configured retention period (default 48 hours).
         const archivedOldChildRows = this.db
@@ -5403,12 +5404,19 @@ export class SqliteStore implements Store {
 
         if (archivedOldRootIds.length > 0) {
           const delTelemetryStmt = this.db.prepare(
-            `DELETE FROM event_log
-             WHERE stream_id = ?
-               AND type = 'session.event'
-               AND event_kind IN (
-                 'thinking.delta', 'usage', 'model.resolved', 'status.update'
-               )`,
+            usageBackfillPending
+              ? `DELETE FROM event_log
+                 WHERE stream_id = ?
+                   AND type = 'session.event'
+                   AND event_kind IN (
+                     'thinking.delta', 'status.update'
+                   )`
+              : `DELETE FROM event_log
+                 WHERE stream_id = ?
+                   AND type = 'session.event'
+                   AND event_kind IN (
+                     'thinking.delta', 'usage', 'model.resolved', 'status.update'
+                   )`,
           );
           const selectHeavyToolStmt = this.db.prepare(
             `SELECT seq, payload_json
@@ -5588,7 +5596,7 @@ export class SqliteStore implements Store {
       }
 
       // Orphan `event_log` cleanup via DISTINCT stream_id diff (O(sessions) instead of full scan).
-      if (existingSessionIds.size > 0) {
+      if (existingSessionIds.size > 0 && !usageBackfillPending) {
         const distinctStreams = this.db
           .prepare(
             "SELECT DISTINCT stream_id FROM event_log WHERE stream_id IS NOT NULL",

@@ -544,7 +544,10 @@ export class SqliteUsageStore implements UsageStore {
         ? row.timestamp
         : this.now();
     const day = formatLocalDay(ts);
-    const isUnpriced = parsed.costUsd === undefined;
+    // Truly free models and unpriced models are indistinguishable from usage events alone, so treat zero-cost non-empty usage as unpriced instead of showing $0.00.
+    const isUnpriced =
+      parsed.costUsd === undefined ||
+      (parsed.costUsd === 0 && parsed.totalTokens > 0);
     const knownCost = isUnpriced ? 0 : parsed.costUsd!;
     const unpricedTokens = isUnpriced ? parsed.totalTokens : 0;
     const unpricedEvents = isUnpriced ? 1 : 0;
@@ -732,7 +735,9 @@ export class SqliteUsageStore implements UsageStore {
         if (ok) ingestedEvents += 1;
       }
 
-      const done = rows.length < limit;
+      const done =
+        rows.length < limit ||
+        Number(rows.at(-1)!.seq) >= highWatermarkSeq;
       const nextCursor = done
         ? highWatermarkSeq
         : Number(rows.at(-1)!.seq);

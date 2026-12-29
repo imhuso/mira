@@ -180,6 +180,151 @@ describe("SqliteUsageStore", () => {
     await store.close();
   });
 
+  it("treats cost: 0 with tokens as unpriced for live writes, backfill, and mixed days", async () => {
+    const now = localTs(2026, 12, 29, 11, 0, 0);
+
+    // 1. Live write with only cost: 0 and tokens > 0.
+    const liveOnlyStore = createSqliteStore({ filename: dbPath });
+    await liveOnlyStore.events.append({
+      id: "u-live-zero",
+      type: "session.event",
+      streamId: "s-zero",
+      timestamp: now,
+      payload: {
+        sessionId: "s-zero",
+        event: {
+          type: "usage",
+          tokens: { inputTokens: 800, outputTokens: 200 },
+          cost: 0,
+        },
+        usageMeta: {
+          projectCwd: "/repos/mira",
+          provider: "custom",
+          model: "unpriced-model",
+          title: "Zero cost live",
+        },
+      },
+    });
+    const liveOnlyOverview = liveOnlyStore.usage.getOverview({ range: "today", nowMs: now });
+    expect(liveOnlyOverview.totals.totalTokens).toBe(1000);
+    expect(liveOnlyOverview.totals.knownCostUsd).toBe(0);
+    expect(liveOnlyOverview.totals.unpricedTokens).toBe(1000);
+    expect(liveOnlyOverview.totals.unpricedEvents).toBe(1);
+    expect(liveOnlyOverview.totals.eventsCount).toBe(1);
+    await liveOnlyStore.close();
+
+    // 2 & 3. Historical backfill with cost: 0 mixed with a live cost > 0 event on the same day.
+    const mixedDbPath = path.join(dir, "mixed-zero.sqlite");
+    const seed = createSqliteStore({ filename: mixedDbPath });
+    await seed.close();
+
+    const raw = new DatabaseSync(mixedDbPath);
+    raw.exec(`
+      DROP TABLE IF EXISTS usage_daily;
+      DROP TABLE IF EXISTS usage_sessions;
+      DROP TABLE IF EXISTS usage_counted_events;
+      DROP TABLE IF EXISTS usage_meta;
+      DROP INDEX IF EXISTS idx_event_log_usage_seq;
+      PRAGMA user_version = 25;
+    `);
+    raw
+      .prepare("INSERT INTO kv_entries (key, value_json, updated_at) VALUES (?, ?, ?)")
+      .run(
+        "session:s-backfill",
+        JSON.stringify({
+          id: "s-backfill",
+          title: "Backfill zero cost",
+          projectCwd: "/repos/mira",
+          model: { provider: "custom", id: "unpriced-model" },
+        }),
+        now,
+      );
+    raw
+      .prepare(
+        "INSERT INTO event_log (id, type, timestamp, stream_id, payload_json, event_kind) VALUES (?, 'session.event', ?, 's-backfill', ?, 'usage')",
+      )
+      .run(
+        "u-hist-zero",
+        now - 1000,
+        JSON.stringify({
+          sessionId: "s-backfill",
+          event: {
+            type: "usage",
+            tokens: { inputTokens: 600, outputTokens: 150 },
+            cost: 0,
+          },
+        }),
+      );
+    raw.close();
+
+    const mixedStore = createSqliteStore({ filename: mixedDbPath });
+    const step = mixedStore.usage.backfillStep(10);
+    expect(step.done).toBe(true);
+    expect(step.ingestedEvents).toBe(1);
+
+    const afterBackfill = mixedStore.usage.getOverview({ range: "today", nowMs: now });
+    expect(afterBackfill.totals.totalTokens).toBe(750);
+    expect(afterBackfill.totals.knownCostUsd).toBe(0);
+    expect(afterBackfill.totals.unpricedTokens).toBe(750);
+    expect(afterBackfill.totals.unpricedEvents).toBe(1);
+
+    // Same day adds a priced event (cost > 0) and another zero-cost event.
+    await mixedStore.events.append({
+      id: "u-live-priced",
+      type: "session.event",
+      streamId: "s-backfill",
+      timestamp: now,
+      payload: {
+        sessionId: "s-backfill",
+        event: {
+          type: "usage",
+          tokens: { inputTokens: 400, outputTokens: 100 },
+          cost: 0.025,
+        },
+        usageMeta: {
+          projectCwd: "/repos/mira",
+          provider: "anthropic",
+          model: "claude-sonnet-4",
+          title: "Backfill zero cost",
+        },
+      },
+    });
+    await mixedStore.events.append({
+      id: "u-live-zero-2",
+      type: "session.event",
+      streamId: "s-backfill",
+      timestamp: now + 1000,
+      payload: {
+        sessionId: "s-backfill",
+        event: {
+          type: "usage",
+          tokens: { inputTokens: 200, outputTokens: 50 },
+          cost: 0,
+        },
+        usageMeta: {
+          projectCwd: "/repos/mira",
+          provider: "custom",
+          model: "unpriced-model",
+          title: "Backfill zero cost",
+        },
+      },
+    });
+
+    const mixedOverview = mixedStore.usage.getOverview({ range: "today", nowMs: now });
+    expect(mixedOverview.totals.totalTokens).toBe(1500);
+    expect(mixedOverview.totals.knownCostUsd).toBeCloseTo(0.025, 6);
+    expect(mixedOverview.totals.unpricedTokens).toBe(1000);
+    expect(mixedOverview.totals.unpricedEvents).toBe(2);
+    expect(mixedOverview.totals.eventsCount).toBe(3);
+
+    const todayBucket = mixedOverview.days.find((d) => d.day === formatLocalDay(now));
+    expect(todayBucket?.totalTokens).toBe(1500);
+    expect(todayBucket?.knownCostUsd).toBeCloseTo(0.025, 6);
+    expect(todayBucket?.unpricedTokens).toBe(1000);
+    expect(todayBucket?.unpricedEvents).toBe(2);
+    await mixedStore.close();
+  });
+
   it("buckets events by local calendar date across midnight", async () => {
     const beforeMidnight = localTs(2026, 12, 28, 23, 59, 59, 999);
     const afterMidnight = localTs(2026, 12, 29, 0, 0, 0, 0);
@@ -491,5 +636,148 @@ describe("SqliteUsageStore", () => {
       Number((afterRetry.prepare("PRAGMA user_version").get() as { user_version: number }).user_version),
     ).toBe(26);
     afterRetry.close();
+  });
+
+  it("holds off pruning pre-watermark usage events and child session metadata until backfill completes", async () => {
+    const seed = createSqliteStore({ filename: dbPath });
+    await seed.close();
+
+    const now = localTs(2026, 12, 29, 15, 0, 0);
+    const twentyDaysAgo = now - 20 * 24 * 60 * 60 * 1000;
+
+    const raw = new DatabaseSync(dbPath);
+    raw.exec(`
+      DROP TABLE IF EXISTS usage_daily;
+      DROP TABLE IF EXISTS usage_sessions;
+      DROP TABLE IF EXISTS usage_counted_events;
+      DROP TABLE IF EXISTS usage_meta;
+      DROP INDEX IF EXISTS idx_event_log_usage_seq;
+      PRAGMA user_version = 25;
+    `);
+    const insKv = raw.prepare(
+      "INSERT INTO kv_entries (key, value_json, updated_at) VALUES (?, ?, ?)",
+    );
+    insKv.run(
+      "session:root-arch",
+      JSON.stringify({
+        id: "root-arch",
+        title: "Old root thread",
+        projectCwd: "/repos/mira",
+        archived: true,
+        archivedAt: twentyDaysAgo,
+        model: { provider: "magpie", id: "group/coder" },
+      }),
+      twentyDaysAgo,
+    );
+    insKv.run(
+      "session:child-arch",
+      JSON.stringify({
+        id: "child-arch",
+        title: "Old child scout",
+        parentSessionId: "root-arch",
+        projectCwd: "/repos/mira",
+        archived: true,
+        archivedAt: twentyDaysAgo,
+        model: { provider: "anthropic", id: "claude-sonnet-4" },
+      }),
+      twentyDaysAgo,
+    );
+    const insEv = raw.prepare(
+      "INSERT INTO event_log (id, type, timestamp, stream_id, payload_json, event_kind) VALUES (?, 'session.event', ?, ?, ?, ?)",
+    );
+    insEv.run(
+      "mr-root",
+      now - 2 * 24 * 60 * 60 * 1000,
+      "root-arch",
+      JSON.stringify({
+        sessionId: "root-arch",
+        event: { type: "model.resolved", servedModel: "claude-opus-4", via: "group/coder" },
+      }),
+      "model.resolved",
+    );
+    insEv.run(
+      "u-root",
+      now - 2 * 24 * 60 * 60 * 1000,
+      "root-arch",
+      JSON.stringify({
+        sessionId: "root-arch",
+        event: { type: "usage", tokens: { inputTokens: 800, outputTokens: 200 }, cost: 0.04 },
+      }),
+      "usage",
+    );
+    insEv.run(
+      "u-child",
+      now - 1 * 24 * 60 * 60 * 1000,
+      "child-arch",
+      JSON.stringify({
+        sessionId: "child-arch",
+        event: { type: "usage", tokens: { inputTokens: 500, outputTokens: 100 }, cost: 0.02 },
+      }),
+      "usage",
+    );
+    raw.close();
+
+    const store = createSqliteStore({ filename: dbPath });
+    expect(store.usage.getBackfillStatus().done).toBe(false);
+
+    // Pruning while backfill is pending must preserve pre-watermark usage, model.resolved, and child KV.
+    const pendingPrune = store.pruneStaleData(now);
+    expect(pendingPrune.archivedRootEventsPruned ?? 0).toBe(0);
+    expect(pendingPrune.subagentSessionsDeleted ?? 0).toBe(0);
+    expect(pendingPrune.subagentTranscriptEventsDeleted ?? 0).toBe(0);
+    expect(await store.kv.get("session:child-arch")).toBeDefined();
+
+    // Exact batch boundary (2 usage events, limit 2) completes immediately in one step.
+    const step = store.usage.backfillStep(2);
+    expect(step.done).toBe(true);
+    expect(step.ingestedEvents).toBe(2);
+
+    const beforePrune = store.usage.getOverview({ range: "7d", nowMs: now });
+    expect(beforePrune.totals.totalTokens).toBe(1600);
+    expect(beforePrune.models.map((m) => `${m.modelSource}/${m.model}`)).toEqual(
+      expect.arrayContaining(["magpie/claude-opus-4", "anthropic/claude-sonnet-4"]),
+    );
+
+    // Once backfill finishes, pruning cleans up old usage events & child KV while totals stay unchanged.
+    store.pruneStaleData(now);
+    expect(await store.kv.get("session:child-arch")).toBeUndefined();
+    const afterPrune = store.usage.getOverview({ range: "7d", nowMs: now });
+    expect(afterPrune.totals.totalTokens).toBe(1600);
+    expect(afterPrune.totals.knownCostUsd).toBeCloseTo(0.06, 6);
+    const childRow = afterPrune.sessions.find((s) => s.sessionId === "child-arch");
+    expect(childRow?.title).toBe("Old child scout");
+    expect(childRow?.deleted).toBe(true);
+    await store.close();
+  });
+
+  it("does not double count rollback-undo re-appends after deleteFromSeq", async () => {
+    const now = localTs(2026, 12, 29, 13, 0, 0);
+    const store = createSqliteStore({ filename: dbPath });
+    const ev = {
+      id: "u-undo-1",
+      type: "session.event",
+      streamId: "s-undo",
+      timestamp: now,
+      payload: {
+        sessionId: "s-undo",
+        event: { type: "usage", tokens: { inputTokens: 600, outputTokens: 150 }, cost: 0.03 },
+        usageMeta: {
+          projectCwd: "/repos/mira",
+          provider: "anthropic",
+          model: "claude-sonnet-4",
+          title: "Undo test",
+        },
+      },
+    };
+    const appended = await store.events.append(ev);
+    await store.events.deleteFromSeq("s-undo", appended.seq);
+    // rollbackUndo re-appends the original event with the same `id`.
+    await store.events.appendBatch?.([ev]);
+
+    const overview = store.usage.getOverview({ range: "today", nowMs: now });
+    expect(overview.totals.totalTokens).toBe(750);
+    expect(overview.totals.knownCostUsd).toBeCloseTo(0.03, 6);
+    expect(overview.totals.eventsCount).toBe(1);
+    await store.close();
   });
 });
