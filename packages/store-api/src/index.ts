@@ -1017,6 +1017,11 @@ export interface AutomationSourceRef {
 export interface AutomationMetadata {
   /** Set when the automation is a `remind_me` reminder bound to (and delivered back into) this session. */
   readonly ownerSessionId?: string;
+  /**
+   * Set by Core on one-shot commands that undo a temporary change. They use no model, so neither
+   * the global pause nor the daily token budget holds them back.
+   */
+  readonly alwaysRun?: boolean;
 }
 
 export interface AutomationRecord {
