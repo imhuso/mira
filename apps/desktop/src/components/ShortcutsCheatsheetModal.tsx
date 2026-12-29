@@ -287,6 +287,12 @@ export function ShortcutsCheatsheetModal({
           keys: [fmt("Mod+Enter")],
         },
         {
+          id: "sendToNewThread",
+          icon: CornerDownLeft,
+          label: t("shortcutsModal.items.sendToNewThread"),
+          keys: [fmt("Mod+Shift+Enter")],
+        },
+        {
           id: "scrollToBottom",
           icon: ArrowDown,
           label: t("shortcutsModal.items.scrollToBottom"),
