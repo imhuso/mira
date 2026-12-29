@@ -13,6 +13,7 @@ import {
   type HistoryConfig,
 } from "./config/config-schema.ts";
 import type { LayeredConfigService } from "./config/layered-config-service.ts";
+import { isInboxDelivery } from "./session-inbox.ts";
 
 interface PromptRecordResult {
   readonly recorded: boolean;
@@ -142,7 +143,7 @@ export class PromptHistoryService {
     if (shortcut && trimmed === shortcut) {
       return { recorded: false, reason: "shortcut" };
     }
-    if (matchesHistoryExclude(trimmed, cfg.exclude)) {
+    if (isInboxDelivery(trimmed) || matchesHistoryExclude(trimmed, cfg.exclude)) {
       return { recorded: false, reason: "excluded" };
     }
 

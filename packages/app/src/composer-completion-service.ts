@@ -6,9 +6,11 @@ import {
   type ComposerCompletionResult,
 } from "@mira/ui-api";
 import type { PromptHistoryService } from "./prompt-history-service.ts";
+import { isInboxDelivery } from "./session-inbox.ts";
 
 const HISTORY_PAGE = 500;
-const HISTORY_LIMIT = 5_000;
+/** As many prompts as the history keeps by default. */
+const HISTORY_LIMIT = 20_000;
 /** Text before the caret passed to providers. */
 const BEFORE_LIMIT = 20_000;
 
@@ -66,7 +68,8 @@ export class ComposerCompletionService {
     }
     // The search returns the newest first.
     for (const page of pages.reverse()) {
-      provider.learn([...page].reverse());
+      // Older versions could record a retried background delivery as a prompt.
+      provider.learn(page.filter(({ text }) => !isInboxDelivery(text)).reverse());
       // Let other requests run between batches.
       await new Promise<void>((resolve) => setImmediate(resolve));
     }

@@ -734,6 +734,7 @@ export {
 } from "./parity-config.ts";
 export {
   formatInboxDelivery,
+  isInboxDelivery,
   SESSION_INBOX_UPDATED_TOPIC,
   SessionInboxService,
   type FormattedInboxDelivery,
