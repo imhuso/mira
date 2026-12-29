@@ -8,6 +8,7 @@ import {
   type AgentAttentionReason,
   type AttentionAction,
   type AttentionAlertLike,
+  type ApprovalEffects,
   type AttentionChangedPayload,
   type AttentionItem,
   type AttentionKind,
@@ -108,7 +109,9 @@ function summarizeApprovalDetail(rec: PendingApprovalRecord): {
       text = cmd.trim();
     }
     try {
-      detailStr = JSON.stringify(rec.detail);
+      detailStr = JSON.stringify(rec.detail, (key, value) =>
+        key === "approvalGrant" || key === "approvalNoteDropped" ? undefined : value,
+      );
     } catch {
       detailStr = undefined;
     }
@@ -549,6 +552,11 @@ export class AttentionService {
       readonly lastActiveAt?: number;
       readonly createdAt: number;
       readonly metadata?: SessionSummary["metadata"];
+      readonly stallInfo?: {
+        readonly stalledAt: number;
+        readonly minutes?: number;
+        readonly toolName?: string;
+      };
     };
 
     const fastSessions = this.deps.sessions as SessionService & {
@@ -620,6 +628,7 @@ export class AttentionService {
         title: `待审批 · ${rec.action} (${sessionLabel})`,
         summary: parsed.summary,
         ...(parsed.detail ? { detail: parsed.detail } : {}),
+        subject: rec.action,
         riskLevel: parsed.riskLevel,
         createdAt: rec.createdAt,
         actions: [
@@ -635,17 +644,22 @@ export class AttentionService {
             },
             primary: true,
           },
-          {
-            id: "allow_session",
-            label: "本会话允许",
-            command: "session.respond",
-            params: {
-              sessionId: rec.sessionId,
-              requestId: rec.id,
-              kind: "allow",
-              scope: "session",
-            },
-          },
+          // Offered only where a session grant differs from allowing once.
+          ...((rec.detail as ApprovalEffects | undefined)?.approvalGrant
+            ? []
+            : [
+                {
+                  id: "allow_session",
+                  label: "本会话允许",
+                  command: "session.respond",
+                  params: {
+                    sessionId: rec.sessionId,
+                    requestId: rec.id,
+                    kind: "allow",
+                    scope: "session",
+                  },
+                },
+              ]),
           {
             id: "deny",
             label: "拒绝",
@@ -723,6 +737,9 @@ export class AttentionService {
             ask.description?.trim() ||
             firstField?.label ||
             "需要你的选择或输入以继续执行",
+          ...((ask.title?.trim() || firstField?.label)
+            ? { subject: ask.title?.trim() || firstField?.label }
+            : {}),
           createdAt: ask.createdAt,
           actions,
         });
@@ -907,6 +924,67 @@ export class AttentionService {
           {
             id: "dismiss",
             label: "忽略",
+            command: "attention.dismiss",
+            params: { id },
+          },
+        ],
+      });
+    }
+
+    // 4b. Stalled main sessions (active & running; never stopped automatically)
+    for (const session of candidateSessions) {
+      if (
+        session.archived ||
+        session.parentSessionId ||
+        session.status !== "running" ||
+        session.activity?.state !== "stalled"
+      ) {
+        continue;
+      }
+      const stalledAt = session.stallInfo?.stalledAt ?? session.activity.since;
+      const id = `stalled:${session.id}:${stalledAt}`;
+      if (this.isDismissed(id, stalledAt)) continue;
+
+      const proj = deriveProjectMeta(session.projectCwd ?? session.cwd);
+      const label = session.title || session.id.slice(0, 8);
+      const minutes = session.stallInfo?.minutes;
+      const toolName = session.stallInfo?.toolName?.trim() || undefined;
+      const summary =
+        minutes !== undefined && toolName
+          ? t("stalled.summaryWithTool", { minutes, tool: toolName })
+          : minutes !== undefined
+            ? t("stalled.summary", { minutes })
+            : session.activity.detail || t("stalled.summaryFallback");
+      const detailObj =
+        minutes !== undefined || toolName
+          ? {
+              ...(minutes !== undefined ? { minutes } : {}),
+              ...(toolName ? { toolName } : {}),
+            }
+          : undefined;
+      items.push({
+        id,
+        kind: "stalled",
+        sessionId: session.id,
+        ...(session.title ? { sessionTitle: session.title } : {}),
+        ...proj,
+        sourceId: session.id,
+        title: t("stalled.title", { who: label }),
+        summary,
+        ...(detailObj ? { detail: JSON.stringify(detailObj) } : {}),
+        ...(toolName ? { subject: toolName } : {}),
+        createdAt: stalledAt,
+        actions: [
+          {
+            id: "stop",
+            label: t("actions.stopTurn"),
+            command: "session.abort",
+            params: { sessionId: session.id },
+            destructive: true,
+          },
+          {
+            id: "dismiss",
+            label: t("actions.dismiss"),
             command: "attention.dismiss",
             params: { id },
           },
@@ -1113,6 +1191,7 @@ export class AttentionService {
         sourceId: agent.id,
         title,
         summary,
+        subject: agent.name,
         createdAt: agent.endedAt ?? agent.stalledAt ?? agent.lastActivityAt ?? 0,
         actions,
       });
@@ -1183,11 +1262,12 @@ export class AttentionService {
       ask: 1,
       outcome: 2,
       "unattended-blocker": 3,
-      "secretary-report": 4,
-      failed: 5,
-      alert: 6,
-      "automation-error": 7,
-      "agent-attention": 8,
+      stalled: 4,
+      "secretary-report": 5,
+      failed: 6,
+      alert: 7,
+      "automation-error": 8,
+      "agent-attention": 9,
     };
 
     return items.sort((a, b) => {
@@ -1227,6 +1307,7 @@ export class AttentionService {
           if (
             summary.status === "running" &&
             !summary.archived &&
+            summary.activity?.state !== "stalled" &&
             !this.hasAnyItemForSession(summary.id)
           ) {
             return;
@@ -1249,6 +1330,10 @@ export class AttentionService {
         const prevState = this.lastActivityStateBySession.get(sid);
         this.lastActivityStateBySession.set(sid, nextState);
         if (prevState === nextState) return;
+        if (nextState === "stalled" || prevState === "stalled") {
+          this.scheduleRefresh();
+          return;
+        }
         // Skip routine thinking <-> tool oscillations during active turns.
         if (
           (prevState === "thinking" || prevState === "tool") &&

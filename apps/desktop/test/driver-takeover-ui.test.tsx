@@ -114,14 +114,12 @@ describe("driver status", () => {
   const external = {
     enabled: true,
     driver: { id: "external", label: "Claude Code" },
-    driverLastActivityAt: Date.now() - 5 * 60_000,
   } as unknown as AutopilotStatusView;
 
-  it("shows activity and says takeover needs the secretary plugin", () => {
+  it("says takeover needs the secretary plugin", () => {
     useSecretaryStore.setState({ enabled: false });
     render(<AutopilotDriverStatus status={external} />);
     const text = screen.getByTestId("autopilot-driver-status").textContent;
-    expect(text).toContain("External driver last active");
     expect(text).toContain(i18n.t("autopilot.driverStatus.needsSecretary"));
   });
 
@@ -145,6 +143,5 @@ describe("driver status", () => {
     const text = screen.getByTestId("autopilot-driver-status").textContent;
     expect(text).toContain("Claude Code did not respond for over 12 min, 3 waiting.");
     expect(text).not.toContain("Old driver");
-    expect(text).not.toContain("last active");
   });
 });

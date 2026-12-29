@@ -28,6 +28,7 @@ import {
 } from "../../store/session-store.ts";
 import { toast } from "../../store/toast-store.ts";
 import { IconButton } from "../ui/icon-button.tsx";
+import { useStreamDisclosureItem } from "./stream-disclosure-context.tsx";
 import { StatusDot } from "../ui/status-dot.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
 
@@ -52,13 +53,18 @@ export const UserShellCard = memo(function UserShellCard({
   const shellControls = !isRemoteShell();
   const hasOutput = shell.output.trim().length > 0;
   const isMultilineCmd = shell.command.includes("\n");
-  const [expanded, setExpanded] = useState(
+  const [initiallyExpanded] = useState(
     () =>
       isRunning ||
       hasOutput ||
       isMultilineCmd ||
       shell.status === "error" ||
       shell.status === "blocked",
+  );
+  // Output arriving later opens the card too; the user's own choice wins.
+  const { open: expanded, toggle: toggleExpanded } = useStreamDisclosureItem(
+    `shell:${shell.runId}`,
+    initiallyExpanded || hasOutput,
   );
   const [copied, setCopied] = useState(false);
   const [togglingVisibility, setTogglingVisibility] = useState(false);
@@ -74,15 +80,6 @@ export const UserShellCard = memo(function UserShellCard({
       : undefined,
   );
   const isSessionIdle = liveSession?.status === "idle";
-
-  // Auto-open when output first arrives while running
-  const prevHasOutputRef = useRef(hasOutput);
-  useEffect(() => {
-    if (!prevHasOutputRef.current && hasOutput) {
-      setExpanded(true);
-    }
-    prevHasOutputRef.current = hasOutput;
-  }, [hasOutput]);
 
   useEffect(() => {
     if (!isRunning) return;
@@ -193,7 +190,7 @@ export const UserShellCard = memo(function UserShellCard({
         <button
           type="button"
           aria-expanded={expanded}
-          onClick={() => setExpanded((v) => !v)}
+          onClick={toggleExpanded}
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-[6px] py-0.5 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]"
         >
           <ChevronRight

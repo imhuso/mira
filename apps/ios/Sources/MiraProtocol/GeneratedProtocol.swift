@@ -109,6 +109,7 @@ public enum AttentionKind: String, Codable, Sendable, Equatable, CaseIterable {
     case ask = "ask"
     case unattendedBlocker = "unattended-blocker"
     case failed = "failed"
+    case stalled = "stalled"
     case automationError = "automation-error"
     case agentAttention = "agent-attention"
     case secretaryReport = "secretary-report"

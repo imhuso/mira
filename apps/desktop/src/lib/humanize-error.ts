@@ -38,6 +38,8 @@ export type ErrorCategory =
   | "runtimeDownloadFailed"
   | "runtimeIntegrityMismatch"
   | "runtimeUnsupportedPlatform"
+  | "addToTurnUnsupported"
+  | "addToTurnAttachmentsUnsupported"
   | PluginErrorCategory
   | "unknown";
 
@@ -329,10 +331,20 @@ export function classifyError(input: unknown, now: number = Date.now()): ErrorCl
       : "";
 
   // RpcError carries the numeric JSON-RPC code; the business code sits in `data.code`.
-  const dataCode = (input as { data?: { code?: unknown } } | null | undefined)?.data?.code;
+  const dataObj = (input as { data?: { code?: unknown; capability?: unknown } } | null | undefined)?.data;
+  const dataCode = dataObj?.code;
   const businessCode = codeText || String(dataCode ?? "");
   const authRecovery = readProviderAuthRecovery(input);
+  const capabilityCategory: ErrorCategory | undefined =
+    businessCode === "CAPABILITY_UNSUPPORTED"
+      ? dataObj?.capability === "addToTurn"
+        ? "addToTurnUnsupported"
+        : dataObj?.capability === "addToTurnAttachments"
+          ? "addToTurnAttachmentsUnsupported"
+          : undefined
+      : undefined;
   const mappedCategory =
+    capabilityCategory ??
     (authRecovery && PROVIDER_AUTH_CATEGORIES[authRecovery.reason]) ??
     BUSINESS_CODE_CATEGORIES[businessCode] ??
     STORAGE_CODE_CATEGORIES[businessCode] ??
@@ -430,6 +442,8 @@ export function humanizeError(
     case "runtimeDownloadFailed":
     case "runtimeIntegrityMismatch":
     case "runtimeUnsupportedPlatform":
+    case "addToTurnUnsupported":
+    case "addToTurnAttachmentsUnsupported":
     case "storagePlanExpired":
     case "storageRunActive":
     case "storageRunNotWaiting":

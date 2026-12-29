@@ -8,6 +8,7 @@ import {
   MessageSquareQuote,
   MoreHorizontal,
   Square,
+  TextQuote,
   Users,
   X,
   Zap,
@@ -25,6 +26,11 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "../store/toast-store.ts";
+import { promptWithReferences } from "../lib/referenced-sessions-hydrate.ts";
+import { formatQuotedPrompt } from "../lib/quotes.ts";
+import { sendOptions } from "../lib/send-options.ts";
+import { sendToNewThread, useNewThreadSendStore } from "../lib/send-to-new-thread.ts";
+import { SendOptionsMenu } from "./composer/SendOptionsMenu.tsx";
 import {
   APPROVAL_BLOCKING_OVERLAY_SELECTOR,
   approvalRequiresClick,
@@ -83,27 +89,25 @@ import { pathKey, useProjectsStore } from "../store/projects-store.ts";
 import { useEffectiveActiveProject, useIsSecretaryView } from "../store/effective-project.ts";
 import { useProjectSettingsStore } from "../store/project-settings-store.ts";
 import {
-  clearComposerDraft,
+  draftScopeFor,
+  migrateLegacyExtras,
+  nextAttachmentId,
   readComposerDraft,
+  reviveDraft,
   saveComposerDraft,
-} from "../lib/session-drafts.ts";
+  updateDraft,
+  useDraftList,
+} from "../lib/composer-drafts.ts";
 import {
   needsTrailingSpace,
   replacesAddedSpace,
   useWordCompletion,
 } from "../lib/word-completion.ts";
-import { takeComposerExtras, trackComposerExtras } from "../lib/update-relaunch.ts";
 import {
-  formatReferencedSessionsPrompt,
   onComposerSessionReferenceRequest,
   subscribeSessionDragPreview,
   type ActiveSessionDragPreview,
-  type ReferencedSessionChip,
 } from "../lib/session-drag.ts";
-import {
-  reconstructFromHistoryEvents,
-  type PersistedHistoryEvent,
-} from "../store/session/stream-reducers.ts";
 import {
   getCoreClient,
   isDraftSessionId,
@@ -119,10 +123,9 @@ import { useWorktreeMode } from "./use-worktree-mode.ts";
 import { ErrorBoundary } from "./ErrorBoundary.tsx";
 import { StatusLine } from "./StatusLine.tsx";
 import { ComposerAddMenu } from "./composer/ComposerAddMenu.tsx";
-import {
-  ComposerAttachmentStrip,
-  type ComposerAttachmentItem,
-} from "./composer/ComposerAttachmentStrip.tsx";
+import { ComposerAttachmentStrip } from "./composer/ComposerAttachmentStrip.tsx";
+import type { ComposerAttachmentItem } from "../lib/draft-items.ts";
+import { useAttachmentAvailability } from "./composer/use-attachment-availability.ts";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -189,12 +192,20 @@ const EMPTY_SESSION_TITLES: Record<string, string> = {};
 export const Composer = memo(function Composer() {
   const { t } = useTranslation();
   const [text, setText] = useState("");
-  const [attachments, setAttachments] = useState<readonly ComposerAttachmentItem[]>(
-    [],
+  const cwd = useSessionStore((s) => s.cwd);
+  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const activeProject = useEffectiveActiveProject();
+  const draftScopeKey = draftScopeFor(
+    activeSessionId && !isDraftSessionId(activeSessionId) ? activeSessionId : null,
+    activeProject?.path ?? cwd,
   );
-  const [referencedSessions, setReferencedSessions] = useState<
-    readonly ReferencedSessionChip[]
-  >([]);
+  const draftScopeRef = useRef(draftScopeKey);
+  const [attachments, setAttachments] = useDraftList(draftScopeKey, "attachments");
+  const [referencedSessions, setReferencedSessions] = useDraftList(
+    draftScopeKey,
+    "references",
+  );
+  const [quotes, setQuotes] = useDraftList(draftScopeKey, "quotes");
   const [sessionDragPreview, setSessionDragPreview] =
     useState<ActiveSessionDragPreview | null>(null);
   const [cursorPos, setCursorPos] = useState(0);
@@ -240,11 +251,9 @@ export const Composer = memo(function Composer() {
     cycleEffortBinding: "Shift+Tab",
   });
   const loadedFilesCwdRef = useRef<string | null>(null);
-  const attachmentSeqRef = useRef(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<ComposerEditorHandle>(null);
 
-  const nextAttachmentId = () => `att-${++attachmentSeqRef.current}`;
   const toComposerAttachments = (
     items: readonly UserAttachment[] | undefined,
   ): ComposerAttachmentItem[] => {
@@ -263,19 +272,7 @@ export const Composer = memo(function Composer() {
     return restored;
   };
 
-  useEffect(() => {
-    const extras = takeComposerExtras();
-    if (!extras) return;
-    setAttachments((prev) => [
-      ...prev,
-      ...extras.attachments.map((item) => ({ ...item, id: nextAttachmentId() })),
-    ]);
-    setReferencedSessions((prev) => [...prev, ...extras.references]);
-  }, []);
-
-  useEffect(() => {
-    trackComposerExtras({ attachments, references: referencedSessions });
-  }, [attachments, referencedSessions]);
+  useEffect(() => migrateLegacyExtras(draftScopeRef.current), []);
 
   useEffect(
     () =>
@@ -290,7 +287,7 @@ export const Composer = memo(function Composer() {
   useEffect(
     () =>
       onComposerSessionReferenceRequest((ref) => {
-        setReferencedSessions((prev) =>
+        updateDraft(draftScopeRef.current, "references", (prev) =>
           prev.some((x) => x.sessionId === ref.sessionId)
             ? prev
             : [...prev, ref],
@@ -314,11 +311,9 @@ export const Composer = memo(function Composer() {
         saveComposerDraft(draftScopeRef.current, draft);
         setDismissedTriggerKey(null);
         const restored = toComposerAttachments(draftAttachments);
-        if (options?.append) {
-          if (restored.length > 0) setAttachments((prev) => [...prev, ...restored]);
-        } else {
-          setAttachments(restored);
-        }
+        updateDraft(draftScopeRef.current, "attachments", (prev) =>
+          options?.append ? [...prev, ...restored] : restored,
+        );
         requestAnimationFrame(() => {
           const el = editorRef.current;
           if (el) {
@@ -440,8 +435,6 @@ export const Composer = memo(function Composer() {
     if (hasMessages !== undefined) return !hasMessages;
     return (s.messagesBySession[s.activeSessionId]?.length ?? 0) === 0;
   });
-  const cwd = useSessionStore((s) => s.cwd);
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
   // The approval card docked above; `compact` only shows a summary, so no blind shortcuts there.
   const dockedDecision = usePendingDecisions("task", activeSessionId)[0];
   const dockedApproval =
@@ -457,6 +450,7 @@ export const Composer = memo(function Composer() {
     !isRunning &&
     text.length === 0 &&
     attachments.length === 0 &&
+    quotes.length === 0 &&
     !composing &&
     activeSession?.promptSuggestion?.text?.trim()
       ? activeSession.promptSuggestion.text.trim()
@@ -494,8 +488,10 @@ export const Composer = memo(function Composer() {
   const sessionCapabilities =
     sessionRuntimeEntry?.capabilities ?? globalCapabilities;
   const supportsSteer = sessionCapabilities?.steer ?? true;
+  const supportsAddToTurn = sessionCapabilities?.addToTurn === true;
+  const supportsAddToTurnAttachments =
+    sessionCapabilities?.addToTurnAttachments === true;
   const projects = useProjectsStore((s) => s.projects);
-  const activeProject = useEffectiveActiveProject();
   const isSecretaryView = useIsSecretaryView();
   // A new thread leaves the secretary view, so it returns to the sidebar's own selection.
   const selectedProjectPath = useProjectsStore(
@@ -521,14 +517,6 @@ export const Composer = memo(function Composer() {
     });
   };
 
-  const draftScopeKey = useMemo(() => {
-    if (activeSessionId && !isDraftSessionId(activeSessionId)) {
-      return `session:${activeSessionId}`;
-    }
-    return `new:${activeProject?.path ?? cwd}`;
-  }, [activeSessionId, activeProject?.path, cwd]);
-
-  const draftScopeRef = useRef(draftScopeKey);
   const textRef = useRef(text);
   textRef.current = text;
   const externalDraftAppliedRef = useRef(false);
@@ -540,6 +528,7 @@ export const Composer = memo(function Composer() {
       saveComposerDraft(prevKey, textRef.current);
       draftScopeRef.current = draftScopeKey;
     }
+    reviveDraft(draftScopeKey);
     if (externalDraftAppliedRef.current) {
       externalDraftAppliedRef.current = false;
       saveComposerDraft(draftScopeKey, textRef.current);
@@ -558,6 +547,7 @@ export const Composer = memo(function Composer() {
     return () => clearTimeout(timer);
   }, [draftScopeKey, text]);
   const steerPrompt = useSessionStore((s) => s.steerPrompt);
+  const addToTurnPrompt = useSessionStore((s) => s.addToTurnPrompt);
   const dequeuePrompt = useSessionStore((s) => s.dequeuePrompt);
   const compactActiveSession = useSessionStore((s) => s.compactActiveSession);
   const shakeActiveSession = useSessionStore((s) => s.shakeActiveSession);
@@ -641,6 +631,7 @@ export const Composer = memo(function Composer() {
       ? t("composer.currentDir")
       : (cwd.split("/").filter(Boolean).pop() ?? cwd));
   const cwdPath = activeProject?.path ?? cwd;
+  useAttachmentAvailability(draftScopeKey, cwdPath, connected);
 
   useEffect(() => {
     if (!isEmpty || !connected || !cwdPath || cwdPath === ".") {
@@ -1169,6 +1160,12 @@ export const Composer = memo(function Composer() {
     [],
   );
 
+  /** Adds text to the thread a slow operation started in, wherever the reader is now. */
+  const appendToStoredDraft = (scope: string, addition: string) => {
+    const saved = readComposerDraft(scope);
+    saveComposerDraft(scope, saved.trim() ? `${saved.replace(/\s+$/, "")} ${addition}` : addition);
+  };
+
   const attachResolvedPaths = useCallback(
     async (
       rawPaths: readonly string[],
@@ -1178,9 +1175,22 @@ export const Composer = memo(function Composer() {
           readonly start: number;
           readonly end: number;
         };
+        readonly scope?: string;
       },
     ) => {
       if (rawPaths.length === 0) return;
+      const scope = options?.scope ?? draftScopeRef.current;
+      const insertFallback = (fallback: {
+        readonly text: string;
+        readonly start: number;
+        readonly end: number;
+      }) => {
+        if (draftScopeRef.current === scope) {
+          insertPlainTextRange(fallback.text, fallback.start, fallback.end);
+        } else {
+          appendToStoredDraft(scope, fallback.text);
+        }
+      };
       try {
         const resolved = await resolveAttachmentPaths(rawPaths, cwdPath);
         if (options?.fallbackPlainText) {
@@ -1188,11 +1198,7 @@ export const Composer = memo(function Composer() {
             resolved.length === rawPaths.length &&
             resolved.every((x) => x.exists && x.kind === "image");
           if (!allExistingImages) {
-            insertPlainTextRange(
-              options.fallbackPlainText.text,
-              options.fallbackPlainText.start,
-              options.fallbackPlainText.end,
-            );
+            insertFallback(options.fallbackPlainText);
             return;
           }
         }
@@ -1220,7 +1226,7 @@ export const Composer = memo(function Composer() {
         }
 
         if (newImages.length > 0) {
-          setAttachments((prev) => {
+          updateDraft(scope, "attachments", (prev) => {
             const existingPaths = new Set(
               prev.map((x) => x.path).filter(Boolean),
             );
@@ -1231,16 +1237,14 @@ export const Composer = memo(function Composer() {
           });
         }
         if (fileTokens.length > 0) {
-          insertToken(fileTokens.join(" "), true);
+          if (draftScopeRef.current === scope) {
+            insertToken(fileTokens.join(" "), true);
+          } else {
+            appendToStoredDraft(scope, fileTokens.join(" "));
+          }
         }
       } catch {
-        if (options?.fallbackPlainText) {
-          insertPlainTextRange(
-            options.fallbackPlainText.text,
-            options.fallbackPlainText.start,
-            options.fallbackPlainText.end,
-          );
-        }
+        if (options?.fallbackPlainText) insertFallback(options.fallbackPlainText);
       }
     },
     [cwdPath, insertPlainTextRange, insertToken],
@@ -1254,14 +1258,14 @@ export const Composer = memo(function Composer() {
     [attachResolvedPaths],
   );
 
-  const attachClipboardImageFile = useCallback(async (file: File) => {
+  const attachClipboardImageFile = useCallback(async (file: File, scope: string) => {
     const id = nextAttachmentId();
     const previewUrl =
       typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
         ? URL.createObjectURL(file)
         : undefined;
     const initialName = file.name?.trim() || "pasted-image.png";
-    setAttachments((prev) => [
+    updateDraft(scope, "attachments", (prev) => [
       ...prev,
       {
         id,
@@ -1275,7 +1279,7 @@ export const Composer = memo(function Composer() {
 
     try {
       const saved = await saveClipboardImageBlob(file, file.name, previewUrl);
-      setAttachments((prev) => {
+      updateDraft(scope, "attachments", (prev) => {
         const duplicate = prev.some(
           (x) => x.id !== id && x.status === "ready" && x.path === saved.path,
         );
@@ -1297,7 +1301,7 @@ export const Composer = memo(function Composer() {
       });
     } catch (err: unknown) {
       const msg = formatUserError(err, t);
-      setAttachments((prev) =>
+      updateDraft(scope, "attachments", (prev) =>
         prev.map((x) =>
           x.id === id ? { ...x, status: "error" as const, error: msg } : x,
         ),
@@ -1339,21 +1343,26 @@ export const Composer = memo(function Composer() {
     const plainText = cd.getData("text/plain");
     if (itemFiles.length > 0) {
       e.preventDefault();
+      const scope = draftScopeRef.current;
       void (async () => {
         // Check macOS NSPasteboard file URLs first so Finder file copies attach the real file
         // rather than Finder's low-res file icon preview.
         const nativePaths = await readNativeClipboardFiles();
         if (nativePaths.length > 0) {
-          await attachResolvedPaths(nativePaths);
+          await attachResolvedPaths(nativePaths, { scope });
           return;
         }
         const imageBlobs = itemFiles.filter((f) => f.type.startsWith("image/"));
         if (imageBlobs.length > 0) {
-          await Promise.all(imageBlobs.map((img) => attachClipboardImageFile(img)));
+          await Promise.all(imageBlobs.map((img) => attachClipboardImageFile(img, scope)));
           return;
         }
         if (plainText) {
-          insertPlainTextRange(plainText, selStart, selEnd);
+          if (draftScopeRef.current === scope) {
+            insertPlainTextRange(plainText, selStart, selEnd);
+          } else {
+            appendToStoredDraft(scope, plainText);
+          }
         }
       })();
       return true;
@@ -1377,7 +1386,7 @@ export const Composer = memo(function Composer() {
       setAttachments((prev) => prev.filter((x) => x.id !== id));
       requestAnimationFrame(() => editorRef.current?.focus());
     },
-    [attachments],
+    [attachments, setAttachments],
   );
 
   const selectSuggestion = (item: TriggerSuggestion) => {
@@ -1459,7 +1468,7 @@ export const Composer = memo(function Composer() {
   );
 
   const hasOutgoingContent =
-    text.trim().length > 0 || readyAttachments.length > 0;
+    text.trim().length > 0 || readyAttachments.length > 0 || quotes.length > 0;
   const canSend =
     connected &&
     sessionRuntimeAvailable &&
@@ -1489,10 +1498,142 @@ export const Composer = memo(function Composer() {
   const connectionDotTone =
     connectionState === "connecting" ? "running" : "waiting";
 
-  const submit = (delivery: "auto" | "queue" | "steer" = "auto") => {
+  const outgoingAttachments = useMemo(
+    () =>
+      readyAttachments.map((item) =>
+        toUserImageAttachment({
+          path: item.path!,
+          name: item.name,
+          ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+          ...(item.size !== undefined ? { size: item.size } : {}),
+        }),
+      ),
+    [readyAttachments],
+  );
+
+  const clearComposer = () => {
+    saveComposerDraft(draftScopeKey, "");
+    setText("");
+    setPromptSubmitSeq((n) => n + 1);
+    // Files that could not be found were not sent, so they stay visible.
+    setAttachments((prev) => prev.filter((x) => x.status === "error" && x.path));
+    setReferencedSessions([]);
+    setQuotes([]);
+    setCursorPos(0);
+    setDismissedTriggerKey(null);
+    requestAnimationFrame(() => editorRef.current?.focus());
+  };
+
+  const sourceThread = useSessionStore((s) =>
+    s.activeSessionId && !isDraftSessionId(s.activeSessionId)
+      ? s.sessions.find((x) => x.id === s.activeSessionId)
+      : undefined,
+  );
+  const creatingThread = useNewThreadSendStore((s) => s.sending);
+  const commandText = text.trim();
+  const localCommand =
+    readyAttachments.length === 0 &&
+    referencedSessions.length === 0 &&
+    quotes.length === 0 &&
+    (commandText === "." ||
+      Boolean(
+        parseComposerPrefixCommand(commandText, prefixConfig) ||
+          (supportsContextShake && parseShakeSlashCommand(commandText)) ||
+          parseMoveSlashCommand(commandText) ||
+          parseCompactSlashCommand(commandText),
+      ));
+  const waysToSend = sendOptions({
+    isRunning,
+    connected,
+    runtimeAvailable: sessionRuntimeAvailable,
+    hasContent: hasOutgoingContent,
+    savingAttachments: hasSavingAttachments,
+    hasTarget: Boolean(activeSessionId || activeProject),
+    submitting,
+    supportsAddToTurn,
+    supportsAddToTurnAttachments,
+    hasAttachments: readyAttachments.length > 0,
+    supportsSteer,
+    hasSourceThread: Boolean(sourceThread),
+    creatingThread,
+    localCommand,
+  });
+
+  const submitToNewThread = () => {
+    const option = waysToSend.find((o) => o.id === "newThread");
+    // Read the store too: a repeated key can arrive before this component renders again.
+    if (!sourceThread || !option || option.blocker || useNewThreadSendStore.getState().sending) {
+      return;
+    }
+    const textBackup = text;
+    const attachmentsBackup = attachments;
+    const refsBackup = referencedSessions;
+    const quotesBackup = quotes;
+    const scope = draftScopeKey;
+    const trimmed = text.trim();
+    const sent = sendToNewThread({
+      source: sourceThread,
+      title: trimmed || (readyAttachments[0]?.name ?? quotesBackup[0]?.text ?? ""),
+      buildText: () =>
+        promptWithReferences(formatQuotedPrompt(trimmed, quotesBackup), refsBackup),
+      attachments: outgoingAttachments,
+    });
+    clearComposer();
+    void sent.then(
+      (id) => {
+        if (!id) return;
+        refreshPromptHistory();
+        toast.success(t("composer.sendOptions.sent"), {
+          action: {
+            label: t("composer.sendOptions.open"),
+            onClick: () => useSessionStore.getState().selectSession(id),
+          },
+        });
+      },
+      (err: unknown) => {
+        // Put it back in the thread it was typed in, ahead of anything typed since.
+        const withBackup = (current: string) =>
+          current.trim() ? `${textBackup}\n\n${current}` : textBackup;
+        if (draftScopeRef.current === scope) {
+          setText(withBackup);
+          setCursorPos(textBackup.length);
+        } else {
+          saveComposerDraft(scope, withBackup(readComposerDraft(scope)));
+        }
+        updateDraft(scope, "attachments", (prev) => [
+          ...attachmentsBackup.filter((a) => !prev.some((p) => p.id === a.id)),
+          ...prev,
+        ]);
+        updateDraft(scope, "references", (prev) => [
+          ...refsBackup.filter((r) => !prev.some((p) => p.sessionId === r.sessionId)),
+          ...prev,
+        ]);
+        updateDraft(scope, "quotes", (prev) => [
+          ...quotesBackup.filter((q) => !prev.some((p) => p.id === q.id)),
+          ...prev,
+        ]);
+        const detail = formatUserError(err, t);
+        toast.error(
+          detail ? `${t("composer.sendFailed")} · ${detail}` : t("composer.sendFailed"),
+        );
+      },
+    );
+  };
+
+  const submit = (
+    delivery: "auto" | "queue" | "addToTurn" | "steer" = "auto",
+  ) => {
     const mode =
       delivery === "auto" ? (isRunning ? "queue" : "normal") : delivery;
     if (mode === "normal" && !canSend) return;
+    if (
+      mode === "addToTurn" &&
+      (!canQueueOrSteer ||
+        !supportsAddToTurn ||
+        (outgoingAttachments.length > 0 && !supportsAddToTurnAttachments))
+    ) {
+      return;
+    }
     if (mode === "steer" && (!canQueueOrSteer || !supportsSteer)) return;
     if (mode === "queue" && !canQueueOrSteer) return;
 
@@ -1500,28 +1641,20 @@ export const Composer = memo(function Composer() {
     const draftTextBackup = text;
     const draftAttachmentsBackup = attachments;
     const draftRefsBackup = referencedSessions;
-    const outgoing = readyAttachments.map((item) =>
-      toUserImageAttachment({
-        path: item.path!,
-        name: item.name,
-        ...(item.mimeType ? { mimeType: item.mimeType } : {}),
-        ...(item.size !== undefined ? { size: item.size } : {}),
-      }),
-    );
+    const scope = draftScopeKey;
+    const targetSessionId = activeSessionId;
+    const outgoing = outgoingAttachments;
     const refsToSend = referencedSessions;
-    clearComposerDraft(draftScopeKey);
-    setText("");
-    setPromptSubmitSeq((n) => n + 1);
-    setAttachments([]);
-    setReferencedSessions([]);
-    setCursorPos(0);
-    setDismissedTriggerKey(null);
-    requestAnimationFrame(() => editorRef.current?.focus());
+    const quotesToSend = quotes;
+    clearComposer();
 
     const dispatchPrompt = async () => {
       // E11 / E15 / E9 prefix & slash shortcuts
+      // Anything collected besides the text makes it a message, never a local command.
+      const textOnly =
+        refsToSend.length === 0 && outgoing.length === 0 && quotesToSend.length === 0;
       const rawPrefixCmd =
-        mode !== "steer" && refsToSend.length === 0 && outgoing.length === 0
+        mode !== "steer" && mode !== "addToTurn" && textOnly
           ? parseComposerPrefixCommand(trimmed, prefixConfig)
           : null;
       const prefixCmd =
@@ -1746,10 +1879,7 @@ export const Composer = memo(function Composer() {
       }
 
       const shakeCmd =
-        mode === "normal" &&
-        refsToSend.length === 0 &&
-        outgoing.length === 0 &&
-        supportsContextShake
+        mode === "normal" && textOnly && supportsContextShake
           ? parseShakeSlashCommand(trimmed)
           : null;
       if (shakeCmd) {
@@ -1757,22 +1887,13 @@ export const Composer = memo(function Composer() {
         if (handled) return;
       }
 
-      if (
-        mode === "normal" &&
-        refsToSend.length === 0 &&
-        outgoing.length === 0 &&
-        trimmed === "." &&
-        activeSessionId
-      ) {
+      if (mode === "normal" && textOnly && trimmed === "." && activeSessionId) {
         await continueActiveSession(activeSessionId, { force: true });
         return;
       }
 
       const moveCmd =
-        mode === "normal" &&
-        refsToSend.length === 0 &&
-        outgoing.length === 0 &&
-        activeSessionId
+        mode === "normal" && textOnly && activeSessionId
           ? parseMoveSlashCommand(trimmed)
           : null;
       if (moveCmd) {
@@ -1788,7 +1909,7 @@ export const Composer = memo(function Composer() {
       }
 
       const compactCmd =
-        mode === "normal" && refsToSend.length === 0 && outgoing.length === 0
+        mode === "normal" && textOnly
           ? parseCompactSlashCommand(trimmed)
           : null;
       if (compactCmd) {
@@ -1797,38 +1918,10 @@ export const Composer = memo(function Composer() {
       }
 
       // E8: Core expands slash commands (`session.prompt`) identically for CLI & UI
-      let finalPrompt = trimmed;
-      if (refsToSend.length > 0) {
-        const stateMessages = useSessionStore.getState().messagesBySession;
-        const hydrated = await Promise.all(
-          refsToSend.map(async (ref) => {
-            const cached = stateMessages[ref.sessionId];
-            if (cached && cached.length > 0) {
-              return { ...ref, messages: cached };
-            }
-            try {
-              const res = await getCoreClient().query<
-                { sessionId: string },
-                { sessionId: string; events: PersistedHistoryEvent[] }
-              >({
-                name: "session.history",
-                params: { sessionId: ref.sessionId },
-              });
-              if (res?.events && res.events.length > 0) {
-                const { messages } = reconstructFromHistoryEvents(
-                  ref.sessionId,
-                  res.events,
-                );
-                return { ...ref, messages };
-              }
-            } catch {
-              // Fall back to empty context summary if history unavailable.
-            }
-            return { ...ref, messages: [] };
-          }),
-        );
-        finalPrompt = formatReferencedSessionsPrompt(trimmed, hydrated);
-      }
+      const finalPrompt = await promptWithReferences(
+        formatQuotedPrompt(trimmed, quotesToSend),
+        refsToSend,
+      );
       const nextAttachments = outgoing.length > 0 ? outgoing : undefined;
       // T9: When viewing a child subagent session, route message via `agents.message`
       const currentSession = useSessionStore
@@ -1842,6 +1935,14 @@ export const Composer = memo(function Composer() {
         await getCoreClient().dispatch({
           name: "agents.message",
           payload: { id: activeSessionId, text: finalPrompt },
+        });
+        return;
+      }
+      if (mode === "addToTurn") {
+        await addToTurnPrompt({
+          ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+          text: finalPrompt,
+          ...(nextAttachments ? { attachments: nextAttachments } : {}),
         });
         return;
       }
@@ -1869,17 +1970,23 @@ export const Composer = memo(function Composer() {
       }
     };
     void dispatchPrompt().catch((err: unknown) => {
-      setText((prev) => (prev.trim().length > 0 ? prev : draftTextBackup));
-      if (draftAttachmentsBackup.length > 0) {
-        setAttachments((prev) =>
-          prev.length > 0 ? prev : draftAttachmentsBackup,
-        );
+      // Back into the thread it was typed in, without overwriting anything newer there.
+      if (draftScopeRef.current === scope) {
+        setText((prev) => (prev.trim().length > 0 ? prev : draftTextBackup));
+      } else if (!readComposerDraft(scope).trim()) {
+        saveComposerDraft(scope, draftTextBackup);
       }
-      if (draftRefsBackup.length > 0) {
-        setReferencedSessions((prev) =>
-          prev.length > 0 ? prev : draftRefsBackup,
-        );
-      }
+      // Missing files stayed behind on send; anything else there is newer.
+      updateDraft(scope, "attachments", (prev) =>
+        prev.some((x) => x.status !== "error") ? prev : draftAttachmentsBackup,
+      );
+      updateDraft(scope, "quotes", (prev) => [
+        ...quotesToSend.filter((q) => !prev.some((p) => p.id === q.id)),
+        ...prev,
+      ]);
+      updateDraft(scope, "references", (prev) =>
+        prev.length > 0 ? prev : draftRefsBackup,
+      );
       requestAnimationFrame(() => editorRef.current?.focus());
       const detail = formatUserError(err, t);
       toast.error(
@@ -1890,10 +1997,16 @@ export const Composer = memo(function Composer() {
 
   const restoreQueuedToComposer = useCallback(
     async (queueId?: string) => {
+      const scope = draftScopeRef.current;
       const removed = await dequeuePrompt(queueId);
       if (!removed) return;
       const restored = toComposerAttachments(removed.attachments);
-      if (restored.length > 0) setAttachments((prev) => [...restored, ...prev]);
+      updateDraft(scope, "attachments", (prev) => [...restored, ...prev]);
+      if (draftScopeRef.current !== scope) {
+        const saved = readComposerDraft(scope);
+        saveComposerDraft(scope, saved.trim() ? `${removed.text}\n\n${saved}` : removed.text);
+        return;
+      }
       setText((prev) => {
         const next = prev.trim() ? `${removed.text}\n\n${prev}` : removed.text;
         saveComposerDraft(draftScopeRef.current, next);
@@ -1906,7 +2019,10 @@ export const Composer = memo(function Composer() {
   );
 
   const composerHasDraft =
-    text.trim().length > 0 || attachments.length > 0 || referencedSessions.length > 0;
+    text.trim().length > 0 ||
+    attachments.length > 0 ||
+    referencedSessions.length > 0 ||
+    quotes.length > 0;
 
   const handleKeyDown = (e: KeyboardEvent): boolean => {
     if (composing || e.isComposing || e.keyCode === 229) return false;
@@ -2134,7 +2250,21 @@ export const Composer = memo(function Composer() {
       return true;
     }
 
-    const composerBlank = text.trim().length === 0 && attachments.length === 0;
+    const composerBlank =
+      text.trim().length === 0 && attachments.length === 0 && quotes.length === 0;
+    if (
+      !composerBlank &&
+      sourceThread &&
+      (e.metaKey || e.ctrlKey) &&
+      !e.altKey &&
+      e.shiftKey &&
+      e.key === "Enter"
+    ) {
+      e.preventDefault();
+      submitToNewThread();
+      return true;
+    }
+
     if (
       (e.metaKey || e.ctrlKey) &&
       !e.altKey &&
@@ -2231,6 +2361,7 @@ export const Composer = memo(function Composer() {
       !isEmpty &&
       text.length === 0 &&
       attachments.length === 0 &&
+      quotes.length === 0 &&
       !modelPickerOpen &&
       !trayMoreOpen &&
       !addMcpOpen
@@ -2276,9 +2407,9 @@ export const Composer = memo(function Composer() {
   );
   const handleAttachImages = useCallback(
     (files: readonly File[]) => {
-      for (const file of files) void attachClipboardImageFile(file);
+      for (const file of files) void attachClipboardImageFile(file, draftScopeKey);
     },
-    [attachClipboardImageFile],
+    [attachClipboardImageFile, draftScopeKey],
   );
   const handleSteerQueued = useCallback(
     (queueId: string) => {
@@ -2690,6 +2821,35 @@ export const Composer = memo(function Composer() {
                 "bg-[color-mix(in_srgb,var(--brand)_4%,var(--surface-raised))]",
             )}
           >
+            {quotes.length > 0 && (
+              <ul className="ui-fade-in flex max-h-[132px] flex-col gap-1 overflow-y-auto px-3.5 pt-2.5">
+                {quotes.map((quote) => (
+                  <li
+                    key={quote.id}
+                    data-testid="composer-quote"
+                    className="flex min-w-0 shrink-0 items-center gap-2 rounded-lg bg-[var(--hover)] py-0.5 pl-2.5 pr-1 text-[11.5px] text-[var(--fg-muted)]"
+                  >
+                    <TextQuote className="size-3.5 shrink-0" strokeWidth={1.5} />
+                    <Tooltip content={quote.text.slice(0, 600)} side="top">
+                      <span className="min-w-0 flex-1 truncate">
+                        {quote.text.slice(0, 200).replace(/\s+/g, " ")}
+                      </span>
+                    </Tooltip>
+                    <IconButton
+                      small
+                      label={t("composer.removeQuote")}
+                      className="touch-target shrink-0"
+                      onClick={() => {
+                        setQuotes((prev) => prev.filter((item) => item.id !== quote.id));
+                        editorRef.current?.focus();
+                      }}
+                    >
+                      <X strokeWidth={1.5} />
+                    </IconButton>
+                  </li>
+                ))}
+              </ul>
+            )}
             {referencedSessions.length > 0 && (
               <div className="ui-fade-in flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5">
                 {referencedSessions.map((ref) => (
@@ -2826,6 +2986,7 @@ export const Composer = memo(function Composer() {
                 {prefixConfig.shellPrefix &&
                   attachments.length === 0 &&
                   referencedSessions.length === 0 &&
+                  quotes.length === 0 &&
                   text.trimStart().startsWith("!") && (() => {
                     const isLocalOnly = text.trimStart().startsWith("!!");
                     return (
@@ -2929,6 +3090,14 @@ export const Composer = memo(function Composer() {
                     <ArrowUp strokeWidth={2} className="!size-4" />
                   </IconButton>
                 )}
+                <SendOptionsMenu
+                  options={waysToSend}
+                  shortcutsTaken={dockedApproval ? ["steer", "newThread"] : []}
+                  onSelect={(id) => {
+                    if (id === "newThread") submitToNewThread();
+                    else submit(id === "send" ? "auto" : id);
+                  }}
+                />
               </div>
             </div>
           </div>

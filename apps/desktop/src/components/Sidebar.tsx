@@ -37,6 +37,7 @@ import { cn } from "../lib/cn.ts";
 import { useIsCoarsePointer, useLayoutMode } from "../lib/layout-mode.ts";
 import { useCommandAllowed, useCommandAvailable } from "../lib/use-command-allowed.ts";
 import { DISCLOSURE_MS } from "../lib/use-ui-motion.ts";
+import { groupAttentionBySession } from "../lib/session-wait-reason.ts";
 import { useAttentionItems, useAttentionStore } from "../store/attention-store.ts";
 import { OtherDecisionsBar } from "./decision/PendingDecisions.tsx";
 import { continueSessionDelivery } from "../lib/delivery-actions.ts";
@@ -61,7 +62,7 @@ import {
   readPinnedSectionCollapsed,
   writePinnedSectionCollapsed,
 } from "../lib/pinned-section-pref.ts";
-import { clearComposerDraft } from "../lib/session-drafts.ts";
+import { discardSessionDrafts } from "../lib/composer-drafts.ts";
 import {
   isPinnedSectionSession,
   PIN_DROPZONE_HEIGHT,
@@ -415,15 +416,14 @@ export const Sidebar = memo(function Sidebar({
     };
   }, []);
 
-  const waitingSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const item of attentionItems) {
-      if (item.sessionId) {
-        ids.add(item.sessionId);
-      }
-    }
-    return ids;
-  }, [attentionItems]);
+  const attentionBySession = useMemo(
+    () => groupAttentionBySession(attentionItems),
+    [attentionItems],
+  );
+  const waitingSessionIds = useMemo(
+    () => new Set(attentionBySession.keys()),
+    [attentionBySession],
+  );
 
   const allVisibleSessions = useMemo(
     () =>
@@ -903,9 +903,7 @@ export const Sidebar = memo(function Sidebar({
           removeWorktrees: pendingConfirm.removeWorktrees,
           removeSchedules: pendingConfirm.removeSchedules,
         });
-        for (const sid of projectSessionIds) {
-          clearComposerDraft(sid);
-        }
+        discardSessionDrafts(projectSessionIds);
         if (activeBelongsToRemoved) {
           const { projects: nextProjects, activeProjectId: nextActiveProjId } =
             useProjectsStore.getState();
@@ -1819,6 +1817,7 @@ export const Sidebar = memo(function Sidebar({
               onMove={movePinnedSession}
               list={{
                 waitingSessionIds,
+                attentionBySession,
                 activeSessionId,
                 revealedSessionId,
                 showReasons: statusFilter === "problem",
@@ -1876,6 +1875,7 @@ export const Sidebar = memo(function Sidebar({
                   disambiguator={disambiguators.get(project.id)}
                   sessions={projectSessions}
                   waitingSessionIds={waitingSessionIds}
+                  attentionBySession={attentionBySession}
                   isActiveProject={isActive}
                   activeSessionId={activeSessionId}
                   revealedSessionId={revealedSessionId}

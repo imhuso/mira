@@ -1820,6 +1820,8 @@ describe("Autopilot driver switch, epoch guard, multi-wait, maxTotalRunning, sta
     } as SessionSummary);
 
     const sec = new SecretaryService({
+      listCommands: () => [],
+      dispatchCommand: async () => ({}),
       kernel: h.kernel,
       configService: {
         globalConfigPath: "/tmp/mira-sec-test/config.yml",
@@ -2912,6 +2914,8 @@ describe("Secretary driver delivery", () => {
     });
     const miraHomeDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-ap-sec-"));
     secretary = new SecretaryService({
+      listCommands: () => [],
+      dispatchCommand: async () => ({}),
       kernel: h.kernel,
       sessions: sessions as never,
       inbox,

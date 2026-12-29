@@ -358,6 +358,7 @@ export async function startCore(
     router.daemon.startLifecycleChecks();
     router.update.start();
     sessions.triggerAutoResume();
+    void router.usage.startBackfillInBackground();
     if (store?.pruneStaleData) {
       pruneStartupTimer = setTimeout(() => {
         pruneStartupTimer = undefined;
@@ -708,6 +709,11 @@ async function main(argv: readonly string[]): Promise<void> {
       process.exitCode = 0;
       return;
     }
+  }
+
+  if (!once) {
+    const { installProcessGuard } = await import("@mira/app");
+    installProcessGuard(miraHome);
   }
 
   const storePath = once

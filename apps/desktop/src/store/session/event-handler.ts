@@ -1,4 +1,5 @@
 import { formatUserErrorOptional } from "../../lib/humanize-error.ts";
+import { discardSessionDrafts, draftScopeFor, reviveDraft } from "../../lib/composer-drafts.ts";
 import type {
   ModelRef,
   RuntimeEvent,
@@ -816,6 +817,13 @@ export function createUiEventHandler(
             ...(shouldSyncModel ? { selectedModel: summary.model } : {}),
           };
         });
+        if (summary.status === "disposed") {
+          discardSessionDrafts(disposedIdsToPurge);
+        } else if (summary.archived) {
+          discardSessionDrafts([summary.id]);
+        } else {
+          reviveDraft(draftScopeFor(summary.id, ""));
+        }
         if (disposedIdsToPurge.length > 0) {
           useStatusStore.getState().removeSessions(disposedIdsToPurge);
         }
@@ -854,10 +862,72 @@ export function createUiEventHandler(
           inboxMeta?: import("./types.ts").InboxDeliveryMeta;
           display?: UserPromptDisplay;
           programmatic?: boolean;
+          addedToTurn?: boolean;
+          messageId?: string;
           model?: ModelRef;
         };
         if (typeof payload?.sessionId === "string") {
           const sid = payload.sessionId;
+          if (payload.addedToTurn === true) {
+            const evTs = uiEvent.timestamp || Date.now();
+            set((s) => {
+              const prevList = s.messagesBySession[sid] ?? [];
+              if (
+                payload.messageId &&
+                prevList.some((m) => m.messageId === payload.messageId)
+              ) {
+                return {};
+              }
+              const list = [...prevList];
+              const activeStreamingId = streamingMessageIdBySession.get(sid);
+              if (activeStreamingId) {
+                const idx = list.findIndex(
+                  (m) => m.id === activeStreamingId && m.role === "assistant",
+                );
+                if (idx !== -1 && list[idx]?.status === "streaming") {
+                  const activeMsg = list[idx]!;
+                  list[idx] = {
+                    ...activeMsg,
+                    ...(activeMsg.segments
+                      ? { segments: closeOpenThinking(activeMsg.segments, evTs) }
+                      : {}),
+                    status: "done",
+                  };
+                }
+                streamingMessageIdBySession.delete(sid);
+              }
+              const addedMsg: ChatMessage = {
+                id: nextMessageId(),
+                role: "user",
+                addedToTurn: true,
+                ...(payload.messageId ? { messageId: payload.messageId } : {}),
+                ...(payload.source ? { source: payload.source } : {}),
+                ...(payload.noticeKind ? { noticeKind: payload.noticeKind } : {}),
+                ...(payload.inboxMeta ? { inboxMeta: payload.inboxMeta } : {}),
+                ...pickPromptDisplayFields(payload),
+                text:
+                  typeof payload.text === "string"
+                    ? stripSubagentPromptBoilerplate(payload.text)
+                    : "",
+                ...(Array.isArray(payload.attachments) &&
+                payload.attachments.length > 0
+                  ? { attachments: payload.attachments }
+                  : {}),
+                thinking: "",
+                toolCalls: [],
+                changedFiles: [],
+                status: "done",
+                timestamp: evTs,
+              };
+              return {
+                messagesBySession: {
+                  ...s.messagesBySession,
+                  [sid]: [...list, addedMsg],
+                },
+              };
+            });
+            return;
+          }
           const streamingId = streamingMessageIdBySession.get(sid);
           if (payload.model && streamingId) {
             // The turn was already added optimistically (or is being retried); attach the model Core recorded for it.
@@ -877,7 +947,9 @@ export function createUiEventHandler(
               : undefined;
           set((s) => {
             const list = s.messagesBySession[sid] ?? [];
-            const userCount = list.filter((m) => m.role === "user").length;
+            const userCount = list.filter(
+              (m) => m.role === "user" && !m.addedToTurn,
+            ).length;
             // The local copy only has the typed text; upgrade it with Core's display data.
             const keepLocalTurn = () => {
               const merged = mergePromptDisplayIntoMessages(list, payload, turnIdx);
@@ -960,6 +1032,7 @@ export function createUiEventHandler(
       if (uiEvent.topic === "session.activity.changed") {
         const payload = uiEvent.payload as {
           sessionId?: string;
+          parentSessionId?: string;
           activity?: SessionActivity;
         };
         if (typeof payload?.sessionId === "string" && payload.activity) {
@@ -981,7 +1054,9 @@ export function createUiEventHandler(
           }
           if (
             nextActivity.state === "stalled" &&
-            prevActivityState !== "stalled"
+            prevActivityState !== "stalled" &&
+            !payload.parentSessionId &&
+            !prevSession?.parentSessionId
           ) {
             const formatted = formatSystemNotification({
               statusKind: "stalled",

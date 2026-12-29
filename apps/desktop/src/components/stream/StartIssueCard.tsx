@@ -90,7 +90,10 @@ export function StartIssueCard({
             <IssueOriginIcon url={issue.url} providerLabel={issue.providerLabel} />
           </span>
           <IssueNumber issue={issue} />
-          <span className="min-w-0 flex-1 font-medium break-words [overflow-wrap:anywhere] text-[var(--fg)] select-text">
+          <span
+            data-find-unit={`${messageId}:issue:${issue.key}:title`}
+            className="min-w-0 flex-1 font-medium break-words [overflow-wrap:anywhere] text-[var(--fg)] select-text"
+          >
             {issue.title}
           </span>
         </div>
@@ -114,7 +117,7 @@ export function StartIssueCard({
           hideLabel={t("stream.startPrompt.hideIssueDetails")}
           triggerClassName="mx-2.5 mb-1 -mt-1 self-start px-1"
         >
-          <div className={START_DETAILS_CLASS}>
+          <div data-find-unit={`${messageId}:issue:${issue.key}`} className={START_DETAILS_CLASS}>
             {body && <MarkdownContent content={body} cwd={cwd} className={DETAILS_PROSE_CLASS} />}
             {comments.length > 0 && (
               <div className={body ? "mt-3 border-t border-[var(--border)] pt-2.5" : undefined}>

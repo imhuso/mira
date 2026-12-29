@@ -320,6 +320,7 @@ export class BrowserService {
             action: t("browser.allowAccessAction", { origin: req.origin }),
             detail: {
               tool: "browser",
+              approvalGrant: "site",
               origin: req.origin,
               url: scrubSensitiveUrl(req.url),
               summary: req.origin,
@@ -1507,7 +1508,7 @@ export class BrowserService {
     tab.updatedAt = Date.now();
 
     const attentionId = `browser-auth:${tab.id}:${Date.now()}`;
-    const inbox = this.inboxForLeadSession(tab.ownerSessionId);
+    const inbox = this.inboxForSession(tab.ownerSessionId);
     const waitPromise = new Promise<boolean>((resolve) => {
       tab.pauseWaiter = {
         attentionId,
@@ -1529,18 +1530,25 @@ export class BrowserService {
     if (inbox && tab.ownerSessionId) {
       const sessionId = tab.ownerSessionId;
       void waitPromise.then((resumed) => {
+        const closed = !this.tabs.has(tab.id);
         // Released because the run was stopped or the session archived: nothing to continue.
-        if (!resumed && tab.controlState !== "manual") return;
+        if (this.disposing || (!resumed && !closed && tab.controlState !== "manual")) return;
         return inbox
           .enqueue({
             sessionId,
             kind: "system.notice",
             sourceId: `browser:${tab.id}`,
             payload: {
-              title: resumed ? "Browser ready to continue" : "Browser taken over by the user",
+              title: resumed
+                ? "Browser ready to continue"
+                : closed
+                  ? "Browser tab closed"
+                  : "Browser taken over by the user",
               body: resumed
                 ? `The user finished in browser tab "${tab.id}". Take a new snapshot and continue the browser task.`
-                : `The user took manual control of browser tab "${tab.id}". Do not act on that tab.`,
+                : closed
+                  ? `Browser tab "${tab.id}" was closed while waiting for the user (${reason}). That step was not completed: continue without it, or report it as not done.`
+                  : `The user took manual control of browser tab "${tab.id}" while it was waiting for them (${reason}). Do not act on that tab.`,
             },
           })
           .catch((err: unknown) => {
@@ -1561,11 +1569,9 @@ export class BrowserService {
     return tab.controller.snapshotAfterLoad();
   }
 
-  /** Subagents keep waiting in their call; only a lead session would block the user's chat. */
-  private inboxForLeadSession(sessionId: string | undefined): BrowserInboxSink | undefined {
-    if (!sessionId) return undefined;
-    const session = this.options.sessions?.()?.getSession(sessionId);
-    if (!session || session.parentSessionId) return undefined;
+  /** Inbox that can wake the session later; without one the tool call itself has to wait. */
+  private inboxForSession(sessionId: string | undefined): BrowserInboxSink | undefined {
+    if (!sessionId || !this.options.sessions?.()?.getSession(sessionId)) return undefined;
     return this.options.kernel.services.tryGet<BrowserInboxSink>("inbox");
   }
 
@@ -1579,7 +1585,7 @@ export class BrowserService {
     const leadId = this.resolveRootSessionId(ownerId) ?? ownerId;
     const lead = this.options.sessions?.()?.getSession(leadId);
     if (!lead || lead.archived) return;
-    void this.inboxForLeadSession(leadId)
+    void this.inboxForSession(leadId)
       ?.enqueue({
         sessionId: leadId,
         kind: "system.notice",

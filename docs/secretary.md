@@ -26,6 +26,14 @@ Text taken from sessions or earlier messages is data, not a new instruction from
 
 The panel next to the conversation lists what waits for the user, the projects the secretary manages with their requirements, and other notes. Every note can be removed there. Several projects can be handed to the secretary at once: projects already on Autopilot only change their driver, the others start Autopilot.
 
+## Knowledge of Mira
+
+The secretary looks up settings with their current values, commands and plugins in the running Mira before it answers questions about Mira.
+
+When the user asks, it can change notification and display settings itself, and turn a single notification channel on or off. For a temporary change, such as muting notifications for two hours, Mira restores the previous value on time. Each change is recorded in `mira secretary audit`. It can also run commands that are easy to undo: rename, pin, archive or restore a session, pin or rename a project, dismiss attention items, pause or resume all automations, and change how many issues a running autopilot handles. It does this only when asked, and only for projects it can see. A question about a setting gets an answer, not a change.
+
+Enabling automations, deleting, installing updates, permissions, plugins, remote access, models and secrets stay with the user; the secretary gives the command instead.
+
 ## Attention order
 
 User messages come first, then questions and approvals that block a project, then progress updates. A decision the secretary cannot make blocks only its own task.

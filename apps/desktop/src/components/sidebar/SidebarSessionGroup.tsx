@@ -1,17 +1,22 @@
+import type { AttentionItem } from "@mira/ui-api";
 import { Bot } from "lucide-react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import { sessionLane, type SessionWithSubagents } from "../../lib/project-status.ts";
+import { describeWaitReason } from "../../lib/session-wait-reason.ts";
 import { useAgentHubStore } from "../../store/agent-hub-store.ts";
 import type { SessionSummary } from "../../store/session-store.ts";
 import { DisclosurePresence } from "../ui/disclosure.tsx";
 import { SessionRunningBackdrop, StatusDot } from "../ui/status-dot.tsx";
+import { Tooltip } from "../ui/tooltip.tsx";
 import { SessionRow, type PinnedMoveActions } from "./SessionRow.tsx";
 
 /** Shared by the pinned section and every project list, so a thread behaves the same in both. */
 export interface SidebarSessionListProps {
   readonly waitingSessionIds: ReadonlySet<string>;
+  /** Unresolved attention items of each waiting thread. */
+  readonly attentionBySession?: ReadonlyMap<string, readonly AttentionItem[]>;
   readonly activeSessionId: string | null;
   readonly revealedSessionId?: string | null;
   readonly showReasons?: boolean;
@@ -62,6 +67,7 @@ export function SidebarSessionGroup({
   const liveTeamMode = useAgentHubStore((s) => s.teamModeBySession[session.id]);
   const {
     waitingSessionIds,
+    attentionBySession,
     activeSessionId,
     revealedSessionId = null,
     showReasons = false,
@@ -84,6 +90,13 @@ export function SidebarSessionGroup({
   const hasRunningChild = children.some((c) => c.status === "running");
   const childWaiting = children.some((c) => sessionLane(c, waitingSessionIds) === "stuck");
   const isTeamMode = Boolean(liveTeamMode ? liveTeamMode.mode === "on" : session.teamMode);
+  const ownItems = attentionBySession?.get(session.id) ?? [];
+  const waitReason = describeWaitReason(
+    childrenExpanded
+      ? ownItems
+      : [...ownItems, ...children.flatMap((c) => attentionBySession?.get(c.id) ?? [])],
+    t,
+  );
 
   return (
     <>
@@ -94,6 +107,7 @@ export function SidebarSessionGroup({
         revealed={revealedSessionId === session.id}
         showReasons={showReasons}
         needsApproval={waitingSessionIds.has(session.id) || (!childrenExpanded && childWaiting)}
+        waitReason={waitReason}
         isTeamMode={isTeamMode}
         subagentCount={children.length}
         hasRunningSubagent={!childrenExpanded && hasRunningChild}
@@ -134,6 +148,13 @@ export function SidebarSessionGroup({
                     const childRunning = childLane === "running";
                     const childError = childLane === "problem";
                     const childItemWaiting = childLane === "stuck";
+                    const childReason = describeWaitReason(
+                      attentionBySession?.get(child.id) ?? [],
+                      t,
+                    );
+                    const childTitleLine = (
+                      <span className="relative z-[1] min-w-0 flex-1 truncate">{childTitle}</span>
+                    );
                     return (
                       <li
                         key={child.id}
@@ -165,9 +186,14 @@ export function SidebarSessionGroup({
                             )}
                             strokeWidth={1.5}
                           />
-                          <span className="relative z-[1] min-w-0 flex-1 truncate">
-                            {childTitle}
-                          </span>
+                          {childReason ? (
+                            <Tooltip content={childReason} side="right">
+                              {childTitleLine}
+                            </Tooltip>
+                          ) : (
+                            childTitleLine
+                          )}
+                          {childReason && <span className="sr-only">{childReason}</span>}
                           {(childRunning || childItemWaiting || childError) && (
                             <StatusDot
                               size="sm"

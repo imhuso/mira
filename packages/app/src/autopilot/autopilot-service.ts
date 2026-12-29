@@ -187,6 +187,12 @@ export const AUTOPILOT_MILESTONE_EVENT_KINDS: readonly AutopilotEventKind[] = [
   "autopilot_stopped",
 ];
 
+/** Delivered to every `autopilot.next` wait, whatever filter the caller chose. */
+const AUTOPILOT_INTAKE_EVENT_KINDS: readonly AutopilotEventKind[] = [
+  "intake_paused",
+  "intake_resumed",
+];
+
 export const AUTOPILOT_EVENT_KINDS: readonly AutopilotEventKind[] = [
   ...AUTOPILOT_ACTIONABLE_EVENT_KINDS,
   "item_merged",
@@ -425,6 +431,8 @@ export interface AutopilotPlanResult {
   readonly cwd: string;
   readonly batchSize: number;
   readonly activeRun: boolean;
+  /** Set while taking new issues is turned off; nothing is offered then. */
+  readonly draining?: true;
   /** Total eligible issues right now, including those beyond `candidates`. */
   readonly available: number;
   readonly candidates: readonly AutopilotPlanCandidate[];
@@ -1232,7 +1240,12 @@ function matchesEventFilter(
   filter: ResolvedEventFilter,
   isWaiter: boolean,
 ): boolean {
-  if (isWaiter && event.kind === "autopilot_stopped") return true;
+  if (
+    isWaiter &&
+    (event.kind === "autopilot_stopped" || AUTOPILOT_INTAKE_EVENT_KINDS.includes(event.kind))
+  ) {
+    return true;
+  }
   if (filter.kindSet && !filter.kindSet.has(event.kind)) return false;
   if (filter.actionableOnly && !event.actionable) return false;
   return true;
@@ -2950,7 +2963,7 @@ export class AutopilotService {
       readonly kinds?: readonly AutopilotEventKind[];
     },
   ): Promise<AutopilotEventsResult> {
-    const res = await this.events({
+    const matched = await this.events({
       cwd,
       after,
       ...(filterInput.actionableOnly ? { actionableOnly: true } : {}),
@@ -2958,6 +2971,16 @@ export class AutopilotService {
       ...(filterInput.kinds ? { kinds: filterInput.kinds } : {}),
       limit: 100,
     });
+    const intake = await this.events({ cwd, after, kinds: AUTOPILOT_INTAKE_EVENT_KINDS });
+    const seen = new Set(matched.events.map((event) => event.seq));
+    // Anything past the cursor is left for the next query, so no event is skipped or repeated.
+    const missed = intake.events.filter(
+      (event) => event.seq <= matched.cursor && !seen.has(event.seq),
+    );
+    const res =
+      missed.length > 0
+        ? { ...matched, events: [...matched.events, ...missed].sort((a, b) => a.seq - b.seq) }
+        : matched;
     if (res.events.length > 0) return res;
     // Ensure terminal autopilot_stopped events are not hidden during catch-up
     // when caller passed actionableOnly without includeMilestones.
@@ -3943,6 +3966,19 @@ export class AutopilotService {
       batches = limit === 0 ? [] : batches.slice(-limit);
     }
     return batches;
+  }
+
+  private makeIntakePausedError(cwd: string): AppError {
+    return new AppError("AUTOPILOT_INTAKE_PAUSED", -32055, this.t()("errors.intakePaused"), {
+      cwd,
+    });
+  }
+
+  /** Refuses issue starts from outside Mira while taking new issues is turned off. */
+  assertExternalStartAllowed(rawCwd: string): void {
+    const cwd = this.normalizeCwd(rawCwd);
+    const record = this.stateOf(cwd)?.record;
+    if (record?.enabled && record.draining) throw this.makeIntakePausedError(cwd);
   }
 
   async suggestForExternalStart(
@@ -5453,6 +5489,17 @@ export class AutopilotService {
         this.t()("start.issueBoardRequired"),
       );
     }
+    if (existing?.record.enabled && existing.record.draining) {
+      return {
+        cwd,
+        batchSize,
+        activeRun: true,
+        draining: true,
+        available: 0,
+        candidates: [],
+        excluded: [],
+      };
+    }
     const probeState: InternalState = existing
       ? existing
       : {
@@ -6084,6 +6131,15 @@ export class AutopilotService {
         } else {
           resolvedIssueId = chosenIssueId;
         }
+      }
+
+      // Outside callers may bring back this run's own work, but not add new issues.
+      if (
+        state.record.draining &&
+        input.enforceDriverEpoch &&
+        (!targetItem || targetItem.state === "skipped")
+      ) {
+        throw this.makeIntakePausedError(cwd);
       }
 
       // All validation passed; reserve a global concurrency slot before restarting

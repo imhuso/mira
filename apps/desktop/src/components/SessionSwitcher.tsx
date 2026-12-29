@@ -1,9 +1,8 @@
-import { Folder, MessageSquare, Search, Users, X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { recordSessionJump } from "../lib/app-navigator.ts";
-import { cn } from "../lib/cn.ts";
 import {
   formatShortSessionId,
   matchesSessionIdQuery,
@@ -23,16 +22,11 @@ import {
 } from "../store/session-store.ts";
 import { IconButton } from "./ui/icon-button.tsx";
 import { ListSkeleton } from "./ui/skeleton.tsx";
-import { StatusDot } from "./ui/status-dot.tsx";
+import { folderLabel, SessionListRow, sessionSnippet } from "./SessionListRow.tsx";
 
 export interface SessionSwitcherProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-}
-
-function folderLabel(cwd: string): string {
-  const parts = cwd.replace(/\\/g, "/").split("/").filter(Boolean);
-  return parts[parts.length - 1] ?? cwd;
 }
 
 export function SessionSwitcher({ open, onOpenChange }: SessionSwitcherProps) {
@@ -347,13 +341,7 @@ function SessionSwitcherContent({
               const matchedById =
                 trimmedQuery.length > 0 &&
                 matchesSessionIdQuery(session.id, trimmedQuery);
-              const rawSnippet =
-                session.searchSnippet ?? session.recap?.text ?? undefined;
-              const formattedSnippet = rawSnippet
-                ? session.recap && !session.searchSnippet
-                  ? `${t("sessionSwitcher.recapPrefix")}${rawSnippet.replace(/\n+/g, " · ")}`
-                  : rawSnippet.replace(/\n+/g, " ")
-                : undefined;
+              const formattedSnippet = sessionSnippet(session, t("sessionSwitcher.recapPrefix"));
               const subtitle =
                 parentTitle && formattedSnippet
                   ? `${parentTitle} · ${formattedSnippet}`
@@ -366,69 +354,29 @@ function SessionSwitcherContent({
                   (liveTeam ? liveTeam.mode === "on" : session.teamMode),
               );
               return (
-                <button
+                <SessionListRow
                   key={session.id}
                   id={`${baseId}-opt-${idx}`}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  tabIndex={-1}
                   data-index={idx}
                   onMouseEnter={() => setSelectedIndex(idx)}
                   onClick={() => handleSelect(session)}
-                  className={cn(
-                    "flex w-full cursor-pointer flex-col gap-0.5 rounded-[8px] px-2.5 py-2 text-left transition-colors duration-[100ms]",
-                    isSelected ? "bg-[var(--selected)]" : "hover:bg-[var(--hover)]",
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <MessageSquare
-                        className="size-[13.5px] shrink-0 text-[var(--fg-subtle)]"
-                        strokeWidth={1.5}
-                      />
-                      {isTeamMode && (
-                        <span className="inline-flex h-[18px] shrink-0 items-center justify-center rounded-[5px] bg-[color-mix(in_srgb,var(--tone-agent)_10%,transparent)] px-1 text-[var(--tone-agent)]">
-                          <Users className="size-3 shrink-0" strokeWidth={1.5} />
-                        </span>
-                      )}
-                      <span className="truncate text-[13px] font-medium tracking-[-0.01em] text-[var(--fg)]">
-                        {title}
+                  title={title}
+                  selected={isSelected}
+                  active={isActive}
+                  teamMode={isTeamMode}
+                  status={session.status === "running" ? "running" : undefined}
+                  archived={session.archived}
+                  projectName={projectName}
+                  meta={
+                    matchedById && (
+                      <span className="font-mono text-[11px] tabular-nums">
+                        {formatShortSessionId(session.id)}
                       </span>
-                      {session.status === "running" && (
-                        <StatusDot tone="running" />
-                      )}
-                      {session.archived && (
-                        <span className="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-[var(--surface)] px-1.5 text-[10.5px] text-[var(--fg-subtle)]">
-                          {t("sessionSwitcher.archived")}
-                        </span>
-                      )}
-                    </div>
-                    <span className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-[var(--fg-subtle)]">
-                      {matchedById && (
-                        <span className="font-mono text-[11px] tabular-nums">
-                          {formatShortSessionId(session.id)}
-                        </span>
-                      )}
-                      <span className="inline-flex items-center gap-1">
-                        <Folder className="size-3" strokeWidth={1.5} />
-                        <span className="max-w-[140px] truncate">{projectName}</span>
-                      </span>
-                      {isActive && (
-                        <span className="ml-0.5 size-1.5 rounded-full bg-[var(--brand)]" />
-                      )}
-                    </span>
-                  </div>
-                  {subtitle ? (
-                    <p className="truncate pl-[22px] text-[12px] text-[var(--fg-muted)]">
-                      {subtitle}
-                    </p>
-                  ) : matchedById ? (
-                    <p className="truncate pl-[22px] font-mono text-[11.5px] text-[var(--fg-muted)]">
-                      {session.id}
-                    </p>
-                  ) : null}
-                </button>
+                    )
+                  }
+                  subtitle={subtitle}
+                  idLine={matchedById ? session.id : undefined}
+                />
               );
             })
           )}

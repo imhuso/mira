@@ -337,6 +337,20 @@
     "moreFiles": "还有 {{count}} 个"
   },
   "sidebar": {
+    "wait": {
+      "approval": "等你批准",
+      "answer": "等你回答",
+      "stalled": "已停滞",
+      "stalledFor": "{{minutes}} 分钟",
+      "stalledForTool": "{{minutes}} 分钟 · {{tool}}",
+      "subagent": "子代理需要你处理",
+      "failed": "运行失败",
+      "automationFailed": "自动化失败",
+      "input": "等你处理",
+      "other": "需要你留意",
+      "withObject": "{{label}} · {{object}}",
+      "multiple": "{{count}} 项 · {{text}}"
+    },
     "collapse": "收起侧栏",
     "updateAvailable": "新版本 v{{version}}",
     "updateAction": "更新",
@@ -389,6 +403,7 @@
     "openBoundIssue": "查看关联 Issue {{label}}",
     "openBoundPr": "打开 PR #{{number}}",
     "renameThread": "重命名",
+    "newThreadSameSettings": "用相同设置新建对话",
     "pin": "置顶",
     "unpin": "取消置顶",
     "moreActions": "更多操作",
@@ -490,7 +505,39 @@
     "pathPrompt": "输入项目文件夹的绝对路径",
     "dropHintIdle": "也可以把文件夹拖到窗口里"
   },
+  "newThread": {
+    "unavailable": "以下设置已不可用，改用默认值：{{settings}}",
+    "settingSeparator": "、",
+    "setting": {
+      "model": "模型",
+      "thinking": "思考强度",
+      "permission": "权限模式"
+    }
+  },
   "composer": {
+    "sendOptions": {
+      "label": "发送方式",
+      "send": "发送",
+      "queue": "加入队列",
+      "addToTurn": "补充到当前回合",
+      "steer": "打断并立即发送",
+      "newThread": "发到新对话",
+      "sent": "已发到新对话",
+      "open": "打开",
+      "blocked": {
+        "disconnected": "尚未连接",
+        "runtimeUnavailable": "此对话目前无法接收消息",
+        "savingAttachments": "附件还在添加中",
+        "empty": "先输入内容",
+        "noProject": "先选择一个项目",
+        "sending": "正在发送消息",
+        "addToTurnUnsupported": "此对话不支持中途补充消息",
+        "addToTurnAttachmentsUnsupported": "当前运行时不支持在中途补充消息时发送附件",
+        "steerUnsupported": "此对话不支持",
+        "creatingThread": "正在新建对话",
+        "localCommand": "这条命令只能在当前对话使用"
+      }
+    },
     "privacyUnsupported": "不支持脱敏",
     "privacyUnsupportedTitle": "此模型不支持隐私脱敏",
     "privacyUnsupportedHint": "它由外部程序直接连接服务商，消息和读取的文件会按原文发送。",
@@ -534,6 +581,8 @@
       "tooltipOff": "开启团队模式，由主控自动分工并协调并行队员"
     },
     "removeSessionRef": "移除会话引用 {{title}}",
+    "removeQuote": "移除引用",
+    "quoteTruncated": "引用内容过长，已截断",
     "openSkillInInspector": "点击在右侧边栏查看此 Skill",
     "slashTokenKind": {
       "skill": "技能",
@@ -655,6 +704,7 @@
     "missingFile": "原图片文件已移动或删除",
     "missingShort": "图片文件不存在",
     "previewUnavailable": "图片无法读取",
+    "unavailable": "找不到这个文件了，发送时不会带上它",
     "copyImage": "复制图片",
     "copyPath": "复制图片路径",
     "zoomIn": "放大",
@@ -749,6 +799,7 @@
     "openFolder": "打开文件夹…"
   },
   "stream": {
+    "quote": "引用",
     "startPrompt": {
       "showIssueDetails": "展开正文与评论",
       "hideIssueDetails": "收起正文与评论",
@@ -1590,9 +1641,69 @@
       "changeGate": "改动闸门",
       "privacy": "隐私",
       "remote": "远程访问与设备",
+      "usage": "用量",
       "storage": "存储",
       "plugins": "插件",
       "about": "关于"
+    },
+    "usage": {
+      "overview": {
+        "title": "用量",
+        "hint": "汇总所有会话的 token 和已知费用，仅保存在本机。"
+      },
+      "offline": "未连接到 Mira 后台服务，恢复连接后可查看用量。",
+      "rangeLabel": "时间范围",
+      "range": {
+        "today": "今天",
+        "7d": "7 天",
+        "30d": "30 天"
+      },
+      "refresh": "刷新",
+      "tokensUnit": "token",
+      "noPrice": "无价格",
+      "figures": {
+        "totalTokens": "总 token",
+        "cacheRead": "缓存读取",
+        "hitRate": "命中率 {{percent}}%",
+        "cost": "已知费用",
+        "alsoUnpriced": "另有 {{note}}",
+        "calls": "调用次数",
+        "background": "含后台 {{count}} 次"
+      },
+      "ranking": {
+        "label": "排行",
+        "models": "模型",
+        "projects": "项目",
+        "sessions": "会话",
+        "threadCount_one": "{{count}} 个会话",
+        "threadCount_other": "{{count}} 个会话"
+      },
+      "unpricedTokens": "{{count}} token 无价格",
+      "unpricedEvents": "{{count}} 次调用无价格",
+      "empty": "该时间段内没有用量记录。",
+      "completeSince": "自 {{completeDay}} 起完整",
+      "completeSinceWithHistory": "自 {{completeDay}} 起完整（含自 {{earliestDay}} 起保留的历史）",
+      "timezoneNote": "时区：{{timezone}}",
+      "localOnly": "仅本机统计",
+      "backfillRunning": "正在整理历史用量（{{percent}}%），完成后会自动更新。",
+      "showingTop": "前 {{shown}} / 共 {{total}}",
+      "deletedThread": "已删除的会话",
+      "deletedBadge": "已删除",
+      "breakdown": {
+        "input": "输入 {{count}}",
+        "output": "输出 {{count}}",
+        "cacheRead": "缓存读取 {{count}}",
+        "cacheWrite": "缓存写入 {{count}}",
+        "reasoning": "输出中含推理 {{count}}"
+      },
+      "daily": {
+        "title": "按天统计",
+        "noActivity": "无用量",
+        "peak": "最高 {{count}}"
+      },
+      "projects": {
+        "none": "未绑定项目"
+      }
     },
     "storage": {
       "showAll": "显示全部",
@@ -2081,6 +2192,7 @@
       "recording": "请按键…",
       "resetOne": "恢复默认快捷键",
       "resetAll": "恢复默认",
+      "unbound": "未设置",
       "groups": {
         "workspace": "会话与模型",
         "navigation": "面板与导航",
@@ -2118,6 +2230,14 @@
         "sessionSwitcher": {
           "label": "快速切换会话",
           "desc": "搜索并瞬间跳转到任意活跃或已归档会话"
+        },
+        "recentSession": {
+          "label": "切回最近会话",
+          "desc": "按一下回到上一个会话；按住修饰键继续按可在最近会话中选择"
+        },
+        "quoteSelection": {
+          "label": "引用选中内容",
+          "desc": "把消息里选中的文字引用到输入框"
         },
         "historySearch": {
           "label": "搜索输入历史",
@@ -2490,9 +2610,9 @@
         "groups": {
           "general": "通知行为",
           "events": "通知事件",
-          "channels": "外部通知渠道"
+          "channels": "通知渠道"
         },
-        "channelsHint": "业务插件与自动化的状态通知将统一转发至已启用的外部通道插件，可同时开启多个。",
+        "channelsHint": "每个渠道可以单独开关，互不影响。",
         "channelsEmpty": "应用内通知已内置。其他通知渠道以插件形式提供，可在插件管理中安装或启用。",
         "managePlugins": "前往插件管理",
         "configureChannel": "配置",
@@ -2528,8 +2648,12 @@
         },
         "fields": {
           "enabled": {
-            "label": "启用系统通知",
-            "hint": "任务完成、等待审批或异常停滞时发送桌面通知。"
+            "label": "启用通知",
+            "hint": "总开关，关闭后电脑弹窗和外部渠道都不再发送。"
+          },
+          "desktop": {
+            "label": "电脑弹窗",
+            "hint": "关闭后电脑不再弹出系统通知，其他渠道照常。"
           },
           "suppressWhenFocused": {
             "label": "当前会话聚焦时静音",
@@ -4400,7 +4524,24 @@
     "allowOnce": "仅批准本次",
     "allowSession": "本会话允许 {{name}}",
     "allowSessionShort": "本会话允许",
-    "allowAlways": "始终允许 {{name}}",
+    "allowAlways": "始终允许此网站",
+    "allowSiteForNow": "暂时允许此网站",
+    "effect": {
+      "once": {
+        "tool": "仅这一次调用",
+        "request": "仅这一次请求",
+        "site": "允许此网站，直到 Agent 的浏览器关闭"
+      },
+      "session": "本会话不再询问 {{name}}（最迟到应用重启）；高风险调用仍会询问",
+      "agentSession": "此子代理不再询问 {{name}}（最迟到应用重启）；高风险调用仍会询问",
+      "always": "对所有项目长期生效，直到手动删除",
+      "deny": {
+        "tool": "仅拦下这一次调用",
+        "request": "仅拒绝这一次请求",
+        "site": "拦截此网站，直到 Agent 的浏览器关闭"
+      },
+      "instruct": "拦下这次调用，并告诉 Agent 怎么改"
+    },
     "instructInstead": "补充指示",
     "reasonPlaceholder": "告诉 Agent 怎么改（回车发送并继续本轮）…",
     "sendInstruction": "发送指示",
@@ -4428,8 +4569,7 @@
       "subagent": "调用子代理",
       "mcp": "调用 {{name}}",
       "other": "执行 {{name}}"
-    },
-    "rememberForRepo": "本仓库以后不再询问此规则"
+    }
   },
   "errorBoundary": {
     "title": "界面出错了",
@@ -5737,6 +5877,10 @@
     "emergencyStopAllTooltip": "紧急停止主控与全部 {{count}} 个运行/排队中的队员",
     "inFlightSummary": "{{count}} 运行中"
   },
+  "recentSessions": {
+    "title": "最近会话",
+    "hint": "松开 {{key}} 切换 · Esc 取消"
+  },
   "sessionSwitcher": {
     "title": "快速切换会话",
     "placeholder": "跨项目搜索会话标题、会话 ID、回顾或对话内容…",
@@ -5765,7 +5909,7 @@
   },
   "autopilot": {
     "driverStatus": {
-      "lastActivity": "外部驾驶员上次活动：{{time}}",
+      "lastActivity": "上次活动 {{time}}",
       "takeover": "秘书已自动接手（{{time}}）：{{driver}} 超过 {{minutes}} 分钟无响应，待处理 {{count}} 项。",
       "needsSecretary": "超时自动接手需要启用秘书插件。"
     },
@@ -5987,6 +6131,7 @@
       "intake": "接新任务",
       "settings": "运行设置",
       "settingsSummaryAll": "同时 {{size}} 个 · 全部做完",
+      "settingsSummaryScoped": "同时 {{size}} 个 · 仅指定任务",
       "settingsSummaryTarget": "同时 {{size}} 个 · 目标 {{target}} 个",
       "intakeOnHint": "关闭后，做完当前任务就结束",
       "intakeOffHint": "不再接新任务，做完当前的就结束",
@@ -6884,10 +7029,12 @@
       "approvals": "审批与系统"
     },
     "items": {
+      "findInThread": "在当前对话中查找",
       "pinThread": "置顶 / 取消置顶当前会话",
       "archiveThread": "归档当前会话",
       "sendOrNewline": "发送 / 换行",
       "steerRunning": "运行中插队引导",
+      "sendToNewThread": "发到新对话",
       "scrollToBottom": "回到底部（输入框为空时）",
       "abortRunning": "中止当前回复",
       "recallHistory": "空输入框回溯历史",
@@ -6898,6 +7045,18 @@
       "denyApproval": "审批：拒绝",
       "holdToQuit": "退出应用"
     }
+  },
+  "threadFind": {
+    "label": "在对话中查找",
+    "placeholder": "在对话中查找",
+    "count": "{{current}}/{{total}}",
+    "noMatches": "无结果",
+    "previous": "上一处",
+    "next": "下一处",
+    "close": "关闭查找",
+    "loadingOlder": "正在查找更早的消息…",
+    "loadFailed": "更早的消息没能加载出来",
+    "retry": "重试"
   },
   "teamMode": {
     "toggle": "切换团队模式"
@@ -7367,6 +7526,10 @@
     "runtimeIntegrityMismatchHint": "请重新下载",
     "runtimeUnsupportedPlatform": "这个系统没有可用的安装包",
     "runtimeUnsupportedPlatformHint": "可以自行安装，再到执行引擎设置里填写路径",
+    "addToTurnUnsupported": "当前运行时不支持向运行中的回合补充消息",
+    "addToTurnUnsupportedHint": "可以等当前回合结束、加入队列，或打断并立即发送",
+    "addToTurnAttachmentsUnsupported": "当前运行时不支持在运行中的回合里发送附件",
+    "addToTurnAttachmentsUnsupportedHint": "请移除附件，或等当前回合结束后再发送",
     "sourceUnavailable": "当前系统不支持这个触发来源",
     "sourceUnavailableHint": "脚本只能在 macOS 上运行。请停用这项自动化、换一个来源，或删除它",
     "pluginSourceNotFound": "找不到插件来源",

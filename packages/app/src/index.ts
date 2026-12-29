@@ -769,6 +769,7 @@ export {
   SESSION_USER_PROMPT_TOPIC,
   SessionService,
   type SessionServiceOptions,
+  type AddToTurnResult,
   type AppErrorCode,
   type CreateSessionOptions,
   type EditSessionOptions,
@@ -1383,6 +1384,7 @@ export {
   type RunUserShellResult,
   type StoredUserShellRun,
 } from "./user-shell-service.ts";
+export { installProcessGuard } from "./process-guard.ts";
 export {
   laneForAttentionKind,
   REMOTE_CONTROL_SERVICE_NAME,
@@ -1550,4 +1552,10 @@ export {
   type StoragePolicyPatch,
   type StorageServiceOptions,
 } from "./storage/index.ts";
+export {
+  DEFAULT_USAGE_BACKFILL_BATCH_SIZE,
+  USAGE_SERVICE_NAME,
+  UsageService,
+  type UsageServiceOptions,
+} from "./usage/index.ts";
 

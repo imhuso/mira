@@ -10,6 +10,7 @@ import {
   hasUnsentDraft,
   intentKeyForKind,
   parseApprovalInfo,
+  parseMergeApprovalDetail,
   resolveApprovalShortcut,
 } from "../../lib/approval-display.ts";
 import { useLayoutMode } from "../../lib/layout-mode.ts";
@@ -23,7 +24,7 @@ import { usePendingAsksStore, usePendingDecisions } from "../../store/pending-de
 import { usePluginAppsStore } from "../../store/plugin-apps-store.ts";
 import { type ApprovalItem, useSessionStore } from "../../store/session-store.ts";
 import { useSettingsStore } from "../../store/settings-store.ts";
-import { ApprovalCard, parseMergeApprovalDetail } from "../stream/ApprovalCard.tsx";
+import { ApprovalCard } from "../stream/ApprovalCard.tsx";
 import { AskFormCard } from "../stream/AskFormCard.tsx";
 import { Dialog, DialogHeader } from "../ui/dialog.tsx";
 import { IconButton } from "../ui/icon-button.tsx";

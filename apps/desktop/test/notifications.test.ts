@@ -55,6 +55,24 @@ describe("NotificationDispatcher (E3)", () => {
     ]);
   });
 
+  it("stops popups while the desktop channel is off and resumes them after", async () => {
+    let delivered = 0;
+    const dispatcher = new NotificationDispatcher({
+      isWindowFocused: () => false,
+      deliver: () => {
+        delivered += 1;
+      },
+    });
+    const req = { sessionId: "s1", eventType: "done", title: "S1", body: "Done" } as const;
+    dispatcher.patchKey("notifications.desktop", false);
+    expect(await dispatcher.notify(req)).toBe(false);
+    dispatcher.setConfig({ ...dispatcher.getConfig(), desktop: false });
+    expect(await dispatcher.notify(req)).toBe(false);
+    dispatcher.patchKey("notifications.desktop", true);
+    expect(await dispatcher.notify(req)).toBe(true);
+    expect(delivered).toBe(1);
+  });
+
   it("merges notifications for the same session within mergeWindowSec", async () => {
     let clock = 100_000;
     const delivered: string[] = [];

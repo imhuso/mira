@@ -23,6 +23,10 @@
     "autoResumedTitle": "已自动续跑中断会话",
     "autoResumedMessage": "Core 重启后自动续跑了 {{count}} 个中断会话",
     "contextDegradedTitle": "上下文已降级为摘要",
-    "contextDegradedMessage": "原会话记录无法恢复，上下文已降级为摘要继续。"
+    "contextDegradedMessage": "原会话记录无法恢复，上下文已降级为摘要继续。",
+    "stalledTitle": "会话可能已停滞",
+    "stalledDetail": "已 {{minutes}} 分钟无进展",
+    "stalledDetailWithTool": "已 {{minutes}} 分钟无进展，正在运行 {{tool}}",
+    "stalledMessage": "会话「{{session}}」：{{detail}}"
   }
 }

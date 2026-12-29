@@ -977,6 +977,64 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     expect(notices).toHaveLength(2);
   }, 60_000);
 
+  it("frees a subagent's turn too, and tells it when the user finishes, takes over or closes the tab", async () => {
+    const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
+    if (!chromeBin) return;
+    const kernel = createKernel();
+    const notices: { sessionId: string; payload: { title: string; body: string } }[] = [];
+    kernel.services.register(
+      "inbox",
+      { enqueue: async (item: (typeof notices)[number]) => void notices.push(item) },
+      "test",
+    );
+    const svc = new BrowserService({
+      kernel,
+      miraHome,
+      getBinary: () => chromeBin,
+      sessions: () =>
+        ({
+          getSession: (id: string) =>
+            id === "child" ? { id, status: "running", parentSessionId: "lead" } : { id },
+        }) as never,
+    });
+    services.push(svc);
+    const pause = () =>
+      expect(
+        svc.performAction({ action: "pause_for_human", sessionId: "child", reason: "sign in" }),
+      ).rejects.toThrow(/waiting for the user: sign in/);
+
+    const { tab } = await svc.openTab({ url: "about:blank", sessionId: "child" });
+    await pause();
+    // Ending its turn must not withdraw the request to the user.
+    kernel.events.emit("session.activity.changed", {
+      sessionId: "child",
+      activity: { state: "idle" },
+    });
+    expect(svc.listTabs()[0]?.controlState).toBe("paused_auth");
+    svc.resumeTab(tab.id);
+    await expect.poll(() => notices.length).toBe(1);
+    expect(notices[0]).toMatchObject({
+      sessionId: "child",
+      payload: { title: "Browser ready to continue" },
+    });
+
+    await pause();
+    svc.takeoverTab(tab.id);
+    await expect.poll(() => notices.length).toBe(2);
+    expect(notices[1]?.sessionId).toBe("child");
+    expect(notices[1]?.payload.body).toContain("sign in");
+    svc.resumeTab(tab.id);
+    expect(notices[2]?.sessionId).toBe("lead");
+
+    await pause();
+    await svc.closeTab(tab.id);
+    await expect.poll(() => notices.length).toBe(4);
+    expect(notices[3]).toMatchObject({
+      sessionId: "child",
+      payload: { title: "Browser tab closed" },
+    });
+  }, 60_000);
+
   it("tells the lead when a finished subagent's tab is handed back", async () => {
     const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
     if (!chromeBin) return;

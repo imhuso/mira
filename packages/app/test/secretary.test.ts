@@ -389,6 +389,177 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
         expect(SECRETARY_ALLOWED_TOOL_NAMES).toContain(name);
       }
 
+      // Mira settings: readable any time, changeable only in a turn the user started
+      let said = "";
+      const say = (text: string) => {
+        said = text;
+        kernel.events.emit("session.user_prompt", {
+          sessionId: opened.sessionId,
+          text,
+          source: "user",
+        });
+      };
+      const runTool = async (name: string, args: Record<string, unknown>) => {
+        const res = await secOpts.tools!.find((t) => t.name === name)!.execute(
+          { id: `call_${name}`, arguments: { userRequest: said, ...args } },
+          { sessionId: opened.sessionId },
+        );
+        const part = res.content[0] as { type: "text"; text: string };
+        return { isError: res.isError === true, data: JSON.parse(part.text) };
+      };
+      const popups = async () =>
+        ((await router.dispatch("config.get", { key: "notifications.desktop" })) as { value: unknown })
+          .value;
+      const help = await runTool("mira_help", { query: "关闭电脑通知" });
+      expect(help.data.settings).toContainEqual(
+        expect.objectContaining({ key: "notifications.desktop", currentValue: true }),
+      );
+      const themeHelp = await runTool("mira_help", { query: "colorTheme" });
+      expect(themeHelp.data.settings[0]).toMatchObject({ key: "colorTheme", youCanChange: true });
+      expect((await runTool("mira_help", {})).isError).toBe(false);
+
+      const popupsOff = { channel: "desktop", enabled: false };
+      expect((await runTool("mira_notification_channel_set", popupsOff)).isError).toBe(true);
+      expect(await popups()).toBe(true);
+
+      say("帮我\n关掉电脑通知");
+      // A change must quote the current message: missing, empty or invented words are refused
+      for (const userRequest of [undefined, "", "  ", "打开微信通知"]) {
+        const refused = await runTool("mira_notification_channel_set", { ...popupsOff, userRequest });
+        expect(refused.isError).toBe(true);
+      }
+      expect(await popups()).toBe(true);
+      expect(
+        (await runTool("mira_notification_channel_set", { ...popupsOff, userRequest: "帮我 关掉电脑通知" }))
+          .isError,
+      ).toBe(false);
+      expect(await popups()).toBe(false);
+      expect(
+        (await runTool("mira_notification_channel_set", { channel: "nope", enabled: true })).isError,
+      ).toBe(true);
+      expect((await runTool("mira_setting_set", { key: "theme", value: "dark" })).data).toMatchObject({
+        key: "theme",
+        value: "dark",
+      });
+      expect(
+        (await runTool("mira_setting_set", { key: "permissionMode", value: "turbo" })).isError,
+      ).toBe(true);
+
+      // Reversible commands run on request; everything else, extra arguments included, is refused
+      const run = (command: string, args: Record<string, unknown> = {}) =>
+        runTool("mira_run", { command, args });
+      expect((await run("automation.pauseAll")).isError).toBe(false);
+      expect((await run("automation.resumeAll")).isError).toBe(false);
+      expect((await run("workspace.pin", { target: wsAlpha.id, pinned: true })).isError).toBe(false);
+      expect((await run("workspace.pin", { target: "/nope", pinned: true })).isError).toBe(true);
+      expect((await run("session.archive", { sessionId: opened.sessionId })).isError).toBe(true);
+      expect((await run("session.archive", { sessionId: "x", force: true })).data.error).toContain("force");
+      const target = (await router.dispatch("session.create", { cwd: wsAlpha.path })) as { id: string };
+      const sessionId = target.id;
+      const session = () => router.sessions.getSession(sessionId);
+      expect((await run("session.update", { sessionId, title: "Renamed", pinned: true })).isError).toBe(false);
+      expect(session()).toMatchObject({ title: "Renamed", pinned: true });
+      expect((await run("session.update", { sessionId, pinned: false })).isError).toBe(false);
+      expect((await run("session.archive", { sessionId })).isError).toBe(false);
+      expect(session()?.archived).toBeTruthy();
+      expect((await run("session.unarchive", { sessionId })).isError).toBe(false);
+      expect(session()?.archived).toBeFalsy();
+      await router.dispatch("session.dispose", { sessionId });
+      const projectName = async () =>
+        ((await router.dispatch("workspace.list", {})) as { id: string; name: string }[]).find(
+          (w) => w.id === wsAlpha.id,
+        )?.name;
+      const originalName = await projectName();
+      expect((await run("workspace.rename", { target: wsAlpha.id, name: "Renamed" })).isError).toBe(false);
+      expect(await projectName()).toBe("Renamed");
+      await run("workspace.rename", { target: wsAlpha.id, name: originalName });
+      // Overlapping writes to one project both take effect
+      await Promise.all([
+        run("workspace.rename", { target: wsAlpha.id, name: "Both" }),
+        run("workspace.pin", { target: wsAlpha.id, pinned: false }),
+      ]);
+      expect(await projectName()).toBe("Both");
+      await Promise.all([
+        run("workspace.pin", { target: wsAlpha.id, pinned: true }),
+        run("workspace.rename", { target: wsAlpha.id, name: originalName }),
+      ]);
+      expect(
+        ((await router.dispatch("workspace.list", {})) as { id: string }[]).find((w) => w.id === wsAlpha.id),
+      ).toMatchObject({ name: originalName, pinned: true });
+      const alerts = async () =>
+        ((await router.attention.list({ kind: "alert" })) as readonly { id: string }[]).map((i) => i.id);
+      await router.notifications.notify({
+        source: "core",
+        title: "Quota used up",
+        message: "Limit reached",
+        tone: "warning",
+        code: "model.quota-exhausted",
+      });
+      const pending = await alerts();
+      expect(pending).toHaveLength(1);
+      expect((await run("attention.dismissMany", { kind: "question" })).isError).toBe(true);
+      expect((await run("attention.dismissMany", { kind: "alert" })).isError).toBe(false);
+      expect(await alerts()).toEqual([]);
+      expect((await run("attention.restore", { ids: pending })).isError).toBe(false);
+      expect(await alerts()).toEqual(pending);
+      const pauseHelp = await runTool("mira_help", { query: "automation.resumeAll" });
+      expect(pauseHelp.data.commands).toContainEqual(
+        expect.objectContaining({ usage: "mira automation resumeAll", runWith: "mira_run" }),
+      );
+      for (const denied of ["session.dispose", "automation.enable", "plugin.enable", "constructor"]) {
+        expect((await run(denied)).isError).toBe(true);
+      }
+
+      // Temporary changes: Core restores the original value, even outside a user turn
+      const read = async (key: string) =>
+        ((await router.dispatch("config.get", { key })) as { value: unknown }).value;
+      const restores = () =>
+        router.automations.list().filter((a) => a.name.startsWith("Restore "));
+      const mute = (restoreAfterMinutes?: number) =>
+        runTool("mira_setting_set", {
+          key: "notifications.enabled",
+          value: "false",
+          ...(restoreAfterMinutes ? { restoreAfterMinutes } : {}),
+        });
+      await runTool("mira_notification_channel_set", { channel: "desktop", enabled: true });
+      expect((await mute(120)).data.restoresAt).toBeDefined();
+      expect((await mute(60)).isError).toBe(false);
+      expect(restores()).toHaveLength(1);
+      await runTool("mira_notification_channel_set", { ...popupsOff, restoreAfterMinutes: 60 });
+      expect((await mute(0.5)).isError).toBe(true);
+      kernel.events.emit("session.event", {
+        sessionId: opened.sessionId,
+        event: { type: "turn.end", reason: "done" },
+      });
+      expect((await runTool("mira_setting_set", { key: "theme", value: "light" })).isError).toBe(true);
+      expect((await run("automation.pauseAll")).isError).toBe(true);
+      expect((await run("update.status")).isError).toBe(false);
+      expect(await read("notifications.enabled")).toBe(false);
+      // Neither the global pause nor a spent token budget may leave notifications muted
+      await router.automations.setPausedAll(true);
+      Object.assign(router.automations, {
+        evaluateDailyBudgetGate: async () => ({ exceeded: true, scope: "global", used: 2, limit: 1 }),
+      });
+      for (const auto of restores()) await router.automations.triggerRun(auto.id, { trigger: "schedule" });
+      Reflect.deleteProperty(router.automations, "evaluateDailyBudgetGate");
+      await router.automations.setPausedAll(false);
+      expect(await read("notifications.enabled")).toBe(true);
+      expect(await popups()).toBe(true);
+
+      // A lasting change cancels the pending restore
+      say("一直静音");
+      await mute(60);
+      await mute();
+      expect(restores().filter((a) => a.name === "Restore notifications.enabled")).toEqual([]);
+      const privacy = await runTool("mira_help", { query: "privacy.personal" });
+      expect(privacy.data.settings).toContainEqual(
+        expect.objectContaining({ key: "privacy.personal", currentValue: expect.any(Boolean) }),
+      );
+      kernel.events.emit("session.event", {
+        sessionId: opened.sessionId,
+        event: { type: "turn.end", reason: "done" },
+      });
+
       // 3. Invoke Secretary's `session_create` tool while the user is present on an untrusted project -> pending proposal
       const createTool = secOpts.tools!.find((t) => t.name === "session_create")!;
       mock.setAutoCompletePrompts(false);
@@ -1324,6 +1495,123 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
       ).toBe(true);
 
       removeContribution();
+    } finally {
+      await router.dispose();
+      if (prevHome === undefined) delete process.env.MIRA_HOME;
+      else process.env.MIRA_HOME = prevHome;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+      fs.rmSync(projDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps taintedTurnSessions and userTurnSessions intact on addedToTurn messages until a real new turn starts, while keeping mention grants", async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "mira-sec-add-"));
+    const projDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-sec-add-proj-"));
+    const prevHome = process.env.MIRA_HOME;
+    process.env.MIRA_HOME = tmpHome;
+
+    const kernel = createKernel();
+    const mock = createCapturingMockRuntime();
+    const store = createTestStore();
+    kernel.contributions.add(RUNTIME_POINT, mock.runtime, "runtime-mock-pi");
+    kernel.contributions.add(
+      SECRETARY_CONTRIBUTION_POINT,
+      { id: "sec-test" },
+      "sec-test",
+    );
+    kernel.services.register("runtime", mock.runtime);
+    kernel.services.register("store", store);
+    const configStore = new MiraConfigStore(path.join(tmpHome, "config.yml"));
+    configStore.update((cur) => ({
+      ...cur,
+      modelRoles: {
+        ...cur.modelRoles,
+        default: { model: "mock/swe-mock" },
+      },
+    }));
+    const models = new ModelService(kernel, { configStore });
+    Object.assign(models, {
+      assertModelAvailable: async () => {},
+      recordRecentModel: () => {},
+    });
+    const sessions = new SessionService(kernel);
+    const router = new CoreRpcRouter(kernel, sessions, models, undefined, {
+      headless: true,
+    });
+    await router.waitForHydration();
+
+    try {
+      await router.dispatch("workspace.add", { path: projDir, name: "proj" });
+      const opened = (await router.dispatch("secretary.open", {})) as {
+        sessionId: string;
+      };
+      const target = await sessions.createSession({ cwd: projDir });
+      const internal = router.secretary as unknown as {
+        taintedTurnSessions: Set<string>;
+        userTurnSessions: Map<string, string>;
+      };
+
+      // 1. Real user turn starts clean.
+      kernel.events.emit("session.user_prompt", {
+        sessionId: opened.sessionId,
+        source: "user",
+        text: "initial request",
+      });
+      expect(router.secretary.isUserInitiatedTurn(opened.sessionId)).toBe(true);
+      expect(router.secretary.isTurnTainted(opened.sessionId)).toBe(false);
+      expect(internal.userTurnSessions.get(opened.sessionId)).toBe(
+        "initial request",
+      );
+
+      // 2. Web content taints the active turn.
+      internal.taintedTurnSessions.add(opened.sessionId);
+      expect(router.secretary.isTurnTainted(opened.sessionId)).toBe(true);
+
+      // 3. Mid-turn user addition must NOT clear taint or overwrite userTurnSessions,
+      //    while explicit mira://session/<id> mention still grants access.
+      kernel.events.emit("session.user_prompt", {
+        sessionId: opened.sessionId,
+        source: "user",
+        addedToTurn: true,
+        messageId: "sec-add-1",
+        text: `also check mira://session/${target.id}`,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(router.secretary.isTurnTainted(opened.sessionId)).toBe(true);
+      expect(router.secretary.isUserInitiatedTurn(opened.sessionId)).toBe(true);
+      expect(internal.userTurnSessions.get(opened.sessionId)).toBe(
+        "initial request",
+      );
+      const board = (await router.dispatch("secretary.board", {})) as SecretaryBoardSnapshot;
+      expect(board.grants.map((g) => g.sessionId)).toContain(target.id);
+
+      // 4. Non-user turn tainted -> addedToTurn with source: "user" must NOT promote userTurnSessions.
+      kernel.events.emit("session.user_prompt", {
+        sessionId: opened.sessionId,
+        source: "system",
+        text: "system wake",
+      });
+      internal.taintedTurnSessions.add(opened.sessionId);
+      expect(router.secretary.isUserInitiatedTurn(opened.sessionId)).toBe(false);
+      kernel.events.emit("session.user_prompt", {
+        sessionId: opened.sessionId,
+        source: "user",
+        addedToTurn: true,
+        messageId: "sec-add-2",
+        text: "extra hint",
+      });
+      expect(router.secretary.isTurnTainted(opened.sessionId)).toBe(true);
+      expect(router.secretary.isUserInitiatedTurn(opened.sessionId)).toBe(false);
+
+      // 5. Next real new turn clears taint and updates userTurnSessions.
+      kernel.events.emit("session.user_prompt", {
+        sessionId: opened.sessionId,
+        source: "user",
+        text: "fresh turn",
+      });
+      expect(router.secretary.isTurnTainted(opened.sessionId)).toBe(false);
+      expect(router.secretary.isUserInitiatedTurn(opened.sessionId)).toBe(true);
+      expect(internal.userTurnSessions.get(opened.sessionId)).toBe("fresh turn");
     } finally {
       await router.dispose();
       if (prevHome === undefined) delete process.env.MIRA_HOME;

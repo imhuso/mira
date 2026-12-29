@@ -46,6 +46,7 @@ export type TurnActions = Pick<
   SessionStoreState,
   | "sendPrompt"
   | "queuePrompt"
+  | "addToTurnPrompt"
   | "steerPrompt"
   | "dequeuePrompt"
   | "compactActiveSession"
@@ -118,7 +119,7 @@ function locateUserTurn(
   let before = 0;
   let droppedTurns = 0;
   for (let i = 0; i < list.length; i++) {
-    if (list[i]!.role !== "user") continue;
+    if (list[i]!.role !== "user" || list[i]!.addedToTurn) continue;
     if (i < msgIdx) before++;
     else droppedTurns++;
   }
@@ -159,8 +160,9 @@ export function createTurnActions(
       // Native shell feedback only (no-op on desktop); postToNative swallows bridge failures.
       nativeBridge.haptic("send");
       const existingUserTurns = sessionId
-        ? (get().messagesBySession[sessionId]?.filter((m) => m.role === "user")
-            .length ?? 0)
+        ? (get().messagesBySession[sessionId]?.filter(
+            (m) => m.role === "user" && !m.addedToTurn,
+          ).length ?? 0)
         : 0;
 
       const now = Date.now();
@@ -373,7 +375,7 @@ export function createTurnActions(
       let userText: string | null = null;
       let userAttachments: readonly UserAttachment[] | undefined;
       for (let i = assistantIdx - 1; i >= 0; i--) {
-        if (list[i]?.role === "user") {
+        if (list[i]?.role === "user" && !list[i]?.addedToTurn) {
           userIdx = i;
           userText = list[i]!.text;
           userAttachments = list[i]!.attachments;
@@ -389,7 +391,7 @@ export function createTurnActions(
       }
       let computedTurnIdx = 0;
       for (let i = 0; i < userIdx; i++) {
-        if (list[i]?.role === "user") {
+        if (list[i]?.role === "user" && !list[i]?.addedToTurn) {
           computedTurnIdx++;
         }
       }
@@ -1064,7 +1066,7 @@ export function createTurnActions(
       const list = get().messagesBySession[sessionId] ?? [];
       let userIdx = -1;
       for (let i = list.length - 1; i >= 0; i--) {
-        if (list[i]!.role === "user") {
+        if (list[i]!.role === "user" && !list[i]!.addedToTurn) {
           userIdx = i;
           break;
         }
@@ -1122,6 +1124,40 @@ export function createTurnActions(
           text: trimmed,
           mode: "queue",
           ...(validAttachments ? { attachments: validAttachments } : {}),
+        },
+      });
+    },
+
+    async addToTurnPrompt(options: {
+      readonly sessionId?: string;
+      readonly text?: string;
+      readonly attachments?: readonly UserAttachment[];
+      readonly requestId?: string;
+    }) {
+      const sessionId = options.sessionId ?? get().activeSessionId;
+      if (!sessionId || isDraftSessionId(sessionId)) return;
+
+      const trimmed = options.text?.trim() ?? "";
+      const validAttachments =
+        options.attachments && options.attachments.length > 0
+          ? [...options.attachments]
+          : undefined;
+      if (!trimmed && !validAttachments) return;
+      nativeBridge.haptic("send");
+
+      const requestId =
+        options.requestId ??
+        (typeof crypto?.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `add-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+
+      await client.dispatch({
+        name: "session.addToTurn",
+        payload: {
+          sessionId,
+          text: trimmed,
+          ...(validAttachments ? { attachments: validAttachments } : {}),
+          requestId,
         },
       });
     },

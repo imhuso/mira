@@ -15,6 +15,7 @@ import {
   Pin,
   PinOff,
   Square,
+  SquarePen,
   StickyNote,
   Trash2,
   Users,
@@ -38,7 +39,10 @@ import { isRemoteShell } from "../../lib/core-client.ts";
 import { formatKeybindingDisplay } from "../../lib/keybindings.ts";
 import { copySessionDeepLink } from "../../lib/app-navigator.ts";
 import { useLayoutMode } from "../../lib/layout-mode.ts";
-import { openExternalUrl } from "../../lib/project-actions.ts";
+import {
+  openExternalUrl,
+  startThreadWithSameSettings,
+} from "../../lib/project-actions.ts";
 import {
   getSessionPullRequestLinks,
   getSessionSourceBindings,
@@ -117,6 +121,8 @@ export interface SessionRowProps {
   active: boolean;
   revealed?: boolean;
   showReasons?: boolean;
+  /** What the thread is waiting on the user for; shown on hover and read by screen readers. */
+  waitReason?: string;
   needsApproval: boolean;
   teamAttentionCount?: number;
   isTeamMode?: boolean;
@@ -149,6 +155,7 @@ export const SessionRow = memo(function SessionRow({
   active,
   revealed = false,
   showReasons = false,
+  waitReason,
   needsApproval,
   teamAttentionCount: teamAttentionCountProp,
   isTeamMode = false,
@@ -643,6 +650,7 @@ export const SessionRow = memo(function SessionRow({
                   content={
                     <div className="max-w-[280px] space-y-0.5">
                       <div className="font-medium break-words">{title}</div>
+                      {waitReason && <div className="break-words">{waitReason}</div>}
                       <div className="text-[var(--fg-muted)] tabular-nums">
                         {t("sidebar.sessionStartedAt", {
                           time: formatFullTimestamp(session.createdAt, i18n.language),
@@ -688,6 +696,7 @@ export const SessionRow = memo(function SessionRow({
                 );
               })()}
             </span>
+            {waitReason && <span className="sr-only">{waitReason}</span>}
           </button>
 
           {/* Idle trailing indicator (runtime badge + note icon + subtle outline pin + status) */}
@@ -804,6 +813,10 @@ export const SessionRow = memo(function SessionRow({
                 sideOffset={4}
                 className="w-48"
               >
+                <DropdownMenuItem onSelect={() => startThreadWithSameSettings(session)}>
+                  <SquarePen className="size-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
+                  <span className="flex-1">{t("sidebar.newThreadSameSettings")}</span>
+                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => setRenaming(true)}>
                   <Pencil className="size-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
                   <span className="flex-1">{t("sidebar.renameThread")}</span>
@@ -974,6 +987,10 @@ export const SessionRow = memo(function SessionRow({
         </li>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-48">
+        <ContextMenuItem onSelect={() => startThreadWithSameSettings(session)}>
+          <SquarePen strokeWidth={1.5} />
+          <span className="flex-1">{t("sidebar.newThreadSameSettings")}</span>
+        </ContextMenuItem>
         <ContextMenuItem onSelect={() => setRenaming(true)}>
           <Pencil strokeWidth={1.5} />
           <span className="flex-1">{t("sidebar.renameThread")}</span>
@@ -1099,6 +1116,7 @@ export const SessionRow = memo(function SessionRow({
   prev.revealed === next.revealed &&
   prev.showReasons === next.showReasons &&
   prev.needsApproval === next.needsApproval &&
+  prev.waitReason === next.waitReason &&
   prev.teamAttentionCount === next.teamAttentionCount &&
   prev.isTeamMode === next.isTeamMode &&
   prev.subagentCount === next.subagentCount &&

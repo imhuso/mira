@@ -24,6 +24,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  TextQuote,
   Users,
   XCircle,
   type LucideIcon,
@@ -101,7 +102,8 @@ export function ShortcutsCheatsheetModal({
     fn();
   };
 
-  const fmt = (chord: string) => formatKeybindingDisplay(chord, mac);
+  const fmt = (chord: string) =>
+    chord ? formatKeybindingDisplay(chord, mac) : t("settings.shortcuts.unbound");
 
   const leftSections: readonly CheatsheetSection[] = [
     {
@@ -116,11 +118,29 @@ export function ShortcutsCheatsheetModal({
           onRun: () => runAndClose(onOpenCommandPalette),
         },
         {
+          id: "findInThread",
+          icon: Search,
+          label: t("shortcutsModal.items.findInThread"),
+          keys: [fmt("Mod+F")],
+        },
+        {
+          id: "quoteSelection",
+          icon: TextQuote,
+          label: t("settings.shortcuts.actions.quoteSelection.label"),
+          keys: [fmt(keybindings.quoteSelection)],
+        },
+        {
           id: "sessionSwitcher",
           icon: ListFilter,
           label: t("settings.shortcuts.actions.sessionSwitcher.label"),
           keys: [fmt(keybindings.sessionSwitcher)],
           onRun: () => runAndClose(onOpenSessionSwitcher),
+        },
+        {
+          id: "recentSession",
+          icon: History,
+          label: t("settings.shortcuts.actions.recentSession.label"),
+          keys: [fmt(keybindings.recentSession)],
         },
         {
           id: "historySearch",
@@ -285,6 +305,12 @@ export function ShortcutsCheatsheetModal({
           icon: Command,
           label: t("shortcutsModal.items.steerRunning"),
           keys: [fmt("Mod+Enter")],
+        },
+        {
+          id: "sendToNewThread",
+          icon: CornerDownLeft,
+          label: t("shortcutsModal.items.sendToNewThread"),
+          keys: [fmt("Mod+Shift+Enter")],
         },
         {
           id: "scrollToBottom",

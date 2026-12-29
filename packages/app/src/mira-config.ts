@@ -1174,6 +1174,7 @@ export const DEFAULT_NOTIFICATIONS_MERGE_WINDOW_SEC = 30;
 
 export interface StoredNotificationsConfig {
   readonly enabled?: boolean;
+  readonly desktop?: boolean;
   readonly events?: Readonly<Partial<Record<NotificationEventType, boolean>>>;
   readonly suppressWhenFocused?: boolean;
   readonly mergeWindowSec?: number;
@@ -1233,6 +1234,7 @@ export function resolveNotificationsConfig(
       : [...DEFAULT_NOTIFICATION_LEVELS];
   return {
     enabled: typeof raw?.enabled === "boolean" ? raw.enabled : true,
+    desktop: typeof raw?.desktop === "boolean" ? raw.desktop : true,
     events: {
       needsInput:
         typeof rawEvents?.needsInput === "boolean" ? rawEvents.needsInput : true,
@@ -1264,6 +1266,7 @@ export const VALID_KEYBINDING_ACTIONS: readonly KeybindingActionId[] = [
   "commandPalette",
   "shortcutsHelp",
   "sessionSwitcher",
+  "recentSession",
   "historySearch",
   "toggleSidebar",
   "toggleInspector",
@@ -1278,6 +1281,7 @@ export const VALID_KEYBINDING_ACTIONS: readonly KeybindingActionId[] = [
   "archiveSession",
   "pinSession",
   "toggleStreamDetail",
+  "quoteSelection",
 ];
 
 export const DEFAULT_KEYBINDINGS: Readonly<Record<KeybindingActionId, string>> = {
@@ -1286,6 +1290,8 @@ export const DEFAULT_KEYBINDINGS: Readonly<Record<KeybindingActionId, string>> =
   commandPalette: "Mod+K",
   shortcutsHelp: "Mod+Shift+/",
   sessionSwitcher: "Mod+P",
+  recentSession: "Mod+E",
+  quoteSelection: "Mod+J",
   historySearch: "Mod+Shift+H",
   toggleSidebar: "Mod+S",
   toggleInspector: "Mod+\\",
@@ -1383,6 +1389,27 @@ export function normalizeKeybindingChord(raw: unknown): string | undefined {
   return out.join("+");
 }
 
+/** Defaults added after users had already bound keys: they never take a chord in use. */
+const YIELDING_DEFAULTS: readonly KeybindingActionId[] = ["recentSession", "quoteSelection"];
+
+/**
+ * Whether storing `chord` for `action` says nothing: it is the default, and no
+ * other stored binding holds it. A contested default has to be stored, or it
+ * would give way to the other one.
+ */
+export function isRedundantBinding(
+  stored: Readonly<Record<string, unknown>>,
+  action: KeybindingActionId,
+  chord: string,
+): boolean {
+  return (
+    chord === DEFAULT_KEYBINDINGS[action] &&
+    !VALID_KEYBINDING_ACTIONS.some(
+      (other) => other !== action && normalizeKeybindingChord(stored[other]) === chord,
+    )
+  );
+}
+
 export function resolveKeybindings(
   config: MiraConfig,
 ): Readonly<Record<KeybindingActionId, string>> {
@@ -1394,6 +1421,13 @@ export function resolveKeybindings(
       if (normalized) {
         out[action] = normalized;
       }
+    }
+    for (const action of YIELDING_DEFAULTS) {
+      if (normalizeKeybindingChord(stored[action])) continue;
+      const taken = VALID_KEYBINDING_ACTIONS.some(
+        (other) => other !== action && out[other] === out[action],
+      );
+      if (taken) out[action] = "";
     }
   }
   return out;
@@ -3138,6 +3172,7 @@ export function parseMiraConfig(raw: string): MiraConfig {
       const rawNotif = config.notifications as Record<string, unknown>;
       const cleaned: {
         enabled?: boolean;
+        desktop?: boolean;
         events?: Partial<Record<NotificationEventType, boolean>>;
         suppressWhenFocused?: boolean;
         mergeWindowSec?: number;
@@ -3147,6 +3182,9 @@ export function parseMiraConfig(raw: string): MiraConfig {
       } = {};
       if (typeof rawNotif.enabled === "boolean") {
         cleaned.enabled = rawNotif.enabled;
+      }
+      if (typeof rawNotif.desktop === "boolean") {
+        cleaned.desktop = rawNotif.desktop;
       }
       if (
         typeof rawNotif.events === "object" &&
@@ -4098,6 +4136,9 @@ export function serializeMiraConfig(
     if (typeof config.notifications.enabled === "boolean") {
       notifOut.enabled = config.notifications.enabled;
     }
+    if (typeof config.notifications.desktop === "boolean") {
+      notifOut.desktop = config.notifications.desktop;
+    }
     if (config.notifications.events) {
       const eventsOut: Record<string, boolean> = {};
       for (const evType of NOTIFICATION_EVENT_TYPES) {
@@ -4202,7 +4243,8 @@ export function serializeMiraConfig(
       const normalized = normalizeKeybindingChord(config.keybindings[action]);
       if (
         normalized &&
-        (options?.preserveDefaults || normalized !== DEFAULT_KEYBINDINGS[action])
+        (options?.preserveDefaults ||
+          !isRedundantBinding(config.keybindings, action, normalized))
       ) {
         kbOut[action] = normalized;
       }

@@ -84,6 +84,9 @@ const VALID_LOG_CATEGORIES = new Set<NotificationLogCategory>([
   "autopilot",
 ]);
 
+/** Popups on the computer, switched like a channel although no plugin provides it. */
+const DESKTOP_CHANNEL_ID = "desktop";
+
 export function registerNotificationRpcCommands(ctx: RpcContext): void {
   ctx.commands.register({
     id: "notification.channels",
@@ -95,6 +98,57 @@ export function registerNotificationRpcCommands(ctx: RpcContext): void {
     inputSchema: { type: "object", properties: {} },
     outputSchema: { type: "array" },
     handler: () => ctx.notifications.listChannels(),
+  });
+
+  ctx.commands.register({
+    id: "notification.channel.set",
+    domain: "notification",
+    action: "channel.set",
+    kind: "command",
+    description:
+      "Turn one notification channel on or off without touching the others: desktop (popups on the computer) or an external channel ID such as telegram / 单独开关一个通知渠道：desktop 为电脑弹窗，其余为外部渠道 ID",
+    positionalArgs: ["channel", "enabled"],
+    inputSchema: {
+      type: "object",
+      required: ["channel", "enabled"],
+      properties: {
+        channel: {
+          type: "string",
+          description: "desktop, or a channel ID from `mira notification channels`",
+        },
+        enabled: { type: "boolean", description: "true to turn on, false to turn off" },
+      },
+    },
+    outputSchema: { type: "object" },
+    handler: (p) => {
+      const channel = requireString(p, "channel").trim();
+      const enabled = p.enabled === true || p.enabled === "true";
+      if (!enabled && p.enabled !== false && p.enabled !== "false") {
+        throw new RpcParamError('Parameter "enabled" must be true or false');
+      }
+      const current = ctx.notifications.getConfig().channels ?? [];
+      if (channel !== DESKTOP_CHANNEL_ID && !current.includes(channel)) {
+        const known = ctx.notifications.listChannels().map((item) => item.id);
+        if (!known.includes(channel)) {
+          throw new RpcParamError(
+            `Unknown notification channel "${channel}"; available: ${[DESKTOP_CHANNEL_ID, ...known].join(", ")}`,
+          );
+        }
+      }
+      const others = current.filter((id) => id !== channel);
+      const [key, value] =
+        channel === DESKTOP_CHANNEL_ID
+          ? ["notifications.desktop", enabled]
+          : ["notifications.channels", enabled ? [...others, channel] : others];
+      const result = ctx.configService.set(key, value, { scope: "global" });
+      ctx.kernel.events.emit("config.updated", {
+        ok: true,
+        key: result.key,
+        value: result.value,
+        scope: result.scope,
+      });
+      return { channel, enabled };
+    },
   });
 
   ctx.commands.register({

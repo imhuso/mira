@@ -67,6 +67,7 @@ import { Kbd, Tooltip } from "../ui/tooltip.tsx";
 import { OpenInControl } from "../OpenInControl.tsx";
 import { ProjectActivityBadges } from "./ProjectActivityBadges.tsx";
 import { SidebarSessionGroup, type SidebarSessionListProps } from "./SidebarSessionGroup.tsx";
+import { sameItems } from "../../lib/session-wait-reason.ts";
 
 function DropIndicator({ position }: { position: "top" | "bottom" }) {
   return (
@@ -94,6 +95,7 @@ export interface ProjectSectionProps {
   disambiguator?: string | undefined;
   sessions: readonly SessionSummary[];
   waitingSessionIds: ReadonlySet<string>;
+  attentionBySession?: SidebarSessionListProps["attentionBySession"];
   isActiveProject: boolean;
   activeSessionId: string | null;
   revealedSessionId?: string | null;
@@ -160,6 +162,7 @@ export const ProjectSection = memo(function ProjectSection({
   disambiguator,
   sessions,
   waitingSessionIds,
+  attentionBySession,
   isActiveProject,
   activeSessionId,
   revealedSessionId = null,
@@ -397,6 +400,7 @@ export const ProjectSection = memo(function ProjectSection({
 
   const sessionList: SidebarSessionListProps = {
     waitingSessionIds,
+    attentionBySession,
     activeSessionId,
     revealedSessionId,
     showReasons,
@@ -1058,6 +1062,14 @@ export const ProjectSection = memo(function ProjectSection({
     for (let i = 0; i < next.sessions.length; i++) {
       const sid = next.sessions[i]!.id;
       if (prev.waitingSessionIds.has(sid) !== next.waitingSessionIds.has(sid)) {
+        return false;
+      }
+    }
+  }
+  if (prev.attentionBySession !== next.attentionBySession) {
+    for (let i = 0; i < next.sessions.length; i++) {
+      const sid = next.sessions[i]!.id;
+      if (!sameItems(prev.attentionBySession?.get(sid), next.attentionBySession?.get(sid))) {
         return false;
       }
     }

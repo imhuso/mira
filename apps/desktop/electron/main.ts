@@ -74,6 +74,7 @@ import {
   validateRevealPath,
 } from "./helpers.ts";
 import { importLegacyWebState, markLegacyStateImported } from "./legacy-state.ts";
+import { RendererRecoveryPolicy, rendererRecoveryText } from "./renderer-recovery.ts";
 import { acquireForCurrentHome, type SingleInstanceGuard } from "./single-instance.ts";
 import {
   buildMacOsAppMenuModel,
@@ -1022,6 +1023,41 @@ function filterDirectories(rawPaths: readonly string[]): string[] {
   return out;
 }
 
+function attachRendererRecovery(win: BrowserWindow): void {
+  const policy = new RendererRecoveryPolicy();
+  const reload = () => {
+    if (!isExiting && !win.isDestroyed()) win.webContents.reload();
+  };
+  win.webContents.on("render-process-gone", (_event, details) => {
+    if (isExiting || win.isDestroyed()) return;
+    const action = policy.next(details.reason);
+    console.error(
+      `[mira:electron] renderer gone reason=${details.reason} exitCode=${details.exitCode} action=${action}`,
+    );
+    if (action === "ignore") return;
+    if (action === "reload") {
+      // Let the other listeners release the dead renderer's views first.
+      setImmediate(reload);
+      return;
+    }
+    const text = rendererRecoveryText(app.getLocale());
+    void dialog
+      .showMessageBox({
+        type: "error",
+        message: text.message,
+        detail: text.detail,
+        buttons: [text.reload, text.close],
+        defaultId: 0,
+        cancelId: 1,
+      })
+      .then(({ response }) => {
+        policy.reset();
+        if (response === 0) reload();
+        else if (!win.isDestroyed()) win.close();
+      });
+  });
+}
+
 function openBrowserPopoutWindow(tabId?: string | null, title?: string | null): boolean {
   const winTitle = formatBrowserPopoutTitle(title);
   const cleanTabId = typeof tabId === "string" ? sanitizePopoutTabId(tabId) : "";
@@ -1064,6 +1100,7 @@ function openBrowserPopoutWindow(tabId?: string | null, title?: string | null): 
   });
   popoutWindow = win;
   hardenWebContentsNavigation(win.webContents);
+  attachRendererRecovery(win);
   attachHoldToQuitMonitor(win);
 
   win.on("closed", () => {
@@ -1461,6 +1498,7 @@ async function createMainWindow(
   });
   mainWindow = win;
   hardenWebContentsNavigation(win.webContents);
+  attachRendererRecovery(win);
   attachHoldToQuitMonitor(win);
 
   win.on("resize", () => windowStateManager?.onResized(win));

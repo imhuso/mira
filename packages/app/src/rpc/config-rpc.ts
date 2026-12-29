@@ -54,6 +54,7 @@ import {
   MIN_SECRETARY_WIDTH,
   NOTIFICATION_EVENT_TYPES,
   normalizeCodeFontPreference,
+  isRedundantBinding,
   normalizeKeybindingChord,
   normalizePromptCacheRetention,
   isValidPromptCacheIdleMaxMinutes,
@@ -334,6 +335,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
             "promptCache.idleMaxMinutes": promptCache.idleMaxMinutes,
             notifications: notif,
             "notifications.enabled": notif.enabled,
+            "notifications.desktop": notif.desktop,
             "notifications.events.needsInput": notif.events.needsInput,
             "notifications.events.done": notif.events.done,
             "notifications.events.error": notif.events.error,
@@ -342,6 +344,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
             "notifications.suppressWhenFocused": notif.suppressWhenFocused,
             "notifications.mergeWindowSec": notif.mergeWindowSec,
             "notifications.sound": notif.sound,
+            "models.redirects": cfg.models?.redirects ?? [],
             "automations.maxTokensPerDay": cfg.automations?.maxTokensPerDay ?? null,
             "automations.budgetWeights": budgetWeights,
             "automations.budgetWeights.cacheRead": budgetWeights.cacheRead,
@@ -3219,7 +3222,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
       }
       const updated = ctx.getConfigStore().update((cfg) => {
         const nextKb = { ...(cfg.keybindings ?? {}) };
-        if (normalized === DEFAULT_KEYBINDINGS[action]) {
+        if (isRedundantBinding(nextKb, action, normalized)) {
           delete nextKb[action];
         } else {
           nextKb[action] = normalized;

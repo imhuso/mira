@@ -88,6 +88,7 @@
   "errors": {
     "noProjectEnabled": "当前没有开启项目托管的项目。",
     "notRunning": "当前项目尚未开启项目托管。",
+    "intakePaused": "当前项目已关闭「接新任务」。请勿开工或纳管新任务，只需做完进行中的任务；是否恢复由用户决定。",
     "targetTooSmall": "本次目标不能小于已完成和进行中的数量（至少为 {{committed}}）。如果想做完当前需求后不再补位，请使用「做完当前后停止」（stop --afterCurrent）。",
     "sessionNotManaged": "会话 \"{{sessionId}}\" 当前不在活跃的项目托管中。",
     "sessionAlreadySettled": "会话 \"{{sessionId}}\" 在项目托管中已结算。",

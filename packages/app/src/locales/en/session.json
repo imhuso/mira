@@ -23,6 +23,10 @@
     "autoResumedTitle": "Auto-resumed interrupted sessions",
     "autoResumedMessage": "Resumed {{count}} session(s) interrupted by restart",
     "contextDegradedTitle": "Context restored as summary",
-    "contextDegradedMessage": "Original session transcript could not be restored; continuing with a summary."
+    "contextDegradedMessage": "Original session transcript could not be restored; continuing with a summary.",
+    "stalledTitle": "Session may be stalled",
+    "stalledDetail": "No progress for {{minutes}} min",
+    "stalledDetailWithTool": "No progress for {{minutes}} min while running {{tool}}",
+    "stalledMessage": "Session \"{{session}}\": {{detail}}"
   }
 }
