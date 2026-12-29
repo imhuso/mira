@@ -2185,6 +2185,7 @@
       "recording": "请按键…",
       "resetOne": "恢复默认快捷键",
       "resetAll": "恢复默认",
+      "unbound": "未设置",
       "groups": {
         "workspace": "会话与模型",
         "navigation": "面板与导航",
@@ -2226,6 +2227,10 @@
         "recentSession": {
           "label": "切回最近会话",
           "desc": "按一下回到上一个会话；按住修饰键继续按可在最近会话中选择"
+        },
+        "quoteSelection": {
+          "label": "引用选中内容",
+          "desc": "把消息里选中的文字引用到输入框"
         },
         "historySearch": {
           "label": "搜索输入历史",
@@ -5866,7 +5871,8 @@
     "inFlightSummary": "{{count}} 运行中"
   },
   "recentSessions": {
-    "title": "最近会话"
+    "title": "最近会话",
+    "hint": "松开 {{key}} 切换 · Esc 取消"
   },
   "sessionSwitcher": {
     "title": "快速切换会话",
@@ -7001,7 +7007,6 @@
     },
     "items": {
       "findInThread": "在当前对话中查找",
-      "quoteSelection": "引用选中内容",
       "pinThread": "置顶 / 取消置顶当前会话",
       "archiveThread": "归档当前会话",
       "sendOrNewline": "发送 / 换行",

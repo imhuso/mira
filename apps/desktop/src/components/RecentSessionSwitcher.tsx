@@ -3,17 +3,19 @@
  * the previous thread; holding its modifier steps through a short list and switches
  * only when the modifier is released.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { cn } from "../lib/cn.ts";
 import {
   isMacPlatform,
   matchesKeybindingEvent,
+  modKeyLabel,
   parseKeybindingChord,
 } from "../lib/keybindings.ts";
 import { readRecentSessionIds, recordSessionView } from "../lib/recent-sessions.ts";
+import { formatNoteRelativeTime } from "../lib/session-note.ts";
 import { getSessionTitleText } from "../lib/session-switcher-search.ts";
+import { useAgentHubStore } from "../store/agent-hub-store.ts";
 import { useKeybindingsStore } from "../store/keybindings-store.ts";
 import { usePluginAppsStore } from "../store/plugin-apps-store.ts";
 import { pathKey, useProjectsStore } from "../store/projects-store.ts";
@@ -23,7 +25,7 @@ import {
   type SessionSummary,
 } from "../store/session-store.ts";
 import { useSettingsStore } from "../store/settings-store.ts";
-import { StatusDot } from "./ui/status-dot.tsx";
+import { folderLabel, SessionListRow, sessionSnippet } from "./SessionListRow.tsx";
 
 const LIST_LIMIT = 8;
 /** A quick press and release switches without flashing the list. */
@@ -88,8 +90,24 @@ function isHeld(e: KeyboardEvent | PointerEvent | MouseEvent, chord: string): bo
   return true;
 }
 
-/** 1 to step forward, -1 to step back, 0 when the event is not the shortcut. */
-function stepOf(e: KeyboardEvent, chord: string): 1 | -1 | 0 {
+/** The modifiers whose release commits the choice, as named on this platform. */
+function heldKeyLabel(chord: string): string {
+  const parsed = parseKeybindingChord(chord);
+  if (!parsed) return "";
+  const mac = isMacPlatform();
+  const keys: string[] = [];
+  if (parsed.mod) keys.push(modKeyLabel(mac));
+  if (parsed.ctrl && (mac || !parsed.mod)) keys.push(mac ? "⌃" : "Ctrl");
+  if (parsed.alt) keys.push(mac ? "⌥" : "Alt");
+  if (keys.length === 0) keys.push(mac ? "⇧" : "Shift");
+  return keys.join(mac ? "" : "+");
+}
+
+/**
+ * 1 to step forward, -1 to step back, 0 when the event is not the shortcut.
+ * While the list is open the reverse chord belongs to it, whatever else is bound to it.
+ */
+function stepOf(e: KeyboardEvent, chord: string, open: boolean): 1 | -1 | 0 {
   if (matchesKeybindingEvent(e, chord)) return 1;
   const parsed = parseKeybindingChord(chord);
   if (!parsed || (!parsed.mod && !parsed.ctrl && !parsed.alt)) return 0;
@@ -97,6 +115,7 @@ function stepOf(e: KeyboardEvent, chord: string): 1 | -1 | 0 {
     ? chord.split("+").filter((part) => part.trim().toLowerCase() !== "shift").join("+")
     : `Shift+${chord}`;
   if (!matchesKeybindingEvent(e, reversed)) return 0;
+  if (open) return -1;
   // Another action bound to that chord keeps it.
   const taken = Object.values(useKeybindingsStore.getState().bindings).some(
     (other) => other !== chord && matchesKeybindingEvent(e, other),
@@ -105,8 +124,14 @@ function stepOf(e: KeyboardEvent, chord: string): 1 | -1 | 0 {
 }
 
 export function RecentSessionSwitcher() {
-  const { t } = useTranslation();
-  const [cycle, setCycle] = useState<Cycle | null>(null);
+  const { t, i18n } = useTranslation();
+  const [cycle, setCycle] = useState<(Cycle & { readonly chord: string }) | null>(null);
+  const teamModeBySession = useAgentHubStore((s) => s.teamModeBySession);
+  const pointer = useRef<{
+    select: (index: number) => void;
+    commit: (index: number) => void;
+    cancel: () => void;
+  } | null>(null);
 
   useEffect(() => {
     recordSessionView(useSessionStore.getState().activeSessionId);
@@ -138,6 +163,17 @@ export function RecentSessionSwitcher() {
       e.preventDefault();
       e.stopPropagation();
     };
+    const select = (index: number) => {
+      if (current && current.index !== index) update({ ...current, index });
+    };
+    pointer.current = {
+      select,
+      commit: (index) => {
+        select(index);
+        close(true);
+      },
+      cancel: () => close(false),
+    };
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
@@ -152,7 +188,12 @@ export function RecentSessionSwitcher() {
           close(true);
           return;
         }
-        const step = stepOf(e, current.chord);
+        const step =
+          e.key === "ArrowDown"
+            ? 1
+            : e.key === "ArrowUp"
+              ? -1
+              : stepOf(e, current.chord, true);
         if (step === 0) return;
         consume(e);
         const count = current.items.length;
@@ -161,7 +202,7 @@ export function RecentSessionSwitcher() {
       }
 
       const chord = useKeybindingsStore.getState().bindings.recentSession;
-      const step = stepOf(e, chord);
+      const step = stepOf(e, chord, false);
       if (step === 0) return;
       if (useSettingsStore.getState().settingsOpen || document.querySelector(BLOCKING_SELECTOR)) {
         return;
@@ -195,54 +236,74 @@ export function RecentSessionSwitcher() {
 
   if (!cycle?.visible) return null;
 
-  const { sessionTitles } = useSessionStore.getState();
+  const { sessionTitles, activeSessionId } = useSessionStore.getState();
   const { projects } = useProjectsStore.getState();
 
   return createPortal(
     <div
       role="dialog"
       aria-label={t("recentSessions.title")}
-      className="pointer-events-none fixed inset-0 z-[60] flex items-start justify-center pt-[18vh]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) pointer.current?.cancel();
+      }}
+      className="ui-backdrop fixed inset-0 z-[60] flex items-start justify-center pt-[14vh]"
     >
-      <div
-        role="listbox"
-        aria-label={t("recentSessions.title")}
-        className="ui-pop ui-menu-surface pointer-events-auto max-h-[60vh] w-[min(360px,calc(100vw-24px))] overflow-y-auto rounded-[13px] border border-[var(--border-strong)] p-1.5"
-      >
-        {cycle.items.map((session, index) => {
-          const selected = index === cycle.index;
-          const key = pathKey(session.projectCwd ?? session.cwd);
-          const project = projects.find((p) => pathKey(p.path) === key);
-          return (
-            <div
-              key={session.id}
-              role="option"
-              aria-selected={selected}
-              ref={selected ? (node) => node?.scrollIntoView?.({ block: "nearest" }) : undefined}
-              className={cn(
-                "flex h-8 items-center gap-2 rounded-[8px] px-2.5 text-[13px]",
-                selected ? "bg-[var(--selected)] text-[var(--fg)]" : "text-[var(--fg-muted)]",
-              )}
-            >
-              <StatusDot
-                size="sm"
-                tone={
+      <div className="ui-pop ui-menu-surface w-[min(560px,calc(100vw-24px))] overflow-hidden rounded-[13px] border border-[var(--border-strong)]">
+        <div className="border-b border-[var(--border)] px-4 py-2 text-[12px] font-medium text-[var(--fg-subtle)]">
+          {t("recentSessions.title")}
+        </div>
+        <div
+          role="listbox"
+          aria-label={t("recentSessions.title")}
+          className="max-h-[60vh] overflow-y-auto p-1.5"
+        >
+          {cycle.items.map((session, index) => {
+            const selected = index === cycle.index;
+            const cwd = session.projectCwd ?? session.cwd;
+            const key = pathKey(cwd);
+            const project = projects.find((p) => pathKey(p.path) === key);
+            const liveTeam = teamModeBySession[session.id];
+            return (
+              <SessionListRow
+                key={session.id}
+                ref={selected ? (node) => node?.scrollIntoView?.({ block: "nearest" }) : undefined}
+                // Moving, not entering: a resting pointer must not take the selection.
+                onMouseMove={() => pointer.current?.select(index)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pointer.current?.commit(index)}
+                // With Control held, macOS reports a click as a context menu.
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  if (e.ctrlKey) pointer.current?.commit(index);
+                }}
+                title={
+                  getSessionTitleText(session, sessionTitles) || t("sessionSwitcher.untitled")
+                }
+                selected={selected}
+                active={session.id === activeSessionId}
+                teamMode={liveTeam ? liveTeam.mode === "on" : Boolean(session.teamMode)}
+                status={
                   session.status === "running" || session.status === "error"
                     ? session.status
-                    : "idle"
+                    : undefined
                 }
+                projectName={project?.name ?? folderLabel(cwd)}
+                meta={
+                  <span>
+                    {formatNoteRelativeTime(
+                      session.lastActiveAt ?? session.createdAt,
+                      i18n.language,
+                    )}
+                  </span>
+                }
+                subtitle={sessionSnippet(session, t("sessionSwitcher.recapPrefix"))}
               />
-              <span className="min-w-0 flex-1 truncate">
-                {getSessionTitleText(session, sessionTitles) || t("sessionSwitcher.untitled")}
-              </span>
-              {project && (
-                <span className="max-w-[35%] truncate text-[11.5px] text-[var(--fg-subtle)]">
-                  {project.name}
-                </span>
-              )}
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
+        <div className="border-t border-[var(--border)] px-4 py-2 text-[11.5px] text-[var(--fg-subtle)]">
+          {t("recentSessions.hint", { key: heldKeyLabel(cycle.chord) })}
+        </div>
       </div>
     </div>,
     document.body,

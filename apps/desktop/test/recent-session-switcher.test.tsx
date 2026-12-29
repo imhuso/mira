@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../src/i18n/index.ts";
 import { RecentSessionSwitcher } from "../src/components/RecentSessionSwitcher.tsx";
-import { DEFAULT_KEYBINDINGS } from "../src/lib/keybindings.ts";
+import { DEFAULT_KEYBINDINGS, matchesKeybindingEvent } from "../src/lib/keybindings.ts";
 import { useKeybindingsStore } from "../src/store/keybindings-store.ts";
 import {
   getCoreClient,
@@ -12,7 +12,14 @@ import {
 } from "../src/store/session-store.ts";
 
 const thread = (id: string, extra: Partial<SessionSummary> = {}) =>
-  ({ id, title: `Thread ${id}`, cwd: `/tmp/${id}`, status: "idle", ...extra }) as SessionSummary;
+  ({
+    id,
+    title: `Thread ${id}`,
+    cwd: `/tmp/${id}`,
+    status: "idle",
+    createdAt: Date.now(),
+    ...extra,
+  }) as SessionSummary;
 
 const active = () => useSessionStore.getState().activeSessionId;
 const open = (id: string) => act(() => useSessionStore.setState({ activeSessionId: id }));
@@ -21,8 +28,8 @@ const view = (...ids: string[]) => ids.forEach(open);
 
 const tab = (init: KeyboardEventInit = {}, target: Element = document.body) => {
   const event = new KeyboardEvent("keydown", {
-    key: "Tab",
-    code: "Tab",
+    key: "e",
+    code: "KeyE",
     ctrlKey: true,
     bubbles: true,
     cancelable: true,
@@ -36,7 +43,9 @@ const press = (init: KeyboardEventInit = {}) => {
   tab(init);
   release();
 };
-const selected = () => screen.getByRole("option", { selected: true }).textContent;
+/** The selected row's title; the rest of its text is time and project. */
+const selected = () =>
+  screen.getByRole("option", { selected: true }).textContent?.match(/^Thread \w/)?.[0];
 const showList = () => act(() => vi.advanceTimersByTime(200));
 
 let query: ReturnType<typeof vi.spyOn>;
@@ -152,7 +161,7 @@ describe("switching to recent threads", () => {
     expect(active()).toBe("a");
   });
 
-  it("ignores composition, Tab without the modifier, and open dialogs", () => {
+  it("ignores composition, the key without the modifier, and open dialogs", () => {
     view("a", "b");
     const composing = tab({ isComposing: true });
     const plain = tab({ ctrlKey: false });
@@ -181,6 +190,57 @@ describe("switching to recent threads", () => {
     input.remove();
     expect(seen).not.toHaveBeenCalled();
     expect(active()).toBe("a");
+  });
+
+  it("takes Shift+E and the arrows while the list is open, and only then", () => {
+    view("a", "b", "c");
+    const reverse = { shiftKey: true };
+    const toggled = vi.fn();
+    const listener = (e: KeyboardEvent) => {
+      if (matchesKeybindingEvent(e, DEFAULT_KEYBINDINGS.toggleStreamDetail)) toggled();
+    };
+    window.addEventListener("keydown", listener);
+    expect(tab(reverse).defaultPrevented).toBe(false);
+    expect(toggled).toHaveBeenCalledTimes(1);
+    tab();
+    showList();
+    tab(reverse);
+    expect(selected()).toContain("Thread c");
+    tab({ key: "ArrowDown", code: "ArrowDown" });
+    expect(selected()).toContain("Thread b");
+    tab({ key: "ArrowUp", code: "ArrowUp" });
+    expect(selected()).toContain("Thread c");
+    expect(toggled).toHaveBeenCalledTimes(1);
+    window.removeEventListener("keydown", listener);
+  });
+
+  it("selects on pointer movement only and switches once on click", () => {
+    view("a", "b", "c");
+    tab();
+    showList();
+    const row = screen.getByRole("option", { name: /Thread a/ });
+    // The list appearing under a resting pointer is not a choice.
+    fireEvent.mouseEnter(row, { ctrlKey: true });
+    fireEvent.mouseOver(row, { ctrlKey: true });
+    expect(selected()).toContain("Thread b");
+    fireEvent.mouseMove(row, { ctrlKey: true });
+    expect(selected()).toContain("Thread a");
+    const select = vi.spyOn(useSessionStore.getState(), "selectSession");
+    useSessionStore.setState({ selectSession: select as never });
+    fireEvent.click(row, { ctrlKey: true });
+    release();
+    expect(select.mock.calls).toEqual([["a"]]);
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("cancels on a click outside the list", () => {
+    view("a", "b");
+    tab();
+    showList();
+    fireEvent.mouseDown(screen.getByRole("dialog"), { ctrlKey: true });
+    release();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(active()).toBe("b");
   });
 
   it("follows a rebound shortcut and its modifier", () => {

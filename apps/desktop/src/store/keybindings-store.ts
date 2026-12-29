@@ -29,7 +29,8 @@ function mergeWithDefaults(
   if (overrides) {
     for (const action of KEYBINDING_ACTION_ORDER) {
       const val = overrides[action];
-      if (typeof val === "string" && val.trim().length > 0) {
+      // Empty means Core left the action unbound.
+      if (typeof val === "string") {
         merged[action] = val.trim();
       }
     }

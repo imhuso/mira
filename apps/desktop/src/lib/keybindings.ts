@@ -6,7 +6,8 @@ export const DEFAULT_KEYBINDINGS: Readonly<Record<KeybindingActionId, string>> =
   commandPalette: "Mod+K",
   shortcutsHelp: "Mod+Shift+/",
   sessionSwitcher: "Mod+P",
-  recentSession: "Ctrl+Tab",
+  recentSession: "Mod+E",
+  quoteSelection: "Mod+J",
   historySearch: "Mod+Shift+H",
   toggleSidebar: "Mod+S",
   toggleInspector: "Mod+\\",
@@ -44,6 +45,7 @@ export const KEYBINDING_ACTION_ORDER: readonly KeybindingActionId[] = [
   "archiveSession",
   "pinSession",
   "toggleStreamDetail",
+  "quoteSelection",
 ];
 
 export function isMacPlatform(): boolean {
@@ -93,6 +95,15 @@ export function parseKeybindingChord(chord: string): ParsedChord | null {
   }
   if (!key) return null;
   return { mod, ctrl, alt, shift, key };
+}
+
+/** `aria-keyshortcuts` value; `Mod` stands for either Command or Control. */
+export function ariaKeyshortcuts(chord: string): string | undefined {
+  const parsed = parseKeybindingChord(chord);
+  if (!parsed) return undefined;
+  const rest = [parsed.alt && "Alt", parsed.shift && "Shift", parsed.key].filter(Boolean);
+  const primary = parsed.mod ? ["Meta", "Control"] : parsed.ctrl ? ["Control"] : [""];
+  return primary.map((mod) => [mod, ...rest].filter(Boolean).join("+")).join(" ");
 }
 
 export function formatKeybindingDisplay(

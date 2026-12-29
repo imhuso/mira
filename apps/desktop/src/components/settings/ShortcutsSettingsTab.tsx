@@ -18,7 +18,14 @@ const SHORTCUT_GROUPS: readonly {
 }[] = [
   {
     groupKey: "settings.shortcuts.groups.workspace",
-    actions: ["newSession", "openFolder", "modelPicker", "cycleEffort", "cyclePermission"],
+    actions: [
+      "newSession",
+      "openFolder",
+      "modelPicker",
+      "cycleEffort",
+      "cyclePermission",
+      "quoteSelection",
+    ],
   },
   {
     groupKey: "settings.shortcuts.groups.navigation",
@@ -79,7 +86,7 @@ export function ShortcutsSettingsTab() {
 
   const hasAnyCustomized = Object.entries(bindings).some(
     ([action, val]) =>
-      val !== DEFAULT_KEYBINDINGS[action as KeybindingActionId],
+      val !== "" && val !== DEFAULT_KEYBINDINGS[action as KeybindingActionId],
   );
 
   return (
@@ -112,7 +119,8 @@ export function ShortcutsSettingsTab() {
           <div className="rounded-[12px] border border-[var(--border)] bg-[var(--surface-raised)]">
             {group.actions.map((action) => {
               const current = bindings[action] ?? DEFAULT_KEYBINDINGS[action];
-              const isCustomized = current !== DEFAULT_KEYBINDINGS[action];
+              // Unbound is a default that gave way, so there is nothing to reset.
+              const isCustomized = current !== "" && current !== DEFAULT_KEYBINDINGS[action];
               const isRecording = recordingAction === action;
 
               return (
@@ -164,7 +172,9 @@ export function ShortcutsSettingsTab() {
                     >
                       {isRecording
                         ? t("settings.shortcuts.recording")
-                        : formatKeybindingDisplay(current)}
+                        : current
+                          ? formatKeybindingDisplay(current)
+                          : t("settings.shortcuts.unbound")}
                     </button>
                   </div>
                 </div>
