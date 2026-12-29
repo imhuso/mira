@@ -1,3 +1,4 @@
+import type { ProviderAuthRecovery } from "../../lib/provider-auth-recovery.ts";
 import type {
   Decision,
   ModelInfo,
@@ -538,6 +539,7 @@ export interface ProviderLoginState {
   readonly deviceCode?: string;
   readonly error?: string;
   readonly rawError?: string;
+  readonly recovery?: ProviderAuthRecovery;
 }
 
 export interface DesktopTierView {

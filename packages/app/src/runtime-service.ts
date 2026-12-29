@@ -416,6 +416,11 @@ export class RuntimeService {
           reason: "runtime.installed",
           runtimeId: rt.id,
         });
+        // Callers read the provider catalog right after installing, so its
+        // providers must be registered before this resolves.
+        await this.kernel.services
+          .tryGet<{ refresh(): Promise<void> }>("models.runtimeBridge")
+          ?.refresh();
         return { ok: true as const, runtime: desc };
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);

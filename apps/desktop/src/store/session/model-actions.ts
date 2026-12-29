@@ -1,5 +1,6 @@
 import type { CoreWsClient } from "../../lib/core-client.ts";
 import { errorRawText, formatUserError } from "../../lib/humanize-error.ts";
+import { readProviderAuthRecovery } from "../../lib/provider-auth-recovery.ts";
 import type {
   AddProviderPayload,
   AttachProviderPayload,
@@ -199,6 +200,7 @@ export function createModelActions(
         await get().refreshModels();
       } catch (err) {
         const raw = errorRawText(err);
+        const recovery = readProviderAuthRecovery(err);
         const wasCleared = !get().providerLoginById[id]?.busy;
         const isCancelled =
           wasCleared ||
@@ -216,7 +218,8 @@ export function createModelActions(
               [id]: {
                 busy: false,
                 error: formatUserError(err),
-                rawError: raw,
+                rawError: recovery?.detail ?? raw,
+                ...(recovery ? { recovery } : {}),
               },
             },
           };

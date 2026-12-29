@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../src/i18n/index.ts";
 import { ProviderDetail } from "../src/components/models/ProviderDetail.tsx";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
+import { RpcError } from "../src/lib/core-client.ts";
 import { useSessionStore } from "../src/store/session-store.ts";
 import type { EnrichedModelEntry } from "../src/components/models/model-display.ts";
 import type { DesktopProviderView } from "../src/store/session/types.ts";
@@ -69,6 +70,7 @@ function renderDetail(
   onToggleModelEnabled: (ref: string, enabled: boolean) => Promise<void>,
   shown: DesktopProviderView = provider,
   models: EnrichedModelEntry[] = defaultModels,
+  onLogoutProvider: (id: string) => Promise<void> = async () => {},
 ) {
   return render(
     <TooltipProvider>
@@ -92,7 +94,7 @@ function renderDetail(
         onTestProvider={vi.fn(async () => ({ ok: true }))}
         onRefreshProvider={vi.fn(async () => refreshResult)}
         onLoginProvider={vi.fn(async () => {})}
-        onLogoutProvider={vi.fn(async () => {})}
+        onLogoutProvider={onLogoutProvider}
         onCancelLoginProvider={vi.fn(async () => {})}
         onClearLoginError={vi.fn()}
         onSetTier={vi.fn()}
@@ -114,6 +116,39 @@ describe("ProviderDetail model enable/disable toggle", () => {
     } as never);
   });
   afterEach(() => cleanup());
+
+  it("shows the command to run, or an install button, when sign-out cannot finish", async () => {
+    const signedIn = { ...provider, accountSignIn: true, runtimeAuth: true };
+    const failure = (data: Record<string, unknown>) =>
+      new RpcError("raw", -32004, {
+        code: "MODEL_PROVIDER_AUTH_FAILED",
+        runtimeId: "agy",
+        ...data,
+      });
+    const onLogout = vi.fn(async () => {
+      throw failure({
+        reason: "outdated",
+        shell: "powershell",
+        command: "& 'C:\\agy.exe' update",
+      });
+    });
+    renderDetail(vi.fn(async () => {}), signedIn, defaultModels, onLogout);
+    fireEvent.click(screen.getByRole("button", { name: /^(退出登录|Sign out)$/ }));
+    expect(await screen.findByText("& 'C:\\agy.exe' update")).toBeTruthy();
+    expect(screen.getByText(/PowerShell/)).toBeTruthy();
+    cleanup();
+
+    const installRuntime = vi.fn(async () => {});
+    useSessionStore.setState({ installRuntime } as never);
+    renderDetail(vi.fn(async () => {}), signedIn, defaultModels, async () => {
+      throw failure({ reason: "not-installed" });
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^(退出登录|Sign out)$/ }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /安装并登录|Install and sign in/ }),
+    );
+    expect(installRuntime).toHaveBeenCalledWith("agy");
+  });
 
   it("warns that the API key is lost on restart only when it was not persisted", () => {
     const notice = /重启后需要重新输入|enter it again after a restart/;

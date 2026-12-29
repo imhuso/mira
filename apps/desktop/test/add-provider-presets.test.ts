@@ -904,6 +904,7 @@ describe("AddProvider presets and wizard helpers", () => {
           actionError: null,
           selectedPresetId: null,
           onChooseCatalogItem: () => {},
+          onInstallRuntime: () => {},
           onChoosePreset: () => {},
           onChooseCustom: () => {},
           onChoosePlugins: () => {},

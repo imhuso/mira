@@ -1,5 +1,9 @@
 import { copyText } from "../../lib/clipboard.ts";
 import { errorRawText, formatUserError } from "../../lib/humanize-error.ts";
+import {
+  readProviderAuthRecovery,
+  type ProviderAuthRecovery,
+} from "../../lib/provider-auth-recovery.ts";
 import { openExternalUrl } from "../../lib/project-actions.ts";
 import { useDisclosurePresence } from "../../lib/use-ui-motion.ts";
 import type { ModelInfo, ModelRef } from "@mira/runtime-api";
@@ -10,6 +14,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Copy,
+  Download,
   Eye,
   EyeOff,
   ExternalLink,
@@ -267,7 +272,13 @@ export function ProviderDetail({
     useState<EnrichedModelEntry | null>(null);
   const [removeModelError, setRemoveModelError] = useState<string | null>(null);
   const [logoutBusy, setLogoutBusy] = useState(false);
-  const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [logoutError, setLogoutError] = useState<{
+    readonly message: string;
+    readonly raw?: string;
+    readonly recovery?: ProviderAuthRecovery;
+  } | null>(null);
+  const installRuntime = useSessionStore((s) => s.installRuntime);
+  const [installingEngine, setInstallingEngine] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
   const [runtimeApiKey, setRuntimeApiKey] = useState("");
   const [showRuntimeApiKey, setShowRuntimeApiKey] = useState(false);
@@ -459,8 +470,13 @@ export function ProviderDetail({
   const statusReasonInfo = resolveProviderStatusReason(provider, t);
 
   const isSigningIn = Boolean(loginState?.busy);
-  const activeAuthError = loginState?.error ?? logoutError;
-  const activeAuthRawError = loginState?.rawError;
+  const activeAuthError = loginState?.error ?? logoutError?.message;
+  const activeAuthRawError = loginState?.error
+    ? loginState.rawError
+    : logoutError?.raw;
+  const authRecovery = loginState?.error
+    ? loginState.recovery
+    : logoutError?.recovery;
 
   const handleSaveEdit = async () => {
     setFormError(null);
@@ -566,7 +582,12 @@ export function ProviderDetail({
       try {
         await onLogoutProvider(provider.id);
       } catch (err) {
-        setLogoutError(formatUserError(err, t));
+        const recovery = readProviderAuthRecovery(err);
+        setLogoutError({
+          message: formatUserError(err, t),
+          raw: recovery?.detail ?? errorRawText(err),
+          ...(recovery ? { recovery } : {}),
+        });
       } finally {
         setLogoutBusy(false);
       }
@@ -576,6 +597,27 @@ export function ProviderDetail({
       await onLoginProvider(provider.id);
     } catch {
       // Error is stored per-provider in session store `providerLoginById`.
+    }
+  };
+
+  const handleInstallEngine = async (runtimeId: string) => {
+    setInstallingEngine(true);
+    try {
+      await installRuntime(runtimeId);
+      setLogoutError(null);
+      onClearLoginError(provider.id);
+      await onLoginProvider(provider.id).catch(() => {
+        // Stored per-provider in `providerLoginById`.
+      });
+    } catch (err) {
+      onClearLoginError(provider.id);
+      setLogoutError({
+        message: formatUserError(err, t),
+        raw: errorRawText(err),
+        recovery: { reason: "not-installed", runtimeId },
+      });
+    } finally {
+      setInstallingEngine(false);
     }
   };
 
@@ -1036,6 +1078,60 @@ export function ProviderDetail({
                 />
                 <div className="min-w-0 flex-1">
                   <div>{renderedAuthError.message}</div>
+                  {authRecovery?.command && (
+                    <div className="mt-1.5 space-y-1">
+                      <div className="text-[11px] text-[var(--fg-muted)]">
+                        {t(
+                          authRecovery.shell === "powershell"
+                            ? "models.authRecovery.runInPowerShell"
+                            : "models.authRecovery.runInTerminal",
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <code className="min-w-0 flex-1 break-all rounded-[7px] bg-[var(--surface)] px-2 py-1 font-mono text-[11px]">
+                          {authRecovery.command}
+                        </code>
+                        <IconButton
+                          small
+                          label={t("models.authRecovery.copyCommand")}
+                          onClick={() =>
+                            authRecovery.command &&
+                            handleCopyDeviceCode(authRecovery.command)
+                          }
+                        >
+                          {codeCopied ? (
+                            <Check className="size-3 text-[var(--success)]" />
+                          ) : (
+                            <Copy className="size-3" strokeWidth={1.5} />
+                          )}
+                        </IconButton>
+                      </div>
+                    </div>
+                  )}
+                  {authRecovery?.reason === "not-installed" &&
+                    authRecovery.runtimeId && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="mt-1.5 gap-1.5 [&_svg]:size-3.5"
+                        disabled={installingEngine}
+                        onClick={() =>
+                          authRecovery.runtimeId &&
+                          void handleInstallEngine(authRecovery.runtimeId)
+                        }
+                      >
+                        {installingEngine ? (
+                          <Loader2 className="status-arc-spin" strokeWidth={1.5} />
+                        ) : (
+                          <Download strokeWidth={1.5} />
+                        )}
+                        {t(
+                          installingEngine
+                            ? "settings.runtime.state.installing"
+                            : "models.authRecovery.installAndSignIn",
+                        )}
+                      </Button>
+                    )}
                   <CollapsibleErrorDetail
                     raw={renderedAuthError.raw}
                     headline={renderedAuthError.message}

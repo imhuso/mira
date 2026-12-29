@@ -1003,11 +1003,50 @@ export interface RuntimeBuiltinProviderInfo {
   readonly requiresApiKey?: boolean;
 }
 
+/**
+ * Why an account sign-in / sign-out could not finish:
+ * - `not-installed`: the runtime's executable is missing;
+ * - `outdated`: the installed version has no account commands;
+ * - `timeout`: the user did not finish authorization in time;
+ * - `failed`: anything else.
+ */
+export type RuntimeProviderAuthFailureReason =
+  | "not-installed"
+  | "outdated"
+  | "timeout"
+  | "failed";
+
+export interface RuntimeProviderAuthFailure {
+  readonly reason: RuntimeProviderAuthFailureReason;
+  /** Command the user can run on the Core machine to recover, quoted for `shell`. */
+  readonly command?: string;
+  readonly shell?: "powershell" | "terminal";
+  /** Raw output of the underlying tool, for collapsed details only. */
+  readonly detail?: string;
+}
+
+/** Account sign-in / sign-out failure that carries what the user can do about it. */
+export class RuntimeProviderAuthError extends Error {
+  readonly failure: RuntimeProviderAuthFailure;
+
+  constructor(message: string, failure: RuntimeProviderAuthFailure) {
+    super(message);
+    this.name = "RuntimeProviderAuthError";
+    this.failure = failure;
+  }
+}
+
 export interface RuntimeModelProviderLoginOptions {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
-  /** Called once the browser authorization URL is ready. */
-  readonly onAuthorizationUrl?: (url: string) => void;
+  /**
+   * Called once the browser authorization URL is ready. `browserOpened` means the
+   * runtime's own tool already opened it, so the host must not open it again.
+   */
+  readonly onAuthorizationUrl?: (
+    url: string,
+    info?: { readonly browserOpened?: boolean },
+  ) => void;
   /** Human-readable progress/status updates for the sign-in flow. */
   readonly onProgress?: (message: string) => void;
 }

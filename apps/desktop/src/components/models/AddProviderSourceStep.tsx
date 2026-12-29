@@ -1,5 +1,6 @@
 import {
   ChevronRight,
+  Download,
   Loader2,
   Puzzle,
   Search,
@@ -14,6 +15,7 @@ import type {
   PluginInfoRecord,
   ProviderCatalogItem,
 } from "../../store/session-store.ts";
+import { isModelRoutedOnlyRuntime } from "../../store/session/types.ts";
 import { IconButton } from "../ui/icon-button.tsx";
 import {
   CLOUD_PRESETS,
@@ -35,6 +37,7 @@ export interface AddProviderSourceStepProps {
   readonly actionError: string | null;
   readonly selectedPresetId: string | null;
   readonly onChooseCatalogItem: (item: ProviderCatalogItem) => void;
+  readonly onInstallRuntime: (runtime: DesktopRuntimeEntry) => void;
   readonly onChoosePreset: (preset: ProviderPreset) => void;
   readonly onChooseCustom: () => void;
   readonly onChoosePlugins: () => void;
@@ -54,6 +57,7 @@ export function AddProviderSourceStep({
   actionError,
   selectedPresetId,
   onChooseCatalogItem,
+  onInstallRuntime,
   onChoosePreset,
   onChooseCustom,
   onChoosePlugins,
@@ -163,7 +167,22 @@ export function AddProviderSourceStep({
     showCustom ||
     showPlugins;
 
-  const hasAny = filteredRuntimeGroups.length > 0 || hasMiraItems;
+  // Engines that exist only to serve their own models have no catalog entry until
+  // installed, so offer the installation itself here.
+  const installableRuntimes = runtimes.filter(
+    (rt) =>
+      isModelRoutedOnlyRuntime(rt) &&
+      rt.supportsInstall &&
+      (rt.state === "not-installed" || rt.state === "installing") &&
+      (!normalizedQuery ||
+        rt.label.toLowerCase().includes(normalizedQuery) ||
+        rt.id.toLowerCase().includes(normalizedQuery)),
+  );
+
+  const hasAny =
+    filteredRuntimeGroups.length > 0 ||
+    installableRuntimes.length > 0 ||
+    hasMiraItems;
   const isBusy = Boolean(attachingKey);
 
   const renderCatalogCard = (
@@ -350,6 +369,64 @@ export function AddProviderSourceStep({
               </section>
             );
           })}
+
+          {installableRuntimes.length > 0 && (
+            <section className="space-y-1.5">
+              <span className="text-[11px] font-medium text-[var(--fg-muted)]">
+                {t("models.wizard.groupInstallable")}
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                {installableRuntimes.map((rt) => {
+                  const installing = rt.state === "installing";
+                  const percent = rt.installProgress?.percent;
+                  return (
+                    <button
+                      key={rt.id}
+                      type="button"
+                      data-testid={`runtime-install-${rt.id}`}
+                      disabled={installing || isBusy}
+                      onClick={() => onInstallRuntime(rt)}
+                      className={cn(
+                        CARD_BASE_CLASS,
+                        "border-[var(--border)] bg-[var(--surface-raised)]",
+                        installing || isBusy
+                          ? "cursor-wait opacity-75"
+                          : "cursor-pointer hover:border-[var(--border-strong)] hover:bg-[var(--hover)]",
+                      )}
+                    >
+                      <ProviderIcon id={rt.id} label={rt.label} size={24} />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[12.5px] font-medium leading-4 tracking-[-0.008em] text-[var(--fg)]">
+                          {rt.label}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] leading-3.5 tabular-nums text-[var(--fg-subtle)]">
+                          {!installing
+                            ? t("models.wizard.installRuntimeHint")
+                            : rt.installProgress?.phase === "downloading" &&
+                                percent !== undefined
+                              ? t("settings.runtime.progress.downloadingPercent", {
+                                  percent,
+                                })
+                              : t("settings.runtime.state.installing")}
+                        </div>
+                      </div>
+                      {installing ? (
+                        <Loader2
+                          className="size-3.5 shrink-0 status-arc-spin text-[var(--fg-muted)]"
+                          strokeWidth={1.5}
+                        />
+                      ) : (
+                        <Download
+                          className="size-3.5 shrink-0 text-[var(--fg-subtle)]"
+                          strokeWidth={1.5}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {/* Subtle loading cue on cold open while catalog is still arriving */}
           {catalogLoading && catalogItems.length === 0 && (

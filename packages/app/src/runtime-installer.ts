@@ -104,7 +104,7 @@ async function defaultExtractArchive(
   if (asset.archive === "raw") {
     const dest = path.join(targetDir, asset.executable);
     fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o755 });
-    fs.copyFileSync(archivePath, dest);
+    fs.renameSync(archivePath, dest);
     return;
   }
 
