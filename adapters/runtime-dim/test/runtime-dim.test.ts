@@ -753,7 +753,9 @@ describe("@mira/runtime-dim declared output budget clamping", () => {
 
 describe("@mira/runtime-dim addToTurn", () => {
   it("submits mid-turn with mode: steer without stopping, rejects attachments, and returns not_running when idle", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-dim-add-"));
+    // macOS Unix socket paths are limited to 104 bytes; use /tmp if os.tmpdir() is deep.
+    const baseTmp = os.tmpdir().length > 40 ? "/tmp" : os.tmpdir();
+    const dir = fs.mkdtempSync(path.join(baseTmp, "mira-dim-add-"));
     tempDirs.push(dir);
     const homeDir = path.join(dir, "home");
     const sockPath = path.join(dir, "dim.sock");

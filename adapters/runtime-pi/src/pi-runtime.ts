@@ -2206,7 +2206,12 @@ class PiRuntimeSession implements RuntimeSession {
       throw new Error(`Runtime session "${this.ref.sessionId}" does not support addToTurn`);
     }
     const turnToken = this.activeTurnToken;
-    if (!turnToken || !this.isPiStreamingNow() || this.isPiEmittingSettled()) {
+    if (
+      !turnToken ||
+      !this.isPiStreamingNow() ||
+      this.isPiEmittingSettled() ||
+      Boolean(this.session.isCompacting)
+    ) {
       return { status: "not_running" };
     }
     const prepared = await preparePiPromptInput(
@@ -2220,7 +2225,8 @@ class PiRuntimeSession implements RuntimeSession {
     if (
       this.activeTurnToken !== turnToken ||
       !this.isPiStreamingNow() ||
-      this.isPiEmittingSettled()
+      this.isPiEmittingSettled() ||
+      Boolean(this.session.isCompacting)
     ) {
       return { status: "not_running" };
     }

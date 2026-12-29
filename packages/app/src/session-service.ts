@@ -1861,6 +1861,10 @@ interface PendingTurnAddition {
   accepted?: boolean;
   settled?: boolean;
   commitWhenIdle?: boolean;
+  inFlight?: boolean;
+  emitsConsumedEvent?: boolean;
+  turnEndedWhileInFlight?: boolean;
+  turnEndedReason?: "done" | "aborted" | "error" | "interrupted";
   turn?: Promise<void>;
 }
 
@@ -2173,9 +2177,11 @@ interface ManagedSession {
   readonly queuedPrompts: QueuedPromptItem[];
   pendingTurnAdditions?: PendingTurnAddition[];
   addToTurnInFlight?: Map<string, Promise<AddToTurnResult>>;
+  addToTurnInFlightBySig?: Map<string, Promise<AddToTurnResult>>;
   addToTurnRecentResults?: Map<string, AddToTurnResult>;
   committedAddToTurnIds?: Set<string>;
   addToTurnCommitHook?: (entry: PendingTurnAddition) => Promise<void>;
+  runtimeCompacting?: boolean;
   checkpointsLoaded?: boolean;
   readonly checkpoints: ManagedCheckpointRecord[];
   rollbackUndo?: RollbackUndoStash;
@@ -7238,7 +7244,11 @@ export class SessionService {
         : {}),
       ...(() => {
         const acceptedPending = managed.pendingTurnAdditions?.filter(
-          (e) => e.accepted && !e.settled && !e.commitWhenIdle,
+          (e) =>
+            e.accepted &&
+            !e.settled &&
+            !e.commitWhenIdle &&
+            e.emitsConsumedEvent !== false,
         );
         if (!acceptedPending || acceptedPending.length === 0) return {};
         return {
@@ -15524,12 +15534,17 @@ export class SessionService {
 
     const appendPersistedBatch = async (
       extraPayloads?: readonly SessionRuntimeEventPayload[],
+      extraRawItems?: readonly {
+        readonly type: string;
+        readonly streamId: string;
+        readonly payload: unknown;
+      }[],
     ): Promise<void> => {
       if (!store) return;
       const batch: Array<{
         readonly type: string;
         readonly streamId: string;
-        readonly payload: SessionRuntimeEventPayload;
+        readonly payload: unknown;
       }> = [];
       if (thinkingBuf.length > 0) {
         const text = thinkingBuf;
@@ -15573,6 +15588,11 @@ export class SessionService {
           });
         }
       }
+      if (extraRawItems) {
+        for (const raw of extraRawItems) {
+          batch.push(raw);
+        }
+      }
       if (batch.length === 0) return;
       if (typeof store.events.appendBatch === "function") {
         await store.events
@@ -15610,6 +15630,21 @@ export class SessionService {
         appendPersistedBatch(
           extraPayloads.length > 0 ? extraPayloads : undefined,
         ),
+      );
+      flushChain = next.catch(() => {});
+      return next;
+    };
+
+    const flushDeltaBuffersAndAppend = (
+      type: string,
+      payload: unknown,
+    ): Promise<void> => {
+      clearDeltaFlushTimer();
+      if (!store) {
+        return flushChain;
+      }
+      const next = flushChain.then(() =>
+        appendPersistedBatch(undefined, [{ type, streamId: sessionId, payload }]),
       );
       flushChain = next.catch(() => {});
       return next;
@@ -16281,15 +16316,15 @@ export class SessionService {
             ...(entry.options?.display ? { display: entry.options.display } : {}),
             ...(managed.model ? { model: managed.model } : {}),
           };
-          await flushDeltaBuffers();
-          if (store) {
-            await store.events
-              .append({
-                type: SESSION_USER_PROMPT_TOPIC,
-                streamId: sessionId,
-                payload: addedPayload,
-              })
-              .catch(ignoreError("events.append.addedToTurn"));
+          if (this.isSessionDisposed(managed)) {
+            return;
+          }
+          await flushDeltaBuffersAndAppend(
+            SESSION_USER_PROMPT_TOPIC,
+            addedPayload,
+          );
+          if (this.isSessionDisposed(managed)) {
+            return;
           }
           this.persistSessionSummary(managed);
           this.kernel.events.emit(SESSION_USER_PROMPT_TOPIC, addedPayload);
@@ -16604,6 +16639,14 @@ export class SessionService {
             }
           }
 
+          if (event.type === "compaction.start") {
+            managed.runtimeCompacting = true;
+          }
+
+          if (event.type === "compaction.end") {
+            managed.runtimeCompacting = false;
+          }
+
           if (event.type === "compaction.end" && !event.error) {
             sawCompactionEnd = true;
             managed.pendingPrefixSnapshotRefresh = "compaction";
@@ -16628,6 +16671,7 @@ export class SessionService {
         }
         } finally {
           managed.activeRuntimeTurn = false;
+          managed.runtimeCompacting = false;
           managed.addToTurnCommitHook = undefined;
           await flushDeferredAddedCommits();
         }
@@ -16941,8 +16985,16 @@ export class SessionService {
           const keep: PendingTurnAddition[] = [];
           for (const entry of managed.pendingTurnAdditions) {
             if (!entry.settled && entry.turn === currentTurnRun) {
-              entry.settled = true;
-              remaining.push(entry);
+              if (entry.inFlight) {
+                entry.turnEndedWhileInFlight = true;
+                entry.turnEndedReason = endedReason;
+                keep.push(entry);
+              } else if (entry.emitsConsumedEvent !== false) {
+                entry.settled = true;
+                remaining.push(entry);
+              } else {
+                keep.push(entry);
+              }
             } else if (!entry.settled) {
               keep.push(entry);
             }
@@ -17433,12 +17485,24 @@ export class SessionService {
     }
 
     const reqId = opts.requestId?.trim() || undefined;
+    const contentSig = reqId
+      ? undefined
+      : JSON.stringify({
+          text: opts.input.text,
+          attachments: opts.input.attachments ?? [],
+        });
     if (reqId) {
       const cached = managed.addToTurnRecentResults?.get(reqId);
       if (cached) {
         return { ...cached, deduped: true };
       }
       const inFlight = managed.addToTurnInFlight?.get(reqId);
+      if (inFlight) {
+        const res = await inFlight;
+        return { ...res, deduped: true };
+      }
+    } else if (contentSig) {
+      const inFlight = managed.addToTurnInFlightBySig?.get(contentSig);
       if (inFlight) {
         const res = await inFlight;
         return { ...res, deduped: true };
@@ -17550,7 +17614,11 @@ export class SessionService {
         return enqueueFront(id);
       };
 
-      if (managed.contextHandoffInProgress) {
+      if (
+        managed.contextHandoffInProgress ||
+        managed.contextHandoffPending ||
+        managed.runtimeCompacting
+      ) {
         return enqueueFront(messageId);
       }
       if (!managed.activePrompt || managed.status !== "running") {
@@ -17569,6 +17637,31 @@ export class SessionService {
         );
       }
 
+      const removePendingEntry = (target: PendingTurnAddition): void => {
+        if (!managed.pendingTurnAdditions) return;
+        const idx = managed.pendingTurnAdditions.indexOf(target);
+        if (idx >= 0) managed.pendingTurnAdditions.splice(idx, 1);
+        if (managed.pendingTurnAdditions.length === 0) {
+          managed.pendingTurnAdditions = undefined;
+        }
+      };
+
+      const settleAfterTurnEnd = (
+        id: string,
+        turnEndedReason: PendingTurnAddition["turnEndedReason"],
+      ): Promise<AddToTurnResult & { readonly turn?: Promise<void> }> => {
+        if (
+          turnEndedReason === "done" &&
+          !managed.manualAbort &&
+          !managed.contextHandoffPending &&
+          !managed.contextHandoffInProgress &&
+          !this.draining
+        ) {
+          return fallbackAsNextMessage(id);
+        }
+        return Promise.resolve(enqueueFront(id));
+      };
+
       const targetTurn = managed.activePrompt;
       const entry: PendingTurnAddition = {
         id: messageId,
@@ -17577,6 +17670,7 @@ export class SessionService {
         options: opts.promptOptions,
         ...(reqId ? { requestId: reqId } : {}),
         createdAt: Date.now(),
+        inFlight: true,
         turn: targetTurn,
       };
       (managed.pendingTurnAdditions ??= []).push(entry);
@@ -17590,25 +17684,18 @@ export class SessionService {
       try {
         res = await runtimeSession.addToTurn(runtimeInput, { messageId });
       } catch (err: unknown) {
-        if (!entry.settled && managed.pendingTurnAdditions) {
-          const idx = managed.pendingTurnAdditions.indexOf(entry);
-          if (idx >= 0) managed.pendingTurnAdditions.splice(idx, 1);
-          if (managed.pendingTurnAdditions.length === 0) {
-            managed.pendingTurnAdditions = undefined;
-          }
+        entry.inFlight = false;
+        if (!entry.settled) {
+          entry.settled = true;
+          removePendingEntry(entry);
         }
         throw err;
       }
+      entry.inFlight = false;
 
       if (res.status === "handled") {
         entry.settled = true;
-        if (managed.pendingTurnAdditions) {
-          const idx = managed.pendingTurnAdditions.indexOf(entry);
-          if (idx >= 0) managed.pendingTurnAdditions.splice(idx, 1);
-          if (managed.pendingTurnAdditions.length === 0) {
-            managed.pendingTurnAdditions = undefined;
-          }
-        }
+        removePendingEntry(entry);
         this.persistSessionSummary(managed);
         return { accepted: true, status: "handled", messageId };
       }
@@ -17618,12 +17705,9 @@ export class SessionService {
           return { accepted: true, status: "queued", messageId };
         }
         entry.settled = true;
-        if (managed.pendingTurnAdditions) {
-          const idx = managed.pendingTurnAdditions.indexOf(entry);
-          if (idx >= 0) managed.pendingTurnAdditions.splice(idx, 1);
-          if (managed.pendingTurnAdditions.length === 0) {
-            managed.pendingTurnAdditions = undefined;
-          }
+        removePendingEntry(entry);
+        if (entry.turnEndedWhileInFlight) {
+          return settleAfterTurnEnd(messageId, entry.turnEndedReason);
         }
         if (managed.activePrompt === targetTurn && managed.status === "running") {
           return enqueueFront(messageId);
@@ -17632,56 +17716,63 @@ export class SessionService {
       }
 
       // res.status === "queued"
+      entry.emitsConsumedEvent = res.emitsConsumedEvent === true;
       if (entry.settled) {
-        return { accepted: true, status: "added", messageId };
+        return { accepted: true, status: "queued", messageId };
       }
-      entry.accepted = true;
       if (res.emitsConsumedEvent) {
+        if (entry.turnEndedWhileInFlight) {
+          entry.settled = true;
+          removePendingEntry(entry);
+          return settleAfterTurnEnd(messageId, entry.turnEndedReason);
+        }
+        entry.accepted = true;
         this.persistSessionSummary(managed);
         return { accepted: true, status: "added", messageId };
       }
 
       // Runtime committed the addition without a correlated `input.consumed` event.
+      entry.accepted = true;
       const commitHook = managed.addToTurnCommitHook;
       if (commitHook) {
         await commitHook(entry);
       } else {
         entry.settled = true;
-        if (managed.pendingTurnAdditions) {
-          const idx = managed.pendingTurnAdditions.indexOf(entry);
-          if (idx >= 0) managed.pendingTurnAdditions.splice(idx, 1);
-          if (managed.pendingTurnAdditions.length === 0) {
-            managed.pendingTurnAdditions = undefined;
+        removePendingEntry(entry);
+        if (!this.isSessionDisposed(managed)) {
+          const committedIds = (managed.committedAddToTurnIds ??= new Set());
+          if (!committedIds.has(entry.messageId)) {
+            committedIds.add(entry.messageId);
+            if (committedIds.size > 500) {
+              const oldest = committedIds.values().next().value;
+              if (oldest !== undefined) committedIds.delete(oldest);
+            }
+            const addedPayload: SessionUserPromptPayload = {
+              sessionId,
+              text: entry.input.text,
+              ...(entry.input.attachments
+                ? { attachments: entry.input.attachments }
+                : {}),
+              addedToTurn: true,
+              messageId: entry.messageId,
+              ...(entry.options?.source ? { source: entry.options.source } : {}),
+              ...(entry.options?.programmatic ? { programmatic: true } : {}),
+              ...(entry.options?.display ? { display: entry.options.display } : {}),
+              ...(managed.model ? { model: managed.model } : {}),
+            };
+            const store = this.getStore();
+            if (store) {
+              await store.events
+                .append({
+                  type: SESSION_USER_PROMPT_TOPIC,
+                  streamId: sessionId,
+                  payload: addedPayload,
+                })
+                .catch(ignoreError("events.append.addedToTurnFallback"));
+            }
+            this.persistSessionSummary(managed);
+            this.kernel.events.emit(SESSION_USER_PROMPT_TOPIC, addedPayload);
           }
-        }
-        const committedIds = (managed.committedAddToTurnIds ??= new Set());
-        if (!committedIds.has(entry.messageId)) {
-          committedIds.add(entry.messageId);
-          const addedPayload: SessionUserPromptPayload = {
-            sessionId,
-            text: entry.input.text,
-            ...(entry.input.attachments
-              ? { attachments: entry.input.attachments }
-              : {}),
-            addedToTurn: true,
-            messageId: entry.messageId,
-            ...(entry.options?.source ? { source: entry.options.source } : {}),
-            ...(entry.options?.programmatic ? { programmatic: true } : {}),
-            ...(entry.options?.display ? { display: entry.options.display } : {}),
-            ...(managed.model ? { model: managed.model } : {}),
-          };
-          const store = this.getStore();
-          if (store) {
-            await store.events
-              .append({
-                type: SESSION_USER_PROMPT_TOPIC,
-                streamId: sessionId,
-                payload: addedPayload,
-              })
-              .catch(ignoreError("events.append.addedToTurnFallback"));
-          }
-          this.persistSessionSummary(managed);
-          this.kernel.events.emit(SESSION_USER_PROMPT_TOPIC, addedPayload);
         }
       }
       return { accepted: true, status: "added", messageId };
@@ -17705,6 +17796,17 @@ export class SessionService {
         return fullResult;
       } finally {
         inFlightMap.delete(reqId);
+      }
+    }
+    if (contentSig) {
+      const sigMap = (managed.addToTurnInFlightBySig ??= new Map());
+      const publicPromise = runPromise.then(({ turn: _turn, ...rest }) => rest);
+      void publicPromise.catch(() => {});
+      sigMap.set(contentSig, publicPromise);
+      try {
+        return await runPromise;
+      } finally {
+        sigMap.delete(contentSig);
       }
     }
     return runPromise;

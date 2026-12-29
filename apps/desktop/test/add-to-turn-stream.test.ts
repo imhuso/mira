@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import "../src/i18n/index.ts";
-import { resetSessionStore, useSessionStore } from "../src/store/session-store.ts";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { i18n } from "../src/i18n/index.ts";
+import { humanizeError } from "../src/lib/humanize-error.ts";
+import { getCoreClient, resetSessionStore, useSessionStore } from "../src/store/session-store.ts";
 import {
   reconstructFromHistoryEvents,
   resetMsgCounter,
@@ -140,5 +141,76 @@ describe("addedToTurn live events and restart replay", () => {
     ];
     expect(liveSummary.slice(0, 5)).toEqual(expected);
     expect(replaySummary).toEqual(expected);
+  });
+
+  it("humanizes addToTurn capability errors in English and Chinese and excludes addedToTurn from rollback turn counting", async () => {
+    await i18n.changeLanguage("en");
+    const enUnsupported = humanizeError({
+      code: "CAPABILITY_UNSUPPORTED",
+      data: { capability: "addToTurn" },
+      message: "raw message",
+    });
+    expect(enUnsupported.category).toBe("addToTurnUnsupported");
+    expect(enUnsupported.title).not.toBe("raw message");
+    expect(enUnsupported.title).toMatch(/cannot add messages/i);
+
+    const enAtt = humanizeError({
+      code: -32004,
+      data: { code: "CAPABILITY_UNSUPPORTED", capability: "addToTurnAttachments" },
+      message: "raw att",
+    });
+    expect(enAtt.category).toBe("addToTurnAttachmentsUnsupported");
+    expect(enAtt.title).toMatch(/attachments/i);
+
+    await i18n.changeLanguage("zh-CN");
+    const zhUnsupported = humanizeError({
+      data: { code: "CAPABILITY_UNSUPPORTED", capability: "addToTurn" },
+      message: "raw zh",
+    });
+    expect(zhUnsupported.category).toBe("addToTurnUnsupported");
+    expect(zhUnsupported.title).toContain("补充消息");
+    const zhAtt = humanizeError({
+      data: { code: "CAPABILITY_UNSUPPORTED", capability: "addToTurnAttachments" },
+      message: "raw zh att",
+    });
+    expect(zhAtt.category).toBe("addToTurnAttachmentsUnsupported");
+    expect(zhAtt.title).toContain("附件");
+    await i18n.changeLanguage("en");
+
+    // Verify rollbackToMessage ignores addedToTurn messages when computing turnIndex / droppedTurns.
+    const sid = "sess-rb-add";
+    const dispatchSpy = vi
+      .spyOn(getCoreClient(), "dispatch")
+      .mockResolvedValue({
+        turnIndex: 1,
+        promptText: "second",
+        filesRestored: false,
+        droppedTurns: 1,
+      } as never);
+    useSessionStore.setState({
+      activeSessionId: sid,
+      sessions: [
+        {
+          id: sid,
+          runtimeId: "pi",
+          cwd: "/tmp/repo",
+          status: "idle",
+          createdAt: 1,
+        },
+      ],
+      messagesBySession: {
+        [sid]: [
+          { id: "u0", role: "user", text: "first", thinking: "", toolCalls: [], changedFiles: [], status: "done", timestamp: 1 },
+          { id: "u-add", role: "user", addedToTurn: true, messageId: "m1", text: "mid", thinking: "", toolCalls: [], changedFiles: [], status: "done", timestamp: 2 },
+          { id: "u1", role: "user", text: "second", thinking: "", toolCalls: [], changedFiles: [], status: "done", timestamp: 3 },
+        ],
+      },
+    });
+    await useSessionStore.getState().rollbackToMessage(sid, "u1", { restoreFiles: false });
+    expect(dispatchSpy).toHaveBeenCalledWith({
+      name: "session.rollback",
+      payload: { sessionId: sid, turnIndex: 1, restoreFiles: false },
+    });
+    dispatchSpy.mockRestore();
   });
 });

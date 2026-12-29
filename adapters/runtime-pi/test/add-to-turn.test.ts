@@ -249,6 +249,39 @@ describe("@mira/runtime-pi addToTurn", () => {
     expect(fake.getAbortCalls()).toBe(0);
   });
 
+  it("returns not_running while PI compaction is active without calling steer or abort", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-pi-compact-"));
+    tempDirs.push(dir);
+    let compacting = true;
+    const fake = createFakePiSession();
+    Object.defineProperty(fake.session, "isCompacting", {
+      get: () => compacting,
+      configurable: true,
+    });
+    const rt = createPiRuntime({
+      agentDir: dir,
+      sessionFactory: async () => ({ session: fake.session }),
+    });
+    const session = await rt.createSession({ cwd: dir });
+
+    const drain = (async () => {
+      for await (const _ev of session.prompt({ text: "running" })) {
+        // drain
+      }
+    })();
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(
+      await session.addToTurn!({ text: "wait-for-compaction" }, { messageId: "m-c" }),
+    ).toEqual({ status: "not_running" });
+    expect(fake.steerCalls).toHaveLength(0);
+    expect(fake.getAbortCalls()).toBe(0);
+
+    compacting = false;
+    fake.finishPrompt();
+    await drain;
+  });
+
   it("propagates steer failures without aborting and maps handled outcome", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-pi-fail-"));
     tempDirs.push(dir);

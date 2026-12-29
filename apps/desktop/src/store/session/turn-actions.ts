@@ -119,7 +119,7 @@ function locateUserTurn(
   let before = 0;
   let droppedTurns = 0;
   for (let i = 0; i < list.length; i++) {
-    if (list[i]!.role !== "user") continue;
+    if (list[i]!.role !== "user" || list[i]!.addedToTurn) continue;
     if (i < msgIdx) before++;
     else droppedTurns++;
   }
@@ -375,7 +375,7 @@ export function createTurnActions(
       let userText: string | null = null;
       let userAttachments: readonly UserAttachment[] | undefined;
       for (let i = assistantIdx - 1; i >= 0; i--) {
-        if (list[i]?.role === "user") {
+        if (list[i]?.role === "user" && !list[i]?.addedToTurn) {
           userIdx = i;
           userText = list[i]!.text;
           userAttachments = list[i]!.attachments;
@@ -391,7 +391,7 @@ export function createTurnActions(
       }
       let computedTurnIdx = 0;
       for (let i = 0; i < userIdx; i++) {
-        if (list[i]?.role === "user") {
+        if (list[i]?.role === "user" && !list[i]?.addedToTurn) {
           computedTurnIdx++;
         }
       }
@@ -1066,7 +1066,7 @@ export function createTurnActions(
       const list = get().messagesBySession[sessionId] ?? [];
       let userIdx = -1;
       for (let i = list.length - 1; i >= 0; i--) {
-        if (list[i]!.role === "user") {
+        if (list[i]!.role === "user" && !list[i]!.addedToTurn) {
           userIdx = i;
           break;
         }

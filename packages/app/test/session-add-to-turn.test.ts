@@ -762,4 +762,291 @@ describe("SessionService addToTurn & race handling", () => {
       await kernel.dispose();
     }
   });
+
+  it("handles turn ending while emitsConsumedEvent=true addToTurn is suspended (done -> next turn, aborted -> queued)", async () => {
+    const entered = deferred();
+    const release = deferred<RuntimeAddToTurnResult>();
+    let callIdx = 0;
+    const ctrl = createControlledRuntime({
+      onAddToTurn: async (_input, opts) => {
+        callIdx += 1;
+        entered.resolve();
+        await release.promise;
+        return {
+          status: "queued",
+          messageId: opts!.messageId!,
+          emitsConsumedEvent: true,
+        };
+      },
+    });
+    const kernel = createKernel();
+    const store = createInMemoryStore();
+    kernel.services.register("runtime", ctrl.runtime);
+    kernel.services.register("store", store);
+    const sessions = new SessionService(kernel);
+
+    try {
+      const session = await sessions.createSession({ cwd: os.tmpdir() });
+      const turn1 = sessions.beginPrompt(session.id, { text: "t1" });
+      await waitFor(() => ctrl.turns.length === 1);
+
+      const addPromise = sessions.addToTurn(session.id, {
+        input: { text: "late-consumed-true" },
+      });
+      await entered.promise;
+
+      ctrl.turns[0]!.finish("done");
+      await turn1;
+
+      release.resolve({ status: "handled" });
+      const res = await addPromise;
+      expect(res.accepted).toBe(true);
+      expect(["started", "queued"]).toContain(res.status);
+      expect(callIdx).toBe(1);
+
+      await waitFor(() => ctrl.turns.length === 2);
+      expect(ctrl.turns[1]!.input.text).toBe("late-consumed-true");
+      ctrl.turns[1]!.finish("done");
+
+      expect(
+        store.allEvents
+          .filter((e) => e.type === SESSION_USER_PROMPT_TOPIC)
+          .map((e) => (e.payload as SessionUserPromptPayload).text),
+      ).toEqual(["t1", "late-consumed-true"]);
+      expect(ctrl.getAbortCount()).toBe(0);
+    } finally {
+      await kernel.dispose();
+    }
+
+    // Same suspended race when turn ends by abort: message must stay queued, not restart or drop.
+    const entered2 = deferred();
+    const release2 = deferred<RuntimeAddToTurnResult>();
+    const ctrl2 = createControlledRuntime({
+      onAddToTurn: async (_input, opts) => {
+        entered2.resolve();
+        await release2.promise;
+        return {
+          status: "queued",
+          messageId: opts!.messageId!,
+          emitsConsumedEvent: true,
+        };
+      },
+    });
+    const kernel2 = createKernel();
+    const store2 = createInMemoryStore();
+    kernel2.services.register("runtime", ctrl2.runtime);
+    kernel2.services.register("store", store2);
+    const sessions2 = new SessionService(kernel2);
+
+    try {
+      const session = await sessions2.createSession({ cwd: os.tmpdir() });
+      const turn1 = sessions2.beginPrompt(session.id, { text: "t1" });
+      await waitFor(() => ctrl2.turns.length === 1);
+
+      const addPromise = sessions2.addToTurn(session.id, {
+        input: { text: "preserve-after-abort" },
+      });
+      await entered2.promise;
+
+      await sessions2.abort(session.id, { wait: true });
+      await turn1.catch(() => {});
+
+      release2.resolve({ status: "handled" });
+      const res = await addPromise;
+      expect(res.status).toBe("queued");
+      expect(ctrl2.turns).toHaveLength(1);
+      expect(sessions2.getQueue(session.id).map((q) => q.text)).toEqual([
+        "preserve-after-abort",
+      ]);
+      expect(
+        store2.allEvents
+          .filter((e) => e.type === SESSION_USER_PROMPT_TOPIC)
+          .map((e) => (e.payload as SessionUserPromptPayload).text),
+      ).toEqual(["t1"]);
+    } finally {
+      await kernel2.dispose();
+    }
+  });
+
+  it("handles turn ending while immediate-commit (emitsConsumedEvent=false) addToTurn is suspended (success -> persist once, failure -> no queue/turn2)", async () => {
+    const enteredOk = deferred();
+    const releaseOk = deferred<RuntimeAddToTurnResult>();
+    const ctrlOk = createControlledRuntime({
+      onAddToTurn: async (_input, opts) => {
+        enteredOk.resolve();
+        await releaseOk.promise;
+        return {
+          status: "queued",
+          messageId: opts!.messageId!,
+          emitsConsumedEvent: false,
+        };
+      },
+    });
+    const kernelOk = createKernel();
+    const storeOk = createInMemoryStore();
+    kernelOk.services.register("runtime", ctrlOk.runtime);
+    kernelOk.services.register("store", storeOk);
+    const sessionsOk = new SessionService(kernelOk);
+
+    try {
+      const session = await sessionsOk.createSession({ cwd: os.tmpdir() });
+      const turn1 = sessionsOk.beginPrompt(session.id, { text: "dim-1" });
+      await waitFor(() => ctrlOk.turns.length === 1);
+
+      const addPromise = sessionsOk.addToTurn(session.id, {
+        input: { text: "dim-committed-at-end" },
+      });
+      await enteredOk.promise;
+
+      ctrlOk.turns[0]!.finish("done");
+      await turn1;
+
+      releaseOk.resolve({ status: "handled" });
+      const res = await addPromise;
+      expect(res.status).toBe("added");
+      // Must NOT re-send as a second turn or enqueue a duplicate.
+      await new Promise((r) => setTimeout(r, 20));
+      expect(ctrlOk.turns).toHaveLength(1);
+      expect(sessionsOk.getQueue(session.id)).toEqual([]);
+      expect(
+        storeOk.allEvents
+          .filter((e) => e.type === SESSION_USER_PROMPT_TOPIC)
+          .map((e) => {
+            const p = e.payload as SessionUserPromptPayload;
+            return `${p.addedToTurn ? "added:" : ""}${p.text}`;
+          }),
+      ).toEqual(["dim-1", "added:dim-committed-at-end"]);
+    } finally {
+      await kernelOk.dispose();
+    }
+
+    // Failure case: must throw cleanly without queueing, persisting, or starting turn 2.
+    const enteredFail = deferred();
+    const releaseFail = deferred();
+    const ctrlFail = createControlledRuntime({
+      onAddToTurn: async () => {
+        enteredFail.resolve();
+        await releaseFail.promise;
+        throw new Error("dim rpc failed");
+      },
+    });
+    const kernelFail = createKernel();
+    const storeFail = createInMemoryStore();
+    kernelFail.services.register("runtime", ctrlFail.runtime);
+    kernelFail.services.register("store", storeFail);
+    const sessionsFail = new SessionService(kernelFail);
+
+    try {
+      const session = await sessionsFail.createSession({ cwd: os.tmpdir() });
+      const turn1 = sessionsFail.beginPrompt(session.id, { text: "dim-1" });
+      await waitFor(() => ctrlFail.turns.length === 1);
+
+      const addPromise = sessionsFail.addToTurn(session.id, {
+        input: { text: "dim-failed-at-end" },
+      });
+      await enteredFail.promise;
+
+      ctrlFail.turns[0]!.finish("done");
+      await turn1;
+
+      releaseFail.resolve();
+      await expect(addPromise).rejects.toThrow("dim rpc failed");
+      await new Promise((r) => setTimeout(r, 20));
+      expect(ctrlFail.turns).toHaveLength(1);
+      expect(sessionsFail.getQueue(session.id)).toEqual([]);
+      expect(
+        storeFail.allEvents
+          .filter((e) => e.type === SESSION_USER_PROMPT_TOPIC)
+          .map((e) => (e.payload as SessionUserPromptPayload).text),
+      ).toEqual(["dim-1"]);
+    } finally {
+      await kernelFail.dispose();
+    }
+  });
+
+  it("queues during runtime compaction without aborting and deduplicates concurrent calls without requestId", async () => {
+    const entered = deferred();
+    const release = deferred<RuntimeAddToTurnResult>();
+    const ctrl = createControlledRuntime({
+      onAddToTurn: async (_input, opts) => {
+        entered.resolve();
+        await release.promise;
+        return {
+          status: "queued",
+          messageId: opts!.messageId!,
+          emitsConsumedEvent: true,
+        };
+      },
+    });
+    const kernel = createKernel();
+    const store = createInMemoryStore();
+    kernel.services.register("runtime", ctrl.runtime);
+    kernel.services.register("store", store);
+    const sessions = new SessionService(kernel);
+
+    try {
+      const session = await sessions.createSession({ cwd: os.tmpdir() });
+      const turn1 = sessions.beginPrompt(session.id, { text: "turn-1" });
+      await waitFor(() => ctrl.turns.length === 1);
+      const t1 = ctrl.turns[0]!;
+
+      // Concurrent identical calls without requestId are deduplicated while in flight.
+      const p1 = sessions.addToTurn(session.id, { input: { text: "same-no-id" } });
+      await entered.promise;
+      const p2 = sessions.addToTurn(session.id, { input: { text: "same-no-id" } });
+      release.resolve({ status: "handled" });
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1.accepted).toBe(true);
+      expect(r2.deduped).toBe(true);
+      expect(ctrl.addCalls).toHaveLength(1);
+
+      // Buffer a text delta, then consume the added message -> delta must flush strictly before addedToTurn.
+      t1.push({ type: "text.delta", text: "before-added" });
+      t1.push({ type: "input.consumed", messageId: r1.messageId! });
+      await waitFor(() =>
+        store.allEvents.some(
+          (e) =>
+            e.type === SESSION_USER_PROMPT_TOPIC &&
+            (e.payload as SessionUserPromptPayload).addedToTurn === true,
+        ),
+      );
+      const order = store.allEvents.map((e) => {
+        if (e.type === SESSION_USER_PROMPT_TOPIC) {
+          const p = e.payload as SessionUserPromptPayload;
+          return p.addedToTurn ? `added:${p.text}` : `user:${p.text}`;
+        }
+        const ev = (e.payload as { event: RuntimeEvent }).event;
+        return ev.type === "text.delta" ? `text:${ev.text}` : ev.type;
+      });
+      expect(order.indexOf("added:same-no-id")).toBeGreaterThan(
+        order.indexOf("text:before-added"),
+      );
+
+      // Runtime compaction active -> addToTurn queues without aborting or calling runtimeSession.addToTurn.
+      t1.push({ type: "compaction.start", automatic: true });
+      await waitFor(() =>
+        Boolean(
+          (sessions as unknown as {
+            sessions: Map<string, { runtimeCompacting?: boolean }>;
+          }).sessions.get(session.id)?.runtimeCompacting,
+        ),
+      );
+      const compactedAdd = await sessions.addToTurn(session.id, {
+        input: { text: "during-runtime-compact" },
+      });
+      expect(compactedAdd.status).toBe("queued");
+      expect(ctrl.addCalls).toHaveLength(1);
+      expect(ctrl.getAbortCount()).toBe(0);
+
+      t1.push({ type: "compaction.end", automatic: true });
+      t1.finish("done");
+      await turn1;
+
+      await waitFor(() => ctrl.turns.length === 2);
+      expect(ctrl.turns[1]!.input.text).toBe("during-runtime-compact");
+      ctrl.turns[1]!.finish("done");
+    } finally {
+      await kernel.dispose();
+    }
+  });
 });
