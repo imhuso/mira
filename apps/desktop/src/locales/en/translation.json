@@ -273,7 +273,6 @@
       "closed": "Closed"
     },
     "openExternalModifierHint": "{{shortcut}}+Click for browser",
-    "topbarControlsLabel": "Background controls",
     "backToPrevious": "Back",
     "backToSessionTooltip": "Back to “{{title}}”",
     "otherSessionWaitingApproval": "Approval waiting"
@@ -4794,6 +4793,17 @@
   "quit": {
     "holdLabel": "Hold {{shortcut}} to quit Mira",
     "ariaLabel": "Hold to quit progress"
+  },
+  "topbarLayout": {
+    "title": "Customize top bar",
+    "open": "Customize top bar…",
+    "hint": "Drag to reorder or move. A tucked-away button still appears while it is running or needs you.",
+    "bar": "In the top bar",
+    "menu": "Behind “⋯”",
+    "showInBar": "{{name}}: keep in the top bar",
+    "settingLabel": "Top bar buttons",
+    "settingHint": "Choose which buttons stay in the bar, which go behind “⋯”, and their order.",
+    "customize": "Customize"
   },
   "statusLine": {
     "ariaLabel": "Session status line",

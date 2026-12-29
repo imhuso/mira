@@ -10,7 +10,6 @@ import {
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
-  ListTodo,
   PanelLeft,
   PanelRight,
   Search,
@@ -38,32 +37,21 @@ import { HoldToQuitOverlay } from "./components/HoldToQuitOverlay.tsx";
 import { UpdateIndicator } from "./components/sidebar/UpdateIndicator.tsx";
 import { UpdateRestartOverlay } from "./components/UpdateRestartOverlay.tsx";
 import { PerfHud } from "./components/PerfHud.tsx";
-import { OpenInControl } from "./components/OpenInControl.tsx";
 import { PERF_TOGGLE_SHORTCUT } from "./store/perf-store.ts";
 import { PluginAppIcon } from "./components/plugin-page/plugin-page-primitives.tsx";
-import { PowerQuickControl } from "./components/PowerQuickControl.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { SessionAgentTabs } from "./components/stream/SessionAgentTabs.tsx";
-import {
-  SessionTeamModeBadge,
-  TeamTopbarStatusButton,
-} from "./components/TeamTopbarControl.tsx";
-import { HostingControl } from "./components/hosting/entry/HostingControl.tsx";
+import { SessionTeamModeBadge } from "./components/TeamTopbarControl.tsx";
 import { HostingStartDialog } from "./components/hosting/entry/HostingStartDialog.tsx";
-import { TopbarOverflowMenu } from "./components/TopbarOverflowMenu.tsx";
+import { TopbarControls } from "./components/topbar/TopbarControls.tsx";
+import type { TopbarControlsProps } from "./components/topbar/topbar-types.ts";
+import { TopbarCustomizeDialog } from "./components/topbar/TopbarCustomizeDialog.tsx";
 import { AutopilotCockpitAura } from "./components/autopilot/AutopilotCockpitAura.tsx";
 import { AutopilotSessionBanner } from "./components/autopilot/AutopilotSessionBanner.tsx";
-import { SessionReminderBadge } from "./components/SessionReminderBadge.tsx";
-import { SessionNoteButton } from "./components/SessionNoteButton.tsx";
 import { SessionNoteBanner } from "./components/SessionNoteBanner.tsx";
 import { SecretaryHistoryControl } from "./components/SecretaryHistoryControl.tsx";
 import { formatUserError } from "./lib/humanize-error.ts";
 
-const AutomationQuickControl = lazy(() =>
-  import("./components/AutomationQuickControl.tsx").then((m) => ({
-    default: m.AutomationQuickControl,
-  })),
-);
 const ImageLightbox = lazy(() =>
   import("./components/ImageLightbox.tsx").then((m) => ({
     default: m.ImageLightbox,
@@ -265,8 +253,6 @@ import { usePowerStore } from "./store/power-store.ts";
 import { useBrowserStore } from "./store/browser-store.ts";
 import { useOpenInStore } from "./store/open-in-store.ts";
 import { usePerfStore } from "./store/perf-store.ts";
-import { SessionStatusControl } from "./components/SessionStatusControl.tsx";
-import { StreamDetailToggle } from "./components/stream/StreamDetailToggle.tsx";
 import { toggleSessionDetailed } from "./store/stream-detail-store.ts";
 import { continueSessionDelivery } from "./lib/delivery-actions.ts";
 import { deliveryReasons, type SessionDelivery } from "./lib/delivery.ts";
@@ -366,7 +352,6 @@ export function App() {
   const [issuesRequestNonce, setIssuesRequestNonce] = useState(0);
   const [inspectorIssuesActive, setInspectorIssuesActive] = useState(false);
   const canListIssues = useCommandAllowed("issue.list");
-  const issueProviders = useIssueBoardStore((s) => s.providers);
   const [pluginPageRequestNonce, setPluginPageRequestNonce] = useState(0);
   const [reviewRequestNonce, setReviewRequestNonce] = useState(0);
   const [reviewRequestView, setReviewRequestView] = useState<ReviewView>("changes");
@@ -1798,6 +1783,32 @@ export function App() {
     </AdaptivePanel>
   );
 
+  const savedRootSessionId =
+    rootThreadSessionId && !isDraftSessionId(rootThreadSessionId) ? rootThreadSessionId : null;
+  const topbarControls: TopbarControlsProps = {
+    isSecretarySession,
+    sessionId: isSecretarySession ? null : savedRootSessionId,
+    streamSessionId:
+      activeSessionId && !isDraftSessionId(activeSessionId) ? activeSessionId : null,
+    noteEditing,
+    onNoteEditingChange: setNoteEditing,
+    openInTarget:
+      !isSecretarySession && activeOpenInTargetPath
+        ? {
+            path: activeOpenInTargetPath,
+            isWorktree: Boolean(activeWorktreePath),
+            branch: activeWorktreeBranch,
+          }
+        : null,
+    issuesAvailable: !isSecretarySession && canListIssues,
+    issuesActive: inspectorIssuesActive,
+    onIssuesAction: handleTopbarIssuesAction,
+    pluginPages: projectPluginPages,
+    activePluginPageId: activeInspectorPluginPageId,
+    inspectorOpen,
+    onPluginPageAction: handleTopbarPluginPageAction,
+  };
+
   // compact session page: read live through CompactPageContext by the pushed NavStack page.
   const compactPage: CompactPage | null =
     layoutMode === "compact"
@@ -1931,59 +1942,7 @@ export function App() {
               <AutopilotCockpitAura />
               {/* Same topbar quick controls as wide, in a scrollable strip; hidden when all render nothing. */}
               <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--border)] px-3 py-1.5 empty:hidden">
-                {!isSecretarySession &&
-                  rootThreadSessionId &&
-                  !isDraftSessionId(rootThreadSessionId) && (
-                    <>
-                      <SessionNoteButton
-                        sessionId={rootThreadSessionId}
-                        editing={noteEditing}
-                        onEditingChange={setNoteEditing}
-                        hideWhenEmpty
-                      />
-                      <SessionStatusControl sessionId={rootThreadSessionId} />
-                    </>
-                  )}
-                {activeSessionId && !isDraftSessionId(activeSessionId) && (
-                  <StreamDetailToggle sessionId={activeSessionId} />
-                )}
-                {!isSecretarySession && activeOpenInTargetPath && (
-                  <OpenInControl
-                    targetPath={activeOpenInTargetPath}
-                    isWorktree={Boolean(activeWorktreePath)}
-                    worktreeBranch={activeWorktreeBranch}
-                    variant="topbar"
-                    testId="topbar-open-in"
-                  />
-                )}
-                <Suspense fallback={null}>
-                  <AutomationQuickControl hideWhenIdle />
-                </Suspense>
-                <HostingControl />
-                <SessionReminderBadge />
-                <PowerQuickControl hideWhenIdle />
-                <TeamTopbarStatusButton />
-                <TopbarOverflowMenu
-                  isSecretarySession={isSecretarySession}
-                  sessionId={
-                    rootThreadSessionId && !isDraftSessionId(rootThreadSessionId)
-                      ? rootThreadSessionId
-                      : null
-                  }
-                  hasNote={Boolean(
-                    activeParentSession?.note ?? activeSession?.note,
-                  )}
-                  onToggleNote={() => setNoteEditing((v) => !v)}
-                  showIssuesEntry={false}
-                  issuesActive={inspectorIssuesActive}
-                  onIssuesAction={(e) => handleTopbarIssuesAction(e)}
-                  pluginPages={projectPluginPages}
-                  activePluginPageId={activeInspectorPluginPageId}
-                  inspectorOpen={inspectorOpen}
-                  onPluginPageAction={(pageId, e) =>
-                    handleTopbarPluginPageAction(pageId, e)
-                  }
-                />
+                <TopbarControls {...topbarControls} issuesAvailable={false} />
               </div>
               {mainBody}
             </main>
@@ -2527,82 +2486,7 @@ export function App() {
               <div
                 className={`flex shrink-0 items-center ${layoutMode === "wide" ? "gap-1.5" : "gap-0.5"}`}
               >
-                {!isSecretarySession &&
-                  rootThreadSessionId &&
-                  !isDraftSessionId(rootThreadSessionId) && (
-                    <>
-                      <SessionNoteButton
-                        sessionId={rootThreadSessionId}
-                        editing={noteEditing}
-                        onEditingChange={setNoteEditing}
-                        hideWhenEmpty
-                      />
-                      <SessionStatusControl sessionId={rootThreadSessionId} />
-                    </>
-                  )}
-                {activeSessionId && !isDraftSessionId(activeSessionId) && (
-                  <StreamDetailToggle sessionId={activeSessionId} />
-                )}
-                {!isSecretarySession && activeOpenInTargetPath && (
-                  <OpenInControl
-                    targetPath={activeOpenInTargetPath}
-                    isWorktree={Boolean(activeWorktreePath)}
-                    worktreeBranch={activeWorktreeBranch}
-                    variant="topbar"
-                    testId="topbar-open-in"
-                  />
-                )}
-                {!isSecretarySession &&
-                  layoutMode === "wide" &&
-                  canListIssues && (
-                    <IconButton
-                      label={
-                        issueProviders.some((p) => p.externalUrl)
-                          ? `${t("issues.title")} · ${t("app.openExternalModifierHint", { shortcut: modKeyLabel() })}`
-                          : t("issues.title")
-                      }
-                      shortcut={formatKeybindingDisplay(keybindings.openGithubIssues)}
-                      aria-pressed={inspectorOpen && inspectorIssuesActive}
-                      onClick={(e) =>
-                        handleTopbarIssuesAction(e, { toggleIfActive: true })
-                      }
-                      className={
-                        inspectorOpen && inspectorIssuesActive
-                          ? "bg-[var(--selected)] text-[var(--fg)]"
-                          : ""
-                      }
-                    >
-                      <ListTodo className="size-4" strokeWidth={1.5} />
-                    </IconButton>
-                  )}
-                <Suspense fallback={null}>
-                  <AutomationQuickControl hideWhenIdle />
-                </Suspense>
-                <HostingControl />
-                <SessionReminderBadge />
-                <PowerQuickControl hideWhenIdle />
-                <TeamTopbarStatusButton />
-                <TopbarOverflowMenu
-                  isSecretarySession={isSecretarySession}
-                  sessionId={
-                    rootThreadSessionId && !isDraftSessionId(rootThreadSessionId)
-                      ? rootThreadSessionId
-                      : null
-                  }
-                  hasNote={Boolean(
-                    activeParentSession?.note ?? activeSession?.note,
-                  )}
-                  onToggleNote={() => setNoteEditing((v) => !v)}
-                  showIssuesEntry={layoutMode !== "wide" && canListIssues}
-                  issuesActive={inspectorIssuesActive}
-                  onIssuesAction={(e) => handleTopbarIssuesAction(e)}
-                  pluginPages={projectPluginPages}
-                  activePluginPageId={activeInspectorPluginPageId}
-                  inspectorOpen={inspectorOpen}
-                  onPluginPageAction={(pageId, e) =>
-                    handleTopbarPluginPageAction(pageId, e)
-                  }
-                />
+                <TopbarControls {...topbarControls} />
                 <IconButton
                   label={
                     isSecretarySession
@@ -2674,6 +2558,7 @@ export function App() {
             <AgentHubDrawer />
           </Suspense>
         )}
+        <TopbarCustomizeDialog />
         {(settingsEverOpened || settingsOpen) && (
           <Suspense fallback={null}>
             <SettingsModal />

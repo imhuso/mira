@@ -273,7 +273,6 @@
       "closed": "已关闭"
     },
     "openExternalModifierHint": "{{shortcut}}+点击在浏览器打开",
-    "topbarControlsLabel": "后台与运行控制",
     "backToPrevious": "返回",
     "backToSessionTooltip": "返回至「{{title}}」",
     "otherSessionWaitingApproval": "其他会话在等审批"
@@ -4794,6 +4793,17 @@
   "quit": {
     "holdLabel": "长按 {{shortcut}} 退出 Mira",
     "ariaLabel": "长按退出进度"
+  },
+  "topbarLayout": {
+    "title": "自定义顶栏",
+    "open": "自定义顶栏…",
+    "hint": "拖动调整顺序和位置。收起的按钮在运行中或需要处理时仍会出现。",
+    "bar": "常驻顶栏",
+    "menu": "收进「⋯」",
+    "showInBar": "{{name}}：常驻顶栏",
+    "settingLabel": "顶栏按钮",
+    "settingHint": "选择哪些按钮常驻、哪些收进「⋯」，以及排列顺序。",
+    "customize": "自定义"
   },
   "statusLine": {
     "ariaLabel": "会话状态行",
