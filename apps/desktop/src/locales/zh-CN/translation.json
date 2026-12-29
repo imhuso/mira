@@ -389,6 +389,7 @@
     "openBoundIssue": "查看关联 Issue {{label}}",
     "openBoundPr": "打开 PR #{{number}}",
     "renameThread": "重命名",
+    "newThreadSameSettings": "用相同设置新建对话",
     "pin": "置顶",
     "unpin": "取消置顶",
     "moreActions": "更多操作",
@@ -489,6 +490,15 @@
     "dropHintWithFiles": "松开以添加图片、文件或打开项目",
     "pathPrompt": "输入项目文件夹的绝对路径",
     "dropHintIdle": "也可以把文件夹拖到窗口里"
+  },
+  "newThread": {
+    "unavailable": "以下设置已不可用，改用默认值：{{settings}}",
+    "settingSeparator": "、",
+    "setting": {
+      "model": "模型",
+      "thinking": "思考强度",
+      "permission": "权限模式"
+    }
   },
   "composer": {
     "privacyUnsupported": "不支持脱敏",

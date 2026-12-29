@@ -389,6 +389,7 @@
     "openBoundIssue": "View linked Issue {{label}}",
     "openBoundPr": "Open PR #{{number}}",
     "renameThread": "Rename",
+    "newThreadSameSettings": "New thread with same settings",
     "pin": "Pin",
     "unpin": "Unpin",
     "moreActions": "More actions",
@@ -489,6 +490,15 @@
     "dropHintWithFiles": "Drop to attach images/files or add a project",
     "pathPrompt": "Enter the absolute path of the project folder",
     "dropHintIdle": "Or drag a folder onto the window"
+  },
+  "newThread": {
+    "unavailable": "Not available any more, using the default instead: {{settings}}",
+    "settingSeparator": ", ",
+    "setting": {
+      "model": "model",
+      "thinking": "thinking level",
+      "permission": "permission mode"
+    }
   },
   "composer": {
     "privacyUnsupported": "No masking",
