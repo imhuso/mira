@@ -85,6 +85,7 @@ describe("running a code block", () => {
     fireEvent.click(screen.getByTestId("codeblock-shell-run"));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect((await screen.findByTestId("shell-confirm-command")).textContent).toBe(DANGEROUS);
+    expect(document.activeElement?.textContent).toBe("Cancel");
     confirmRun();
     await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
   });
