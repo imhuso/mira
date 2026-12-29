@@ -648,7 +648,33 @@ export const useProjectsStore = create<ProjectsStoreState>((set, get) => ({
       syncedPaths: nextSynced,
       dismissedPaths: nextDismissed,
     });
-    await coreWorkspaceBridge?.onRemove(removed.path, options);
+    try {
+      await coreWorkspaceBridge?.onRemove(removed.path, options);
+    } catch (err) {
+      // Core still has the project (and the next sync would bring it back): list it again.
+      const latest = get();
+      if (!latest.projects.some((p) => pathKey(p.path) === pathKey(removed.path))) {
+        const index = current.projects.indexOf(removed);
+        const restored = {
+          projects: [
+            ...latest.projects.slice(0, index),
+            removed,
+            ...latest.projects.slice(index),
+          ],
+          activeProjectId:
+            latest.activeProjectId === nextActiveId
+              ? current.activeProjectId
+              : latest.activeProjectId,
+          syncedPaths: current.syncedPaths.includes(removedNorm)
+            ? [...latest.syncedPaths, removedNorm]
+            : latest.syncedPaths,
+          dismissedPaths: latest.dismissedPaths.filter((p) => p !== removedNorm),
+        };
+        savePersistedProjects({ ...restored, sortOrder: latest.sortOrder });
+        set(restored);
+      }
+      throw err;
+    }
   },
 
   renameProject(id, rawName) {

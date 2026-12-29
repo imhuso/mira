@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { recordSessionJump } from "../lib/app-navigator.ts";
 import { cn } from "../lib/cn.ts";
+import { formatUserError } from "../lib/humanize-error.ts";
 import { formatKeybindingDisplay } from "../lib/keybindings.ts";
 import { matchesSessionIdQuery } from "../lib/session-id-search.ts";
 import { usePresence } from "../lib/use-ui-motion.ts";
@@ -25,6 +26,7 @@ import {
 } from "../store/session-store.ts";
 import { useSettingsStore } from "../store/settings-store.ts";
 import { toast } from "../store/toast-store.ts";
+import { announceBatch, settleBatch } from "./archived/archived-batch.ts";
 import {
   getArchivedSortTimestamp,
   groupArchivedSessionsByTime,
@@ -136,6 +138,7 @@ function ArchivedThreadsModalContent({
   const hasMessagesBySession = useSessionStore((s) => s.hasMessagesBySession);
   const selectSession = useSessionStore((s) => s.selectSession);
   const unarchiveSession = useSessionStore((s) => s.unarchiveSession);
+  const archiveSession = useSessionStore((s) => s.archiveSession);
   const disposeSession = useSessionStore((s) => s.disposeSession);
   const setCwd = useSessionStore((s) => s.setCwd);
 
@@ -462,12 +465,15 @@ function ArchivedThreadsModalContent({
       if (actionBusy) return;
       setActionBusy(true);
       try {
-        await unarchiveSession(session.id, { activate: false });
-        toast.success(
-          t("settings.archivedModal.restoredToast", {
-            title: getTitle(session),
-          }),
-        );
+        // The store already reported a failed restore.
+        const restored = await unarchiveSession(session.id, { activate: false });
+        if (restored) {
+          toast.success(
+            t("settings.archivedModal.restoredToast", {
+              title: getTitle(session),
+            }),
+          );
+        }
       } finally {
         setActionBusy(false);
       }
@@ -483,45 +489,55 @@ function ArchivedThreadsModalContent({
     [t],
   );
 
+  /** Failed items stay selected for another try; a clean run leaves batch mode. */
+  const finishBatch = useCallback((failed: readonly string[]) => {
+    setCheckedIds(new Set(failed));
+    if (failed.length === 0) setBatchMode(false);
+  }, []);
+
   const handleBatchRestore = useCallback(async () => {
     if (actionBusy || checkedIds.size === 0) return;
-    const ids = [...checkedIds];
     setActionBusy(true);
     try {
-      await Promise.all(
-        ids.map((id) => unarchiveSession(id, { activate: false })),
+      const outcome = await settleBatch([...checkedIds], (id) =>
+        unarchiveSession(id, { activate: false, silent: true }),
       );
-      setCheckedIds(new Set());
-      setBatchMode(false);
-      toast.success(
-        t("settings.archivedModal.batchRestoredToast", { count: ids.length }),
-      );
+      finishBatch(outcome.failed);
+      announceBatch(t, "restore", outcome, () => {
+        // Forced: they were archived a moment ago, so the delivery check must not block the undo.
+        void settleBatch(outcome.done, (id) =>
+          archiveSession(id, { force: true, silent: true }),
+        ).then((undone) => announceBatch(t, "rearchive", undone));
+      });
     } finally {
       setActionBusy(false);
     }
-  }, [actionBusy, checkedIds, unarchiveSession, t]);
+  }, [actionBusy, checkedIds, unarchiveSession, archiveSession, finishBatch, t]);
 
   const handleConfirmDelete = useCallback(async () => {
     if (!pendingDelete || actionBusy) return;
     setActionBusy(true);
+    // The fetched list is a snapshot: deleted threads have to be dropped from it as well.
+    const forget = (ids: readonly string[]) =>
+      setFetchedArchivedSessions((prev) => prev?.filter((s) => !ids.includes(s.id)) ?? null);
     try {
       if (pendingDelete.kind === "single") {
         await disposeSession(pendingDelete.sessionId);
+        forget([pendingDelete.sessionId]);
         toast.message(t("settings.archivedModal.deletedToast"));
       } else {
-        const ids = pendingDelete.sessionIds;
-        await Promise.all(ids.map((id) => disposeSession(id)));
-        setCheckedIds(new Set());
-        setBatchMode(false);
-        toast.message(
-          t("settings.archivedModal.batchDeletedToast", { count: ids.length }),
-        );
+        const outcome = await settleBatch(pendingDelete.sessionIds, disposeSession);
+        forget(outcome.done);
+        finishBatch(outcome.failed);
+        announceBatch(t, "delete", outcome);
       }
+      setPendingDelete(null);
+    } catch (err: unknown) {
+      toast.error(formatUserError(err, t));
     } finally {
       setActionBusy(false);
-      setPendingDelete(null);
     }
-  }, [pendingDelete, actionBusy, disposeSession, t]);
+  }, [pendingDelete, actionBusy, disposeSession, finishBatch, t]);
 
   // Focus search on open + keyboard navigation (↑/↓, Enter, ⌘Enter, Esc)
   useEffect(() => {

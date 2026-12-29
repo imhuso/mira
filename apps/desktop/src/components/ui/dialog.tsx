@@ -45,6 +45,8 @@ export interface DialogProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly ariaLabel: string;
+  /** Id of the element inside the dialog that describes it. */
+  readonly ariaDescribedBy?: string;
   readonly size?: DialogSize;
   /** Use `"nested"` when opening above another overlay such as ProjectSettingsModal. */
   readonly layer?: "default" | "nested";
@@ -78,6 +80,7 @@ export function Dialog({
   open,
   onClose,
   ariaLabel,
+  ariaDescribedBy,
   size = "md",
   layer = "default",
   align = "center",
@@ -212,7 +215,7 @@ export function Dialog({
         {compact ? (
           <DialogPrimitive.Content
             ref={sheetRef}
-            aria-describedby={undefined}
+            aria-describedby={ariaDescribedBy}
             data-testid={testId}
             data-ui-dialog={layer}
             data-layout-mode="compact"
@@ -260,7 +263,7 @@ export function Dialog({
           </DialogPrimitive.Content>
         ) : (
           <DialogPrimitive.Content
-            aria-describedby={undefined}
+            aria-describedby={ariaDescribedBy}
             data-testid={testId}
             data-ui-dialog={layer}
             onOpenAutoFocus={onOpenAutoFocus}
