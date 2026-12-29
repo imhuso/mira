@@ -5749,7 +5749,8 @@
       "pr_open": "PR 待合并",
       "failed": "失败",
       "taken_over": "已由你接手",
-      "skipped": "已跳过"
+      "skipped": "已跳过",
+      "stopped": "已停止"
     },
     "stopped": {
       "user": "已由你停止。",

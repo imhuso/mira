@@ -29,6 +29,7 @@ const STATE_STYLE: Record<
   failed: { dot: "error", text: "text-[var(--danger)]" },
   taken_over: { dot: "idle", text: "text-[var(--fg-muted)]" },
   skipped: { dot: "idle", text: "text-[var(--fg-muted)]" },
+  stopped: { dot: "idle", text: "text-[var(--fg-muted)]" },
 };
 
 export function AutopilotItemRow({
