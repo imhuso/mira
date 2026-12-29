@@ -390,9 +390,18 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
       }
 
       // Mira settings: readable any time, changeable only in a turn the user started
+      let said = "";
+      const say = (text: string) => {
+        said = text;
+        kernel.events.emit("session.user_prompt", {
+          sessionId: opened.sessionId,
+          text,
+          source: "user",
+        });
+      };
       const runTool = async (name: string, args: Record<string, unknown>) => {
         const res = await secOpts.tools!.find((t) => t.name === name)!.execute(
-          { id: `call_${name}`, arguments: args },
+          { id: `call_${name}`, arguments: { userRequest: said, ...args } },
           { sessionId: opened.sessionId },
         );
         const part = res.content[0] as { type: "text"; text: string };
@@ -413,12 +422,17 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
       expect((await runTool("mira_notification_channel_set", popupsOff)).isError).toBe(true);
       expect(await popups()).toBe(true);
 
-      kernel.events.emit("session.user_prompt", {
-        sessionId: opened.sessionId,
-        text: "关掉电脑通知",
-        source: "user",
-      });
-      expect((await runTool("mira_notification_channel_set", popupsOff)).isError).toBe(false);
+      say("帮我\n关掉电脑通知");
+      // A change must quote the current message: missing, empty or invented words are refused
+      for (const userRequest of [undefined, "", "  ", "打开微信通知"]) {
+        const refused = await runTool("mira_notification_channel_set", { ...popupsOff, userRequest });
+        expect(refused.isError).toBe(true);
+      }
+      expect(await popups()).toBe(true);
+      expect(
+        (await runTool("mira_notification_channel_set", { ...popupsOff, userRequest: "帮我 关掉电脑通知" }))
+          .isError,
+      ).toBe(false);
       expect(await popups()).toBe(false);
       expect(
         (await runTool("mira_notification_channel_set", { channel: "nope", enabled: true })).isError,
@@ -440,6 +454,58 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
       expect((await run("workspace.pin", { target: "/nope", pinned: true })).isError).toBe(true);
       expect((await run("session.archive", { sessionId: opened.sessionId })).isError).toBe(true);
       expect((await run("session.archive", { sessionId: "x", force: true })).data.error).toContain("force");
+      const target = (await router.dispatch("session.create", { cwd: wsAlpha.path })) as { id: string };
+      const sessionId = target.id;
+      const session = () => router.sessions.getSession(sessionId);
+      expect((await run("session.update", { sessionId, title: "Renamed", pinned: true })).isError).toBe(false);
+      expect(session()).toMatchObject({ title: "Renamed", pinned: true });
+      expect((await run("session.update", { sessionId, pinned: false })).isError).toBe(false);
+      expect((await run("session.archive", { sessionId })).isError).toBe(false);
+      expect(session()?.archived).toBeTruthy();
+      expect((await run("session.unarchive", { sessionId })).isError).toBe(false);
+      expect(session()?.archived).toBeFalsy();
+      await router.dispatch("session.dispose", { sessionId });
+      const projectName = async () =>
+        ((await router.dispatch("workspace.list", {})) as { id: string; name: string }[]).find(
+          (w) => w.id === wsAlpha.id,
+        )?.name;
+      const originalName = await projectName();
+      expect((await run("workspace.rename", { target: wsAlpha.id, name: "Renamed" })).isError).toBe(false);
+      expect(await projectName()).toBe("Renamed");
+      await run("workspace.rename", { target: wsAlpha.id, name: originalName });
+      // Overlapping writes to one project both take effect
+      await Promise.all([
+        run("workspace.rename", { target: wsAlpha.id, name: "Both" }),
+        run("workspace.pin", { target: wsAlpha.id, pinned: false }),
+      ]);
+      expect(await projectName()).toBe("Both");
+      await Promise.all([
+        run("workspace.pin", { target: wsAlpha.id, pinned: true }),
+        run("workspace.rename", { target: wsAlpha.id, name: originalName }),
+      ]);
+      expect(
+        ((await router.dispatch("workspace.list", {})) as { id: string }[]).find((w) => w.id === wsAlpha.id),
+      ).toMatchObject({ name: originalName, pinned: true });
+      const alerts = async () =>
+        ((await router.attention.list({ kind: "alert" })) as readonly { id: string }[]).map((i) => i.id);
+      await router.notifications.notify({
+        source: "core",
+        title: "Quota used up",
+        message: "Limit reached",
+        tone: "warning",
+        code: "model.quota-exhausted",
+      });
+      const pending = await alerts();
+      expect(pending).toHaveLength(1);
+      expect((await run("attention.dismissMany", { kind: "question" })).isError).toBe(true);
+      expect((await run("attention.dismissMany", { kind: "alert" })).isError).toBe(false);
+      expect(await alerts()).toEqual([]);
+      expect((await run("attention.restore", { ids: pending })).isError).toBe(false);
+      expect(await alerts()).toEqual(pending);
+      const pauseHelp = await runTool("mira_help", { query: "automation.resumeAll" });
+      expect(pauseHelp.data.commands).toContainEqual(
+        expect.objectContaining({ usage: "mira automation resumeAll", runWith: "mira_run" }),
+      );
       for (const denied of ["session.dispose", "automation.enable", "plugin.enable", "constructor"]) {
         expect((await run(denied)).isError).toBe(true);
       }
@@ -481,11 +547,7 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
       expect(await popups()).toBe(true);
 
       // A lasting change cancels the pending restore
-      kernel.events.emit("session.user_prompt", {
-        sessionId: opened.sessionId,
-        text: "一直静音",
-        source: "user",
-      });
+      say("一直静音");
       await mute(60);
       await mute();
       expect(restores().filter((a) => a.name === "Restore notifications.enabled")).toEqual([]);

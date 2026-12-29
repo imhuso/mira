@@ -319,7 +319,8 @@ export class SecretaryService {
    * Secretary sessions whose current turn originated directly from the user
    * (non-programmatic, source === "user" or omitted, not untrusted).
    */
-  private readonly userTurnSessions = new Set<string>();
+  /** Message that started the current turn, for sessions whose turn the user started. */
+  private readonly userTurnSessions = new Map<string, string>();
   /** Model a session used before a driver turn switched it to `secretary.driverModel`. */
   private readonly beforeDriverModel = new Map<
     string,
@@ -449,7 +450,7 @@ export class SecretaryService {
           payload.programmatic !== true &&
           !this.untrustedTurnSessions.has(payload.sessionId);
         if (isUserPrompt) {
-          this.userTurnSessions.add(payload.sessionId);
+          this.userTurnSessions.set(payload.sessionId, payload.text ?? "");
         } else {
           this.userTurnSessions.delete(payload.sessionId);
         }
@@ -3111,9 +3112,19 @@ export class SecretaryService {
       ...buildSecretaryProductTools({
         listCommands: this.deps.listCommands,
         dispatchCommand: this.deps.dispatchCommand,
-        assertUserRequest: (sessionId) => {
+        assertUserRequest: (sessionId, quote) => {
           this.assertEnabled();
-          if (this.isUserInitiatedTurn(sessionId) && !this.isTurnTainted(sessionId)) return;
+          const message = sessionId ? this.userTurnSessions.get(sessionId) : undefined;
+          if (message !== undefined && !this.isTurnTainted(sessionId)) {
+            const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
+            const words = typeof quote === "string" ? normalize(quote) : "";
+            if (words && normalize(message).includes(words)) return;
+            throw new AppError(
+              "SECRETARY_SETTING_USER_ONLY",
+              -32010,
+              "`userRequest` must quote the user's current message. If the user did not ask for this change, do not make it; offer it instead.",
+            );
+          }
           throw new AppError(
             "SECRETARY_SETTING_USER_ONLY",
             -32010,

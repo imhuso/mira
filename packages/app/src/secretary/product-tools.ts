@@ -103,8 +103,8 @@ interface PluginSummary {
 export interface SecretaryProductDeps {
   readonly listCommands: () => readonly CommandMetadata[];
   readonly dispatchCommand: (id: string, args: Record<string, unknown>) => Promise<unknown>;
-  /** Throws unless the current turn is a direct, untainted user request. */
-  readonly assertUserRequest: (sessionId: string | undefined) => void;
+  /** Throws unless `quote` comes from the user message that started this untainted turn. */
+  readonly assertUserRequest: (sessionId: string | undefined, quote: unknown) => void;
   readonly recordChange: (
     sessionId: string | undefined,
     key: string,
@@ -137,6 +137,12 @@ export interface SettingRestore {
 }
 
 const MAX_RESTORE_MINUTES = 30 * 24 * 60;
+
+const USER_REQUEST_PROPERTY = {
+  type: "string",
+  description:
+    "The user's exact words in this message that ask for this change, or that accept a change you offered. A question about how something works, or whether it is on, is not a request: answer it and offer the change instead. Leave out changes the user did not mention.",
+} as const;
 
 const RESTORE_PROPERTY = {
   type: "integer",
@@ -200,6 +206,26 @@ function rank<T>(
     .map(({ item }) => item);
 }
 
+/** Full command line, so the model copies it instead of composing one. */
+function commandUsage(command: CommandMetadata): string {
+  const positional = command.positionalArgs ?? [];
+  const properties = (command.inputSchema.properties ?? {}) as Record<string, { type?: unknown }>;
+  const required = new Set((command.inputSchema.required as readonly string[] | undefined) ?? []);
+  const options = Object.entries(properties)
+    .filter(([name]) => !positional.includes(name))
+    .map(([name, property]) => {
+      const option = `--${name} <${String(property.type ?? "value")}>`;
+      return required.has(name) ? option : `[${option}]`;
+    });
+  return [
+    "mira",
+    command.domain,
+    command.action.replaceAll(".", " "),
+    ...positional.map((name) => (required.has(name) ? `<${name}>` : `[${name}]`)),
+    ...options,
+  ].join(" ");
+}
+
 export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeSessionTool[] {
   const readValue = async (key: string): Promise<unknown> => {
     const command = key.startsWith("memory.") ? "config.explain" : "config.get";
@@ -209,7 +235,13 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
 
   /** Current value for the model; privacy word lists stay out and embedded secrets are masked. */
   const describeValue = async (key: string): Promise<Record<string, unknown>> => {
-    const value = await readValue(key);
+    let value: unknown;
+    try {
+      value = await readValue(key);
+    } catch {
+      // One unreadable setting must not fail the whole lookup.
+      return { currentValue: "unavailable" };
+    }
     if (value === null || typeof value === "boolean" || typeof value === "number") {
       return { currentValue: value };
     }
@@ -313,7 +345,7 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
             })),
           ),
           commands: foundCommands.slice(0, MAX_COMMANDS).map((command) => ({
-            usage: `mira ${command.domain} ${command.action.replaceAll(".", " ")}`,
+            usage: commandUsage(command),
             description: command.description,
             ...(Object.hasOwn(SECRETARY_RUNNABLE_COMMANDS, command.id)
               ? {
@@ -321,11 +353,7 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
                   id: command.id,
                   parameters: SECRETARY_RUNNABLE_COMMANDS[command.id]!.args,
                 }
-              : {
-                  parameters: Object.keys(
-                    (command.inputSchema.properties as Record<string, unknown> | undefined) ?? {},
-                  ),
-                }),
+              : {}),
           })),
           plugins: await Promise.all(foundPlugins.slice(0, MAX_PLUGINS).map(describePlugin)),
           omitted: {
@@ -345,13 +373,14 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
       toolClass: "read-only",
       inputSchema: {
         type: "object",
-        required: ["key", "value"],
+        required: ["key", "value", "userRequest"],
         properties: {
           key: { type: "string", enum: [...SECRETARY_WRITABLE_CONFIG_KEYS] },
           value: {
             type: "string",
             description: "New value, e.g. 'false', '60', 'dark', or a JSON array for lists",
           },
+          userRequest: USER_REQUEST_PROPERTY,
           restoreAfterMinutes: RESTORE_PROPERTY,
         },
         additionalProperties: false,
@@ -367,7 +396,7 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
               { key },
             );
           }
-          deps.assertUserRequest(ctx?.sessionId);
+          deps.assertUserRequest(ctx?.sessionId, call.arguments.userRequest);
           const restoreAfter = parseRestoreMinutes(call.arguments.restoreAfterMinutes);
           let value: unknown = call.arguments.value;
           if (typeof value === "string") {
@@ -404,17 +433,18 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
       toolClass: "read-only",
       inputSchema: {
         type: "object",
-        required: ["channel", "enabled"],
+        required: ["channel", "enabled", "userRequest"],
         properties: {
           channel: { type: "string", description: "`desktop` or an external channel ID" },
           enabled: { type: "boolean" },
+          userRequest: USER_REQUEST_PROPERTY,
           restoreAfterMinutes: RESTORE_PROPERTY,
         },
         additionalProperties: false,
       },
       execute: async (call, ctx) => {
         try {
-          deps.assertUserRequest(ctx?.sessionId);
+          deps.assertUserRequest(ctx?.sessionId, call.arguments.userRequest);
           const restoreAfter = parseRestoreMinutes(call.arguments.restoreAfterMinutes);
           const channel = String(call.arguments.channel ?? "").trim();
           const key = channel === "desktop" ? "notifications.desktop" : "notifications.channels";
@@ -460,7 +490,17 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
         required: ["command"],
         properties: {
           command: { type: "string", enum: Object.keys(SECRETARY_RUNNABLE_COMMANDS) },
-          args: { type: "object", description: "Command arguments by name" },
+          args: {
+            type: "object",
+            description: `Arguments by name. ${Object.entries(SECRETARY_RUNNABLE_COMMANDS)
+              .filter(([, spec]) => spec.args.length > 0)
+              .map(([id, spec]) => `${id}: ${spec.args.join(", ")}`)
+              .join("; ")}`,
+          },
+          userRequest: {
+            ...USER_REQUEST_PROPERTY,
+            description: `Required for changes, not for status lookups. ${USER_REQUEST_PROPERTY.description}`,
+          },
         },
         additionalProperties: false,
       },
@@ -477,12 +517,12 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
               "SECRETARY_SETTING_NOT_ALLOWED",
               -32010,
               spec
-                ? `The secretary cannot pass ${refused.join(", ")} to "${command}".`
+                ? `The secretary cannot pass ${refused.join(", ")} to "${command}"; it accepts: ${spec.args.join(", ") || "no arguments"}.`
                 : `The secretary cannot run "${command}"; the user has to run it.`,
               { command },
             );
           }
-          if (!spec.readOnly) deps.assertUserRequest(ctx?.sessionId);
+          if (!spec.readOnly) deps.assertUserRequest(ctx?.sessionId, call.arguments.userRequest);
           if (spec.session) await deps.assertSessionVisible(String(args[spec.session] ?? ""));
           if (spec.project) {
             args[spec.project] = await deps.resolveProjectPath(String(args[spec.project] ?? ""));
@@ -490,8 +530,10 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
           const output = await deps.dispatchCommand(command, args);
           if (!spec.readOnly) await deps.recordRun(ctx?.sessionId, command, args);
           const text = redactSecrets(JSON.stringify(output ?? null));
+          const meta = deps.listCommands().find((item) => item.id === command);
           return result({
             command,
+            ...(meta ? { usage: commandUsage(meta) } : {}),
             output: text.slice(0, MAX_RUN_OUTPUT_CHARS),
             ...(text.length > MAX_RUN_OUTPUT_CHARS ? { truncated: true } : {}),
           });

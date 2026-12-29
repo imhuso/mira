@@ -343,6 +343,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
             "notifications.suppressWhenFocused": notif.suppressWhenFocused,
             "notifications.mergeWindowSec": notif.mergeWindowSec,
             "notifications.sound": notif.sound,
+            "models.redirects": cfg.models?.redirects ?? [],
             "automations.maxTokensPerDay": cfg.automations?.maxTokensPerDay ?? null,
             "automations.budgetWeights": budgetWeights,
             "automations.budgetWeights.cacheRead": budgetWeights.cacheRead,

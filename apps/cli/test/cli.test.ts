@@ -621,6 +621,27 @@ describe("@mira/cli", () => {
     }
   });
 
+  it("finds an action regardless of hyphens and case, and still rejects unknown ones", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mira-cli-spelling-"));
+    const run = async (...argv: string[]) => {
+      const out: string[] = [];
+      const code = await executeCli([...argv, "--help"], {
+        runFilePath: join(dir, "core.json"),
+        runtime: createStubRuntime(),
+        io: { stdout: (line) => out.push(line), stderr: (line) => out.push(line) },
+      });
+      return { code, text: out.join("\n") };
+    };
+    for (const action of ["resumeAll", "resume-all", "resumeall"]) {
+      const { code, text } = await run("automation", action);
+      expect(code).toBe(0);
+      expect(text).toContain("Usage: mira automation resumeAll");
+    }
+    expect((await run("autopilot", "setBatchSize")).text).toContain("Usage: mira autopilot set-batch-size");
+    expect((await run("automation", "resume-everything")).text).toContain("Unknown action");
+    await rm(dir, { recursive: true, force: true });
+  });
+
   it("enforces command parity: desktop UI source contains zero raw client.call() invocations", async () => {
     const testDir = dirname(fileURLToPath(import.meta.url));
     const desktopSrc = join(testDir, "..", "..", "desktop", "src");
