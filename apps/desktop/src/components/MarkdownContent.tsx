@@ -295,6 +295,11 @@ const CodeBlock = memo(function CodeBlock({
   const isCollapsed = canCollapse && !expanded;
   const visibleLimit = isCollapsed ? COLLAPSED_VISIBLE_LINES : lineCount;
   const lineNoWidthCh = Math.max(2, String(lineCount).length);
+  const showShellActions =
+    enableShellActions &&
+    !streaming &&
+    !isRemoteShell() &&
+    isExecutableShellFence(fence.rawLang, fence.filePath);
 
   const copy = () => {
     void copyText(children).then(() => {
@@ -316,7 +321,12 @@ const CodeBlock = memo(function CodeBlock({
 
   return (
     <div className="group/code relative my-2.5 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--code-bg)]">
-      <div className="flex h-7.5 items-center justify-between border-b border-[var(--border)] px-3 text-[11px] text-[var(--fg-subtle)] select-none">
+      <div
+        className={cn(
+          "flex items-center justify-between border-b border-[var(--border)] px-3 text-[11px] text-[var(--fg-subtle)] select-none",
+          showShellActions ? "h-9" : "h-7.5",
+        )}
+      >
         <div className="flex min-w-0 items-center gap-2">
           {fence.filePath ? (
             <button
@@ -353,18 +363,15 @@ const CodeBlock = memo(function CodeBlock({
 
         <div className="flex items-center gap-0.5">
           {/* Run / open-in-terminal are host shell actions, denied remotely. */}
-          {enableShellActions &&
-            !streaming &&
-            !isRemoteShell() &&
-            isExecutableShellFence(fence.rawLang, fence.filePath) && (
-              <ShellCodeBlockActions
-                code={children}
-                rawLang={fence.rawLang}
-                cwd={cwd}
-                defaultIncludeInContext={!inlineShellOutput}
-                onRunStarted={inlineShellOutput ? setTrackedShellRun : undefined}
-              />
-            )}
+          {showShellActions && (
+            <ShellCodeBlockActions
+              code={children}
+              rawLang={fence.rawLang}
+              cwd={cwd}
+              defaultIncludeInContext={!inlineShellOutput}
+              onRunStarted={inlineShellOutput ? setTrackedShellRun : undefined}
+            />
+          )}
           {!streaming && lineCount > 1 && (
             <IconButton
               small

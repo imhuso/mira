@@ -7,7 +7,7 @@ import {
   Play,
   Square,
 } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   dispatchAbortUserShell,
@@ -30,14 +30,28 @@ import {
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
 import { Tooltip } from "./ui/tooltip.tsx";
+import { ShellRunConfirmDialog } from "./ShellRunConfirmDialog.tsx";
 import { cn } from "../lib/cn.ts";
 import { formatUserError } from "../lib/humanize-error.ts";
+import { shellConfirmReason, type ShellConfirmReason } from "../lib/shell-danger.ts";
 
 const EMPTY_MESSAGES: readonly ChatMessage[] = [];
 
 export interface ShellRunStartedInfo {
   readonly sessionId: string;
   readonly runId: string;
+}
+
+type ShellAction =
+  | { readonly includeInContext: boolean; readonly autoContinue?: boolean }
+  | "terminal";
+
+/** What the user was shown, so confirming runs exactly that even if the block changed since. */
+interface PendingShellRun {
+  readonly command: string;
+  readonly action: ShellAction;
+  readonly reason: ShellConfirmReason;
+  readonly insideModal: boolean;
 }
 
 export const ShellCodeBlockActions = memo(function ShellCodeBlockActions({
@@ -57,6 +71,14 @@ export const ShellCodeBlockActions = memo(function ShellCodeBlockActions({
 }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<PendingShellRun | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const confirmOpenRef = useRef(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const closeConfirm = useCallback(() => {
+    confirmOpenRef.current = false;
+    setConfirmOpen(false);
+  }, []);
 
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const activeProjectPath = useEffectivePreferredProjectPath();
@@ -89,16 +111,16 @@ export const ShellCodeBlockActions = memo(function ShellCodeBlockActions({
     return null;
   }
 
-  const handleRun = async (opts: {
-    readonly includeInContext: boolean;
-    readonly autoContinue?: boolean;
-  }) => {
-    if (busy || !command) return;
+  const handleRun = async (
+    shellCommand: string,
+    opts: { readonly includeInContext: boolean; readonly autoContinue?: boolean },
+  ) => {
+    if (busy) return;
     setBusy(true);
     try {
       const res = await dispatchUserShellRun({
         sessionId: activeSessionId,
-        command,
+        command: shellCommand,
         includeInContext: opts.includeInContext,
         autoContinue: opts.autoContinue,
         source: "codeblock",
@@ -127,18 +149,40 @@ export const ShellCodeBlockActions = memo(function ShellCodeBlockActions({
     }
   };
 
-  const handleOpenInTerminal = async () => {
-    if (!command) return;
+  const handleOpenInTerminal = async (shellCommand: string) => {
     try {
       const res = await dispatchOpenShellInTerminal({
         sessionId: activeSessionId,
         cwd: cwd ?? activeProjectPath,
-        command,
+        command: shellCommand,
       });
       toast.success(t("shell.openedInTerminalToast", { app: res.label }));
     } catch (err) {
       toast.error(formatUserError(err, t));
     }
+  };
+
+  const execute = (shellCommand: string, action: ShellAction) => {
+    if (action === "terminal") void handleOpenInTerminal(shellCommand);
+    else void handleRun(shellCommand, action);
+  };
+
+  /** Every way to run the block goes through here, so none of them skips the confirmation. */
+  const request = (action: ShellAction) => {
+    if (busy || !command) return;
+    const reason = shellConfirmReason(command);
+    if (!reason) {
+      execute(command, action);
+      return;
+    }
+    confirmOpenRef.current = true;
+    setPending({
+      command,
+      action,
+      reason,
+      insideModal: Boolean(rootRef.current?.closest('[role="dialog"]')),
+    });
+    setConfirmOpen(true);
   };
 
   if (activeMatchingRun) {
@@ -149,7 +193,7 @@ export const ShellCodeBlockActions = memo(function ShellCodeBlockActions({
           data-testid="codeblock-shell-stop"
           onClick={() => void handleStop()}
           className={cn(
-            "mr-1 inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-[6px] border border-[color-mix(in_srgb,var(--danger)_28%,var(--border))] bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] px-2 font-sans text-[11px] font-medium text-[var(--danger)] transition-colors duration-[120ms] hover:bg-[color-mix(in_srgb,var(--danger)_15%,transparent)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]",
+            "mr-2.5 inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6.5px] border border-[color-mix(in_srgb,var(--danger)_28%,var(--border))] bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] px-2.5 font-sans text-[12px] font-medium text-[var(--danger)] transition-colors duration-[120ms] hover:bg-[color-mix(in_srgb,var(--danger)_15%,transparent)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]",
             className,
           )}
         >
@@ -162,9 +206,10 @@ export const ShellCodeBlockActions = memo(function ShellCodeBlockActions({
 
   return (
     <div
+      ref={rootRef}
       data-testid="codeblock-shell-actions"
       className={cn(
-        "mr-1 inline-flex h-[22px] items-center overflow-hidden rounded-[6px] border border-[var(--border)] bg-[var(--surface-raised)] font-sans shadow-[var(--shadow-control)]",
+        "mr-2.5 inline-flex h-7 items-center overflow-hidden rounded-[6.5px] border border-[var(--border)] bg-[var(--surface-raised)] font-sans shadow-[var(--shadow-control)]",
         className,
       )}
     >
@@ -180,10 +225,8 @@ export const ShellCodeBlockActions = memo(function ShellCodeBlockActions({
           type="button"
           data-testid="codeblock-shell-run"
           disabled={busy}
-          onClick={() =>
-            void handleRun({ includeInContext: defaultIncludeInContext })
-          }
-          className="inline-flex h-full cursor-pointer items-center gap-1 px-2 text-[11px] font-medium text-[var(--fg)] transition-colors duration-[120ms] hover:bg-[var(--hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-ring)] disabled:opacity-50"
+          onClick={() => request({ includeInContext: defaultIncludeInContext })}
+          className="inline-flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-[12px] font-medium text-[var(--fg)] transition-colors duration-[120ms] hover:bg-[var(--hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-ring)] disabled:opacity-50"
         >
           <Play
             className="size-2.5 fill-current text-[var(--tone-bash)]"
@@ -203,25 +246,28 @@ export const ShellCodeBlockActions = memo(function ShellCodeBlockActions({
               data-testid="codeblock-shell-menu"
               aria-label={t("shell.moreModesTooltip")}
               disabled={busy}
-              className="inline-flex h-full w-5 cursor-pointer items-center justify-center text-[var(--fg-muted)] transition-colors duration-[120ms] hover:bg-[var(--hover)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-ring)] disabled:opacity-50"
+              className="inline-flex h-full w-6 cursor-pointer items-center justify-center text-[var(--fg-muted)] transition-colors duration-[120ms] hover:bg-[var(--hover)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-ring)] disabled:opacity-50"
             >
               <ChevronDown className="size-3" strokeWidth={1.5} />
             </button>
           </DropdownMenuTrigger>
         </Tooltip>
-        <DropdownMenuContent align="end" className="min-w-[230px]">
-          <DropdownMenuItem
-            onSelect={() => void handleRun({ includeInContext: true })}
-          >
+        <DropdownMenuContent
+          align="end"
+          className="min-w-[230px]"
+          onCloseAutoFocus={(e) => {
+            // The confirmation has focus now; returning it to the menu button would take it away.
+            if (confirmOpenRef.current) e.preventDefault();
+          }}
+        >
+          <DropdownMenuItem onSelect={() => request({ includeInContext: true })}>
             <Eye className="text-[var(--tone-bash)]" strokeWidth={1.5} />
             <span className="flex-1">{t("shell.menuRunAiVisible")}</span>
             <span className="ml-2 font-mono text-[10.5px] text-[var(--fg-subtle)]">
               !
             </span>
           </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={() => void handleRun({ includeInContext: false })}
-          >
+          <DropdownMenuItem onSelect={() => request({ includeInContext: false })}>
             <EyeOff className="text-[var(--fg-muted)]" strokeWidth={1.5} />
             <span className="flex-1">{t("shell.menuRunLocalOnly")}</span>
             <span className="ml-2 font-mono text-[10.5px] text-[var(--fg-subtle)]">
@@ -229,9 +275,7 @@ export const ShellCodeBlockActions = memo(function ShellCodeBlockActions({
             </span>
           </DropdownMenuItem>
           <DropdownMenuItem
-            onSelect={() =>
-              void handleRun({ includeInContext: true, autoContinue: true })
-            }
+            onSelect={() => request({ includeInContext: true, autoContinue: true })}
           >
             <CornerDownRight
               className="text-[var(--fg-muted)]"
@@ -240,7 +284,7 @@ export const ShellCodeBlockActions = memo(function ShellCodeBlockActions({
             <span className="flex-1">{t("shell.menuRunAndContinue")}</span>
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => void handleOpenInTerminal()}>
+          <DropdownMenuItem onSelect={() => request("terminal")}>
             <ExternalLink
               className="text-[var(--fg-muted)]"
               strokeWidth={1.5}
@@ -249,6 +293,19 @@ export const ShellCodeBlockActions = memo(function ShellCodeBlockActions({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      {pending && (
+        <ShellRunConfirmDialog
+          open={confirmOpen}
+          command={pending.command}
+          reason={pending.reason}
+          insideModal={pending.insideModal}
+          onConfirm={() => {
+            closeConfirm();
+            execute(pending.command, pending.action);
+          }}
+          onCancel={closeConfirm}
+        />
+      )}
     </div>
   );
 });

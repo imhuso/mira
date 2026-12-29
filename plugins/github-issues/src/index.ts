@@ -8816,6 +8816,7 @@ export function createGithubIssuesPlugin(
         domain: "github",
         action: "start-auto",
         kind: "command",
+        destructive: true,
         cwdFromShell: true,
         description:
           "Start a Mira session without picking a specific issue so the agent selects one or more issues automatically",
@@ -8938,6 +8939,7 @@ export function createGithubIssuesPlugin(
         domain: "github",
         action: "start-batch",
         kind: "command",
+        destructive: true,
         cwdFromShell: true,
         description:
           "Start work on a batch of GitHub issues (either in one coordinated team session or one session per issue)",
@@ -10467,6 +10469,7 @@ export function createGithubIssuesPlugin(
         domain: "github",
         action: "policy.reset",
         kind: "command",
+        destructive: true,
         cwdFromShell: true,
         description:
           "Reset per-repository workflow policy overrides back to global plugin defaults",

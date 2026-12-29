@@ -19,6 +19,7 @@ import {
   Power,
   Search,
   Settings,
+  Shield,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -266,6 +267,12 @@ export function ShortcutsCheatsheetModal({
           icon: Sparkles,
           label: t("settings.shortcuts.actions.cycleEffort.label"),
           keys: [fmt(keybindings.cycleEffort)],
+        },
+        {
+          id: "cyclePermission",
+          icon: Shield,
+          label: t("settings.shortcuts.actions.cyclePermission.label"),
+          keys: [fmt(keybindings.cyclePermission)],
         },
         {
           id: "sendOrNewline",

@@ -2267,6 +2267,7 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
     domain: "session",
     action: "clean",
     kind: "command",
+    destructive: true,
     description:
       "Batch archive or permanently delete idle completed sessions (optionally scoped to a project and preserving recent/pinned sessions)",
     positionalArgs: ["projectCwd"],

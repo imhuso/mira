@@ -541,6 +541,7 @@ export function registerPrivacyRpcCommands(ctx: RpcContext): void {
     domain: "privacy",
     action: "record.clear",
     kind: "command",
+    destructive: true,
     description: "Delete all masking records (statistics are kept)",
     inputSchema: { type: "object", properties: {} },
     outputSchema: { type: "object" },
@@ -595,6 +596,7 @@ export function registerPrivacyRpcCommands(ctx: RpcContext): void {
     domain: "privacy",
     action: "model.remove",
     kind: "command",
+    destructive: true,
     positionalArgs: ["model"],
     description:
       "Delete the files of one on-device model, or of all; turns recognition off if the model in use is deleted",

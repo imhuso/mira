@@ -85,6 +85,7 @@ export function registerRemoteRpcCommands(ctx: RpcContext): void {
     domain: "remote",
     action: "disable",
     kind: "command",
+    destructive: true,
     description:
       "Disable the remote WebSocket listener and disconnect active remote sessions",
     inputSchema: { type: "object", properties: {} },

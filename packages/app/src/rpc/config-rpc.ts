@@ -3215,6 +3215,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
     domain: "shortcut",
     action: "reset",
     kind: "command",
+    destructive: true,
     description: "Reset one or all keyboard shortcuts back to defaults",
     positionalArgs: ["action"],
     inputSchema: {

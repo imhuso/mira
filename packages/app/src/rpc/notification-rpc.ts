@@ -329,6 +329,7 @@ export function registerNotificationRpcCommands(ctx: RpcContext): void {
     domain: "notification",
     action: "clearLog",
     kind: "command",
+    destructive: true,
     description: "Clear all persisted activity log entries",
     inputSchema: { type: "object", properties: {} },
     outputSchema: { type: "object" },

@@ -44,6 +44,7 @@ export function registerRuntimeRpcCommands(ctx: RpcContext): void {
     domain: "runtime",
     action: "restart",
     kind: "command",
+    destructive: true,
     description:
       "Restart a runtime adapter's background daemon (if supported)",
     positionalArgs: ["id"],

@@ -107,6 +107,40 @@ describe("CLI command inputSchema path format declarations", () => {
       }
       expect(undeclared).toEqual([]);
 
+      // Commands the palette runs on a single Enter must ask first when they are hard to undo.
+      // Adding one here means checking what it does with an empty payload.
+      expect(commands.filter((c) => c.destructive).map((c) => c.id)).toEqual([
+        "agents.killAll",
+        "agents.stopAll",
+        "automation.prune",
+        "browser.close",
+        "cli.uninstall",
+        "daemon.restart",
+        "daemon.rollback",
+        "daemon.uninstall",
+        "db.compact",
+        "git.worktree.prune",
+        "github.app.clear",
+        "github.policy.reset",
+        "github.start-auto",
+        "github.start-batch",
+        "notification.clearLog",
+        "plugin.update",
+        "privacy.model.remove",
+        "privacy.record.clear",
+        "remote.disable",
+        "runtime.restart",
+        "session.clean",
+        "shortcut.reset",
+        "team.import",
+        "team.plan.clear",
+        "team.profile.reset",
+        "team.rigor.raise",
+        "update.install",
+        "update.switchNow",
+        "workspace.setDefaultOpenApp",
+      ]);
+
       // 2. Regression check: every command/parameter previously covered by
       //    ALWAYS_LOCAL_PATH_PARAMS / COMMAND_LOCAL_PATH_PARAMS / COMMAND_MAYBE_PATH_PARAMS / scope.cwd
       //    still declares the expected format and resolves relative paths via parseCommandArgs.

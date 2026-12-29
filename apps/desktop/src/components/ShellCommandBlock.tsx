@@ -275,7 +275,6 @@ export const ShellCommandBlock = memo(function ShellCommandBlock({
                 cwd={cwd}
                 defaultIncludeInContext={defaultIncludeInContext}
                 onRunStarted={showInlineOutput ? setTrackedRun : undefined}
-                className="mr-0.5"
               />
             )}
             <IconButton
@@ -313,7 +312,12 @@ export const ShellCommandBlock = memo(function ShellCommandBlock({
         className,
       )}
     >
-      <div className="flex h-7.5 items-center justify-between border-b border-[var(--border)] px-3 text-[11px] text-[var(--fg-subtle)] select-none">
+      <div
+        className={cn(
+          "flex items-center justify-between border-b border-[var(--border)] px-3 text-[11px] text-[var(--fg-subtle)] select-none",
+          remote ? "h-7.5" : "h-9",
+        )}
+      >
         <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[11px] tracking-tight text-[var(--fg-subtle)]">
           {langIconPath && (
             <FileTypeIcon path={langIconPath} className="size-3 shrink-0" />

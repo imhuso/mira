@@ -12,6 +12,8 @@ import { formatKeybindingDisplay } from "../../lib/keybindings.ts";
 import { requestOpenFile } from "../../lib/diff-parser.ts";
 import { shortenWorkspacePath } from "../../lib/tool-display.ts";
 import { resolveToolPresentation } from "../../lib/tool-presentation.ts";
+import { formatUserError } from "../../lib/humanize-error.ts";
+import { toast } from "../../store/toast-store.ts";
 import { getCoreClient, type ApprovalItem, useSessionStore } from "../../store/session-store.ts";
 import { useToolMetadataStore } from "../../store/tool-metadata-store.ts";
 import { Button } from "../ui/button.tsx";
@@ -87,6 +89,8 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
         payload: { ruleId: dangerRuleId, repo: cwd },
       });
       onDecide(item, { kind: "allow", scope: "once" });
+    } catch (err) {
+      toast.error(formatUserError(err, t));
     } finally {
       setSkippingRule(false);
     }
@@ -180,6 +184,8 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
       : info.risk === "sensitive"
         ? "var(--warning)"
         : toolKindColorVar(info.classified.kind);
+  // Shortcuts only reach the docked card, and never allow a high-risk operation.
+  const allowByShortcut = surface === "docked" && info.risk !== "high";
 
   return (
     <div
@@ -416,6 +422,7 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
               ref={reasonInputRef}
               type="text"
               value={reasonDraft}
+              data-has-draft={reasonDraft.trim() ? "true" : undefined}
               onChange={(e) => setReasonDraft(e.target.value)}
               onKeyDown={handleReasonKeyDown}
               disabled={item.submitting}
@@ -434,6 +441,8 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
           </div>
         </div>
       </div>
+
+      {surface === "docked" && !allowByShortcut && <ClickRequiredNote />}
 
       {/* Clean unified action bar on the same card surface */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] px-3 py-2">
@@ -475,7 +484,7 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
             onClick={() => onDecide(item, { kind: "allow", scope: "session" })}
           >
             <span>{t("approval.allowSessionShort")}</span>
-            {surface === "docked" && <Kbd className="ml-0.5 opacity-75">{formatKeybindingDisplay("Shift+Enter")}</Kbd>}
+            {allowByShortcut && <Kbd className="ml-0.5 opacity-75">{formatKeybindingDisplay("Shift+Enter")}</Kbd>}
           </Button>
 
           {(info.risk !== "high" || Boolean(canSkipRule && cwd && info.bashCommand)) && (
@@ -492,13 +501,17 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
               <DropdownMenuContent align="end" sideOffset={4} className="w-60">
                 <DropdownMenuItem onSelect={() => onDecide(item, { kind: "allow", scope: "once" })}>
                   <span className="flex-1">{t("approval.allowOnce")}</span>
-                  <span className="text-[11px] text-[var(--fg-subtle)]">{formatKeybindingDisplay("Enter")}</span>
+                  {allowByShortcut && (
+                    <span className="text-[11px] text-[var(--fg-subtle)]">{formatKeybindingDisplay("Enter")}</span>
+                  )}
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onSelect={() => onDecide(item, { kind: "allow", scope: "session" })}
                 >
                   <span className="flex-1">{t("approval.allowSession", { name: toolLabel })}</span>
-                  <span className="text-[11px] text-[var(--fg-subtle)]">{formatKeybindingDisplay("Shift+Enter")}</span>
+                  {allowByShortcut && (
+                    <span className="text-[11px] text-[var(--fg-subtle)]">{formatKeybindingDisplay("Shift+Enter")}</span>
+                  )}
                 </DropdownMenuItem>
                 {info.risk !== "high" && (
                   <DropdownMenuItem
@@ -529,13 +542,22 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
             className="touch-target px-3"
           >
             <span>{t("approval.approve")}</span>
-            {surface === "docked" && <Kbd className="ml-0.5 text-current opacity-80">{formatKeybindingDisplay("Enter")}</Kbd>}
+            {allowByShortcut && <Kbd className="ml-0.5 text-current opacity-80">{formatKeybindingDisplay("Enter")}</Kbd>}
           </Button>
         </div>
       </div>
     </div>
   );
 });
+
+function ClickRequiredNote() {
+  const { t } = useTranslation();
+  return (
+    <p className="border-t border-[var(--border)] px-3.5 py-1.5 text-[11.5px] leading-4 text-[var(--fg-muted)]">
+      {t("approval.clickRequired")}
+    </p>
+  );
+}
 
 interface MergeApprovalDetail {
   readonly prNumber: number;
@@ -655,6 +677,7 @@ function MergeApprovalCard({
         </div>
       )}
 
+      {surface === "docked" && <ClickRequiredNote />}
       <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--border)] px-3 py-2">
         <Button
           variant="ghost"

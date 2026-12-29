@@ -1849,6 +1849,10 @@
           "label": "切换思考强度",
           "desc": "在输入框中循环切换当前会话的思考深度档位"
         },
+        "cyclePermission": {
+          "label": "切换权限模式",
+          "desc": "在计划、请求审阅、默认、自动之间循环，不会进入全速"
+        },
         "commandPalette": {
           "label": "命令面板",
           "desc": "全局搜索并执行任意命令、会话或应用页"
@@ -4072,6 +4076,8 @@
     "fromSettingsTooltip": "继承自设置 → 通用，可在该处修改默认值",
     "openSettings": "默认权限设置",
     "unsupportedByRuntime": "当前会话的执行引擎不支持此权限档位",
+    "switched": "权限已切换为「{{mode}}」",
+    "switchFailed": "权限切换失败",
     "modes": {
       "plan": {
         "label": "计划",
@@ -4113,6 +4119,7 @@
     "sendInstruction": "发送指示",
     "riskHigh": "高风险操作",
     "riskSensitive": "敏感或越界路径",
+    "clickRequired": "此操作风险较高，不能用快捷键批准，请点击按钮确认。",
     "merge": {
       "title": "批准合并 PR #{{number}}",
       "reasonsTitle": "需要批准的原因",
@@ -4652,6 +4659,7 @@
     "empty": "没有匹配的命令",
     "copyCli": "复制 CLI 命令",
     "runCommand": "执行命令",
+    "confirmTitle": "执行这条命令？",
     "openUiEntry": "打开设置",
     "copiedCli": "已复制 CLI 命令：{{cmd}}",
     "commandExecuted": "已执行：{{cmd}}",
@@ -6543,8 +6551,8 @@
       "recallHistory": "空输入框回溯历史",
       "restoreQueued": "将排队消息撤回输入框",
       "acceptSuggestion": "采纳行内建议",
-      "approveOnce": "审批：允许一次",
-      "approveSession": "审批：本会话始终允许",
+      "approveOnce": "审批：允许一次（高风险与合并除外）",
+      "approveSession": "审批：本会话始终允许（高风险除外）",
       "denyApproval": "审批：拒绝",
       "holdToQuit": "退出应用"
     }
@@ -6678,7 +6686,13 @@
     "composerAiVisible": "! AI 可见",
     "composerAiVisibleTooltip": "在会话目录执行命令，结果记入上下文供下次对话参考（点击切换为 !! 仅自己可见）",
     "composerLocalOnly": "!! 仅自己可见",
-    "composerLocalOnlyTooltip": "仅本地执行并查看输出，不发送给 AI（点击切换为 ! AI 可见）"
+    "composerLocalOnlyTooltip": "仅本地执行并查看输出，不发送给 AI（点击切换为 ! AI 可见）",
+    "confirm": {
+      "title": "运行这条命令？",
+      "dangerous": "这条命令可能删除数据、改变系统或影响他人，且难以撤销。请核对后再运行。",
+      "multiline": "这段内容包含多行命令，会依次执行。请核对后再运行。",
+      "run": "运行"
+    }
   },
   "secretary": {
     "unavailable": "请先安装并启用秘书插件。",

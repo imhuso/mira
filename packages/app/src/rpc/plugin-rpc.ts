@@ -414,6 +414,7 @@ export function registerPluginRpcCommands(ctx: RpcContext): void {
     domain: "plugin",
     action: "update",
     kind: "command",
+    destructive: true,
     description:
       "Update installed external plugins to the latest version of their source (all of them when no ID is given)",
     positionalArgs: ["id"],

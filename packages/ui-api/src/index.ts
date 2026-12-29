@@ -181,6 +181,12 @@ export interface CommandMetadata {
    * per-automation concurrency regardless of which plugin provides them.
    */
   readonly automationAction?: boolean;
+  /**
+   * Running the command has effects that are hard to undo: it deletes, clears, resets or stops
+   * something, or starts work that cannot be taken back. Interactive UIs that can run it ask for
+   * confirmation first; the CLI and RPC behavior is unchanged.
+   */
+  readonly destructive?: boolean;
 }
 
 export interface CommandDefinition<TInput = Record<string, unknown>, TOutput = unknown>
@@ -585,6 +591,7 @@ export type KeybindingActionId =
   | "openGithubIssues"
   | "modelPicker"
   | "cycleEffort"
+  | "cyclePermission"
   | "openSettings"
   | "quickStartWork"
   | "archiveSession"

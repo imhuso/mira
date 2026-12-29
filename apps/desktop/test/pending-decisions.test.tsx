@@ -107,6 +107,7 @@ describe("answering", () => {
     vi.restoreAllMocks();
     usePendingAsksStore.setState({ asks: [] });
   });
+  const realRespondApproval = useSessionStore.getState().respondApproval;
 
   it("answers another session's ask from the bar without switching sessions", async () => {
     setWidth(1440);
@@ -186,5 +187,74 @@ describe("answering", () => {
       expect(usePendingAsksStore.getState().asks.map((a) => a.askId)).toEqual(["missed"]);
     });
     stop();
+  });
+
+  it("needs a click for high-risk and merge approvals, and says so", async () => {
+    setWidth(1440);
+    const respondApproval = vi.fn(async () => {});
+    useSessionStore.setState({ respondApproval });
+    const merge = {
+      kind: "merge-approval",
+      prNumber: 7,
+      headSha: "abcdef1234",
+      rules: ["touches CI"],
+    };
+    for (const [detail, button] of [
+      [{ command: "rm -rf dist" }, /^Approve/],
+      [merge, /^Approve merge/],
+    ] as const) {
+      const item = approval("risky", "s1", detail);
+      render(
+        <TooltipProvider>
+          <DecisionDock decisions={[item]} />
+        </TooltipProvider>,
+      );
+      expect(screen.getByText(/Shortcuts can't approve it/)).toBeTruthy();
+      expect(document.activeElement).toBe(document.body);
+      for (const mods of [{}, { shiftKey: true }, { ctrlKey: true }, { metaKey: true, shiftKey: true }]) {
+        fireEvent.keyDown(document.body, { key: "Enter", ...mods });
+      }
+      expect(respondApproval).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      expect(respondApproval).toHaveBeenCalledWith("s1", "risky", { kind: "allow", scope: "once" });
+      respondApproval.mockClear();
+      cleanup();
+    }
+  });
+
+  it("keeps the shortcuts of ordinary approvals, and Escape spares unsent text", () => {
+    setWidth(1440);
+    const respondApproval = vi.fn(async () => {});
+    useSessionStore.setState({ respondApproval });
+    const composer = (draft: boolean) => (
+      <TooltipProvider>
+        <div data-composer-dropzone data-has-draft={draft ? "true" : undefined} />
+        <DecisionDock decisions={[approval("plain", "s1", { command: "ls" })]} />
+      </TooltipProvider>
+    );
+    const view = render(composer(true));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(respondApproval).not.toHaveBeenCalled();
+    view.rerender(composer(false));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(respondApproval).toHaveBeenLastCalledWith("s1", "plain", { kind: "deny" });
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    expect(respondApproval).toHaveBeenLastCalledWith("s1", "plain", {
+      kind: "allow",
+      scope: "once",
+    });
+  });
+
+  it("shows a readable message when answering an approval fails", async () => {
+    useSessionStore.setState({
+      respondApproval: realRespondApproval,
+      approvalsBySession: { s1: [approval("a1", "s1")] },
+    });
+    vi.spyOn(getCoreClient(), "dispatch").mockRejectedValue(new Error("connect ECONNREFUSED ::1"));
+    await useSessionStore.getState().respondApproval("s1", "a1", { kind: "deny" });
+    const item = useSessionStore.getState().approvalsBySession.s1?.[0];
+    expect(item).toMatchObject({ status: "pending", submitting: false });
+    expect(item?.error).toBeTruthy();
+    expect(item?.error).not.toContain("ECONNREFUSED");
   });
 });

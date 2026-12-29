@@ -38,6 +38,7 @@ export function registerCliRpcCommands(ctx: RpcContext): void {
     domain: "cli",
     action: "uninstall",
     kind: "command",
+    destructive: true,
     description: "Remove the terminal `mira` command and stop reinstalling it on launch",
     inputSchema: { type: "object", properties: {} },
     handler: wrap(() => ctx.cliShim.uninstall()),

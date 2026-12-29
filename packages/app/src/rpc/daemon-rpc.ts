@@ -43,6 +43,7 @@ export function registerDaemonRpcCommands(ctx: RpcContext): void {
     domain: "daemon",
     action: "uninstall",
     kind: "command",
+    destructive: true,
     description:
       "Uninstall the resident background service and return to app-hosted sidecar mode",
     inputSchema: { type: "object", properties: {} },
@@ -54,6 +55,7 @@ export function registerDaemonRpcCommands(ctx: RpcContext): void {
     domain: "daemon",
     action: "restart",
     kind: "command",
+    destructive: true,
     description:
       "Restart the background Core service (pass --when-idle to wait for running sessions to finish first)",
     inputSchema: {
@@ -190,6 +192,7 @@ export function registerDaemonRpcCommands(ctx: RpcContext): void {
     domain: "daemon",
     action: "rollback",
     kind: "command",
+    destructive: true,
     description:
       "Atomically roll the background Core service back to the previous stored version and restart",
     inputSchema: { type: "object", properties: {} },

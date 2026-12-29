@@ -5,9 +5,11 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   APPROVAL_BLOCKING_OVERLAY_SELECTOR,
+  approvalRequiresClick,
   type DecisionSurface,
   intentKeyForKind,
   parseApprovalInfo,
+  UNSENT_DRAFT_SELECTOR,
   resolveApprovalShortcut,
 } from "../../lib/approval-display.ts";
 import { useLayoutMode } from "../../lib/layout-mode.ts";
@@ -233,22 +235,30 @@ export const DecisionDock = memo(function DecisionDock({
   const current = decisions[0];
   const source = useDecisionSource(current);
 
-  // ↩ allow once | ⇧↩ allow for session | Esc deny (plus ⌘↩ / ⇧⌘↩ / ⌘⌫ aliases).
-  // Off in `compact`, where only a summary is visible.
+  // ↩ allow once | ⇧↩ allow for session | Esc deny (plus ⌘↩ / ⇧⌘↩ / ⌘⌫ aliases); merges and
+  // high-risk operations cannot be allowed this way. Off in `compact`, where only a summary is
+  // visible.
   useEffect(() => {
     if (compact || settingsOpen || !current || isPendingAsk(current) || current.submitting) return;
+    const clickRequired = approvalRequiresClick(current);
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
+      const inComposer = Boolean(target?.closest("[data-composer-dropzone]"));
+      const hasDraft = document.querySelector(UNSENT_DRAFT_SELECTOR) !== null;
       const decision = resolveApprovalShortcut(e, {
         hasBlockingOverlay: document.querySelector(APPROVAL_BLOCKING_OVERLAY_SELECTOR) !== null,
         inEditable: Boolean(target?.closest("input, textarea, [contenteditable='true']")),
-        inComposer: Boolean(target?.closest("[data-composer-dropzone]")),
+        inComposer,
+        inEmptyComposer: inComposer && !hasDraft,
+        hasDraft,
+        clickRequired,
         inInteractive: Boolean(
           target?.closest("button, a, select, [role='button'], [role='menuitem']"),
         ),
       });
       if (!decision) return;
       e.preventDefault();
+      if (decision.kind === "click-required") return;
       void respondApproval(current.sessionId, current.id, decision);
     };
     window.addEventListener("keydown", onKeyDown);

@@ -19,6 +19,7 @@ function toMetadata(def: CommandDefinition): CommandMetadata {
     inputSchema: def.inputSchema,
     ...(def.outputSchema ? { outputSchema: def.outputSchema } : {}),
     ...(def.automationAction ? { automationAction: true } : {}),
+    ...(def.destructive ? { destructive: true } : {}),
   };
 }
 

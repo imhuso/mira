@@ -211,6 +211,7 @@ export function registerPerfRpcCommands(ctx: RpcContext): void {
     domain: "db",
     action: "compact",
     kind: "command",
+    destructive: true,
     description:
       "Prune stale SQLite rows, reclaim free pages (or run full VACUUM), and truncate the WAL",
     inputSchema: {

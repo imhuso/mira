@@ -366,6 +366,7 @@ export function registerAgentsRpcCommands(ctx: RpcContext): void {
     action: "stopAll",
     aliases: ["stop-all"],
     kind: "command",
+    destructive: true,
     description:
       "Stop all queued and running subagents (optionally scoped to a parent session or agent ID list)",
     positionalArgs: ["sessionId"],
@@ -465,6 +466,7 @@ export function registerAgentsRpcCommands(ctx: RpcContext): void {
     action: "killAll",
     aliases: ["kill-all"],
     kind: "command",
+    destructive: true,
     description:
       "Terminate all subagents under a parent session (or across all sessions)",
     positionalArgs: ["sessionId"],

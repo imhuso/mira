@@ -18,7 +18,7 @@ const SHORTCUT_GROUPS: readonly {
 }[] = [
   {
     groupKey: "settings.shortcuts.groups.workspace",
-    actions: ["newSession", "openFolder", "modelPicker", "cycleEffort"],
+    actions: ["newSession", "openFolder", "modelPicker", "cycleEffort", "cyclePermission"],
   },
   {
     groupKey: "settings.shortcuts.groups.navigation",
