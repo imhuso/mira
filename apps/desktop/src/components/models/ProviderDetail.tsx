@@ -1322,10 +1322,7 @@ export function ProviderDetail({
               <span className="shrink-0 text-[var(--fg-muted)]">
                 {t("models.signedInAccount")}
               </span>
-              <span
-                className="select-text truncate font-medium text-[var(--fg)]"
-                title={provider.accountName}
-              >
+              <span className="min-w-0 select-text break-all font-medium text-[var(--fg)]">
                 {provider.accountName}
               </span>
             </div>
