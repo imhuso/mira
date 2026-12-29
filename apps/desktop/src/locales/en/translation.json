@@ -2569,6 +2569,10 @@
           "title": "Ask User",
           "desc": "Prompt you with structured questions when clarification is needed"
         },
+        "mcp_sign_in": {
+          "title": "Service sign-in",
+          "desc": "Asks you to sign in when a task needs a connected service"
+        },
         "report_outcome": {
           "title": "Turn Outcome",
           "desc": "Record the completion, pending-input, or blocked state of a turn"
@@ -6979,7 +6983,17 @@
     "previous": "Previous",
     "next": "Next",
     "count_one": "{{count}} item",
-    "count_other": "{{count}} items"
+    "count_other": "{{count}} items",
+    "mcpSignIn": {
+      "title": "Sign in to {{server}} to continue",
+      "hint": "Your browser opens on the computer running Mira. The task continues by itself once you have signed in.",
+      "waiting": "Finish signing in in your browser. You can leave this page; the task continues by itself afterwards.",
+      "failed": "Sign-in did not finish: {{reason}}",
+      "signIn": "Sign in",
+      "retry": "Try again",
+      "openAgain": "Open the browser again",
+      "notNow": "Not now"
+    }
   },
   "inbox": {
     "title": "Inbox",

@@ -303,6 +303,13 @@ export interface RuntimeMcpProbeResult {
   readonly error?: string;
 }
 
+/**
+ * Tool Core injects so the agent can ask the user to sign in to an MCP server.
+ * Runtimes point the model at it (only when it is among the session tools)
+ * wherever a server needs sign-in.
+ */
+export const MCP_SIGN_IN_TOOL_NAME = "mcp_sign_in";
+
 export interface RuntimeMcpLoginOptions {
   readonly cwd?: string;
   readonly timeoutMs?: number;
@@ -924,6 +931,12 @@ export interface RuntimeSession {
   updateMcpServers?(
     mcpServers: readonly RuntimeMcpServerSpec[],
   ): Promise<void> | void;
+  /**
+   * Reconnect one configured MCP server with the credentials stored now and
+   * resolve once its tools are offered to the next model request. Returns the
+   * tool names as the model sees them; empty when the server did not come up.
+   */
+  reconnectMcpServer?(name: string): Promise<readonly string[]>;
   /**
    * Optional live update of the session's prompt prefix context (`skills`, `contextFiles`,
    * `systemPrompt`) after an intentional prefix reset (e.g. compaction or model switch) so the

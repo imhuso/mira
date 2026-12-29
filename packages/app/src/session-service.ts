@@ -7981,7 +7981,7 @@ export class SessionService {
       }
 
       const hasOpenAskTool = [...openTools.values()].some(
-        (name) => name === "ask",
+        (name) => name === "ask" || name === "mcp_sign_in",
       );
       const wasWaitingForUser =
         !hasTurnEnd && (hasOpenAskTool || openApprovals.size > 0);
@@ -14975,6 +14975,12 @@ export class SessionService {
       restored,
       failed,
     };
+  }
+
+  /** Reconnects one MCP server of a live session; returns the tool names now offered to the model. */
+  async reconnectMcpServer(sessionId: string, name: string): Promise<readonly string[]> {
+    const runtimeSession = this.requireSession(sessionId).runtimeSession;
+    return (await runtimeSession?.reconnectMcpServer?.(name)) ?? [];
   }
 
   getSession(sessionId: string): SessionSummary | undefined {

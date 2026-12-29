@@ -368,6 +368,7 @@ const SUBAGENT_MAIN_ONLY_TOOLS = new Set([
   "automation",
   "report_outcome",
   "set_session_note",
+  "mcp_sign_in",
   "select_model",
   "issue_claim",
   "github_issue_overlap",

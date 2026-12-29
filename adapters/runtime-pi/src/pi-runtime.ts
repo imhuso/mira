@@ -31,6 +31,7 @@ import {
   formatMiraClientUserAgent,
   resolveMiraProductVersionFromEnv,
 } from "@mira/model-api";
+import { MCP_SIGN_IN_TOOL_NAME } from "@mira/runtime-api";
 import type {
   AgentRuntime,
   ApprovalRequestId,
@@ -117,6 +118,11 @@ import {
   PiMcpCredentialStore,
   probePiMcpServer,
 } from "./pi-mcp-oauth.ts";
+import {
+  createMcpSignInGuidanceExtension,
+  McpSignInTracker,
+  waitForMcpTools,
+} from "./pi-mcp-sign-in.ts";
 import { PiSharedStdioMcpPool } from "./pi-mcp-pool.ts";
 import { createPiStorageArea } from "./storage-area.ts";
 
@@ -1862,6 +1868,7 @@ class PiRuntimeSession implements RuntimeSession {
   private readonly onMarkExpectedPrefixReset?: (
     reason: ExpectedPrefixResetReason,
   ) => void;
+  private readonly onReconnectMcpServer?: (name: string) => Promise<readonly string[]>;
   private readonly onUpdatePromptCache?: (
     config: SessionPromptCacheConfig,
   ) => void;
@@ -1905,6 +1912,7 @@ class PiRuntimeSession implements RuntimeSession {
       patch: RuntimePromptContextUpdate,
     ) => Promise<void> | void,
     onMarkExpectedPrefixReset?: (reason: ExpectedPrefixResetReason) => void,
+    onReconnectMcpServer?: (name: string) => Promise<readonly string[]>,
   ) {
     this.session = session;
     this.cwd = cwd;
@@ -1917,6 +1925,7 @@ class PiRuntimeSession implements RuntimeSession {
     this.onUpdateMcpServers = onUpdateMcpServers;
     this.onUpdatePromptContext = onUpdatePromptContext;
     this.onMarkExpectedPrefixReset = onMarkExpectedPrefixReset;
+    this.onReconnectMcpServer = onReconnectMcpServer;
     this.onUpdatePromptCache = onUpdatePromptCache;
     this.getBackgroundHoldUntil = getBackgroundHoldUntil;
     this.onPromptFinished = onPromptFinished;
@@ -2317,6 +2326,13 @@ class PiRuntimeSession implements RuntimeSession {
     }
     this.onUpdateMcpServers?.(mcpServers);
     await this.session.updateMcpServers?.(mcpServers);
+  }
+
+  async reconnectMcpServer(name: string): Promise<readonly string[]> {
+    if (this.disposed) {
+      throw new Error(`Session "${this.ref.sessionId}" is already disposed`);
+    }
+    return (await this.onReconnectMcpServer?.(name)) ?? [];
   }
 
   async updatePromptContext(patch: RuntimePromptContextUpdate): Promise<void> {
@@ -3145,7 +3161,14 @@ export class PiRuntime implements AgentRuntime {
     let applyMcpServersUpdate:
       | ((nextSpecs: readonly RuntimeMcpServerSpec[]) => void)
       | undefined;
+    let reconnectMcpServer:
+      | ((name: string) => Promise<readonly string[]>)
+      | undefined;
     if (!isExplicitToolless && !opts.ephemeral) {
+      const signInTracker = new McpSignInTracker();
+      const canRequestSignIn = Boolean(
+        opts.tools?.some((t) => t.name === MCP_SIGN_IN_TOOL_NAME),
+      );
       extensionFactories.push(
         createMcpExtension({
           loadConfig: () => ({
@@ -3153,13 +3176,17 @@ export class PiRuntime implements AgentRuntime {
             autoEnableCodemode: false,
             errors: [],
           }),
-          createTransport: this.mcpStdioPool.createTransport,
+          createTransport: signInTracker.wrap(this.mcpStdioPool.createTransport),
           credentials: this.mcpCredentials.asExtensionCredentials(),
           logPath: path.join(this.agentDir, "mcp.log"),
         }),
       );
+      if (canRequestSignIn) {
+        extensionFactories.push(createMcpSignInGuidanceExtension(signInTracker));
+      }
       const miraMcpBridgeExtension: ExtensionFactory = (pi) => {
         const currentConfigs = new Map<string, string>();
+        const configs = new Map<string, PiMcpServerConfig>();
         const syncSpecs = (specs: readonly RuntimeMcpServerSpec[]) => {
           const nextEntries = new Map<string, PiMcpServerEntry>();
           for (const spec of specs) {
@@ -3172,6 +3199,8 @@ export class PiRuntime implements AgentRuntime {
             if (!nextEntries.has(prevName)) {
               pi.unregisterMcpServer(prevName);
               currentConfigs.delete(prevName);
+              configs.delete(prevName);
+              signInTracker.delete(prevName);
             }
           }
           for (const [name, entry] of nextEntries) {
@@ -3179,8 +3208,21 @@ export class PiRuntime implements AgentRuntime {
             if (currentConfigs.get(name) !== serialized) {
               pi.registerMcpServer(name, entry.config);
               currentConfigs.set(name, serialized);
+              configs.set(name, entry.config);
             }
           }
+        };
+        reconnectMcpServer = async (name) => {
+          const config = configs.get(name);
+          if (!config) return [];
+          signInTracker.delete(name);
+          pi.unregisterMcpServer(name);
+          // PI compares the registered servers when it handles the change, so
+          // the removal must be handled before the server is registered again.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          if (configs.get(name) !== config) return [];
+          pi.registerMcpServer(name, config);
+          return waitForMcpTools(pi, name, () => signInTracker.has(name));
         };
         syncSpecs(opts.mcpServers ?? []);
         applyMcpServersUpdate = syncSpecs;
@@ -3951,6 +3993,7 @@ export class PiRuntime implements AgentRuntime {
       (reason) => {
         this.cacheTracker.markExpectedReset(rawSessionId, reason);
       },
+      reconnectMcpServer,
     );
     wrappedRef = wrapped;
     this.activeSessions.set(wrapped.ref.sessionId, wrapped);
