@@ -134,6 +134,7 @@ export function ConfirmDialog({
         open={open}
         onClose={onCancel}
         ariaLabel={activeCopy.title}
+        ariaDescribedBy={descId}
         size="sm"
         layer="nested"
         busy={busy}
@@ -161,7 +162,7 @@ export function ConfirmDialog({
           }
         />
         <div className="px-4 py-3">
-          <p className="text-[12.5px] leading-[19px] text-[var(--fg-muted)]">
+          <p id={descId} className="text-[12.5px] leading-[19px] text-[var(--fg-muted)]">
             {activeCopy.description}
           </p>
           {children}

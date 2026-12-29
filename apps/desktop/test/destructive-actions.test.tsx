@@ -280,6 +280,30 @@ describe("ConfirmDialog layering", () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
+  it("describes a stacked dialog with its description text", () => {
+    render(
+      <Dialog open onClose={() => {}} ariaLabel="Parent">
+        <ConfirmDialog {...confirmProps} onConfirm={() => {}} />
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Sure?" });
+    const ids = dialog.getAttribute("aria-describedby")?.split(" ") ?? [];
+    expect(ids).toHaveLength(1);
+    const matches = document.querySelectorAll(`[id="${ids[0]}"]`);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.textContent).toBe(confirmProps.description);
+  });
+
+  it("leaves a dialog without a description undescribed", () => {
+    render(
+      <Dialog open onClose={() => {}} ariaLabel="Plain">
+        <p>Body</p>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Plain" });
+    expect(dialog.hasAttribute("aria-describedby")).toBe(false);
+  });
+
   it("keeps the plain alert dialog elsewhere", () => {
     render(<ConfirmDialog {...confirmProps} onConfirm={() => {}} />);
     expect(screen.getByRole("alertdialog")).toBeTruthy();
