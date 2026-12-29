@@ -5,6 +5,8 @@
  */
 
 const PRIORITY_TEXT_KEYS = ["summary", "result", "output", "message", "error"] as const;
+const META_KEYS = new Set(["truncated", "fullResult", "originalChars", "omittedItems"]);
+const INFORMAL_DELIVERY_LINE_RE = /^_?\(?\s*Informal delivery\b[^)\n]*\)?_?$/i;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -26,60 +28,198 @@ function trimString(value: string, maxStrLen: number): string {
   return `${value.slice(0, maxStrLen - 1)}…`;
 }
 
+function mergeOmittedItems(
+  base: Record<string, number>,
+  extra: Record<string, number>,
+): Record<string, number> {
+  const out: Record<string, number> = { ...base };
+  for (const [k, v] of Object.entries(extra)) {
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+      out[k] = (out[k] ?? 0) + v;
+    }
+  }
+  return out;
+}
+
+function extractExistingMeta(
+  data: unknown,
+  fallbackOriginalChars?: number,
+): {
+  readonly fullResult?: string;
+  readonly originalChars?: number;
+  readonly omittedItems: Record<string, number>;
+} {
+  if (!isPlainObject(data)) {
+    return {
+      ...(fallbackOriginalChars !== undefined ? { originalChars: fallbackOriginalChars } : {}),
+      omittedItems: {},
+    };
+  }
+  const fullResult = typeof data.fullResult === "string" ? data.fullResult : undefined;
+  const originalChars =
+    typeof data.originalChars === "number" && Number.isFinite(data.originalChars)
+      ? data.originalChars
+      : fallbackOriginalChars;
+  const omittedItems: Record<string, number> = {};
+  if (isPlainObject(data.omittedItems)) {
+    for (const [k, v] of Object.entries(data.omittedItems)) {
+      if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+        omittedItems[k] = v;
+      }
+    }
+  }
+  return {
+    ...(fullResult !== undefined ? { fullResult } : {}),
+    ...(originalChars !== undefined ? { originalChars } : {}),
+    omittedItems,
+  };
+}
+
 function trimValueAtLimits(
   value: unknown,
-  maxStrLen: number,
+  maxNonPriorityStrLen: number,
   maxArrayLen: number,
   maxDepth: number,
-  depth = 0,
-  omitted?: Record<string, number>,
+  depth: number,
+  omitted: Record<string, number>,
   fieldKey?: string,
 ): unknown {
   if (typeof value === "string") {
-    return trimString(value, maxStrLen);
+    return trimString(value, maxNonPriorityStrLen);
   }
   if (Array.isArray(value)) {
+    if (depth >= maxDepth) {
+      if (value.length > 0 && fieldKey) {
+        omitted[fieldKey] = (omitted[fieldKey] ?? 0) + value.length;
+      }
+      return undefined;
+    }
     const keep = Math.max(0, maxArrayLen);
-    if (value.length > keep && omitted && fieldKey) {
+    if (value.length > keep && fieldKey) {
       omitted[fieldKey] = (omitted[fieldKey] ?? 0) + (value.length - keep);
     }
-    if (depth >= maxDepth) return [];
-    return value
-      .slice(0, keep)
-      .map((item) => trimValueAtLimits(item, maxStrLen, maxArrayLen, maxDepth, depth + 1));
+    const items: unknown[] = [];
+    for (const item of value.slice(0, keep)) {
+      const trimmedItem = trimValueAtLimits(
+        item,
+        maxNonPriorityStrLen,
+        maxArrayLen,
+        maxDepth,
+        depth + 1,
+        omitted,
+        fieldKey,
+      );
+      if (trimmedItem !== undefined) {
+        items.push(trimmedItem);
+      }
+    }
+    return items.length > 0 ? items : undefined;
   }
   if (isPlainObject(value)) {
     if (depth >= maxDepth) {
       const kept: Record<string, unknown> = {};
       for (const key of PRIORITY_TEXT_KEYS) {
         if (typeof value[key] === "string") {
-          kept[key] = trimString(value[key] as string, maxStrLen);
+          kept[key] = trimString(value[key] as string, maxNonPriorityStrLen);
         }
       }
-      return kept;
+      return Object.keys(kept).length > 0 ? kept : undefined;
     }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = trimValueAtLimits(v, maxStrLen, maxArrayLen, maxDepth, depth + 1, omitted, k);
+      if (depth === 0 && (META_KEYS.has(k) || PRIORITY_TEXT_KEYS.includes(k as (typeof PRIORITY_TEXT_KEYS)[number]))) {
+        continue;
+      }
+      const next = trimValueAtLimits(
+        v,
+        maxNonPriorityStrLen,
+        maxArrayLen,
+        maxDepth,
+        depth + 1,
+        omitted,
+        depth === 0 ? k : fieldKey,
+      );
+      if (next !== undefined) {
+        out[k] = next;
+      }
     }
-    return out;
+    return Object.keys(out).length > 0 ? out : undefined;
   }
   return value;
 }
 
+function attachPriorityTextFields(
+  base: Record<string, unknown>,
+  content: Record<string, unknown>,
+  meta: Record<string, unknown>,
+  safeBudget: number,
+): Record<string, unknown> {
+  const priorityEntries = PRIORITY_TEXT_KEYS.filter((k) => typeof base[k] === "string").map(
+    (k) => [k, base[k] as string] as const,
+  );
+  if (priorityEntries.length === 0) {
+    return { ...content, ...meta };
+  }
+
+  // First try keeping all priority text fields untruncated.
+  const fullCandidate: Record<string, unknown> = { ...content, ...meta };
+  for (const [k, v] of priorityEntries) {
+    fullCandidate[k] = v;
+  }
+  if (serializeYieldText(fullCandidate).length <= safeBudget) {
+    return fullCandidate;
+  }
+
+  // Give priority text fields all remaining budget after content + metadata.
+  const baseObj: Record<string, unknown> = { ...content, ...meta };
+  for (const [k] of priorityEntries) {
+    baseObj[k] = "";
+  }
+  const overhead = serializeYieldText(baseObj).length;
+  const remaining = Math.max(0, safeBudget - overhead);
+
+  // Allocate budget starting with the first priority key (e.g. `summary`).
+  let left = remaining;
+  const result: Record<string, unknown> = { ...content, ...meta };
+  for (const [k, v] of priorityEntries) {
+    if (left <= 0) {
+      result[k] = "";
+      continue;
+    }
+    const trimmed = trimString(v, left);
+    result[k] = trimmed;
+    left = Math.max(0, left - trimmed.length);
+  }
+  return result;
+}
+
 /**
  * Structurally trims a JSON value to fit within `budget` characters while keeping it
- * valid JSON. Prioritizes text fields (`summary`, `result`, `output`, `message`, `error`),
- * shortens arrays (recording dropped counts in `omittedItems`), and reduces deep nesting last.
+ * valid JSON. Preserves `truncated`, `fullResult`, `originalChars` (first value), and
+ * sums `omittedItems`. Shortens arrays and nested values first, then gives priority
+ * text fields (`summary`, `result`, `output`, `message`, `error`) all remaining budget.
  */
 export function trimJsonValueStructurally(
   data: unknown,
   budget: number,
-  meta: Record<string, unknown> = {},
+  extraMeta: Record<string, unknown> = {},
 ): Record<string, unknown> {
   const safeBudget = Math.max(0, Math.floor(budget));
   const fits = (obj: Record<string, unknown>): boolean =>
     serializeYieldText(obj).length <= safeBudget;
+
+  const existingMeta = extractExistingMeta(
+    data,
+    typeof extraMeta.originalChars === "number" ? extraMeta.originalChars : undefined,
+  );
+  const baseMeta: Record<string, unknown> = {
+    ...extraMeta,
+    truncated: true,
+    ...(existingMeta.fullResult !== undefined ? { fullResult: existingMeta.fullResult } : {}),
+    ...(existingMeta.originalChars !== undefined
+      ? { originalChars: existingMeta.originalChars }
+      : {}),
+  };
 
   const base: Record<string, unknown> = isPlainObject(data)
     ? data
@@ -87,44 +227,56 @@ export function trimJsonValueStructurally(
       ? { items: data }
       : { summary: serializeYieldText(data) };
 
-  // Progressive tightening steps: trim strings, shorten arrays, then lower max depth.
-  const schedules: Array<{ str: number; arr: number; depth: number }> = [
-    { str: Math.max(160, Math.floor(safeBudget / 3)), arr: 20, depth: 6 },
-    { str: Math.max(120, Math.floor(safeBudget / 4)), arr: 10, depth: 4 },
-    { str: Math.max(80, Math.floor(safeBudget / 6)), arr: 5, depth: 3 },
-    { str: Math.max(48, Math.floor(safeBudget / 10)), arr: 3, depth: 2 },
-    { str: 32, arr: 1, depth: 1 },
-    { str: 16, arr: 0, depth: 1 },
+  // Shorten arrays & nested values first; priority text fields get whatever budget remains.
+  const schedules: Array<{ nonPriStr: number; arr: number; depth: number }> = [
+    { nonPriStr: 160, arr: 20, depth: 5 },
+    { nonPriStr: 120, arr: 10, depth: 4 },
+    { nonPriStr: 80, arr: 5, depth: 3 },
+    { nonPriStr: 48, arr: 3, depth: 2 },
+    { nonPriStr: 32, arr: 1, depth: 1 },
+    { nonPriStr: 16, arr: 0, depth: 1 },
   ];
 
   for (const step of schedules) {
-    const omitted: Record<string, number> = {};
-    const trimmed = trimValueAtLimits(base, step.str, step.arr, step.depth, 0, omitted) as Record<
-      string,
-      unknown
-    >;
-    const candidate: Record<string, unknown> = {
-      ...trimmed,
-      ...meta,
+    const newlyOmitted: Record<string, number> = {};
+    const trimmedContent =
+      (trimValueAtLimits(
+        base,
+        step.nonPriStr,
+        step.arr,
+        step.depth,
+        0,
+        newlyOmitted,
+      ) as Record<string, unknown> | undefined) ?? {};
+    const omitted = mergeOmittedItems(existingMeta.omittedItems, newlyOmitted);
+    const meta: Record<string, unknown> = {
+      ...baseMeta,
       ...(Object.keys(omitted).length > 0 ? { omittedItems: omitted } : {}),
     };
+    const candidate = attachPriorityTextFields(base, trimmedContent, meta, safeBudget);
     if (fits(candidate)) return candidate;
   }
 
-  // Last resort: keep only priority text fields, shortened to fit alongside metadata.
-  for (const key of PRIORITY_TEXT_KEYS) {
-    const val = base[key];
-    if (typeof val !== "string") continue;
-    const overhead = serializeYieldText({ [key]: "", ...meta }).length;
-    const avail = Math.max(0, safeBudget - overhead);
-    const candidate: Record<string, unknown> = { [key]: trimString(val, avail), ...meta };
-    if (fits(candidate)) return candidate;
+  // Last resort: drop all non-priority fields and give remaining budget to priority text fields.
+  const droppedOmitted: Record<string, number> = {};
+  for (const [k, v] of Object.entries(base)) {
+    if (META_KEYS.has(k) || PRIORITY_TEXT_KEYS.includes(k as (typeof PRIORITY_TEXT_KEYS)[number])) {
+      continue;
+    }
+    if (Array.isArray(v) && v.length > 0) {
+      droppedOmitted[k] = v.length;
+    }
   }
+  const finalOmitted = mergeOmittedItems(existingMeta.omittedItems, droppedOmitted);
+  const finalMeta: Record<string, unknown> = {
+    ...baseMeta,
+    ...(Object.keys(finalOmitted).length > 0 ? { omittedItems: finalOmitted } : {}),
+  };
+  const priorityOnly = attachPriorityTextFields(base, {}, finalMeta, safeBudget);
+  if (fits(priorityOnly)) return priorityOnly;
 
   // Tiny budget fallback: always return a valid plain object with metadata.
-  const overhead = serializeYieldText({ ...meta }).length;
-  if (safeBudget >= overhead) return { ...meta };
-  return { ...meta };
+  return { ...finalMeta };
 }
 
 /**
@@ -132,7 +284,11 @@ export function trimJsonValueStructurally(
  * structure-preserving trim that always returns a valid plain object.
  * Over-budget views carry `truncated`, `fullResult` (`agent://<id>`) and `originalChars`.
  */
-export function yieldDeliveryView(data: unknown, budget: number | undefined, agentId: string): unknown {
+export function yieldDeliveryView(
+  data: unknown,
+  budget: number | undefined,
+  agentId: string,
+): unknown {
   if (budget === undefined || budget <= 0 || data === undefined) return data;
   const serialized = serializeYieldText(data);
   const originalChars = serialized.length;
@@ -143,8 +299,9 @@ export function yieldDeliveryView(data: unknown, budget: number | undefined, age
 }
 
 /**
- * Truncates an inbox item body to `limit` characters. When the body is raw JSON or a
- * fenced JSON block, trims it structurally so the delivered JSON stays parseable.
+ * Truncates an inbox item body to `limit` characters. Recognizes raw JSON, fenced JSON
+ * blocks, fenced JSON followed by Markdown, and a leading "Informal delivery" line.
+ * Keeps JSON parseable and preserves `originalChars` when the body was already trimmed.
  */
 export function trimBodyStructurally(
   body: string,
@@ -155,22 +312,64 @@ export function trimBodyStructurally(
     return { text: body, truncated: false, originalChars };
   }
 
-  const trimmed = body.trim();
-  const fenceMatch = /^```(json)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed);
-  const jsonCandidate = fenceMatch ? fenceMatch[2]!.trim() : trimmed;
-  if (jsonCandidate.startsWith("{") || jsonCandidate.startsWith("[")) {
+  let prefix = "";
+  let rest = body.trim();
+  const firstNewline = rest.indexOf("\n");
+  if (firstNewline > 0) {
+    const firstLine = rest.slice(0, firstNewline).trim();
+    if (INFORMAL_DELIVERY_LINE_RE.test(firstLine)) {
+      prefix = `${firstLine}\n\n`;
+      rest = rest.slice(firstNewline + 1).trim();
+    }
+  }
+
+  const fenceMatch = /^```(?:json)?\s*\n([\s\S]*?)\n```([\s\S]*)$/i.exec(rest);
+  if (fenceMatch) {
+    const jsonCandidate = fenceMatch[1]!.trim();
+    const trailing = fenceMatch[2]!.trim();
+    if (jsonCandidate.startsWith("{") || jsonCandidate.startsWith("[")) {
+      try {
+        const parsed: unknown = JSON.parse(jsonCandidate);
+        const fenceOverhead = prefix.length + 12; // ```json\n ... \n```
+        const trailingKeep = trailing
+          ? Math.min(trailing.length, Math.max(0, Math.floor((limit - fenceOverhead) * 0.2)))
+          : 0;
+        const innerLimit = Math.max(0, limit - fenceOverhead - (trailingKeep > 0 ? trailingKeep + 2 : 0));
+        const reduced = trimJsonValueStructurally(parsed, innerLimit, {
+          truncated: true,
+          originalChars,
+        });
+        const preservedOriginalChars =
+          typeof reduced.originalChars === "number" && Number.isFinite(reduced.originalChars)
+            ? reduced.originalChars
+            : originalChars;
+        const jsonText = JSON.stringify(reduced);
+        const tailText = trailingKeep > 0 ? `\n\n${trailing.slice(0, trailingKeep).trimEnd()}` : "";
+        return {
+          text: `${prefix}\`\`\`json\n${jsonText}\n\`\`\`${tailText}`,
+          truncated: true,
+          originalChars: preservedOriginalChars,
+        };
+      } catch {
+        // Not valid JSON; fall through to prose trimming.
+      }
+    }
+  } else if (rest.startsWith("{") || rest.startsWith("[")) {
     try {
-      const parsed: unknown = JSON.parse(jsonCandidate);
-      const innerLimit = fenceMatch ? Math.max(0, limit - 12) : limit;
+      const parsed: unknown = JSON.parse(rest);
+      const innerLimit = Math.max(0, limit - prefix.length);
       const reduced = trimJsonValueStructurally(parsed, innerLimit, {
         truncated: true,
         originalChars,
       });
-      const jsonText = JSON.stringify(reduced);
+      const preservedOriginalChars =
+        typeof reduced.originalChars === "number" && Number.isFinite(reduced.originalChars)
+          ? reduced.originalChars
+          : originalChars;
       return {
-        text: fenceMatch ? `\`\`\`json\n${jsonText}\n\`\`\`` : jsonText,
+        text: `${prefix}${JSON.stringify(reduced)}`,
         truncated: true,
-        originalChars,
+        originalChars: preservedOriginalChars,
       };
     } catch {
       // Not valid JSON; fall through to prose trimming.

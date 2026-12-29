@@ -4,7 +4,7 @@ import { formatInboxDelivery } from "../src/session-inbox.ts";
 import { trimBodyStructurally, yieldDeliveryView } from "../src/yield-delivery.ts";
 
 describe("structural yield and inbox trimming", () => {
-  it("trims over-budget yield payloads structurally and records omittedItems", () => {
+  it("trims over-budget yield payloads structurally, prioritizes summary, and records omittedItems", () => {
     const payload = {
       summary: "Summary text. ".repeat(120),
       changed_files: Array.from({ length: 100 }, (_, i) => `packages/app/src/file-${i}.ts`),
@@ -26,6 +26,7 @@ describe("structural yield and inbox trimming", () => {
     expect(result.omittedItems).toBeObject();
     expect((result.omittedItems as Record<string, number>).changed_files).toBeGreaterThan(0);
     expect(typeof result.summary).toBe("string");
+    expect((result.summary as string).length).toBeGreaterThan(300);
     expect(JSON.stringify(result).length).toBeLessThanOrEqual(800);
   });
 
@@ -49,7 +50,60 @@ describe("structural yield and inbox trimming", () => {
     expect(tinyOut.fullResult).toBe("agent://a3");
   });
 
-  it("keeps raw and fenced JSON parseable in trimBodyStructurally", () => {
+  it("preserves metadata across two sequential trims (yieldDeliveryView then formatInboxDelivery)", () => {
+    const payload = {
+      summary: "All checks completed with minor notes. ".repeat(40),
+      changed_files: Array.from({ length: 100 }, (_, i) => `packages/app/src/module-${i}.ts`),
+      findings: {
+        a: {
+          b: {
+            c: {
+              items: ["f1", "f2", "f3", "f4"],
+              notes: "Deep detail. ".repeat(40),
+            },
+          },
+        },
+      },
+    };
+    const rawLen = JSON.stringify(payload).length;
+    const step1 = yieldDeliveryView(payload, 900, "agent_abcdef123456") as Record<string, unknown>;
+    expect(step1.truncated).toBe(true);
+    expect(step1.fullResult).toBe("agent://agent_abcdef123456");
+    expect(step1.originalChars).toBe(rawLen);
+
+    const item: InboxRecord = {
+      id: "inb_seq",
+      sessionId: "sess_1",
+      kind: "agent.result",
+      sourceId: "agent_abcdef123456",
+      payload: {
+        agentId: "agent_abcdef123456",
+        name: "coder",
+        body: `\`\`\`json\n${JSON.stringify(step1)}\n\`\`\``,
+      },
+      createdAt: Date.now(),
+    };
+    const formatted = formatInboxDelivery([item], 450);
+    const meta = formatted.meta.items[0]!;
+    expect(meta.truncated).toBe(true);
+    // Must preserve the FIRST originalChars, not the smaller step1 string length.
+    expect(meta.originalChars).toBe(rawLen);
+
+    const match = /^```json\n([\s\S]+?)\n```/.exec(meta.body!);
+    expect(match).not.toBeNull();
+    const step2 = JSON.parse(match![1]!) as Record<string, unknown>;
+    expect(step2.truncated).toBe(true);
+    expect(step2.fullResult).toBe("agent://agent_abcdef123456");
+    expect(step2.originalChars).toBe(rawLen);
+    expect(typeof step2.summary).toBe("string");
+    expect((step2.summary as string).length).toBeGreaterThan(100);
+    // Omitted counts must be summed, never overwritten or lost.
+    const omitted = step2.omittedItems as Record<string, number>;
+    const keptFiles = Array.isArray(step2.changed_files) ? step2.changed_files.length : 0;
+    expect(omitted.changed_files + keptFiles).toBe(100);
+  });
+
+  it("keeps raw, fenced, fenced+markdown, and informal-delivery JSON parseable in trimBodyStructurally", () => {
     const large = {
       summary: "Done ".repeat(100),
       changed_files: Array.from({ length: 100 }, (_, i) => `src/f-${i}.ts`),
@@ -66,6 +120,35 @@ describe("structural yield and inbox trimming", () => {
     const match = /^```json\n([\s\S]+)\n```$/.exec(trimmedFenced.text);
     expect(match).not.toBeNull();
     expect(() => JSON.parse(match![1]!)).not.toThrow();
+
+    const withMarkdown = `(Informal delivery — no yield call)\n\n\`\`\`json\n${raw}\n\`\`\`\n\nExtra trailing markdown note.`;
+    const trimmedMd = trimBodyStructurally(withMarkdown, 450);
+    expect(trimmedMd.truncated).toBe(true);
+    expect(trimmedMd.text).toContain("(Informal delivery");
+    const mdMatch = /```json\n([\s\S]+?)\n```/.exec(trimmedMd.text);
+    expect(mdMatch).not.toBeNull();
+    expect(() => JSON.parse(mdMatch![1]!)).not.toThrow();
+  });
+
+  it("omits empty objects and counts arrays emptied by depth limit", () => {
+    const deep = {
+      summary: "ok",
+      nested: {
+        emptyWrap: {
+          deepArr: [
+            "alpha-item-detail-001",
+            "beta-item-detail-002",
+            "gamma-item-detail-003",
+            "delta-item-detail-004",
+          ],
+        },
+      },
+    };
+    const out = yieldDeliveryView(deep, 130, "agent_deep") as Record<string, unknown>;
+    expect(out.truncated).toBe(true);
+    expect(out.nested).toBeUndefined();
+    const omitted = out.omittedItems as Record<string, number> | undefined;
+    expect(omitted?.nested).toBe(4);
   });
 
   it("uses payload.message in formatInboxDelivery and sets originalChars on truncated JSON", () => {
