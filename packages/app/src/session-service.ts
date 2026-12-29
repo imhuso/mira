@@ -44,6 +44,7 @@ import type {
   AgentReasonCode,
   AgentReasonParams,
   SessionAgentQueueSummary,
+  SessionLaunchOptions,
   AgentModelSwitchRecord,
   AgentTerminationRecord,
   Store,
@@ -943,7 +944,7 @@ export interface SessionWorktreeState {
   readonly suggestedBranch?: string;
 }
 
-export interface CreateSessionOptions extends SessionOptions {
+export interface CreateSessionOptions extends SessionOptions, SessionLaunchOptions {
   /**
    * When true, worktree creation is deferred to the Agent upon starting the
    * session rather than eagerly creating a worktree on disk before a prompt.
@@ -954,16 +955,6 @@ export interface CreateSessionOptions extends SessionOptions {
    * without polluting the visible user prompt.
    */
   readonly worktreeBranch?: string;
-  /**
-   * Optional explicit team mode toggle at session creation time.
-   * When `true`, enables & user-locks team mode before the first turn and trims lead write tools.
-   * When `false`, explicitly disables team mode for this session (overriding project default).
-   */
-  readonly teamMode?: boolean;
-  /** Optional upward-only rigor raise (`strict`) at session creation time. */
-  readonly rigor?: "strict";
-  /** Optional explicit team shape (`solo` | `delegate` | `boost` | `swarm` | `milestone`). */
-  readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
   /** Optional deterministic opening rigor prediction inputs. */
   readonly rigorPredictionInput?: {
     readonly text?: string;
@@ -10443,6 +10434,23 @@ export class SessionService {
         "NO_MODEL_CONFIGURED",
         -32004,
         "没有可用模型，请在设置→模型里添加",
+      );
+    }
+
+    // A team lead needs Mira's team tools, delivered in-process or over the MCP bridge.
+    // Checked before any worktree or session record exists.
+    const runtimeCaps = runtime.capabilities();
+    if (
+      opts.teamMode === true &&
+      !rawParentSessionId &&
+      runtimeCaps.inProcessTools === false &&
+      !runtimeCaps.mcp
+    ) {
+      throw new AppError(
+        "CAPABILITY_UNSUPPORTED",
+        -32010,
+        `Runtime "${targetRuntimeId}" cannot run team mode: it supports neither in-process tools nor MCP`,
+        { runtimeId: targetRuntimeId, capability: "teamMode" },
       );
     }
 

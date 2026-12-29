@@ -1,3 +1,4 @@
+import type { SessionLaunchOptions } from "@mira/store-api";
 import type { JsonSchema } from "@mira/ui-api";
 import { create } from "zustand";
 import { getCoreClient } from "./session-store.ts";
@@ -27,6 +28,7 @@ export type AutomationActionView =
       readonly model?: string;
       readonly permissionMode?: AutomationPermissionModeView;
       readonly worktree?: boolean;
+      readonly launch?: SessionLaunchOptions;
     }
   | {
       readonly kind: "command";
