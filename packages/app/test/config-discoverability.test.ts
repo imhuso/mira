@@ -57,6 +57,15 @@ describe("config discoverability", () => {
     expect(missing).toEqual([]);
   });
 
+  it("reads the current value of every listed key", async () => {
+    const unreadable: string[] = [];
+    for (const { key } of listConfigKeyMetadata()) {
+      const command = key.startsWith("memory.") ? "config.explain" : "config.get";
+      await router.dispatch(command, { key }).catch(() => unreadable.push(key));
+    }
+    expect(unreadable).toEqual([]);
+  });
+
   it("notification.channel.set switches one channel and leaves the others alone", async () => {
     const read = async () =>
       ((await router.dispatch("config.get", { key: "notifications" })) as {
