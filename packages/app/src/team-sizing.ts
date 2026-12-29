@@ -156,6 +156,8 @@ const CROSS_FE_BE_TEXT_RE =
 const BACKEND_TEXT_RE = /\b(?:backend|server[- ]side)\b|后端|服务端/i;
 const FRONTEND_TEXT_RE = /\b(?:frontend|client[- ]side)\b|前端|界面层/i;
 
+const DOC_OR_CONFIG_TOP_DIRS = new Set(["docs", "doc", "config", "configs"]);
+
 const COPY_OR_CONFIG_LABEL_RE =
   /\b(?:docs?|documentation|typo|copy|i18n|l10n|locale|translation|config(?:-only)?)\b/i;
 
@@ -445,7 +447,38 @@ export function computeTeamSizingSuggestion(input: ComputeTeamSizingInput): Team
 
   const concreteFiles = mentionedPaths.filter((p) => !p.endsWith("/") && !p.includes("*"));
   const hasWildcardOrBareDir = mentionedPaths.some((p) => p.endsWith("/") || p.includes("*"));
+  const hasDirScopeOrWildcard = mentionedPaths.some(
+    (p) =>
+      p.endsWith("/") ||
+      p.includes("*") ||
+      !ANY_FILE_EXTENSION_RE.test(p.split("/").pop() ?? ""),
+  );
   const nonDocConfigFiles = concreteFiles.filter((p) => !DOC_OR_CONFIG_FILE_RE.test(p));
+  const codeTopLevelDirs = topLevelDirs.filter((dir) => {
+    const firstSeg = dir.split("/")[0]?.toLowerCase() ?? "";
+    if (DOC_OR_CONFIG_TOP_DIRS.has(firstSeg)) return false;
+    const dirLower = dir.toLowerCase();
+    const pathsInDir = mentionedPaths.filter((p) => {
+      const pLower = p.toLowerCase();
+      return pLower === dirLower || pLower.startsWith(`${dirLower}/`);
+    });
+    if (
+      pathsInDir.length > 0 &&
+      pathsInDir.every(
+        (p) => !p.endsWith("/") && !p.includes("*") && DOC_OR_CONFIG_FILE_RE.test(p),
+      )
+    ) {
+      return false;
+    }
+    return true;
+  });
+  const isMultiModuleRefactor = MULTI_MODULE_REFACTOR_RE.test(combinedText);
+  const isSubstantialCrossDir =
+    codeTopLevelDirs.length >= 3 ||
+    (codeTopLevelDirs.length === 2 &&
+      (hasDirScopeOrWildcard || isMultiModuleRefactor || nonDocConfigFiles.length >= 4)) ||
+    (hasFrontendBackendPair && isMultiModuleRefactor);
+
   const allMentionedAreDocsOrConfig =
     concreteFiles.length >= 1 &&
     !hasWildcardOrBareDir &&
@@ -455,7 +488,7 @@ export function computeTeamSizingSuggestion(input: ComputeTeamSizingInput): Team
   const hasCopyOrConfigWording =
     (labels.some((l) => COPY_OR_CONFIG_LABEL_RE.test(l)) ||
       COPY_OR_CONFIG_TEXT_RE.test(combinedText)) &&
-    !MULTI_MODULE_REFACTOR_RE.test(combinedText) &&
+    !isMultiModuleRefactor &&
     !hasWildcardOrBareDir &&
     nonDocConfigFiles.length <= 1;
 
@@ -469,12 +502,7 @@ export function computeTeamSizingSuggestion(input: ComputeTeamSizingInput): Team
   let recommendation: TeamSizingProfile;
   let rawReason: string;
 
-  if (
-    effectiveIssueCount >= 2 ||
-    topLevelDirs.length >= 2 ||
-    hasMigration ||
-    hasFrontendBackendPair
-  ) {
+  if (effectiveIssueCount >= 2 || isSubstantialCrossDir || hasMigration) {
     recommendation = "slices";
     const parts: string[] = [];
     if (effectiveIssueCount >= 2) {
@@ -482,19 +510,19 @@ export function computeTeamSizingSuggestion(input: ComputeTeamSizingInput): Team
         isEn ? `${effectiveIssueCount} issues referenced` : `关联 ${effectiveIssueCount} 个 Issue`,
       );
     }
-    if (topLevelDirs.length >= 2) {
-      const preview = topLevelDirs.slice(0, 4).join(isEn ? ", " : "、");
+    if (codeTopLevelDirs.length >= 2) {
+      const preview = codeTopLevelDirs.slice(0, 4).join(isEn ? ", " : "、");
       parts.push(
         isEn
-          ? `spans ${topLevelDirs.length} top-level directories (${preview})`
-          : `跨越 ${topLevelDirs.length} 个独立目录（${preview}）`,
+          ? `spans ${codeTopLevelDirs.length} top-level directories (${preview})`
+          : `跨越 ${codeTopLevelDirs.length} 个独立目录（${preview}）`,
       );
     }
     if (hasMigration) {
       parts.push(isEn ? "includes database/schema migration" : "含数据库/表结构迁移");
     }
-    if (hasFrontendBackendPair && topLevelDirs.length < 2) {
-      parts.push(isEn ? "spans frontend and backend changes" : "跨前后端联动改动");
+    if (hasFrontendBackendPair && codeTopLevelDirs.length < 2) {
+      parts.push(isEn ? "spans frontend and backend refactor" : "跨前后端多模块改造");
     }
     rawReason = parts.join(isEn ? ", " : "、");
   } else if (isCopyOrConfigOrSingleFile) {
@@ -510,7 +538,17 @@ export function computeTeamSizingSuggestion(input: ComputeTeamSizingInput): Team
       : `纯文案/配置或单文件小改${fileNote}`;
   } else {
     recommendation = "solo+verify";
-    if (topLevelDirs.length === 1) {
+    if (topLevelDirs.length >= 2 || hasFrontendBackendPair) {
+      const preview =
+        topLevelDirs.length >= 2 ? topLevelDirs.slice(0, 4).join(isEn ? ", " : "、") : "";
+      rawReason = isEn
+        ? preview
+          ? `small cross-layer change (${preview}); 1 author + verification avoids split coordination overhead`
+          : "small cross-layer change; 1 author + verification avoids split coordination overhead"
+        : preview
+          ? `小范围跨层改动（${preview}），拆多作者协调成本高于收益，建议单作者+独立核验`
+          : "小范围跨层改动，拆多作者协调成本高于收益，建议单作者+独立核验";
+    } else if (topLevelDirs.length === 1) {
       rawReason = isEn
         ? `scoped to 1 top-level directory (${topLevelDirs[0]}) without migration`
         : `改动集中在单顶层目录（${topLevelDirs[0]}）且无迁移`;

@@ -33,6 +33,7 @@ import {
   type Store,
 } from "@mira/store-api";
 import {
+  detectReadOnlyBriefDemands,
   findCapableRoles,
   formatCapableRoleCandidates,
   formatFailureReasonLabel,
@@ -3420,6 +3421,21 @@ export class AgentService {
             ? `Another teammate is already working on the same task under a different role: ${formatInFlight(activeSameTask)}. Confirm this is an intentional role switch rather than duplicate work.`
             : `已有其他角色的在途队员在做同一工作：${formatInFlight(activeSameTask)}。请确认这是有意改派，避免多方重复执行。`,
         );
+      }
+
+      if (resolved.role.readOnly) {
+        const demanded = detectReadOnlyBriefDemands(assignment);
+        if (demanded.length > 0) {
+          const capableCandidates = findCapableRoles(
+            discoveredRoles,
+            demanded,
+            parentAgent ? parentRoleSpawns : undefined,
+          );
+          const capableList = formatCapableRoleCandidates(capableCandidates, true);
+          warnings.push(
+            `Role "${resolved.role.name}" (teammate "${name}") is read-only (no bash/shell and cannot write workspace files), but the brief appears to request [${demanded.join(", ")}]. If workspace writes or shell commands are required, dispatch a capable role instead (${capableList}) or declare capabilities: [${demanded.map((c) => JSON.stringify(c)).join(", ")}].`,
+          );
+        }
       }
 
       // Non-transient failure guard: block re-dispatching the exact same role + normalized

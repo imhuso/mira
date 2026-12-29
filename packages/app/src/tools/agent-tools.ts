@@ -228,7 +228,7 @@ export function buildTaskToolDefinition(
   return {
     name: "task",
     description:
-      "Dispatch concurrent subagents via `tasks[]` with optional shared `context`. Declare `capabilities` (`write`/`exec`/`network`/`browser`) when required so Core verifies role tools before creation. Non-blocking roles return immediately and deliver results via session inbox (do not poll)." +
+      "Dispatch concurrent subagents via `tasks[]` with optional shared `context`. Declare `capabilities` (`write`/`exec`/`network`/`browser`) when required so Core verifies role tools before creation. Read-only roles (e.g. reviewer, scout) have no bash/shell and cannot write workspace files (including temp/* reports); assign tasks needing shell commands (such as git diff) or file writes to a writable role (e.g. task, qa, coder). Non-blocking roles return immediately and deliver results via session inbox (do not poll)." +
       formatAvailableRolesDescription(roles),
     inputSchema: {
       type: "object",
