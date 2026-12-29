@@ -14,6 +14,7 @@ import {
 import {
   CoreWsClient,
   discoverCoreBootstrap,
+  isSessionNotFoundError,
 } from "../lib/core-client.ts";
 import { isDesktopShell, listen } from "../lib/shell/index.ts";
 import { formatUserError } from "../lib/humanize-error.ts";
@@ -605,12 +606,12 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
         })
         .catch(() => {});
     },
-    async onRemove(path, options) {
+    onRemove(path, options) {
       if (get().connectionState !== "connected") {
         return;
       }
-      try {
-        await client.dispatch({
+      return client
+        .dispatch({
           name: "workspace.remove",
           payload: {
             target: path,
@@ -621,10 +622,8 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
             ...(options?.removeWorktrees ? { removeWorktrees: true } : {}),
             ...(options?.removeSchedules ? { removeSchedules: true } : {}),
           },
-        });
-      } catch {
-        // Ignore bridge errors so local project removal still succeeds.
-      }
+        })
+        .then(() => undefined);
     },
     onRename(path, name) {
       if (get().connectionState !== "connected") {
@@ -1671,7 +1670,7 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
             get,
           );
         }
-        if (!wasArchived) {
+        if (!wasArchived && !options?.silent) {
           const titleForToast = updated.title?.trim() || fallbackTitle;
           const toastId = `archive:${sessionId}`;
           if (wasActive) {
@@ -1711,6 +1710,7 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
           );
         }
       } catch (err: unknown) {
+        if (options?.silent) throw err;
         const undelivered = undeliveredFromError(err);
         if (undelivered) return { undelivered };
         const message = err instanceof Error ? err.message : String(err);
@@ -1742,7 +1742,7 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
 
     async unarchiveSession(
       sessionId: string,
-      options?: { readonly activate?: boolean },
+      options?: { readonly activate?: boolean; readonly silent?: boolean },
     ) {
       const shouldActivate = options?.activate !== false;
       try {
@@ -1776,6 +1776,7 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
         }
         return true;
       } catch (err: unknown) {
+        if (options?.silent) throw err;
         const message = err instanceof Error ? err.message : String(err);
         set({ lastActionError: message });
         toast.error(formatUserError(err));
@@ -1784,20 +1785,21 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
     },
 
     async disposeSession(sessionId: string) {
-      pendingDeltas.delete(sessionId);
-      streamingMessageIdBySession.delete(sessionId);
-      abortedDraftIds.delete(sessionId);
-      draftMeta.delete(sessionId);
       if (!isDraftSessionId(sessionId)) {
         try {
           await client.dispatch({
             name: "session.dispose",
             payload: { sessionId },
           });
-        } catch {
-          // Ignore if already gone
+        } catch (err: unknown) {
+          // Already gone in Core: only the local copy is left to remove.
+          if (!isSessionNotFoundError(err)) throw err;
         }
       }
+      pendingDeltas.delete(sessionId);
+      streamingMessageIdBySession.delete(sessionId);
+      abortedDraftIds.delete(sessionId);
+      draftMeta.delete(sessionId);
       let nextActiveToPrefetch: string | null = null;
       set((s) => {
         const removedSession = s.sessions.find((x) => x.id === sessionId);

@@ -178,6 +178,10 @@ type SidebarPendingConfirm =
       readonly sessionId: string;
       readonly title: string;
       readonly delivery: SessionDelivery;
+    }
+  | {
+      readonly kind: "stop-autopilot";
+      readonly project: Project;
     };
 
 function CleanupOptionRow({
@@ -650,14 +654,9 @@ export const Sidebar = memo(function Sidebar({
         useHostingEntryStore.getState().open({ mode: "full", projectPath: project.path });
         return;
       }
-      useAutopilotStore
-        .getState()
-        .stop(project.path)
-        .catch((err: unknown) => {
-          toast.error(`${t("autopilot.start.stopFailed")}: ${formatUserError(err, t)}`);
-        });
+      setPendingConfirm({ kind: "stop-autopilot", project });
     },
-    [autopilotByCwd, t],
+    [autopilotByCwd],
   );
 
   const toggleAutopilotDraining = useCallback(
@@ -805,19 +804,23 @@ export const Sidebar = memo(function Sidebar({
             waitingSessionIds.has(sessionId)),
       );
       if (!isActive) {
-        void archiveSession(sessionId).then((res) => {
-          if (res?.undelivered) {
-            setPendingConfirm({
-              kind: "archive-undelivered",
-              sessionId,
-              title:
-                sessionTitles[sessionId] ??
-                target?.title ??
-                t("sidebar.untitledThread"),
-              delivery: res.undelivered,
-            });
-          }
-        });
+        void archiveSession(sessionId)
+          .then((res) => {
+            if (res?.undelivered) {
+              setPendingConfirm({
+                kind: "archive-undelivered",
+                sessionId,
+                title:
+                  sessionTitles[sessionId] ??
+                  target?.title ??
+                  t("sidebar.untitledThread"),
+                delivery: res.undelivered,
+              });
+            }
+          })
+          .catch((err: unknown) => {
+            toast.error(formatUserError(err, t));
+          });
         return;
       }
       setPendingConfirm({
@@ -941,8 +944,20 @@ export const Sidebar = memo(function Sidebar({
         }
       } else if (pendingConfirm.kind === "archive-undelivered") {
         await archiveSession(pendingConfirm.sessionId, { force: true });
+      } else if (pendingConfirm.kind === "stop-autopilot") {
+        const { project } = pendingConfirm;
+        try {
+          await useAutopilotStore.getState().stop(project.path);
+        } catch (err: unknown) {
+          toast.error(formatUserError(err, t), { title: t("autopilot.start.stopFailed") });
+          return;
+        }
+        toast.success(t("hosting.entry.stoppedToast", { name: project.name }));
       }
       setPendingConfirm(null);
+    } catch (err: unknown) {
+      // The dialog stays open so the action can be retried or cancelled.
+      toast.error(formatUserError(err, t));
     } finally {
       setConfirmBusy(false);
     }
@@ -991,6 +1006,13 @@ export const Sidebar = memo(function Sidebar({
               title: pendingConfirm.title,
             }),
         confirmLabel: t("sidebar.deleteThread"),
+      };
+    }
+    if (pendingConfirm.kind === "stop-autopilot") {
+      return {
+        title: t("hosting.entry.stopConfirmTitle", { name: pendingConfirm.project.name }),
+        description: t("hosting.entry.stopConfirmDesc"),
+        confirmLabel: t("hosting.entry.stopConfirmAction"),
       };
     }
     if (pendingConfirm.kind === "archive-undelivered") {

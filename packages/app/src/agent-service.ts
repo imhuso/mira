@@ -6090,11 +6090,23 @@ export class AgentService {
     seen.add(fingerprint);
     await this.saveSilenceFingerprints(rootSessionId, seen);
 
-    const lines = missing.map((m) => `- ${m.reason}；操作：${m.command}`);
+    const englishMissing = missing.map((m) => {
+      const rolesText = m.roles.length > 0 ? m.roles.join(", ") : "none available";
+      const reason =
+        m.roles.length > 0
+          ? `Missing ${m.kind} verdict (eligible roles: ${rolesText})`
+          : `Missing ${m.kind} verdict and all eligible roles are disabled`;
+      const command =
+        m.roles.length > 0
+          ? `Dispatch ${m.roles[0]} to verify the current changes and submit verdict: { outcome: "pass", findings: [] } via yield (do not substitute read-only roles such as scout).`
+          : `All eligible roles for ${m.kind} are disabled. Ask the user to re-enable them via \`mira config unset team.guard.forbidRoles\` before dispatching.`;
+      return { kind: m.kind, roles: [...m.roles], reason, command };
+    });
+    const lines = englishMissing.map((m) => `- ${m.reason}. Action: ${m.command}`);
     const message =
       deliveryTarget === "pr"
-        ? `沉默看护提醒（delivery=pr）：当前会话全员已空闲，但交付终点为 PR 不免除严谨度（${level}）核验，严禁将核验甩给人工评审，以下结论尚未齐全：\n${lines.join("\n")}\n请先调用 \`read("team://rigor")\` 查看真实改动与缺项，补派所需核验员（\`qa\` / 跨厂商评审员）并通过 \`yield\` 顶层 \`verdict\` 提交 \`pass\` 结论后再汇报 PR 交付；确需豁免请调用 \`team_mode\`（action: "lower_rigor"）请用户批准。`
-        : `沉默看护提醒：当前会话全员已空闲，但严谨度（${level}）所需结论尚未齐全：\n${lines.join("\n")}`;
+        ? `Silence watch reminder (delivery=pr): all teammates in this session are idle, but PR delivery does not waive rigor (${level}) verification. Do not offload verification to human review. Missing verdicts:\n${lines.join("\n")}\nCall \`read("team://rigor")\` to inspect the actual changes and missing items, dispatch the required verifiers (\`qa\` / cross-vendor reviewer) and wait for \`pass\` via top-level \`yield\` \`verdict\` before reporting PR delivery; if an exemption is truly needed, call \`team_mode\` (action: "lower_rigor") for user approval.`
+        : `Silence watch reminder: all teammates in this session are idle, but rigor (${level}) still requires the following verdicts:\n${lines.join("\n")}`;
     await this.inbox!.enqueue({
       sessionId: rootSessionId,
       kind: "system.notice",
@@ -6102,12 +6114,21 @@ export class AgentService {
       payload: {
         title:
           deliveryTarget === "pr"
-            ? "沉默看护：PR 交付严谨度结论未齐"
-            : "沉默看护：严谨度结论未齐",
+            ? "Silence watch: missing rigor verdicts for PR delivery"
+            : "Silence watch: missing rigor verdicts",
         message,
         level,
         ...(deliveryTarget ? { deliveryTarget } : {}),
-        missing,
+        missing: englishMissing,
+        notice: {
+          code: "silenceWatch",
+          agents: [],
+          params: {
+            level,
+            ...(deliveryTarget ? { deliveryTarget } : {}),
+            missing: missing.map((m) => ({ kind: m.kind, roles: [...m.roles] })),
+          },
+        },
       },
     });
     return { woken: true, fingerprint, missing: missingKinds };
@@ -7331,19 +7352,30 @@ export class AgentService {
       rec.parentSessionId &&
       rec.parentSessionId !== "default"
     ) {
+      const enReasonDesc = term.reason
+        ? `reason: ${term.reason}`
+        : term.value !== undefined
+          ? `trigger: ${term.trigger}=${String(term.value)}`
+          : "no reason provided";
+      const enMessage = `Verifier ${rec.name} (${rec.role}) was terminated by ${term.by} (${enReasonDesc}). Rigor still requires a ${kind} verdict; dispatch a qualified verifier (do not substitute read-only roles such as scout).`;
       await this.inbox
         .enqueue({
           sessionId: rec.parentSessionId,
           kind: "system.notice",
           sourceId: `verifier-terminated:${rec.id}`,
           payload: {
-            title: "核验员被终止，请补派",
-            message: `${summary}（严禁以 scout 等只读角色顶替）。`,
+            title: "Verifier terminated — replacement required",
+            message: enMessage,
             agentId: rec.id,
             agentName: rec.name,
             role: rec.role,
             termination: term,
             missingKind: kind,
+            notice: {
+              code: "verifierTerminated",
+              agents: [{ id: rec.id, name: rec.name, role: rec.role }],
+              params: { missingKind: kind },
+            },
           },
         })
         .catch(() => {});

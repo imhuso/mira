@@ -4,14 +4,12 @@ import {
   Bell,
   ChevronRight,
   Clock,
-  Code2,
   Terminal,
 } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 import { cn } from "../../lib/cn.ts";
-import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import {
   getLocalizedRoleLabel,
   stripRedundantRolePrefix,
@@ -23,22 +21,19 @@ import {
   extractReportPreview,
   formatAgentReason,
   formatDurationMs,
-  formatShortModel,
   groupInboxReportItems,
   isReportFailureOrInterruptStatus,
   isReportNoticeItem,
+  localizeDurationText,
+  parseReportItemBody,
   resolveReportItemStatus,
   stripDeliveryEnvelope,
-  unwrapStructuredReportBody,
 } from "../../lib/inbox-report-format.ts";
-import { formatAgentTermination, type AgentModelSwitchView } from "../../lib/agent-reasons.ts";
-import { ModelSwitchNote } from "../agent-hub/ModelSwitchNote.tsx";
+import { formatAgentTermination } from "../../lib/agent-reasons.ts";
+import { resolveItemNotice } from "../../lib/inbox-notice.ts";
+import type { ReportTruncation } from "../../lib/report-fields.ts";
 import { useAgentHubStore } from "../../store/agent-hub-store.ts";
-import type {
-  InboxDeliveryItemMeta,
-  InboxDeliveryMeta,
-  InboxNoticeView,
-} from "../../store/session/types.ts";
+import type { InboxDeliveryItemMeta, InboxDeliveryMeta } from "../../store/session/types.ts";
 import { useSessionStore } from "../../store/session-store.ts";
 import {
   resolveBatchRoleVisualMeta,
@@ -50,7 +45,7 @@ import {
   AgentFollowUpDisclosure,
   AgentRecoveryActions,
 } from "./AgentRecoveryActions.tsx";
-import { StructuredYieldBody } from "./StructuredYieldBody.tsx";
+import { InboxReportBody } from "./InboxReportBody.tsx";
 import { useStreamDisclosureItem, useStreamDisclosureRows } from "./stream-disclosure-context.tsx";
 
 export interface InboxReportCardProps {
@@ -202,198 +197,43 @@ function formatReportStatus(
   }
 }
 
-/** Localized one-line title for a structured system notice; undefined for unknown codes (render raw). */
-function noticeTitle(
-  i18n: { exists: (key: string) => boolean; t: (key: string, opts: { count: number }) => string },
-  notice: InboxNoticeView | undefined,
-): string | undefined {
-  const key = notice && `stream.inboxReport.notices.${notice.code}`;
-  return notice && key && i18n.exists(key) ? i18n.t(key, { count: notice.agents.length }) : undefined;
-}
-
-function NoticeAgentList({
-  notice,
-  rawEnvelope,
-}: {
-  readonly notice: InboxNoticeView;
-  readonly rawEnvelope?: string;
-}) {
-  const { t } = useTranslation();
-  const roleLabels = useAgentHubStore((s) => s.roleLabels);
-  const [showRaw, setShowRaw] = useState(false);
-
-  return (
-    <div className="border-t border-[var(--border)] py-1.5 pr-3 pl-9 text-[12.5px] text-[var(--fg)]">
-      {showRaw && rawEnvelope ? (
-        <pre className="my-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-[8px] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 font-mono text-[11.5px] leading-[17px] text-[var(--fg-muted)]">
-          {rawEnvelope}
-        </pre>
-      ) : (
-        <ul>
-          {notice.agents.map((agent) => (
-            <li key={agent.id} className="flex h-7 min-w-0 items-center gap-2">
-              <span className="max-w-[220px] shrink-0 truncate font-medium">{agent.name}</span>
-              {agent.role && (
-                <span className="shrink-0 rounded-[5px] bg-[var(--surface)] px-1.5 py-[1px] text-[10.5px] leading-[15px] text-[var(--fg-subtle)]">
-                  {getLocalizedRoleLabel(agent.role, t, roleLabels)}
-                </span>
-              )}
-              <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--fg-subtle)]">
-                {agent.detail ?? ""}
-              </span>
-              {agent.state && (
-                <span className="shrink-0 text-[11px] text-[var(--fg-subtle)]">
-                  {t(`agentHub.status.${agent.state}`)}
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {rawEnvelope && (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={() => setShowRaw((v) => !v)}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 text-[11px] text-[var(--fg-subtle)] transition-colors duration-[120ms] hover:bg-[var(--hover)] hover:text-[var(--fg)]"
-          >
-            <Code2 className="size-3 shrink-0" strokeWidth={1.5} />
-            <span>
-              {showRaw ? t("stream.inboxReport.hideRaw") : t("stream.inboxReport.showRaw")}
-            </span>
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function isPreviewRedundant(preview: string, statusLabel?: string): boolean {
   if (!preview) return true;
   if (!statusLabel) return false;
   return preview.trim().toLowerCase() === statusLabel.trim().toLowerCase();
 }
 
-function ReportBodyContent({
-  rawBody,
-  rawEnvelope,
-  model,
-  durationText,
-  truncated,
-  childSessionId,
-  modelSwitch,
-  onOpenSession,
-}: {
-  readonly rawBody: string;
-  readonly rawEnvelope?: string;
-  readonly model?: string;
-  readonly durationText?: string;
-  readonly truncated?: boolean;
-  readonly childSessionId?: string;
-  readonly modelSwitch?: AgentModelSwitchView;
-  readonly onOpenSession?: (sessionId: string) => void;
-}) {
-  const { t } = useTranslation();
-  const [showRaw, setShowRaw] = useState(false);
+/** Item as delivered, for the raw view of rows that share one merged envelope. */
+function rawItemText(item: InboxDeliveryItemMeta): string {
+  return [item.title, item.body ?? item.summary].filter(Boolean).join("\n\n");
+}
 
-  const parsed = unwrapStructuredReportBody(rawBody);
-  const hasBodyContent =
-    parsed.kind === "structured"
-      ? Boolean(parsed.primaryText || parsed.fields.length > 0 || parsed.extraMarkdown)
-      : Boolean(parsed.content.trim());
-  const shortModel = formatShortModel(model);
-  const hasFooter = Boolean(
-    shortModel || durationText || truncated || rawEnvelope || (childSessionId && onOpenSession),
-  );
+/** The envelope lists quiet notices by their first line only, so their full body is added. */
+function rawEnvelopeText(text: string, item: InboxDeliveryItemMeta | undefined): string {
+  if (!item?.body || text.includes(item.body)) return text;
+  return [text, rawItemText(item)].filter(Boolean).join("\n\n");
+}
 
-  return (
-    <div className="border-t border-[var(--border)] py-2 pr-3 pl-9 text-[12.5px] leading-relaxed text-[var(--fg)]">
-      {showRaw && rawEnvelope ? (
-        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-[8px] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 font-mono text-[11.5px] leading-[17px] text-[var(--fg-muted)]">
-          {rawEnvelope}
-        </pre>
-      ) : hasBodyContent ? (
-        <StructuredYieldBody parsed={parsed} />
-      ) : (
-        <p className="text-[12px] text-[var(--fg-subtle)]">
-          {t("stream.inboxReport.emptyBody")}
-        </p>
-      )}
-
-      {modelSwitch && <ModelSwitchNote modelSwitch={modelSwitch} className="mt-2" />}
-
-      {hasFooter && (
-        <div
-          className={cn(
-            "flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--fg-subtle)]",
-            "mt-1.5",
-          )}
-        >
-          <div className="flex flex-wrap items-center gap-2.5">
-            {shortModel && (
-              <ModelDisplay
-                model={model ?? shortModel}
-                iconSize={12}
-                detail
-                className="min-w-0"
-              />
-            )}
-            {durationText && (
-              <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                <Clock className="size-3 shrink-0 opacity-75" strokeWidth={1.5} />
-                <span>{durationText}</span>
-              </span>
-            )}
-            {truncated && (
-              <span>
-                {t("stream.inboxReport.truncatedHint")}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5">
-            {rawEnvelope && (
-              <button
-                type="button"
-                onClick={() => setShowRaw((v) => !v)}
-                className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 text-[11px] text-[var(--fg-subtle)] transition-colors duration-[120ms] hover:bg-[var(--hover)] hover:text-[var(--fg)]"
-              >
-                <Code2 className="size-3 shrink-0" strokeWidth={1.5} />
-                <span>
-                  {showRaw
-                    ? t("stream.inboxReport.hideRaw")
-                    : t("stream.inboxReport.showRaw")}
-                </span>
-              </button>
-            )}
-            {childSessionId && onOpenSession && (
-              <button
-                type="button"
-                onClick={() => onOpenSession(childSessionId)}
-                className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium text-[var(--fg-muted)] transition-colors duration-[120ms] hover:bg-[var(--hover)] hover:text-[var(--fg)]"
-              >
-                <span>
-                  {t("stream.inboxReport.openSource")}
-                </span>
-                <ArrowUpRight className="size-3 shrink-0" strokeWidth={1.5} />
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
+function itemTruncation(item: InboxDeliveryItemMeta | undefined): ReportTruncation | undefined {
+  if (!item?.truncated) return undefined;
+  return item.originalChars === undefined ? {} : { originalChars: item.originalChars };
 }
 
 function SecondaryReportList({
   items,
   liveAgentStatus,
   allNotices,
+  resolveChildSessionId,
+  onOpenSession,
 }: {
   readonly items: readonly InboxDeliveryItemMeta[];
   readonly liveAgentStatus?: string;
   readonly allNotices: boolean;
+  readonly resolveChildSessionId: (item: InboxDeliveryItemMeta) => string | undefined;
+  readonly onOpenSession: (sessionId: string) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const roleLabels = useAgentHubStore((s) => s.roleLabels);
   const [expandedSubId, setExpandedSubId] = useState<string | null>(null);
 
   if (items.length === 0) return null;
@@ -407,71 +247,72 @@ function SecondaryReportList({
       </div>
       <div className="divide-y divide-[var(--border)]">
         {items.map((sub) => {
-          const notice = isReportNoticeItem(sub);
+          const isNotice = isReportNoticeItem(sub);
           const status = resolveReportItemStatus(sub, liveAgentStatus);
           const statusLabel = status ? formatReportStatus(t, status) : undefined;
-          const preview = extractReportPreview(sub, "", t);
-          const rawBody = (sub.body ?? sub.summary ?? "").trim();
-          const parsedSub = unwrapStructuredReportBody(rawBody);
-          const hasExpandableDetail =
-            parsedSub.kind === "structured"
-              ? parsedSub.fields.length > 0 || Boolean(parsedSub.extraMarkdown)
-              : parsedSub.content.includes("\n") || (!notice && parsedSub.content.length > 140);
+          const preview = extractReportPreview(sub, "", t, roleLabels, i18n.language);
+          const notice = resolveItemNotice(sub, { t, language: i18n.language, roleLabels });
+          const parsed = parseReportItemBody(sub, sub.body ?? sub.summary ?? "", t, i18n.language);
+          const truncation = itemTruncation(sub);
+          const previewShowsAll = notice
+            ? notice.details.length === 0 && !notice.termination && !notice.title
+            : parsed.kind === "structured"
+              ? parsed.fields.length === 0 && !parsed.extraMarkdown && parsed.primaryText === preview
+              : parsed.content === preview;
           const isOpen = expandedSubId === sub.id;
 
           return (
             <div key={sub.id} className="py-1.5 first:pt-0.5 last:pb-0.5">
               <div className="flex items-center gap-2 text-[12px]">
                 <span className="inline-flex w-4 shrink-0 items-center justify-center">
-                  <ReportStatusIndicator status={status} isNotice={notice} />
+                  <ReportStatusIndicator status={status} isNotice={isNotice} />
                 </span>
-                {hasExpandableDetail ? (
-                  <button
-                    type="button"
-                    onClick={() => setExpandedSubId((prev) => (prev === sub.id ? null : sub.id))}
-                    aria-expanded={isOpen}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-[var(--fg-muted)] transition-colors duration-[120ms] hover:text-[var(--fg)]"
-                  >
-                    <span className="min-w-0 flex-1 truncate">
-                      {preview || statusLabel || sub.title}
-                    </span>
-                    <ChevronRight
-                      className={cn(
-                        "size-3 shrink-0 text-[var(--fg-subtle)] transition-transform duration-[160ms] ease-[var(--ease)]",
-                        isOpen && "rotate-90",
-                      )}
-                      strokeWidth={1.5}
-                    />
-                  </button>
-                ) : (
-                  <span className="min-w-0 flex-1 truncate text-[var(--fg-muted)]">
+                <button
+                  type="button"
+                  onClick={() => setExpandedSubId((prev) => (prev === sub.id ? null : sub.id))}
+                  aria-expanded={isOpen}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-[var(--fg-muted)] transition-colors duration-[120ms] hover:text-[var(--fg)]"
+                >
+                  <span className="min-w-0 flex-1 truncate">
                     {preview || statusLabel || sub.title}
                   </span>
-                )}
+                  <ChevronRight
+                    className={cn(
+                      "size-3 shrink-0 text-[var(--fg-subtle)] transition-transform duration-[160ms] ease-[var(--ease)]",
+                      isOpen && "rotate-90",
+                    )}
+                    strokeWidth={1.5}
+                  />
+                </button>
                 {statusLabel && (
                   <span
                     className={cn(
-                      "w-[46px] shrink-0 text-right text-[10.5px] font-medium",
-                      getStatusTextColorClass(status, notice),
+                      "min-w-[46px] shrink-0 text-right text-[10.5px] font-medium",
+                      getStatusTextColorClass(status, isNotice),
                     )}
                   >
                     {statusLabel}
                   </span>
                 )}
               </div>
-              {hasExpandableDetail && (
-                <div
-                  className="ui-disclosure"
-                  data-open={isOpen ? "true" : "false"}
-                  inert={!isOpen || undefined}
-                >
-                  <div className="ui-disclosure-inner">
-                    <div className="mt-1.5 pl-6 text-[12px] text-[var(--fg-muted)]">
-                      <StructuredYieldBody parsed={parsedSub} />
-                    </div>
-                  </div>
+              <div
+                className="ui-disclosure"
+                data-open={isOpen ? "true" : "false"}
+                inert={!isOpen || undefined}
+              >
+                <div className="ui-disclosure-inner">
+                  <InboxReportBody
+                    className="mt-1.5 pl-6"
+                    parsed={parsed}
+                    notice={notice}
+                    raw={rawItemText(sub)}
+                    footerOnly={previewShowsAll}
+                    truncation={truncation}
+                    childSessionId={resolveChildSessionId(sub)}
+                    onOpenSession={onOpenSession}
+                  />
                 </div>
-              )}
+              </div>
             </div>
           );
         })}
@@ -646,7 +487,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                 <span className="size-1.5 rounded-full bg-[var(--warning)]" />
                 <span>
                   {summaryCounts.notice}{" "}
-                  {t("stream.inboxReport.summaryNotice")}
+                  {t("stream.inboxReport.summaryNotice", { count: summaryCounts.notice })}
                 </span>
               </span>
             )}
@@ -655,7 +496,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                 <span className="size-1.5 rounded-full bg-[var(--danger)]" />
                 <span>
                   {summaryCounts.error}{" "}
-                  {t("stream.inboxReport.summaryError")}
+                  {t("stream.inboxReport.summaryError", { count: summaryCounts.error })}
                 </span>
               </span>
             )}
@@ -698,11 +539,14 @@ export const InboxReportCard = memo(function InboxReportCard({
                   item.agentId ??
                   (item.kind.startsWith("agent.") ? item.sourceId : undefined);
                 const liveAgent = targetAgentId ? agentById[targetAgentId] : undefined;
-                const displayName = cleanReportDisplayName(
-                  item.title,
-                  item.name ?? liveAgent?.name,
-                  item.role ?? liveAgent?.role,
-                );
+                const rowNotice = resolveItemNotice(item, { t, language: i18n.language, roleLabels });
+                const displayName =
+                  rowNotice?.title ??
+                  cleanReportDisplayName(
+                    item.title,
+                    item.name ?? liveAgent?.name ?? rowNotice?.notice.agents[0]?.name,
+                    item.role ?? liveAgent?.role,
+                  );
                 const role = item.role ?? liveAgent?.role;
                 const roleLabel = role ? getLocalizedRoleLabel(role, t, roleLabels) : undefined;
                 const showRoleBadge = Boolean(
@@ -716,11 +560,13 @@ export const InboxReportCard = memo(function InboxReportCard({
                 const status = resolveReportItemStatus(item, liveAgent?.status, liveAgent);
                 const statusLabel = status ? formatReportStatus(t, status) : undefined;
                 const isFailureRow = !notice && isReportFailureOrInterruptStatus(status);
-                const durationText = formatDurationMs(item.durationMs);
+                const durationText = formatDurationMs(item.durationMs, t);
                 const childSessionId =
                   resolveChildSessionId(item) ??
                   group.secondaryItems.map(resolveChildSessionId).find(Boolean);
-                const rawPreview = extractReportPreview(item, "", t);
+                const rawPreview = rowNotice
+                  ? rowNotice.line
+                  : extractReportPreview(item, "", t, roleLabels, i18n.language);
                 const terminationText = isFailureRow
                   ? formatAgentTermination(t, {
                       status,
@@ -750,7 +596,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                   failureReason ?? (isPreviewRedundant(rawPreview, statusLabel) ? "" : rawPreview);
                 if (!preview && group.secondaryItems.length > 0) {
                   const fallbackSecondary = group.secondaryItems[group.secondaryItems.length - 1];
-                  const secPreview = extractReportPreview(fallbackSecondary, "", t);
+                  const secPreview = extractReportPreview(fallbackSecondary, "", t, roleLabels, i18n.language);
                   if (!isPreviewRedundant(secPreview, statusLabel)) {
                     preview = secPreview;
                   }
@@ -761,6 +607,8 @@ export const InboxReportCard = memo(function InboxReportCard({
                 const secondaryCount = group.secondaryItems.length;
                 const allSecondaryNotices =
                   secondaryCount > 0 && group.noticeCount === secondaryCount;
+                // Its warning-coloured badge already says "notice", so the status word is left out.
+                const showsMoreNotices = notice && allSecondaryNotices;
                 const toggleGroup = () => groupRows.toggle(group.key);
 
                 return (
@@ -780,7 +628,12 @@ export const InboxReportCard = memo(function InboxReportCard({
                       <span className="inline-flex w-4 items-center justify-center">
                         <ReportStatusIndicator status={status} isNotice={notice} />
                       </span>
-                      <span className="max-w-[168px] truncate text-[12.5px] font-medium tracking-[-0.01em] text-[var(--fg)]">
+                      <span
+                        className={cn(
+                          "truncate text-[12.5px] font-medium tracking-[-0.01em] text-[var(--fg)]",
+                          rowNotice?.title ? "max-w-[340px]" : "max-w-[168px]",
+                        )}
+                      >
                         {rowTitle}
                       </span>
                       {hasAnyRole && (
@@ -815,9 +668,11 @@ export const InboxReportCard = memo(function InboxReportCard({
                                 : "bg-[var(--surface)] text-[var(--fg-subtle)]",
                             )}
                           >
-                            {allSecondaryNotices
-                              ? t("stream.inboxReport.noticeCountBadge", { count: secondaryCount })
-                              : t("stream.inboxReport.totalItemsBadge", { count: group.items.length })}
+                            {!allSecondaryNotices
+                              ? t("stream.inboxReport.totalItemsBadge", { count: group.items.length })
+                              : showsMoreNotices
+                                ? t("stream.inboxReport.moreNoticesBadge", { count: secondaryCount })
+                                : t("stream.inboxReport.noticeCountBadge", { count: secondaryCount })}
                           </span>
                         )}
                         {durationText && (
@@ -825,7 +680,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                             {durationText}
                           </span>
                         )}
-                        {statusLabel && (
+                        {statusLabel && !(showsMoreNotices && status === "notice") && (
                           <span
                             className={cn(
                               "shrink-0 text-right text-[11px] font-medium",
@@ -951,11 +806,14 @@ export const InboxReportCard = memo(function InboxReportCard({
                       inert={!isGroupExpanded || undefined}
                     >
                       <div className="ui-disclosure-inner">
-                        <ReportBodyContent
-                          rawBody={itemBodyText}
-                          model={item.model ?? liveAgent?.servedModel ?? liveAgent?.model}
-                          durationText={durationText}
-                          truncated={item.truncated}
+                        <InboxReportBody
+                          className="border-t border-[var(--border)] py-2 pr-3 pl-9"
+                          parsed={parseReportItemBody(item, itemBodyText, t, i18n.language)}
+                          notice={rowNotice}
+                          raw={rawItemText(item)}
+                          models={[item.model, liveAgent?.servedModel, liveAgent?.model]}
+                          roleLabel={roleLabel}
+                          truncation={itemTruncation(item)}
                           modelSwitch={item.modelSwitch ?? liveAgent?.modelSwitch}
                           childSessionId={childSessionId}
                           onOpenSession={(sid) => void selectSession(sid)}
@@ -965,6 +823,8 @@ export const InboxReportCard = memo(function InboxReportCard({
                             items={group.secondaryItems}
                             liveAgentStatus={liveAgent?.status}
                             allNotices={allSecondaryNotices}
+                            resolveChildSessionId={resolveChildSessionId}
+                            onOpenSession={(sid) => void selectSession(sid)}
                           />
                         )}
                       </div>
@@ -999,16 +859,15 @@ export const InboxReportCard = memo(function InboxReportCard({
   const liveAgent = targetAgentId ? agentById[targetAgentId] : undefined;
   const fallbackEnvelope = primary?.body ? undefined : stripDeliveryEnvelope(text);
   const rawBody = primary?.body ?? fallbackEnvelope?.body ?? text;
-  const primaryNoticeTitle = noticeTitle(i18n, primary?.notice);
-  const displayName = primaryNoticeTitle
-    ? primaryNoticeTitle
-    : primary
-      ? cleanReportDisplayName(
-          primary.title,
-          primary.name ?? liveAgent?.name,
-          primary.role ?? liveAgent?.role,
-        )
-      : t("stream.inboxReport.defaultTitle");
+  const primaryNotice = resolveItemNotice(primary, { t, language: i18n.language, roleLabels });
+  const displayName = primary
+    ? (primaryNotice?.title ??
+      cleanReportDisplayName(
+        primary.title,
+        primary.name ?? liveAgent?.name ?? primaryNotice?.notice.agents[0]?.name,
+        primary.role ?? liveAgent?.role,
+      ))
+    : t("stream.inboxReport.defaultTitle");
   const role = primary?.role ?? liveAgent?.role;
   const roleLabel = role ? getLocalizedRoleLabel(role, t, roleLabels) : undefined;
   const showSingleRoleBadge = Boolean(
@@ -1024,9 +883,15 @@ export const InboxReportCard = memo(function InboxReportCard({
     : undefined;
   const statusLabel = status ? formatReportStatus(t, status) : undefined;
   const isFailureCard = !notice && isReportFailureOrInterruptStatus(status);
-  const durationText = formatDurationMs(primary?.durationMs) ?? fallbackEnvelope?.durationText;
+  const durationText =
+    formatDurationMs(primary?.durationMs, t) ??
+    (fallbackEnvelope?.durationText
+      ? localizeDurationText(fallbackEnvelope.durationText, t)
+      : undefined);
   const childSessionId = resolveChildSessionId(primary);
-  const rawPreview = primaryNoticeTitle ? "" : extractReportPreview(primary, text, t);
+  const rawPreview = primaryNotice
+    ? primaryNotice.line
+    : extractReportPreview(primary, text, t, roleLabels, i18n.language);
   const terminationText = isFailureCard
     ? formatAgentTermination(t, {
         status,
@@ -1087,7 +952,12 @@ export const InboxReportCard = memo(function InboxReportCard({
           <span className="inline-flex w-4 shrink-0 items-center justify-center">
             <ReportSourceIcon kind={primary?.kind} role={role} />
           </span>
-          <span className="max-w-[200px] shrink-0 truncate text-[12.5px] font-medium tracking-[-0.01em] text-[var(--fg)]">
+          <span
+            className={cn(
+              "truncate text-[12.5px] font-medium tracking-[-0.01em] text-[var(--fg)]",
+              primaryNotice?.title ? "min-w-0" : "max-w-[200px] shrink-0",
+            )}
+          >
             {singleTitle}
           </span>
           {showSingleRoleBadge && (
@@ -1219,20 +1089,18 @@ export const InboxReportCard = memo(function InboxReportCard({
         inert={!expanded || undefined}
       >
         <div className="ui-disclosure-inner">
-          {primaryNoticeTitle && primary?.notice ? (
-            <NoticeAgentList notice={primary.notice} rawEnvelope={text} />
-          ) : (
-          <ReportBodyContent
-            rawBody={rawBody}
-            rawEnvelope={text}
-            model={primary?.model ?? liveAgent?.servedModel ?? liveAgent?.model}
-            durationText={durationText}
-            truncated={primary?.truncated}
+          <InboxReportBody
+            className="border-t border-[var(--border)] py-2 pr-3 pl-9"
+            parsed={parseReportItemBody(primary, rawBody, t, i18n.language)}
+            notice={primaryNotice}
+            raw={rawEnvelopeText(text, primary)}
+            models={[primary?.model, liveAgent?.servedModel, liveAgent?.model]}
+            roleLabel={roleLabel}
+            truncation={itemTruncation(primary)}
             modelSwitch={primary?.modelSwitch ?? liveAgent?.modelSwitch}
             childSessionId={childSessionId}
             onOpenSession={(sid) => void selectSession(sid)}
           />
-          )}
         </div>
       </div>
     </div>

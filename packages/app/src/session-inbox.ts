@@ -32,6 +32,7 @@ import {
   type SessionUserPromptPayload,
 } from "./session-service.ts";
 import { SESSION_ASK_RESOLVED_TOPIC } from "./session-activity.ts";
+import { trimBodyStructurally } from "./yield-delivery.ts";
 
 export const SESSION_INBOX_UPDATED_TOPIC = "session.inbox.updated";
 
@@ -235,6 +236,7 @@ function itemBody(item: InboxRecord): string {
   if (typeof item.payload.body === "string") return item.payload.body;
   if (typeof item.payload.text === "string") return item.payload.text;
   if (typeof item.payload.summary === "string") return item.payload.summary;
+  if (typeof item.payload.message === "string") return item.payload.message;
   if (typeof item.payload.error === "string") return `Error: ${item.payload.error}`;
   return JSON.stringify(item.payload, null, 2);
 }
@@ -357,12 +359,15 @@ export function formatInboxDelivery(
 
     let body = itemBody(item).trim();
     let truncated = false;
+    let originalChars: number | undefined;
     if (body.length > limit) {
-      truncated = true;
+      const trimmedResult = trimBodyStructurally(body, limit);
+      truncated = trimmedResult.truncated;
+      originalChars = trimmedResult.originalChars;
       const suffix = refUrl
         ? `\n\n_(Truncated to ${limit} chars. Read full output via \`read ${refUrl}\`.)_`
         : `\n\n_(Truncated to ${limit} chars.)_`;
-      body = `${body.slice(0, limit).trimEnd()}${suffix}`;
+      body = `${trimmedResult.text}${suffix}`;
     }
 
     if (isNonWakingInboxItem(item)) {
@@ -405,6 +410,7 @@ export function formatInboxDelivery(
       ...(childSessionId ? { childSessionId } : {}),
       ...(refUrl ? { refUrl } : {}),
       ...(truncated ? { truncated: true } : {}),
+      ...(truncated && originalChars !== undefined ? { originalChars } : {}),
       ...(reportedEarly ? { reportedEarly: true } : {}),
       ...(completed !== undefined ? { completed } : {}),
       ...(reasonText ? { reasonText } : {}),

@@ -218,9 +218,14 @@ describe("agent modelSwitch, termination reasons, and concise cross-vendor rejec
       );
       expect(verifierNotice).toBeDefined();
       const noticeMsg = String((verifierNotice!.payload as Record<string, unknown>).message ?? "");
-      expect(noticeMsg).toContain("主控");
+      expect(noticeMsg).toContain("terminated by lead");
       expect(noticeMsg).toContain(reviewerReason);
-      expect(noticeMsg).not.toContain("被 user 终止");
+      expect(noticeMsg).not.toContain("terminated by user");
+      expect((verifierNotice!.payload as Record<string, unknown>).notice).toMatchObject({
+        code: "verifierTerminated",
+        agents: [{ id: reviewer.id, name: reviewer.name, role: reviewer.role }],
+        params: { missingKind: "review" },
+      });
     } finally {
       await h.cleanup();
     }

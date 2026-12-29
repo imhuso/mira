@@ -204,7 +204,8 @@ interface AutomationsStoreState {
     readonly project?: string;
   }) => Promise<{ readonly count: number; readonly removedIds: readonly string[] }>;
   saveAutomation: (payload: Record<string, unknown>, editingId?: string) => Promise<AutomationView>;
-  resetSeen: (id: string, key?: string) => Promise<void>;
+  /** Resolves with how many deduplication entries were cleared. */
+  resetSeen: (id: string, key?: string) => Promise<number>;
 }
 
 let toggleSeq = 0;
@@ -396,9 +397,13 @@ export const useAutomationsStore = create<AutomationsStoreState>((set, get) => (
   },
 
   resetSeen: async (id, key) => {
-    await getCoreClient().dispatch({
+    const res = await getCoreClient().dispatch<
+      { id: string; key?: string },
+      { readonly removed?: number }
+    >({
       name: "automation.seen.reset",
       payload: { id, ...(key ? { key } : {}) },
     });
+    return res?.removed ?? 0;
   },
 }));
