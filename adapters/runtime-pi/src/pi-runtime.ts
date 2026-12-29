@@ -124,7 +124,7 @@ import {
   waitForMcpTools,
 } from "./pi-mcp-sign-in.ts";
 import { PiSharedStdioMcpPool } from "./pi-mcp-pool.ts";
-import { createPiStorageArea } from "./storage-area.ts";
+import { createPiStorageArea, readPiSessionHeader } from "./storage-area.ts";
 
 export function defaultMiraPiAgentDir(): string {
   const miraHome = process.env.MIRA_HOME?.trim() || path.join(os.homedir(), ".mira");
@@ -151,6 +151,52 @@ export function deriveEphemeralSessionId(affinityKey: string): string {
 // (e.g. Google AI Ultra plan) and Bedrock work in packaged builds as well as from source.
 registerBunOAuthFlows();
 setBedrockProviderModule(bedrockProviderModule);
+
+/**
+ * Scans `sessionsDir` flat for a `*.jsonl` transcript whose session header ID
+ * matches `sessionId`. Tries filenames containing `sessionId` first as a cheap
+ * shortcut, then falls back to scanning the remaining headers. Unreadable or
+ * corrupt files are skipped.
+ */
+async function findSessionFileByHeaderId(
+  sessionsDir: string,
+  sessionId: string,
+): Promise<string | undefined> {
+  let entries: string[];
+  try {
+    entries = await fs.promises.readdir(sessionsDir);
+  } catch {
+    return undefined;
+  }
+
+  const preferred: string[] = [];
+  const rest: string[] = [];
+  for (const name of entries) {
+    if (!name.endsWith(".jsonl")) {
+      continue;
+    }
+    const fullPath = path.join(sessionsDir, name);
+    if (name.includes(sessionId)) {
+      preferred.push(fullPath);
+    } else {
+      rest.push(fullPath);
+    }
+  }
+
+  for (const fullPath of preferred) {
+    const header = await readPiSessionHeader(fullPath);
+    if (header?.id === sessionId) {
+      return fullPath;
+    }
+  }
+  for (const fullPath of rest) {
+    const header = await readPiSessionHeader(fullPath);
+    if (header?.id === sessionId) {
+      return fullPath;
+    }
+  }
+  return undefined;
+}
 
 const SANITIZE_TAIL_WINDOWS = [64 * 1024, 256 * 1024, 1024 * 1024] as const;
 
@@ -4051,13 +4097,7 @@ export class PiRuntime implements AgentRuntime {
         ? cachedFile
         : SessionManager.findById(targetCwd, ref.sessionId, sessionsDir);
     if (!sessionFile) {
-      const all = await SessionManager.listAll(sessionsDir).catch(() => []);
-      for (const entry of all) {
-        if (entry.id && entry.path) {
-          this.rememberSessionFile(entry.id, entry.path);
-        }
-      }
-      sessionFile = this.sessionFileById.get(ref.sessionId);
+      sessionFile = await findSessionFileByHeaderId(sessionsDir, ref.sessionId);
     }
     if (!sessionFile || !fs.existsSync(sessionFile)) {
       this.sessionFileById.delete(ref.sessionId);
