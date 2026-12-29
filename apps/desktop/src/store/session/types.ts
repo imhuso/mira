@@ -285,6 +285,8 @@ export interface InboxNoticeView {
     readonly state?: string;
     readonly detail?: string;
   }[];
+  /** Values for the localized text; the shape depends on `code`. */
+  readonly params?: Readonly<Record<string, unknown>>;
 }
 
 export interface AgentReasonParamsView {
@@ -306,6 +308,8 @@ export interface InboxDeliveryItemMeta {
   readonly childSessionId?: string;
   readonly refUrl?: string;
   readonly truncated?: boolean;
+  /** Length of the item body before Core truncated it. */
+  readonly originalChars?: number;
   readonly summary?: string;
   readonly body?: string;
   readonly reportedEarly?: boolean;

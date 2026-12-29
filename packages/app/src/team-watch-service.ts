@@ -26,6 +26,7 @@ import type { NotificationService } from "./notification-service.ts";
 import type { SessionInboxService } from "./session-inbox.ts";
 import {
   SESSION_EVENT_TOPIC,
+  type SessionInboxNotice,
   type SessionRuntimeEventPayload,
   type SessionService,
 } from "./session-service.ts";
@@ -713,7 +714,11 @@ export class TeamWatchService {
    * Emits a watch alert deduplicated per `(rule, agentId)` within a parent session,
    * and persists it in SQLite KV under `team-alert:<sessionId>`.
    */
-  private emitAlert(input: Omit<TeamAlertRecord, "id" | "timestamp" | "lastTimestamp" | "count">): TeamAlertRecord {
+  private emitAlert(
+    input: Omit<TeamAlertRecord, "id" | "timestamp" | "lastTimestamp" | "count">,
+    notice?: SessionInboxNotice,
+    watchParams?: { readonly count?: number; readonly limit?: number },
+  ): TeamAlertRecord {
     const now = Date.now();
     const existingIdx = this.alerts.findIndex(
       (a) =>
@@ -768,6 +773,16 @@ export class TeamWatchService {
     ) {
       const isStallRule = record.rule === "stall" || record.rule === "externalWait";
       const isNonWakingReminder = record.rule === "handoffNoticeAt";
+      const resolvedNotice: SessionInboxNotice = notice ?? {
+        code: "watchAlert",
+        agents: [{ id: record.agentId, name: record.agentName, role: record.role }],
+        params: {
+          rule: record.rule,
+          enforced: record.enforced,
+          ...(watchParams?.count !== undefined ? { count: watchParams.count } : {}),
+          ...(watchParams?.limit !== undefined ? { limit: watchParams.limit } : {}),
+        },
+      };
       void inbox
         .enqueue({
           sessionId: record.parentSessionId,
@@ -788,6 +803,7 @@ export class TeamWatchService {
             ...(isNonWakingReminder
               ? { nonWaking: true, priority: "low" as const }
               : {}),
+            notice: resolvedNotice,
             ...(isStallRule
               ? (() => {
                   const live = this.getAgents()?.findAgent(record.agentId);
@@ -932,17 +948,21 @@ export class TeamWatchService {
       tracker.hardCapTriggered = true;
       tracker.hardCapStopping = true;
       const msg = `Hard request cap (${hardCap}) reached for "${agent.name}" (${agent.requestCount} requests). All tool calls are now denied except handoff writes under temp/ and \`yield\`. Your only next action: call \`yield\` now with your progress and remaining steps.`;
-      this.emitAlert({
-        agentId: agent.id,
-        agentName: agent.name,
-        parentSessionId: agent.parentSessionId,
-        role: agent.role,
-        rule: "hardCap",
-        severity: "error",
-        enforced: true,
-        message: msg,
-        suggestion: `Agent must call \`yield\` immediately; redispatch if more work is needed.`,
-      });
+      this.emitAlert(
+        {
+          agentId: agent.id,
+          agentName: agent.name,
+          parentSessionId: agent.parentSessionId,
+          role: agent.role,
+          rule: "hardCap",
+          severity: "error",
+          enforced: true,
+          message: msg,
+          suggestion: `Agent must call \`yield\` immediately; redispatch if more work is needed.`,
+        },
+        undefined,
+        { count: agent.requestCount, limit: hardCap },
+      );
       await this.triggerHardCapForceYield(agent, childSessionId, cwd);
       return;
     }
@@ -993,17 +1013,21 @@ export class TeamWatchService {
     tracker.hardCapStopping = true;
     tracker.hardCapDenials = Math.max(tracker.hardCapDenials + 1, HARD_CAP_DENIALS_STOP_AFTER);
     const msg = `Hard request cap (${hardCap}) reached for "${agent.name}" (${agent.requestCount} requests). The member executed a disallowed tool after the cap, so its turn was aborted.`;
-    this.emitAlert({
-      agentId: agent.id,
-      agentName: agent.name,
-      parentSessionId: agent.parentSessionId,
-      role: agent.role,
-      rule: "hardCap",
-      severity: "error",
-      enforced: true,
-      message: msg,
-      suggestion: "Check the member's handoff file under temp/ and redispatch if more work is needed.",
-    });
+    this.emitAlert(
+      {
+        agentId: agent.id,
+        agentName: agent.name,
+        parentSessionId: agent.parentSessionId,
+        role: agent.role,
+        rule: "hardCap",
+        severity: "error",
+        enforced: true,
+        message: msg,
+        suggestion: "Check the member's handoff file under temp/ and redispatch if more work is needed.",
+      },
+      undefined,
+      { count: agent.requestCount, limit: hardCap },
+    );
     await this.getSessions()
       ?.abort(childSessionId)
       .catch(() => {});
@@ -1034,17 +1058,21 @@ export class TeamWatchService {
 
     tracker.hardCapTriggered = true;
     const msg = `Hard request cap (${hardCap}) reached for "${agent.name}" (${agent.requestCount} requests). Forcing final \`yield\` turn.`;
-    this.emitAlert({
-      agentId: agent.id,
-      agentName: agent.name,
-      parentSessionId: agent.parentSessionId,
-      role: agent.role,
-      rule: "hardCap",
-      severity: "error",
-      enforced: true,
-      message: msg,
-      suggestion: `Agent was instructed to call \`yield\` immediately; redispatch if more work is needed.`,
-    });
+    this.emitAlert(
+      {
+        agentId: agent.id,
+        agentName: agent.name,
+        parentSessionId: agent.parentSessionId,
+        role: agent.role,
+        rule: "hardCap",
+        severity: "error",
+        enforced: true,
+        message: msg,
+        suggestion: `Agent was instructed to call \`yield\` immediately; redispatch if more work is needed.`,
+      },
+      undefined,
+      { count: agent.requestCount, limit: hardCap },
+    );
     await this.triggerHardCapForceYield(agent, childSessionId, cwd);
   }
 
@@ -1118,19 +1146,39 @@ export class TeamWatchService {
     let triggered = false;
     let usageLabel: string;
     let thresholdLabel: string;
+    let handoffNoticeParams:
+      | {
+          readonly usageTokens: number;
+          readonly thresholdTokens?: number;
+          readonly usagePercent?: number;
+          readonly thresholdPercent?: number;
+          readonly contextWindow?: number;
+        }
+      | undefined;
 
     if (threshold > 100) {
       // Absolute token threshold
       triggered = latestContextTokens >= threshold;
       usageLabel = `${latestContextTokens} tokens`;
       thresholdLabel = `${threshold} tokens`;
+      handoffNoticeParams = {
+        usageTokens: latestContextTokens,
+        thresholdTokens: threshold,
+      };
     } else {
       // Percentage threshold (<= 100) computed against actual model contextWindow
       const contextWindow = await this.resolveChildContextWindow(childSessionId, agent);
       const pct = contextWindow > 0 ? (latestContextTokens / contextWindow) * 100 : 0;
       triggered = pct >= threshold;
-      usageLabel = `${Math.round(pct)}% (${latestContextTokens}/${contextWindow})`;
+      const roundedPct = Math.round(pct);
+      usageLabel = `${roundedPct}% (${latestContextTokens}/${contextWindow})`;
       thresholdLabel = `${threshold}%`;
+      handoffNoticeParams = {
+        usageTokens: latestContextTokens,
+        usagePercent: roundedPct,
+        thresholdPercent: threshold,
+        contextWindow,
+      };
     }
 
     if (triggered) {
@@ -1143,17 +1191,26 @@ export class TeamWatchService {
           text: noticeText,
         });
       }
-      this.emitAlert({
-        agentId: agent.id,
-        agentName: agent.name,
-        parentSessionId: agent.parentSessionId,
-        role: agent.role,
-        rule: "handoffNoticeAt",
-        severity: "warning",
-        enforced: false,
-        message: `Agent "${agent.name}" reached ${usageLabel} context usage (handoffNoticeAt=${thresholdLabel}).`,
-        suggestion: `Wait for handoff or send a wrap-up message via write agent://${agent.id}.`,
-      });
+      this.emitAlert(
+        {
+          agentId: agent.id,
+          agentName: agent.name,
+          parentSessionId: agent.parentSessionId,
+          role: agent.role,
+          rule: "handoffNoticeAt",
+          severity: "warning",
+          enforced: false,
+          message: `Agent "${agent.name}" reached ${usageLabel} context usage (handoffNoticeAt=${thresholdLabel}).`,
+          suggestion: `Wait for handoff or send a wrap-up message via write agent://${agent.id}.`,
+        },
+        handoffNoticeParams
+          ? {
+              code: "contextHandoff",
+              agents: [{ id: agent.id, name: agent.name, role: agent.role }],
+              params: handoffNoticeParams,
+            }
+          : undefined,
+      );
     }
   }
 
@@ -1276,18 +1333,25 @@ export class TeamWatchService {
             .catch(() => undefined);
           this.notifyStalled(agent, "team.agentWaitingExternal", mins, reasonText);
           emitted.push(
-            this.emitAlert({
-              agentId: agent.id,
-              agentName: agent.name,
-              parentSessionId: agent.parentSessionId,
-              role: agent.role,
-              rule: "externalWait",
-              severity: "warning",
-              enforced: false,
-              message: reasonText,
-              suggestion: "Handle the pending approval request in Team Monitor, or stop this teammate.",
-              ...(judgeModelStr ? { judgeModel: judgeModelStr } : {}),
-            }),
+            this.emitAlert(
+              {
+                agentId: agent.id,
+                agentName: agent.name,
+                parentSessionId: agent.parentSessionId,
+                role: agent.role,
+                rule: "externalWait",
+                severity: "warning",
+                enforced: false,
+                message: reasonText,
+                suggestion: "Handle the pending approval request in Team Monitor, or stop this teammate.",
+                ...(judgeModelStr ? { judgeModel: judgeModelStr } : {}),
+              },
+              {
+                code: "agentWaitingExternal",
+                agents: [{ id: agent.id, name: agent.name, role: agent.role }],
+                params: { minutes: mins, limitMinutes: extMins },
+              },
+            ),
           );
         }
       } else if (agent.status === "running") {
@@ -1302,18 +1366,25 @@ export class TeamWatchService {
             .catch(() => undefined);
           this.notifyStalled(agent, "team.agentStalled", mins, reasonText);
           emitted.push(
-            this.emitAlert({
-              agentId: agent.id,
-              agentName: agent.name,
-              parentSessionId: agent.parentSessionId,
-              role: agent.role,
-              rule: "stall",
-              severity: "warning",
-              enforced: false,
-              message: reasonText,
-              suggestion: "Inspect progress, send a follow-up instruction, or stop/reassign in Team Monitor.",
-              ...(judgeModelStr ? { judgeModel: judgeModelStr } : {}),
-            }),
+            this.emitAlert(
+              {
+                agentId: agent.id,
+                agentName: agent.name,
+                parentSessionId: agent.parentSessionId,
+                role: agent.role,
+                rule: "stall",
+                severity: "warning",
+                enforced: false,
+                message: reasonText,
+                suggestion: "Inspect progress, send a follow-up instruction, or stop/reassign in Team Monitor.",
+                ...(judgeModelStr ? { judgeModel: judgeModelStr } : {}),
+              },
+              {
+                code: "agentStalled",
+                agents: [{ id: agent.id, name: agent.name, role: agent.role }],
+                params: { minutes: mins, limitMinutes: stallMins },
+              },
+            ),
           );
         }
       }
@@ -1363,21 +1434,25 @@ export class TeamWatchService {
                 abortTurn = true;
               }
             }
-            this.emitAlert({
-              agentId: agent.id,
-              agentName: agent.name,
-              parentSessionId: agent.parentSessionId,
-              role: agent.role,
-              rule: "hardCap",
-              severity: "error",
-              enforced: enforce,
-              message: abortTurn
-                ? `${msg} The member kept calling denied tools, so its turn was aborted.`
-                : msg,
-              suggestion: abortTurn
-                ? "Check the member's handoff file under temp/ and redispatch if more work is needed."
-                : `Agent must call \`yield\` immediately; redispatch if more work is needed.`,
-            });
+            this.emitAlert(
+              {
+                agentId: agent.id,
+                agentName: agent.name,
+                parentSessionId: agent.parentSessionId,
+                role: agent.role,
+                rule: "hardCap",
+                severity: "error",
+                enforced: enforce,
+                message: abortTurn
+                  ? `${msg} The member kept calling denied tools, so its turn was aborted.`
+                  : msg,
+                suggestion: abortTurn
+                  ? "Check the member's handoff file under temp/ and redispatch if more work is needed."
+                  : `Agent must call \`yield\` immediately; redispatch if more work is needed.`,
+              },
+              undefined,
+              { count: agent.requestCount, limit: hardCap },
+            );
             if (enforce) {
               if (forceYield) {
                 void this.triggerHardCapForceYield(agent, input.sessionId, cwd);
@@ -1488,19 +1563,23 @@ export class TeamWatchService {
               // the alert list while a slower loop still gets re-reported.
               if (now - state.alertedAt >= REPEAT_ALERT_THROTTLE_MS) {
                 state.alertedAt = now;
-                this.emitAlert({
-                  agentId: agent.id,
-                  agentName: agent.name,
-                  parentSessionId: agent.parentSessionId,
-                  role: agent.role,
-                  rule: "repeatLimit",
-                  // First block is a warning; from the second blocked attempt on, the same
-                  // command is a real loop and escalates to an error.
-                  severity: state.count >= 2 ? "error" : "warning",
-                  enforced: enforce,
-                  message: msg,
-                  suggestion: alertSuggestion,
-                });
+                this.emitAlert(
+                  {
+                    agentId: agent.id,
+                    agentName: agent.name,
+                    parentSessionId: agent.parentSessionId,
+                    role: agent.role,
+                    rule: "repeatLimit",
+                    // First block is a warning; from the second blocked attempt on, the same
+                    // command is a real loop and escalates to an error.
+                    severity: state.count >= 2 ? "error" : "warning",
+                    enforced: enforce,
+                    message: msg,
+                    suggestion: alertSuggestion,
+                  },
+                  undefined,
+                  { count: repeatCount + 1, limit: repeatLimit },
+                );
               }
               // The forced stop is one-shot per signature: attempt #4 aborts the turn and queues a
               // single delivery turn, later attempts are blocked without further interrupts.
@@ -1513,18 +1592,22 @@ export class TeamWatchService {
                   input.sessionId,
                   this.getRepeatLoopStopPrompt(cwd, state.count, cmd),
                 );
-                this.emitAlert({
-                  agentId: agent.id,
-                  agentName: agent.name,
-                  parentSessionId: agent.parentSessionId,
-                  role: agent.role,
-                  rule: "repeatLimit",
-                  severity: "error",
-                  enforced: true,
-                  message: `${msg} — force-stopped the member's turn after ${state.count} blocked attempts; a delivery turn was queued.`,
-                  suggestion:
-                    "Turn aborted on purpose: the member must `yield` its progress and the blocked command instead of retrying.",
-                });
+                this.emitAlert(
+                  {
+                    agentId: agent.id,
+                    agentName: agent.name,
+                    parentSessionId: agent.parentSessionId,
+                    role: agent.role,
+                    rule: "repeatLimit",
+                    severity: "error",
+                    enforced: true,
+                    message: `${msg} — force-stopped the member's turn after ${state.count} blocked attempts; a delivery turn was queued.`,
+                    suggestion:
+                      "Turn aborted on purpose: the member must `yield` its progress and the blocked command instead of retrying.",
+                  },
+                  undefined,
+                  { count: repeatCount + 1, limit: repeatLimit },
+                );
               }
               if (enforce) {
                 const guidance: string[] = [];

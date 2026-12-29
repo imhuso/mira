@@ -153,7 +153,7 @@ async function waitForSilenceDelivery(
   sessionId: string,
   getPrompts: () => readonly string[],
 ): Promise<void> {
-  if (getPrompts().some((p) => p.includes("沉默看护提醒"))) return;
+  if (getPrompts().some((p) => p.includes("Silence watch reminder"))) return;
 
   const hasSilenceQueued = async () => {
     const items = await inbox.list(sessionId, { includeDelivered: true });
@@ -182,7 +182,7 @@ async function waitForSilenceDelivery(
   }
 
   await inbox.deliver(sessionId);
-  if (getPrompts().some((p) => p.includes("沉默看护提醒"))) return;
+  if (getPrompts().some((p) => p.includes("Silence watch reminder"))) return;
 
   // Executor form: backend tsconfig lib predates ES2024 Promise.withResolvers.
   await new Promise<void>((resolve) => {
@@ -193,7 +193,7 @@ async function waitForSilenceDelivery(
         resolve();
       }
     });
-    if (getPrompts().some((p) => p.includes("沉默看护提醒"))) {
+    if (getPrompts().some((p) => p.includes("Silence watch reminder"))) {
       offSession();
       resolve();
     }
@@ -352,7 +352,7 @@ describe("silence-watch user-wait pause & session rigor baseline / cross-session
     const afterResolve = await inbox.list(lead.id, { includeDelivered: true });
     const silenceItems = afterResolve.filter((i) => i.sourceId.startsWith("silence:"));
     expect(silenceItems).toHaveLength(1);
-    expect(getReceivedPrompts(lead.id).some((p) => p.includes("沉默看护提醒"))).toBe(true);
+    expect(getReceivedPrompts(lead.id).some((p) => p.includes("Silence watch reminder"))).toBe(true);
   });
 
   it("pauses silence-watch on needs_user (with or without options) and blocked outcomes, holds in-flight silence notices without wiping outcome, and resumes when cleared", async () => {
@@ -458,7 +458,7 @@ describe("silence-watch user-wait pause & session rigor baseline / cross-session
     sessions.setSessionOutcome(lead.id, null);
     await waitForSilenceDelivery(kernel, inbox, lead.id, () => getReceivedPrompts(lead.id));
     expect(getReceivedPrompts(lead.id).length).toBeGreaterThanOrEqual(1);
-    expect(getReceivedPrompts(lead.id).some((p) => p.includes("沉默看护提醒"))).toBe(true);
+    expect(getReceivedPrompts(lead.id).some((p) => p.includes("Silence watch reminder"))).toBe(true);
 
     // Case D: synthetic "missing outcome" fallback on a silent GitHub Issue session must NOT suppress silence-watch!
     const ghLead = await sessions.createSession({
