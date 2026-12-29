@@ -1660,9 +1660,24 @@
       },
       "refresh": "Refresh",
       "tokensUnit": "tokens",
-      "costLabel": "Cost",
-      "unpricedBadge": "Partial price",
-      "noPriceBadge": "No price",
+      "noPrice": "No price",
+      "figures": {
+        "totalTokens": "Total tokens",
+        "cacheRead": "Cache read",
+        "hitRate": "{{percent}}% hit rate",
+        "cost": "Known cost",
+        "alsoUnpriced": "Plus {{note}}",
+        "calls": "Calls",
+        "background": "{{count}} in background"
+      },
+      "ranking": {
+        "label": "Ranking",
+        "models": "Models",
+        "projects": "Projects",
+        "sessions": "Threads",
+        "threadCount_one": "{{count}} thread",
+        "threadCount_other": "{{count}} threads"
+      },
       "unpricedTokens": "{{count}} tokens without price",
       "unpricedEvents": "{{count}} events without price",
       "empty": "No usage recorded in this period.",
@@ -1679,23 +1694,15 @@
         "output": "Output {{count}}",
         "cacheRead": "Cache read {{count}}",
         "cacheWrite": "Cache write {{count}}",
-        "reasoning": "Reasoning {{count}}",
-        "background": "Background {{count}}"
+        "reasoning": "Output includes {{count}} reasoning"
       },
       "daily": {
         "title": "By day",
         "noActivity": "No usage",
-        "unpricedLegend": "Includes usage without a known price"
+        "peak": "Peak {{count}}"
       },
       "projects": {
-        "title": "Top projects",
         "none": "No project"
-      },
-      "models": {
-        "title": "Top models"
-      },
-      "sessions": {
-        "title": "Top threads"
       }
     },
     "storage": {
