@@ -1573,6 +1573,12 @@ export interface SessionInboxNoticeParamsMap {
   readonly verifierTerminated: {
     readonly missingKind: string;
   };
+  readonly watchAlert: {
+    readonly rule: string;
+    readonly enforced: boolean;
+    readonly count?: number;
+    readonly limit?: number;
+  };
 }
 
 export type SessionInboxNotice =
@@ -1600,6 +1606,11 @@ export type SessionInboxNotice =
       readonly code: "verifierTerminated";
       readonly agents: readonly SessionInboxNoticeAgent[];
       readonly params: SessionInboxNoticeParamsMap["verifierTerminated"];
+    }
+  | {
+      readonly code: "watchAlert";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["watchAlert"];
     };
 
 export interface SessionInboxDeliveryItemMeta {
