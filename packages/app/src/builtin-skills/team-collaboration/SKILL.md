@@ -9,7 +9,7 @@ Coordinate multi-step engineering tasks in Mira with a lead agent orchestrating 
 
 ## 1. Scheduling, Capabilities, and Failure Diagnosis
 
-- **Dependencies first & reuse warm teammates**: Check dependencies before parallelizing — only fan out tasks that can advance independently without sharing an edit loop. Prefer continuing an existing teammate with warm context (`write agent://<name>`) over spawning a new one; assign strictly one owner per file.
+- **Dependencies first & reuse warm teammates**: Check dependencies before parallelizing — only fan out tasks that can advance independently without sharing an edit loop. Prefer continuing an existing teammate with warm context (`write agent://<name>`) over spawning a new one; assign strictly one owner per file. Exception: once an author has delivered, wake it only to fix defects in its own change. Every further call rereads its whole context, so merging, wrap-up, and verification belong to you or a fresh agent.
 - **Check capabilities & delivery mode before dispatch**: Pass `capabilities` (`write` | `exec` | `network` | `browser`) in `task.tasks[]` whenever a task needs them; Core verifies against the role's actual tools and rejects the whole batch (0 agents created) with capable role suggestions if unsatisfied. Before dispatching a read-only role, verify delivery mode: read-only roles only return conclusions, so file writes or command execution belong to the lead or a writable role. If a project skill names a role lacking a required capability, preserve the goal, dispatch a capable role instead, and explain the substitution in your reply.
 - **Diagnose `failureReason` before acting**: React to structured failure reasons rather than blindly retrying:
   - `capability` -> switch to a role with the needed tools;
@@ -32,6 +32,11 @@ Coordinate multi-step engineering tasks in Mira with a lead agent orchestrating 
   1. **Path ownership**: Exact editable and off-limits paths.
   2. **Verbatim constraints**: Schemas, formats, edge cases, and compatibility rules.
   3. **Verification command & done bar**: Fast targeted check; deliver immediately via `yield` once passing.
+- **Who runs which tests**: Never make the full test suite an author's done bar.
+  - Author: the static check plus the tests covering its change.
+  - `qa`: the tests covering the diff, and what CI cannot see, such as the real UI.
+  - CI: the full suite. Without CI, `qa` runs it once, after everything is merged.
+  - Unrelated or load-dependent failures: rerun that test once on its own, then report it. No baseline checkouts, no repeated full runs.
 - **Living skeleton & plan manifest**: For multi-slice work, land core stubs first, apply patches incrementally (`mira agents isolation <id> apply`), and run a quick check yourself after each merge (this is not a verifier dispatch). Before dispatching >=2 parallel authors, write `team://plan` (`{"version":1,"shape":"swarm","slices":2,"verifiers":1,"goal":{"title":"..."},"threads":[{"id":"slice-id","title":"...","tasks":["exact-task-name"]}]}`) and bind each agent via `tasks[].thread` (or matching `name`). Public briefs are auto-recorded under `team://plan` `briefs`.
 
 ## 4. Reference-Based Handoffs, Verdicts, and `/fix` Loop
