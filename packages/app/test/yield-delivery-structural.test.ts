@@ -19,11 +19,13 @@ describe("structural yield and inbox trimming", () => {
       },
     };
     const result = yieldDeliveryView(payload, 800, "agent_123") as Record<string, unknown>;
-    expect(result).toBeObject();
+    expect(typeof result).toBe("object");
+    expect(result).not.toBeNull();
     expect(result.truncated).toBe(true);
     expect(result.fullResult).toBe("agent://agent_123");
     expect(typeof result.originalChars).toBe("number");
-    expect(result.omittedItems).toBeObject();
+    expect(typeof result.omittedItems).toBe("object");
+    expect(result.omittedItems).not.toBeNull();
     expect((result.omittedItems as Record<string, number>).changed_files).toBeGreaterThan(0);
     expect(typeof result.summary).toBe("string");
     expect((result.summary as string).length).toBeGreaterThan(300);
@@ -82,6 +84,7 @@ describe("structural yield and inbox trimming", () => {
         body: `\`\`\`json\n${JSON.stringify(step1)}\n\`\`\``,
       },
       createdAt: Date.now(),
+      attempt: 0,
     };
     const formatted = formatInboxDelivery([item], 450);
     const meta = formatted.meta.items[0]!;
@@ -99,8 +102,9 @@ describe("structural yield and inbox trimming", () => {
     expect((step2.summary as string).length).toBeGreaterThan(100);
     // Omitted counts must be summed, never overwritten or lost.
     const omitted = step2.omittedItems as Record<string, number>;
+    expect(omitted.changed_files).toBeDefined();
     const keptFiles = Array.isArray(step2.changed_files) ? step2.changed_files.length : 0;
-    expect(omitted.changed_files + keptFiles).toBe(100);
+    expect(omitted.changed_files! + keptFiles).toBe(100);
   });
 
   it("keeps raw, fenced, fenced+markdown, and informal-delivery JSON parseable in trimBodyStructurally", () => {
@@ -167,6 +171,7 @@ describe("structural yield and inbox trimming", () => {
         },
       },
       createdAt: Date.now(),
+      attempt: 0,
     };
 
     const silenceFormatted = formatInboxDelivery([silenceItem], 500);
@@ -188,6 +193,7 @@ describe("structural yield and inbox trimming", () => {
         body: `\`\`\`json\n${jsonBody}\n\`\`\``,
       },
       createdAt: Date.now(),
+      attempt: 0,
     };
     const jsonFormatted = formatInboxDelivery([jsonItem], 400);
     const meta = jsonFormatted.meta.items[0]!;
