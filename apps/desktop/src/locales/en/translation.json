@@ -2217,6 +2217,10 @@
           "label": "Quick session switcher",
           "desc": "Search and jump to any active or archived thread"
         },
+        "recentSession": {
+          "label": "Switch to recent thread",
+          "desc": "Press once for the previous thread; hold the modifier and press again to pick from recent ones"
+        },
         "historySearch": {
           "label": "Search prompt history",
           "desc": "Search and reuse previously sent prompts"
@@ -5838,6 +5842,9 @@
     "stopAll": "Stop all ({{count}})",
     "emergencyStopAllTooltip": "Stop lead & all {{count}} active/queued agents",
     "inFlightSummary": "{{count}} running"
+  },
+  "recentSessions": {
+    "title": "Recent threads"
   },
   "sessionSwitcher": {
     "title": "Quick Session Switcher",
