@@ -187,6 +187,7 @@ import {
   registerCoreEvalTool,
   registerCoreFileTools,
   registerCoreLspTool,
+  registerCoreMcpSignInTool,
   registerCoreOutcomeTool,
   registerCorePrivacyTools,
   registerCoreSessionNoteTool,
@@ -333,6 +334,7 @@ export class CoreRpcRouter {
     registerCoreAskTool(kernel);
     registerCoreOutcomeTool(kernel);
     registerCoreSessionNoteTool(kernel);
+    registerCoreMcpSignInTool(kernel);
     registerCoreLspTool(kernel);
     registerCoreAstEditTool(kernel);
     registerCoreWebSearchTool(kernel, this.models.secrets);

@@ -593,6 +593,12 @@ const BUILTIN_TOOL_DISPLAY: Readonly<Record<string, ToolDisplayMetadata>> = {
     runningVerb: { "zh-CN": "记录中", en: "Logging" },
     summaryArgs: ["summary", "message"],
   },
+  mcp_sign_in: {
+    title: { "zh-CN": "登录外部服务", en: "Service Sign-in" },
+    verb: { "zh-CN": "已处理登录", en: "Handled sign-in" },
+    runningVerb: { "zh-CN": "等待你登录", en: "Waiting for you to sign in" },
+    summaryArgs: ["server"],
+  },
   report_outcome: {
     title: { "zh-CN": "汇报结果", en: "Report Outcome" },
     verb: { "zh-CN": "已汇报", en: "Reported" },
