@@ -337,6 +337,17 @@
     "moreFiles": "还有 {{count}} 个"
   },
   "sidebar": {
+    "wait": {
+      "approval": "等你批准",
+      "answer": "等你回答",
+      "subagent": "子代理需要你处理",
+      "failed": "运行失败",
+      "automationFailed": "自动化失败",
+      "input": "等你处理",
+      "other": "需要你留意",
+      "withObject": "{{label}} · {{object}}",
+      "multiple": "{{count}} 项 · {{text}}"
+    },
     "collapse": "收起侧栏",
     "updateAvailable": "新版本 v{{version}}",
     "updateAction": "更新",

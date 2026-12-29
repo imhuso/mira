@@ -2409,6 +2409,11 @@ export interface AttentionItem {
   readonly title: string;
   readonly summary: string;
   readonly detail?: string;
+  /**
+   * What the item is about, without any localized wrapping: an approval's action, a
+   * question's own heading, a subagent's name. Safe to show on compact list rows.
+   */
+  readonly subject?: string;
   readonly riskLevel?: "low" | "medium" | "high";
   readonly navigate?: PluginNavigateTarget;
   readonly createdAt: number;

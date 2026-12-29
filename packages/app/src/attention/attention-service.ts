@@ -620,6 +620,7 @@ export class AttentionService {
         title: `待审批 · ${rec.action} (${sessionLabel})`,
         summary: parsed.summary,
         ...(parsed.detail ? { detail: parsed.detail } : {}),
+        subject: rec.action,
         riskLevel: parsed.riskLevel,
         createdAt: rec.createdAt,
         actions: [
@@ -723,6 +724,9 @@ export class AttentionService {
             ask.description?.trim() ||
             firstField?.label ||
             "需要你的选择或输入以继续执行",
+          ...((ask.title?.trim() || firstField?.label)
+            ? { subject: ask.title?.trim() || firstField?.label }
+            : {}),
           createdAt: ask.createdAt,
           actions,
         });
@@ -1113,6 +1117,7 @@ export class AttentionService {
         sourceId: agent.id,
         title,
         summary,
+        subject: agent.name,
         createdAt: agent.endedAt ?? agent.stalledAt ?? agent.lastActivityAt ?? 0,
         actions,
       });

@@ -79,6 +79,32 @@ export function assessApprovalRisk(
   return "normal";
 }
 
+export interface MergeApprovalDetail {
+  readonly prNumber: number;
+  readonly headSha: string;
+  readonly rules: readonly string[];
+  readonly htmlUrl?: string;
+  readonly summary?: string;
+}
+
+export function parseMergeApprovalDetail(detail: unknown): MergeApprovalDetail | null {
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return null;
+  const rec = detail as Record<string, unknown>;
+  if (rec.kind !== "merge-approval") return null;
+  if (typeof rec.prNumber !== "number" || typeof rec.headSha !== "string") return null;
+  return {
+    prNumber: rec.prNumber,
+    headSha: rec.headSha,
+    rules: Array.isArray(rec.rules)
+      ? rec.rules.filter((r): r is string => typeof r === "string" && r.trim() !== "")
+      : [],
+    ...(typeof rec.htmlUrl === "string" ? { htmlUrl: rec.htmlUrl } : {}),
+    ...(typeof rec.summary === "string" && rec.summary.trim()
+      ? { summary: rec.summary }
+      : {}),
+  };
+}
+
 export function intentKeyForKind(kind: ToolKind): string {
   switch (kind) {
     case "bash":
