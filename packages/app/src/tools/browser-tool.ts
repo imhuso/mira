@@ -78,7 +78,7 @@ export const WEB_FETCH_TOOL_DEFINITION: ToolDefinition = {
 export const BROWSER_TOOL_DEFINITION: ToolDefinition = {
   name: "browser",
   description:
-    "Drive a real, visible Chromium tab via native CDP (`open`, `snapshot` -> `@e1` refs, `click`, `dblclick`, `hover`, `fill`, `type`, `press`, `select`, `scroll`, `scroll_until`, `wait`, `resize`, `upload`, `screenshot`, `diagnostics`, `dialog`, `pause_for_human`). Only for real page interaction: front-end UI verification, click/form flows, signed-in pages, screenshot evidence, console/network debugging, or when the user asks to use the browser. Do NOT use it for research or reading articles/docs — use `web_search` + `web_fetch` instead.",
+    "Drive a real, visible Chromium tab via native CDP (`open`, `snapshot` -> `@e1` refs, `click`, `dblclick`, `hover`, `fill`, `type`, `press`, `select`, `scroll`, `scroll_until`, `wait`, `resize`, `upload`, `screenshot`, `diagnostics`, `dialog`, `pause_for_human`). Only for real page interaction: front-end UI verification, click/form flows, signed-in pages, screenshot evidence, console/network debugging, or when the user asks to use the browser. Do NOT use it for research or reading articles/docs — use `web_search` + `web_fetch` instead. For E2E or acceptance tests, run the project's own E2E setup when it has one (scripts, fixtures, test accounts) instead of clicking through the flow here.",
   inputSchema: {
     type: "object",
     properties: {
@@ -642,7 +642,7 @@ export class BrowserToolManager {
           content: [
             {
               type: "text",
-              text: `[tab: ${err.tabId}] Waiting for the user in the browser panel: ${err.reason}\nDo not retry or poll. Continue with other work, or tell the user what is needed and end your turn; a notice arrives when they are done.`,
+              text: `[tab: ${err.tabId}] Waiting for the user in the browser panel: ${err.reason}\nDo not retry or poll. Continue with other work. If none is left, say what the user needs to do and end your turn (subagents: \`yield\` it as not done); a notice arrives when they are done.`,
             },
           ],
         };
