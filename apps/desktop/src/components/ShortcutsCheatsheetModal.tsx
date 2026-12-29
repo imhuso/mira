@@ -24,11 +24,13 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  TextQuote,
   Users,
   XCircle,
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { QUOTE_SELECTION_CHORD } from "./stream/QuoteSelection.tsx";
 import { cn } from "../lib/cn.ts";
 import {
   formatKeybindingDisplay,
@@ -120,6 +122,12 @@ export function ShortcutsCheatsheetModal({
           icon: Search,
           label: t("shortcutsModal.items.findInThread"),
           keys: [fmt("Mod+F")],
+        },
+        {
+          id: "quoteSelection",
+          icon: TextQuote,
+          label: t("shortcutsModal.items.quoteSelection"),
+          keys: [fmt(QUOTE_SELECTION_CHORD)],
         },
         {
           id: "sessionSwitcher",

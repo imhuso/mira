@@ -8,6 +8,7 @@ import {
   MessageSquareQuote,
   MoreHorizontal,
   Square,
+  TextQuote,
   Users,
   X,
   Zap,
@@ -26,6 +27,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { toast } from "../store/toast-store.ts";
 import { promptWithReferences } from "../lib/referenced-sessions-hydrate.ts";
+import { formatQuotedPrompt } from "../lib/quotes.ts";
 import { sendOptions } from "../lib/send-options.ts";
 import { sendToNewThread, useNewThreadSendStore } from "../lib/send-to-new-thread.ts";
 import { SendOptionsMenu } from "./composer/SendOptionsMenu.tsx";
@@ -203,6 +205,7 @@ export const Composer = memo(function Composer() {
     draftScopeKey,
     "references",
   );
+  const [quotes, setQuotes] = useDraftList(draftScopeKey, "quotes");
   const [sessionDragPreview, setSessionDragPreview] =
     useState<ActiveSessionDragPreview | null>(null);
   const [cursorPos, setCursorPos] = useState(0);
@@ -447,6 +450,7 @@ export const Composer = memo(function Composer() {
     !isRunning &&
     text.length === 0 &&
     attachments.length === 0 &&
+    quotes.length === 0 &&
     !composing &&
     activeSession?.promptSuggestion?.text?.trim()
       ? activeSession.promptSuggestion.text.trim()
@@ -1464,7 +1468,7 @@ export const Composer = memo(function Composer() {
   );
 
   const hasOutgoingContent =
-    text.trim().length > 0 || readyAttachments.length > 0;
+    text.trim().length > 0 || readyAttachments.length > 0 || quotes.length > 0;
   const canSend =
     connected &&
     sessionRuntimeAvailable &&
@@ -1514,6 +1518,7 @@ export const Composer = memo(function Composer() {
     // Files that could not be found were not sent, so they stay visible.
     setAttachments((prev) => prev.filter((x) => x.status === "error" && x.path));
     setReferencedSessions([]);
+    setQuotes([]);
     setCursorPos(0);
     setDismissedTriggerKey(null);
     requestAnimationFrame(() => editorRef.current?.focus());
@@ -1529,6 +1534,7 @@ export const Composer = memo(function Composer() {
   const localCommand =
     readyAttachments.length === 0 &&
     referencedSessions.length === 0 &&
+    quotes.length === 0 &&
     (commandText === "." ||
       Boolean(
         parseComposerPrefixCommand(commandText, prefixConfig) ||
@@ -1562,12 +1568,14 @@ export const Composer = memo(function Composer() {
     const textBackup = text;
     const attachmentsBackup = attachments;
     const refsBackup = referencedSessions;
+    const quotesBackup = quotes;
     const scope = draftScopeKey;
     const trimmed = text.trim();
     const sent = sendToNewThread({
       source: sourceThread,
-      title: trimmed || (readyAttachments[0]?.name ?? ""),
-      buildText: () => promptWithReferences(trimmed, refsBackup),
+      title: trimmed || (readyAttachments[0]?.name ?? quotesBackup[0]?.text ?? ""),
+      buildText: () =>
+        promptWithReferences(formatQuotedPrompt(trimmed, quotesBackup), refsBackup),
       attachments: outgoingAttachments,
     });
     clearComposer();
@@ -1598,6 +1606,10 @@ export const Composer = memo(function Composer() {
         ]);
         updateDraft(scope, "references", (prev) => [
           ...refsBackup.filter((r) => !prev.some((p) => p.sessionId === r.sessionId)),
+          ...prev,
+        ]);
+        updateDraft(scope, "quotes", (prev) => [
+          ...quotesBackup.filter((q) => !prev.some((p) => p.id === q.id)),
           ...prev,
         ]);
         const detail = formatUserError(err, t);
@@ -1633,15 +1645,16 @@ export const Composer = memo(function Composer() {
     const targetSessionId = activeSessionId;
     const outgoing = outgoingAttachments;
     const refsToSend = referencedSessions;
+    const quotesToSend = quotes;
     clearComposer();
 
     const dispatchPrompt = async () => {
       // E11 / E15 / E9 prefix & slash shortcuts
+      // Anything collected besides the text makes it a message, never a local command.
+      const textOnly =
+        refsToSend.length === 0 && outgoing.length === 0 && quotesToSend.length === 0;
       const rawPrefixCmd =
-        mode !== "steer" &&
-        mode !== "addToTurn" &&
-        refsToSend.length === 0 &&
-        outgoing.length === 0
+        mode !== "steer" && mode !== "addToTurn" && textOnly
           ? parseComposerPrefixCommand(trimmed, prefixConfig)
           : null;
       const prefixCmd =
@@ -1866,10 +1879,7 @@ export const Composer = memo(function Composer() {
       }
 
       const shakeCmd =
-        mode === "normal" &&
-        refsToSend.length === 0 &&
-        outgoing.length === 0 &&
-        supportsContextShake
+        mode === "normal" && textOnly && supportsContextShake
           ? parseShakeSlashCommand(trimmed)
           : null;
       if (shakeCmd) {
@@ -1877,22 +1887,13 @@ export const Composer = memo(function Composer() {
         if (handled) return;
       }
 
-      if (
-        mode === "normal" &&
-        refsToSend.length === 0 &&
-        outgoing.length === 0 &&
-        trimmed === "." &&
-        activeSessionId
-      ) {
+      if (mode === "normal" && textOnly && trimmed === "." && activeSessionId) {
         await continueActiveSession(activeSessionId, { force: true });
         return;
       }
 
       const moveCmd =
-        mode === "normal" &&
-        refsToSend.length === 0 &&
-        outgoing.length === 0 &&
-        activeSessionId
+        mode === "normal" && textOnly && activeSessionId
           ? parseMoveSlashCommand(trimmed)
           : null;
       if (moveCmd) {
@@ -1908,7 +1909,7 @@ export const Composer = memo(function Composer() {
       }
 
       const compactCmd =
-        mode === "normal" && refsToSend.length === 0 && outgoing.length === 0
+        mode === "normal" && textOnly
           ? parseCompactSlashCommand(trimmed)
           : null;
       if (compactCmd) {
@@ -1917,7 +1918,10 @@ export const Composer = memo(function Composer() {
       }
 
       // E8: Core expands slash commands (`session.prompt`) identically for CLI & UI
-      const finalPrompt = await promptWithReferences(trimmed, refsToSend);
+      const finalPrompt = await promptWithReferences(
+        formatQuotedPrompt(trimmed, quotesToSend),
+        refsToSend,
+      );
       const nextAttachments = outgoing.length > 0 ? outgoing : undefined;
       // T9: When viewing a child subagent session, route message via `agents.message`
       const currentSession = useSessionStore
@@ -1976,6 +1980,10 @@ export const Composer = memo(function Composer() {
       updateDraft(scope, "attachments", (prev) =>
         prev.some((x) => x.status !== "error") ? prev : draftAttachmentsBackup,
       );
+      updateDraft(scope, "quotes", (prev) => [
+        ...quotesToSend.filter((q) => !prev.some((p) => p.id === q.id)),
+        ...prev,
+      ]);
       updateDraft(scope, "references", (prev) =>
         prev.length > 0 ? prev : draftRefsBackup,
       );
@@ -2011,7 +2019,10 @@ export const Composer = memo(function Composer() {
   );
 
   const composerHasDraft =
-    text.trim().length > 0 || attachments.length > 0 || referencedSessions.length > 0;
+    text.trim().length > 0 ||
+    attachments.length > 0 ||
+    referencedSessions.length > 0 ||
+    quotes.length > 0;
 
   const handleKeyDown = (e: KeyboardEvent): boolean => {
     if (composing || e.isComposing || e.keyCode === 229) return false;
@@ -2239,7 +2250,8 @@ export const Composer = memo(function Composer() {
       return true;
     }
 
-    const composerBlank = text.trim().length === 0 && attachments.length === 0;
+    const composerBlank =
+      text.trim().length === 0 && attachments.length === 0 && quotes.length === 0;
     if (
       !composerBlank &&
       sourceThread &&
@@ -2349,6 +2361,7 @@ export const Composer = memo(function Composer() {
       !isEmpty &&
       text.length === 0 &&
       attachments.length === 0 &&
+      quotes.length === 0 &&
       !modelPickerOpen &&
       !trayMoreOpen &&
       !addMcpOpen
@@ -2808,6 +2821,35 @@ export const Composer = memo(function Composer() {
                 "bg-[color-mix(in_srgb,var(--brand)_4%,var(--surface-raised))]",
             )}
           >
+            {quotes.length > 0 && (
+              <ul className="ui-fade-in flex max-h-[132px] flex-col gap-1 overflow-y-auto px-3.5 pt-2.5">
+                {quotes.map((quote) => (
+                  <li
+                    key={quote.id}
+                    data-testid="composer-quote"
+                    className="flex min-w-0 shrink-0 items-center gap-2 rounded-lg bg-[var(--hover)] py-0.5 pl-2.5 pr-1 text-[11.5px] text-[var(--fg-muted)]"
+                  >
+                    <TextQuote className="size-3.5 shrink-0" strokeWidth={1.5} />
+                    <Tooltip content={quote.text.slice(0, 600)} side="top">
+                      <span className="min-w-0 flex-1 truncate">
+                        {quote.text.slice(0, 200).replace(/\s+/g, " ")}
+                      </span>
+                    </Tooltip>
+                    <IconButton
+                      small
+                      label={t("composer.removeQuote")}
+                      className="touch-target shrink-0"
+                      onClick={() => {
+                        setQuotes((prev) => prev.filter((item) => item.id !== quote.id));
+                        editorRef.current?.focus();
+                      }}
+                    >
+                      <X strokeWidth={1.5} />
+                    </IconButton>
+                  </li>
+                ))}
+              </ul>
+            )}
             {referencedSessions.length > 0 && (
               <div className="ui-fade-in flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5">
                 {referencedSessions.map((ref) => (
@@ -2944,6 +2986,7 @@ export const Composer = memo(function Composer() {
                 {prefixConfig.shellPrefix &&
                   attachments.length === 0 &&
                   referencedSessions.length === 0 &&
+                  quotes.length === 0 &&
                   text.trimStart().startsWith("!") && (() => {
                     const isLocalOnly = text.trimStart().startsWith("!!");
                     return (
