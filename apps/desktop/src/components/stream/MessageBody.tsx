@@ -259,7 +259,7 @@ function CopyIconAction({
   );
 }
 
-function buildEffectiveSegments(message: ChatMessage): readonly AssistantSegment[] {
+export function buildEffectiveSegments(message: ChatMessage): readonly AssistantSegment[] {
   if (message.segments && message.segments.length > 0) {
     return message.segments;
   }
@@ -352,7 +352,7 @@ type DisplayBlock =
       readonly entries: readonly WorkTraceEntry[];
     };
 
-function groupSegmentsIntoDisplayBlocks(
+export function groupSegmentsIntoDisplayBlocks(
   segments: readonly AssistantSegment[],
   toolMap: ReadonlyMap<string, ToolCallItem>,
   isMessageStreaming: boolean,
@@ -1206,6 +1206,7 @@ export function MessageBody({
         return (
           <div
             key={blk.id}
+            data-find-unit={blk.id}
             className={textSizeClass}
             style={{ color: "var(--fg)" }}
           >
@@ -1284,18 +1285,20 @@ export function MessageBody({
       )}
 
       {message.status === "error" && (
-        <ErrorCard
-          messageId={message.id}
-          errorText={errorText}
-          modelLabel={
-            footerModelLabel && footerModelVendor
-              ? `${footerModelLabel} · ${footerModelVendor}`
-              : footerModelLabel
-          }
-          hasAvailableModel={hasAvailableModel}
-          onRetry={message.compaction ? undefined : onRetry}
-          onOpenModels={onOpenModels}
-        />
+        <div data-find-unit={`${message.id}:error`}>
+          <ErrorCard
+            messageId={message.id}
+            errorText={errorText}
+            modelLabel={
+              footerModelLabel && footerModelVendor
+                ? `${footerModelLabel} · ${footerModelVendor}`
+                : footerModelLabel
+            }
+            hasAvailableModel={hasAvailableModel}
+            onRetry={message.compaction ? undefined : onRetry}
+            onOpenModels={onOpenModels}
+          />
+        </div>
       )}
 
       {showActionRow && (
