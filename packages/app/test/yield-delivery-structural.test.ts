@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vitest";
+import type { InboxRecord } from "@mira/store-api";
+import { formatInboxDelivery } from "../src/session-inbox.ts";
+import { trimBodyStructurally, yieldDeliveryView } from "../src/yield-delivery.ts";
+
+describe("structural yield and inbox trimming", () => {
+  it("trims over-budget yield payloads structurally and records omittedItems", () => {
+    const payload = {
+      summary: "Summary text. ".repeat(120),
+      changed_files: Array.from({ length: 100 }, (_, i) => `packages/app/src/file-${i}.ts`),
+      findings: {
+        level1: {
+          level2: {
+            level3: {
+              notes: "Deep nested detail. ".repeat(80),
+            },
+          },
+        },
+      },
+    };
+    const result = yieldDeliveryView(payload, 800, "agent_123") as Record<string, unknown>;
+    expect(result).toBeObject();
+    expect(result.truncated).toBe(true);
+    expect(result.fullResult).toBe("agent://agent_123");
+    expect(typeof result.originalChars).toBe("number");
+    expect(result.omittedItems).toBeObject();
+    expect((result.omittedItems as Record<string, number>).changed_files).toBeGreaterThan(0);
+    expect(typeof result.summary).toBe("string");
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(800);
+  });
+
+  it("handles string, array, and tiny-budget inputs as valid plain objects", () => {
+    const strOut = yieldDeliveryView("hello world ".repeat(100), 200, "a1") as Record<string, unknown>;
+    expect(strOut.truncated).toBe(true);
+    expect(strOut.fullResult).toBe("agent://a1");
+    expect(typeof strOut.summary).toBe("string");
+
+    const arrOut = yieldDeliveryView(
+      Array.from({ length: 50 }, (_, i) => `item-${i}`),
+      200,
+      "a2",
+    ) as Record<string, unknown>;
+    expect(arrOut.truncated).toBe(true);
+    expect(arrOut.fullResult).toBe("agent://a2");
+    expect((arrOut.omittedItems as Record<string, number>).items).toBeGreaterThan(0);
+
+    const tinyOut = yieldDeliveryView({ summary: "x".repeat(500) }, 10, "a3") as Record<string, unknown>;
+    expect(tinyOut.truncated).toBe(true);
+    expect(tinyOut.fullResult).toBe("agent://a3");
+  });
+
+  it("keeps raw and fenced JSON parseable in trimBodyStructurally", () => {
+    const large = {
+      summary: "Done ".repeat(100),
+      changed_files: Array.from({ length: 100 }, (_, i) => `src/f-${i}.ts`),
+    };
+    const raw = JSON.stringify(large);
+    const trimmedRaw = trimBodyStructurally(raw, 400);
+    expect(trimmedRaw.truncated).toBe(true);
+    expect(trimmedRaw.originalChars).toBe(raw.length);
+    expect(() => JSON.parse(trimmedRaw.text)).not.toThrow();
+
+    const fenced = `\`\`\`json\n${raw}\n\`\`\``;
+    const trimmedFenced = trimBodyStructurally(fenced, 400);
+    expect(trimmedFenced.truncated).toBe(true);
+    const match = /^```json\n([\s\S]+)\n```$/.exec(trimmedFenced.text);
+    expect(match).not.toBeNull();
+    expect(() => JSON.parse(match![1]!)).not.toThrow();
+  });
+
+  it("uses payload.message in formatInboxDelivery and sets originalChars on truncated JSON", () => {
+    const silenceItem: InboxRecord = {
+      id: "inb_1",
+      sessionId: "sess_1",
+      kind: "system.notice",
+      sourceId: "silence:abc:gate",
+      payload: {
+        title: "Silence watch: missing rigor verdicts",
+        message: "Silence watch reminder: all teammates are idle.",
+        notice: {
+          code: "silenceWatch",
+          agents: [],
+          params: { level: "standard", missing: [{ kind: "gate", roles: ["qa"] }] },
+        },
+      },
+      createdAt: Date.now(),
+    };
+
+    const silenceFormatted = formatInboxDelivery([silenceItem], 500);
+    expect(silenceFormatted.text).toContain("Silence watch reminder: all teammates are idle.");
+    expect(silenceFormatted.text).not.toContain('"notice":');
+
+    const jsonBody = JSON.stringify({
+      summary: "All tests passed. ".repeat(60),
+      changed_files: Array.from({ length: 80 }, (_, i) => `packages/app/src/m-${i}.ts`),
+    });
+    const jsonItem: InboxRecord = {
+      id: "inb_2",
+      sessionId: "sess_1",
+      kind: "agent.result",
+      sourceId: "agent_9",
+      payload: {
+        agentId: "agent_9",
+        name: "coder",
+        body: `\`\`\`json\n${jsonBody}\n\`\`\``,
+      },
+      createdAt: Date.now(),
+    };
+    const jsonFormatted = formatInboxDelivery([jsonItem], 400);
+    const meta = jsonFormatted.meta.items[0]!;
+    expect(meta.truncated).toBe(true);
+    expect(meta.originalChars).toBe(jsonItem.payload.body!.toString().length);
+    expect(jsonFormatted.text).toContain("read agent://agent_9");
+    const bodyMatch = /^```json\n([\s\S]+?)\n```/.exec(meta.body!);
+    expect(bodyMatch).not.toBeNull();
+    expect(() => JSON.parse(bodyMatch![1]!)).not.toThrow();
+  });
+});

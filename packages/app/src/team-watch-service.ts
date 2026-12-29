@@ -26,6 +26,7 @@ import type { NotificationService } from "./notification-service.ts";
 import type { SessionInboxService } from "./session-inbox.ts";
 import {
   SESSION_EVENT_TOPIC,
+  type SessionInboxNotice,
   type SessionRuntimeEventPayload,
   type SessionService,
 } from "./session-service.ts";
@@ -662,7 +663,10 @@ export class TeamWatchService {
    * Emits a watch alert deduplicated per `(rule, agentId)` within a parent session,
    * and persists it in SQLite KV under `team-alert:<sessionId>`.
    */
-  private emitAlert(input: Omit<TeamAlertRecord, "id" | "timestamp" | "lastTimestamp" | "count">): TeamAlertRecord {
+  private emitAlert(
+    input: Omit<TeamAlertRecord, "id" | "timestamp" | "lastTimestamp" | "count">,
+    notice?: SessionInboxNotice,
+  ): TeamAlertRecord {
     const now = Date.now();
     const existingIdx = this.alerts.findIndex(
       (a) =>
@@ -737,6 +741,7 @@ export class TeamWatchService {
             ...(isNonWakingReminder
               ? { nonWaking: true, priority: "low" as const }
               : {}),
+            ...(notice ? { notice } : {}),
             ...(isStallRule
               ? (() => {
                   const live = this.getAgents()?.findAgent(record.agentId);
@@ -961,19 +966,39 @@ export class TeamWatchService {
     let triggered = false;
     let usageLabel: string;
     let thresholdLabel: string;
+    let handoffNoticeParams:
+      | {
+          readonly usageTokens: number;
+          readonly thresholdTokens?: number;
+          readonly usagePercent?: number;
+          readonly thresholdPercent?: number;
+          readonly contextWindow?: number;
+        }
+      | undefined;
 
     if (threshold > 100) {
       // Absolute token threshold
       triggered = latestContextTokens >= threshold;
       usageLabel = `${latestContextTokens} tokens`;
       thresholdLabel = `${threshold} tokens`;
+      handoffNoticeParams = {
+        usageTokens: latestContextTokens,
+        thresholdTokens: threshold,
+      };
     } else {
       // Percentage threshold (<= 100) computed against actual model contextWindow
       const contextWindow = await this.resolveChildContextWindow(childSessionId, agent);
       const pct = contextWindow > 0 ? (latestContextTokens / contextWindow) * 100 : 0;
       triggered = pct >= threshold;
-      usageLabel = `${Math.round(pct)}% (${latestContextTokens}/${contextWindow})`;
+      const roundedPct = Math.round(pct);
+      usageLabel = `${roundedPct}% (${latestContextTokens}/${contextWindow})`;
       thresholdLabel = `${threshold}%`;
+      handoffNoticeParams = {
+        usageTokens: latestContextTokens,
+        usagePercent: roundedPct,
+        thresholdPercent: threshold,
+        contextWindow,
+      };
     }
 
     if (triggered) {
@@ -986,17 +1011,26 @@ export class TeamWatchService {
           text: noticeText,
         });
       }
-      this.emitAlert({
-        agentId: agent.id,
-        agentName: agent.name,
-        parentSessionId: agent.parentSessionId,
-        role: agent.role,
-        rule: "handoffNoticeAt",
-        severity: "warning",
-        enforced: false,
-        message: `Agent "${agent.name}" reached ${usageLabel} context usage (handoffNoticeAt=${thresholdLabel}).`,
-        suggestion: `Wait for handoff or send a wrap-up message via write agent://${agent.id}.`,
-      });
+      this.emitAlert(
+        {
+          agentId: agent.id,
+          agentName: agent.name,
+          parentSessionId: agent.parentSessionId,
+          role: agent.role,
+          rule: "handoffNoticeAt",
+          severity: "warning",
+          enforced: false,
+          message: `Agent "${agent.name}" reached ${usageLabel} context usage (handoffNoticeAt=${thresholdLabel}).`,
+          suggestion: `Wait for handoff or send a wrap-up message via write agent://${agent.id}.`,
+        },
+        handoffNoticeParams
+          ? {
+              code: "contextHandoff",
+              agents: [{ id: agent.id, name: agent.name, role: agent.role }],
+              params: handoffNoticeParams,
+            }
+          : undefined,
+      );
     }
   }
 
@@ -1119,18 +1153,25 @@ export class TeamWatchService {
             .catch(() => undefined);
           this.notifyStalled(agent, "team.agentWaitingExternal", mins, reasonText);
           emitted.push(
-            this.emitAlert({
-              agentId: agent.id,
-              agentName: agent.name,
-              parentSessionId: agent.parentSessionId,
-              role: agent.role,
-              rule: "externalWait",
-              severity: "warning",
-              enforced: false,
-              message: reasonText,
-              suggestion: "Handle the pending approval request in Team Monitor, or stop this teammate.",
-              ...(judgeModelStr ? { judgeModel: judgeModelStr } : {}),
-            }),
+            this.emitAlert(
+              {
+                agentId: agent.id,
+                agentName: agent.name,
+                parentSessionId: agent.parentSessionId,
+                role: agent.role,
+                rule: "externalWait",
+                severity: "warning",
+                enforced: false,
+                message: reasonText,
+                suggestion: "Handle the pending approval request in Team Monitor, or stop this teammate.",
+                ...(judgeModelStr ? { judgeModel: judgeModelStr } : {}),
+              },
+              {
+                code: "agentWaitingExternal",
+                agents: [{ id: agent.id, name: agent.name, role: agent.role }],
+                params: { minutes: mins, limitMinutes: extMins },
+              },
+            ),
           );
         }
       } else if (agent.status === "running") {
@@ -1145,18 +1186,25 @@ export class TeamWatchService {
             .catch(() => undefined);
           this.notifyStalled(agent, "team.agentStalled", mins, reasonText);
           emitted.push(
-            this.emitAlert({
-              agentId: agent.id,
-              agentName: agent.name,
-              parentSessionId: agent.parentSessionId,
-              role: agent.role,
-              rule: "stall",
-              severity: "warning",
-              enforced: false,
-              message: reasonText,
-              suggestion: "Inspect progress, send a follow-up instruction, or stop/reassign in Team Monitor.",
-              ...(judgeModelStr ? { judgeModel: judgeModelStr } : {}),
-            }),
+            this.emitAlert(
+              {
+                agentId: agent.id,
+                agentName: agent.name,
+                parentSessionId: agent.parentSessionId,
+                role: agent.role,
+                rule: "stall",
+                severity: "warning",
+                enforced: false,
+                message: reasonText,
+                suggestion: "Inspect progress, send a follow-up instruction, or stop/reassign in Team Monitor.",
+                ...(judgeModelStr ? { judgeModel: judgeModelStr } : {}),
+              },
+              {
+                code: "agentStalled",
+                agents: [{ id: agent.id, name: agent.name, role: agent.role }],
+                params: { minutes: mins, limitMinutes: stallMins },
+              },
+            ),
           );
         }
       }

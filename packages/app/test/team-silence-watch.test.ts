@@ -288,7 +288,12 @@ describe("silence-watch & verifier termination", () => {
         await new Promise((r) => setTimeout(r, 15));
       }
       expect(silenceNotices1).toHaveLength(1);
-      expect(String(silenceNotices1[0]!.payload.message)).toContain("沉默看护提醒");
+      expect(silenceNotices1[0]!.payload.notice).toMatchObject({
+        code: "silenceWatch",
+        agents: [],
+      });
+      expect(String(silenceNotices1[0]!.payload.message)).toContain("Silence watch reminder");
+      expect(String(silenceNotices1[0]!.payload.message)).not.toMatch(/[\u4e00-\u9fff]/);
 
       // Second check on same state must be deduplicated
       const second = await agents.checkSilenceWatch(parent.id);
@@ -812,7 +817,7 @@ describe("silence-watch stale notice prevention", () => {
       const newPrompts = h.controlled.prompts
         .filter((p) => p.runtimeSessionId === leadRtId)
         .slice(promptsBefore);
-      expect(newPrompts.some((p) => p.text.includes("沉默看护"))).toBe(false);
+      expect(newPrompts.some((p) => p.text.includes("Silence watch"))).toBe(false);
 
       // The silence item must be withdrawn (no longer pending).
       const pendingAfter = await h.inbox.list(h.parent.id, { includeDelivered: false });
@@ -836,7 +841,7 @@ describe("silence-watch stale notice prevention", () => {
       const deliverRes = await h.inbox.deliver(h.parent.id);
       expect(deliverRes.delivered).toBe(true);
       const silencePrompts = h.controlled.prompts.filter(
-        (p) => p.runtimeSessionId === leadRtId && p.text.includes("沉默看护"),
+        (p) => p.runtimeSessionId === leadRtId && p.text.includes("Silence watch"),
       );
       expect(silencePrompts).toHaveLength(1);
     } finally {
@@ -1044,7 +1049,7 @@ describe("silence-watch stale notice prevention", () => {
       ).toHaveLength(0);
       expect(
         h.controlled.prompts.some(
-          (p) => p.runtimeSessionId === leadRtId && p.text.includes("沉默看护"),
+          (p) => p.runtimeSessionId === leadRtId && p.text.includes("Silence watch"),
         ),
       ).toBe(false);
 

@@ -1538,16 +1538,69 @@ function extractSessionMetadataPrBase(
 }
 
 /** Structured system notice so UIs can localize title and list instead of showing the lead-facing English text. */
-export interface SessionInboxNotice {
-  readonly code: "agentsResumed" | "agentsInterrupted" | "agentsWaitingOnLead";
-  readonly agents: readonly {
-    readonly id: string;
-    readonly name: string;
-    readonly role?: string;
-    readonly state?: "running" | "queued" | "aborted";
-    readonly detail?: string;
-  }[];
+export interface SessionInboxNoticeAgent {
+  readonly id: string;
+  readonly name: string;
+  readonly role?: string;
+  readonly state?: "running" | "queued" | "aborted";
+  readonly detail?: string;
 }
+
+export interface SessionInboxNoticeParamsMap {
+  readonly contextHandoff: {
+    readonly usageTokens: number;
+    readonly thresholdTokens?: number;
+    readonly usagePercent?: number;
+    readonly thresholdPercent?: number;
+    readonly contextWindow?: number;
+  };
+  readonly agentStalled: {
+    readonly minutes: number;
+    readonly limitMinutes: number;
+  };
+  readonly agentWaitingExternal: {
+    readonly minutes: number;
+    readonly limitMinutes: number;
+  };
+  readonly silenceWatch: {
+    readonly level: string;
+    readonly deliveryTarget?: string;
+    readonly missing: readonly {
+      readonly kind: string;
+      readonly roles: readonly string[];
+    }[];
+  };
+  readonly verifierTerminated: {
+    readonly missingKind: string;
+  };
+}
+
+export type SessionInboxNotice =
+  | {
+      readonly code: "agentsResumed" | "agentsInterrupted" | "agentsWaitingOnLead";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params?: never;
+    }
+  | {
+      readonly code: "contextHandoff";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["contextHandoff"];
+    }
+  | {
+      readonly code: "agentStalled" | "agentWaitingExternal";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["agentStalled"];
+    }
+  | {
+      readonly code: "silenceWatch";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["silenceWatch"];
+    }
+  | {
+      readonly code: "verifierTerminated";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["verifierTerminated"];
+    };
 
 export interface SessionInboxDeliveryItemMeta {
   readonly id: string;
@@ -1563,6 +1616,7 @@ export interface SessionInboxDeliveryItemMeta {
   readonly childSessionId?: string;
   readonly refUrl?: string;
   readonly truncated?: boolean;
+  readonly originalChars?: number;
   readonly reportedEarly?: boolean;
   readonly completed?: boolean;
   /** Chinese reason for the lead's context; UIs render `reasonCode` + `reasonParams` via i18n. */
