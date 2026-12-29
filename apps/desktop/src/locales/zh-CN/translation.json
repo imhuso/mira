@@ -578,6 +578,8 @@
       "tooltipOff": "开启团队模式，由主控自动分工并协调并行队员"
     },
     "removeSessionRef": "移除会话引用 {{title}}",
+    "removeQuote": "移除引用",
+    "quoteTruncated": "引用内容过长，已截断",
     "openSkillInInspector": "点击在右侧边栏查看此 Skill",
     "slashTokenKind": {
       "skill": "技能",
@@ -794,6 +796,7 @@
     "openFolder": "打开文件夹…"
   },
   "stream": {
+    "quote": "引用",
     "startPrompt": {
       "showIssueDetails": "展开正文与评论",
       "hideIssueDetails": "收起正文与评论",
@@ -2163,6 +2166,10 @@
         "sessionSwitcher": {
           "label": "快速切换会话",
           "desc": "搜索并瞬间跳转到任意活跃或已归档会话"
+        },
+        "recentSession": {
+          "label": "切回最近会话",
+          "desc": "按一下回到上一个会话；按住修饰键继续按可在最近会话中选择"
         },
         "historySearch": {
           "label": "搜索输入历史",
@@ -5802,6 +5809,9 @@
     "emergencyStopAllTooltip": "紧急停止主控与全部 {{count}} 个运行/排队中的队员",
     "inFlightSummary": "{{count}} 运行中"
   },
+  "recentSessions": {
+    "title": "最近会话"
+  },
   "sessionSwitcher": {
     "title": "快速切换会话",
     "placeholder": "跨项目搜索会话标题、会话 ID、回顾或对话内容…",
@@ -6934,6 +6944,7 @@
     },
     "items": {
       "findInThread": "在当前对话中查找",
+      "quoteSelection": "引用选中内容",
       "pinThread": "置顶 / 取消置顶当前会话",
       "archiveThread": "归档当前会话",
       "sendOrNewline": "发送 / 换行",
