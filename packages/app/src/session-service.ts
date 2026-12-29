@@ -1173,6 +1173,8 @@ interface PersistedSessionSummary extends SessionSummary {
   readonly governedLeadCandidate?: string;
   /** Prompts waiting to be sent; survive a Core restart. */
   readonly queuedPrompts?: readonly QueuedPromptItem[];
+  /** Mid-turn additions accepted by the runtime but not yet consumed; survive a Core restart. */
+  readonly pendingTurnAdditions?: readonly QueuedPromptItem[];
   /** Underlying runtime transcript ID when distinct from Mira's canonical session ID (e.g. after context handoff). */
   readonly runtimeSessionId?: string;
   /** Pending context handoff flag so a restart before the next turn still opens a fresh runtime transcript. */
@@ -1788,6 +1790,10 @@ export interface SessionUserPromptPayload {
   readonly noticeKind?: SystemNoticeKind;
   readonly inboxMeta?: SessionInboxDeliveryMeta;
   readonly display?: UserPromptDisplay;
+  /** True when this user message was added into an already running turn without aborting it. */
+  readonly addedToTurn?: boolean;
+  /** Correlation ID for `addedToTurn` entries (used for deduplication across live events and replay). */
+  readonly messageId?: string;
   /** Model selected when the turn started; a later `model.fallback` in the turn supersedes it. */
   readonly model?: ModelRef;
 }
@@ -1834,6 +1840,28 @@ export interface QueuedPromptItem {
 export interface SessionQueueUpdatedPayload {
   readonly sessionId: string;
   readonly queue: readonly QueuedPromptItem[];
+}
+
+export interface AddToTurnResult {
+  readonly accepted: true;
+  readonly status: "added" | "queued" | "handled" | "started";
+  readonly messageId?: string;
+  readonly queueId?: string;
+  readonly position?: number;
+  readonly deduped?: boolean;
+}
+
+interface PendingTurnAddition {
+  readonly id: string;
+  readonly messageId: string;
+  readonly input: UserInput;
+  readonly options?: PromptTurnOptions;
+  readonly requestId?: string;
+  readonly createdAt: number;
+  accepted?: boolean;
+  settled?: boolean;
+  commitWhenIdle?: boolean;
+  turn?: Promise<void>;
 }
 
 export interface RollbackSessionOptions {
@@ -2143,6 +2171,11 @@ interface ManagedSession {
   readonly pendingApprovalDetails: Map<ApprovalRequestId, PendingApprovalRecord>;
   readonly pendingAsks: Set<string>;
   readonly queuedPrompts: QueuedPromptItem[];
+  pendingTurnAdditions?: PendingTurnAddition[];
+  addToTurnInFlight?: Map<string, Promise<AddToTurnResult>>;
+  addToTurnRecentResults?: Map<string, AddToTurnResult>;
+  committedAddToTurnIds?: Set<string>;
+  addToTurnCommitHook?: (entry: PendingTurnAddition) => Promise<void>;
   checkpointsLoaded?: boolean;
   readonly checkpoints: ManagedCheckpointRecord[];
   rollbackUndo?: RollbackUndoStash;
@@ -7203,6 +7236,17 @@ export class SessionService {
       ...(managed.queuedPrompts.length > 0
         ? { queuedPrompts: [...managed.queuedPrompts] }
         : {}),
+      ...(() => {
+        const acceptedPending = managed.pendingTurnAdditions?.filter(
+          (e) => e.accepted && !e.settled && !e.commitWhenIdle,
+        );
+        if (!acceptedPending || acceptedPending.length === 0) return {};
+        return {
+          pendingTurnAdditions: acceptedPending.map((e) =>
+            this.toQueuedPromptItem(e.messageId, e.input, e.options, e.createdAt),
+          ),
+        };
+      })(),
       ...(managed.modelRole ? { modelRole: managed.modelRole } : {}),
       ...(managed.governedLeadCandidate
         ? { governedLeadCandidate: managed.governedLeadCandidate }
@@ -7666,12 +7710,26 @@ export class SessionService {
         pendingApprovals: new Set(),
       pendingApprovalDetails: new Map(),
         pendingAsks: new Set(),
-        queuedPrompts: Array.isArray(summary.queuedPrompts)
-          ? summary.queuedPrompts.filter(
-              (q): q is QueuedPromptItem =>
-                typeof q?.id === "string" && typeof q.text === "string",
-            )
-          : [],
+        queuedPrompts: (() => {
+          const validQueued = Array.isArray(summary.queuedPrompts)
+            ? summary.queuedPrompts.filter(
+                (q): q is QueuedPromptItem =>
+                  typeof q?.id === "string" && typeof q.text === "string",
+              )
+            : [];
+          const validPending = Array.isArray(summary.pendingTurnAdditions)
+            ? summary.pendingTurnAdditions.filter(
+                (q): q is QueuedPromptItem =>
+                  typeof q?.id === "string" && typeof q.text === "string",
+              )
+            : [];
+          if (validPending.length === 0) return validQueued;
+          const seenIds = new Set(validQueued.map((q) => q.id));
+          return [
+            ...validPending.filter((q) => !seenIds.has(q.id)),
+            ...validQueued,
+          ];
+        })(),
         checkpoints: [],
       };
       this.registerManagedSession(managed);
@@ -12282,7 +12340,9 @@ export class SessionService {
         // Snap forward to the first complete turn boundary (`session.user_prompt`) when present
         // so prepending older pages with `beforeSeq = earliestSeq` never splits or duplicates a turn.
         const firstPromptIdx = chronological.findIndex(
-          (e) => e.type === SESSION_USER_PROMPT_TOPIC,
+          (e) =>
+            e.type === SESSION_USER_PROMPT_TOPIC &&
+            (e.payload as SessionUserPromptPayload | undefined)?.addedToTurn !== true,
         );
         rawEvents =
           firstPromptIdx > 0 ? chronological.slice(firstPromptIdx) : chronological;
@@ -15080,8 +15140,12 @@ export class SessionService {
       managed.checkpointsLoaded = false;
       throw err;
     }
-    rows.forEach((row, idx) => {
+    let turnIdx = 0;
+    for (const row of rows) {
       const payload = row.payload;
+      if (payload?.addedToTurn === true) {
+        continue;
+      }
       const persisted = payload?.checkpoint;
       const origin = extractTurnOrigin(payload);
       managed.checkpoints.push({
@@ -15092,7 +15156,7 @@ export class SessionService {
         ...(origin ? { origin } : {}),
         eventSeq: row.seq,
         info: {
-          turnIndex: idx,
+          turnIndex: turnIdx++,
           cwd: persisted?.cwd ?? managed.cwd,
           ...(persisted?.gitSnapshotSha
             ? { gitSnapshotSha: persisted.gitSnapshotSha }
@@ -15104,7 +15168,7 @@ export class SessionService {
           ),
         },
       });
-    });
+    }
   }
 
   /**
@@ -15565,6 +15629,7 @@ export class SessionService {
       }
     };
 
+    let currentTurnRun: Promise<void> | undefined;
     const run = (async () => {
       const turnPrepStartedAt = Date.now();
       const turnPrepPhases: Record<string, number> = {};
@@ -16182,11 +16247,92 @@ export class SessionService {
           string,
           readonly import("@mira/runtime-api").ToolProgressStep[]
         >();
+        const inFlightToolIds = new Set<string>();
+        const deferredAddedCommits: PendingTurnAddition[] = [];
+        const commitAddedPromptNow = async (
+          entry: PendingTurnAddition,
+        ): Promise<void> => {
+          if (entry.settled) return;
+          const committedIds = (managed.committedAddToTurnIds ??= new Set());
+          if (committedIds.has(entry.messageId)) {
+            entry.settled = true;
+            return;
+          }
+          entry.settled = true;
+          committedIds.add(entry.messageId);
+          if (committedIds.size > 500) {
+            const oldest = committedIds.values().next().value;
+            if (oldest !== undefined) committedIds.delete(oldest);
+          }
+          if (managed.pendingTurnAdditions) {
+            const idx = managed.pendingTurnAdditions.indexOf(entry);
+            if (idx >= 0) managed.pendingTurnAdditions.splice(idx, 1);
+          }
+          const addedPayload: SessionUserPromptPayload = {
+            sessionId,
+            text: entry.input.text,
+            ...(entry.input.attachments
+              ? { attachments: entry.input.attachments }
+              : {}),
+            addedToTurn: true,
+            messageId: entry.messageId,
+            ...(entry.options?.source ? { source: entry.options.source } : {}),
+            ...(entry.options?.programmatic ? { programmatic: true } : {}),
+            ...(entry.options?.display ? { display: entry.options.display } : {}),
+            ...(managed.model ? { model: managed.model } : {}),
+          };
+          await flushDeltaBuffers();
+          if (store) {
+            await store.events
+              .append({
+                type: SESSION_USER_PROMPT_TOPIC,
+                streamId: sessionId,
+                payload: addedPayload,
+              })
+              .catch(ignoreError("events.append.addedToTurn"));
+          }
+          this.persistSessionSummary(managed);
+          this.kernel.events.emit(SESSION_USER_PROMPT_TOPIC, addedPayload);
+        };
+        const flushDeferredAddedCommits = async (): Promise<void> => {
+          if (deferredAddedCommits.length === 0) return;
+          const batch = deferredAddedCommits.splice(0);
+          for (const entry of batch) {
+            await commitAddedPromptNow(entry);
+          }
+        };
+        managed.addToTurnCommitHook = async (entry) => {
+          if (entry.settled) return;
+          if (inFlightToolIds.size > 0) {
+            entry.commitWhenIdle = true;
+            if (!deferredAddedCommits.includes(entry)) {
+              deferredAddedCommits.push(entry);
+            }
+            return;
+          }
+          await commitAddedPromptNow(entry);
+        };
         managed.activeRuntimeTurn = true;
         try {
         for await (const event of runtimeSession.prompt(runtimeInput)) {
           if (managed.status === "disposed") {
             break;
+          }
+          if (event.type === "input.consumed") {
+            const entry = managed.pendingTurnAdditions?.find(
+              (e) => e.messageId === event.messageId && !e.settled,
+            );
+            if (entry) {
+              if (inFlightToolIds.size > 0) {
+                entry.commitWhenIdle = true;
+                if (!deferredAddedCommits.includes(entry)) {
+                  deferredAddedCommits.push(entry);
+                }
+              } else {
+                await commitAddedPromptNow(entry);
+              }
+            }
+            continue;
           }
           const eventNow = Date.now();
           if (managed.isStalled) {
@@ -16215,6 +16361,7 @@ export class SessionService {
               this.refreshActivity(managed, eventNow, true);
             }
           } else if (event.type === "tool.start") {
+            inFlightToolIds.add(event.id);
             commitPendingPrefixNotice();
             managed.runningToolName = event.name;
             this.recordWorktreeAddEvidence(managed, rootForWorktree, event.id, event.input);
@@ -16235,6 +16382,7 @@ export class SessionService {
           }
           let effectiveApprovalDetail: unknown;
           if (event.type === "tool.end") {
+            inFlightToolIds.delete(event.id);
             this.scheduleFinishOpaqueWriteSnapshot(managed, event.id);
             if (managed.runningToolName) {
               managed.runningToolName = undefined;
@@ -16435,6 +16583,10 @@ export class SessionService {
             }
           }
 
+          if (event.type === "tool.end" && inFlightToolIds.size === 0) {
+            await flushDeferredAddedCommits();
+          }
+
           if (event.type === "model.resolved") {
             this.applyServedModel(managed, event.servedModel, event.via);
           }
@@ -16476,6 +16628,8 @@ export class SessionService {
         }
         } finally {
           managed.activeRuntimeTurn = false;
+          managed.addToTurnCommitHook = undefined;
+          await flushDeferredAddedCommits();
         }
         if (endedReason === "done") {
           commitPendingPrefixNotice();
@@ -16779,6 +16933,41 @@ export class SessionService {
           this.refreshActivity(managed, Date.now(), true);
         }
         this.emitActivityChanged(sessionId);
+        // Drain any accepted mid-turn additions whose `input.consumed` never arrived
+        // before this turn ended (for example, turn-end race or abort).
+        let requeuedFromTurn = false;
+        if (managed.pendingTurnAdditions && managed.pendingTurnAdditions.length > 0) {
+          const remaining: PendingTurnAddition[] = [];
+          const keep: PendingTurnAddition[] = [];
+          for (const entry of managed.pendingTurnAdditions) {
+            if (!entry.settled && entry.turn === currentTurnRun) {
+              entry.settled = true;
+              remaining.push(entry);
+            } else if (!entry.settled) {
+              keep.push(entry);
+            }
+          }
+          managed.pendingTurnAdditions = keep.length > 0 ? keep : undefined;
+          if (remaining.length > 0 && managed.status !== "disposed") {
+            const items = remaining.map((e) =>
+              this.toQueuedPromptItem(e.messageId, e.input, e.options, e.createdAt),
+            );
+            managed.queuedPrompts.unshift(...items);
+            requeuedFromTurn = true;
+            this.emitQueueUpdated(managed);
+            if (
+              endedReason === "done" &&
+              !managed.manualAbort &&
+              !managed.steeringInProgress &&
+              !managed.contextHandoffPending &&
+              !managed.contextHandoffInProgress &&
+              !this.draining
+            ) {
+              outcomeReminderTurn = undefined;
+              managed.status = "idle";
+            }
+          }
+        }
         if (outcomeReminderTurn && managed.status === "running") {
           this.sendOutcomeReminder(managed, outcomeReminderTurn);
         } else if (
@@ -16787,8 +16976,9 @@ export class SessionService {
           !managed.manualAbort &&
           !managed.contextHandoffPending &&
           !managed.contextHandoffInProgress &&
-          endedReason !== "aborted" &&
-          endedReason !== "interrupted" &&
+          (requeuedFromTurn
+            ? endedReason === "done"
+            : endedReason !== "aborted" && endedReason !== "interrupted") &&
           managed.queuedPrompts.length > 0 &&
           !this.draining
         ) {
@@ -16800,6 +16990,7 @@ export class SessionService {
     })();
 
     managed.manualAbort = false;
+    currentTurnRun = run;
     managed.activePrompt = run;
     managed.activePromptSource = turnSource;
     // A failure while preparing the turn skips the turn's own cleanup. Without this,
@@ -16823,7 +17014,27 @@ export class SessionService {
   }
 
   private queueSeq = 0;
+  private addToTurnSeq = 0;
   private draining = false;
+
+  private toQueuedPromptItem(
+    id: string,
+    input: UserInput,
+    options?: PromptTurnOptions,
+    createdAt: number = Date.now(),
+  ): QueuedPromptItem {
+    const origin = extractTurnOrigin(options);
+    return {
+      id,
+      text: input.text,
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+      ...(options?.runtimeText !== undefined
+        ? { runtimeText: options.runtimeText }
+        : {}),
+      ...(origin ?? {}),
+      createdAt,
+    };
+  }
 
   private emitQueueUpdated(managed: ManagedSession): void {
     const payload: SessionQueueUpdatedPayload = {
@@ -17165,6 +17376,338 @@ export class SessionService {
     } catch {
       return false;
     }
+  }
+
+  supportsAddToTurn(sessionId: string): {
+    readonly supported: boolean;
+    readonly attachments: boolean;
+    readonly runtimeId?: string;
+  } {
+    const managed = this.sessions.get(sessionId);
+    if (!managed) return { supported: false, attachments: false };
+    try {
+      const rt = this.getRuntimeService().get(managed.runtimeId);
+      const caps = rt?.capabilities();
+      return {
+        supported: caps?.addToTurn === true,
+        attachments: caps?.addToTurnAttachments === true,
+        runtimeId: managed.runtimeId,
+      };
+    } catch {
+      return { supported: false, attachments: false, runtimeId: managed.runtimeId };
+    }
+  }
+
+  /**
+   * Adds a user message to the currently running turn without aborting the turn
+   * or its current action. Throws `CAPABILITY_UNSUPPORTED` when the runtime does
+   * not support adding mid-turn (or attachments mid-turn) instead of falling
+   * back to interrupting. If the turn finishes before taking the message in,
+   * the message is sent as the next turn (or kept queued if aborted/errored/
+   * handoff/draining) so it is neither lost nor sent twice.
+   */
+  async addToTurn(
+    sessionId: string,
+    opts: {
+      readonly input: UserInput;
+      readonly requestId?: string;
+      readonly promptOptions?: PromptTurnOptions;
+    },
+  ): Promise<AddToTurnResult & { readonly turn?: Promise<void> }> {
+    const managed = this.requireSession(sessionId);
+    if (managed.status === "disposed") {
+      throw new AppError(
+        "SESSION_DISPOSED",
+        -32003,
+        `Session "${sessionId}" is disposed`,
+        { sessionId },
+      );
+    }
+    this.assertNotIncompleteAgentChild(managed);
+    if (managed.metadata?.role === "secretary" && this.isSecretaryDisabled()) {
+      throw new AppError(
+        "SECRETARY_DISABLED",
+        -32054,
+        "Secretary plugin is disabled. Enable the secretary plugin to continue.",
+      );
+    }
+
+    const reqId = opts.requestId?.trim() || undefined;
+    if (reqId) {
+      const cached = managed.addToTurnRecentResults?.get(reqId);
+      if (cached) {
+        return { ...cached, deduped: true };
+      }
+      const inFlight = managed.addToTurnInFlight?.get(reqId);
+      if (inFlight) {
+        const res = await inFlight;
+        return { ...res, deduped: true };
+      }
+    }
+
+    const execute = async (): Promise<
+      AddToTurnResult & { readonly turn?: Promise<void> }
+    > => {
+      const rt = this.getRuntimeService().get(managed.runtimeId);
+      if (!rt) {
+        throw new AppError(
+          "RUNTIME_UNAVAILABLE",
+          -32004,
+          `Runtime "${managed.runtimeId}" is not available or has been disabled`,
+          { sessionId, runtimeId: managed.runtimeId },
+        );
+      }
+      const caps = rt.capabilities();
+      if (caps.addToTurn !== true) {
+        throw new AppError(
+          "CAPABILITY_UNSUPPORTED",
+          -32004,
+          `Runtime "${managed.runtimeId}" does not support adding a message to a running turn`,
+          { capability: "addToTurn", runtimeId: managed.runtimeId },
+        );
+      }
+      if (
+        opts.input.attachments &&
+        opts.input.attachments.length > 0 &&
+        caps.addToTurnAttachments !== true
+      ) {
+        throw new AppError(
+          "CAPABILITY_UNSUPPORTED",
+          -32004,
+          `Runtime "${managed.runtimeId}" does not support attachments when adding a message to a running turn`,
+          { capability: "addToTurnAttachments", runtimeId: managed.runtimeId },
+        );
+      }
+
+      const enrichedAttachments = this.getAttachmentService().enrichPromptAttachments(
+        opts.input.text,
+        managed.cwd,
+        opts.input.attachments,
+      );
+      const effectiveInput: UserInput = enrichedAttachments
+        ? { text: opts.input.text, attachments: enrichedAttachments }
+        : { text: opts.input.text };
+      const messageId = `add-${++this.addToTurnSeq}-${Date.now()}`;
+
+      const enqueueFront = (id: string): AddToTurnResult => {
+        const item = this.toQueuedPromptItem(
+          id,
+          effectiveInput,
+          opts.promptOptions,
+        );
+        managed.queuedPrompts.unshift(item);
+        this.emitQueueUpdated(managed);
+        return {
+          accepted: true,
+          status: "queued",
+          messageId: id,
+          queueId: item.id,
+          position: 1,
+        };
+      };
+
+      const fallbackAsNextMessage = async (
+        id: string,
+      ): Promise<AddToTurnResult & { readonly turn?: Promise<void> }> => {
+        if (this.isSessionDisposed(managed)) {
+          throw new AppError(
+            "SESSION_DISPOSED",
+            -32003,
+            `Session "${sessionId}" is disposed`,
+            { sessionId },
+          );
+        }
+        const canStartNow = () =>
+          managed.status !== "running" &&
+          !managed.activePrompt &&
+          !managed.contextHandoffInProgress &&
+          managed.queuedPrompts.length === 0 &&
+          !this.draining;
+        if (canStartNow()) {
+          await this.ensureSessionModel(sessionId);
+          if (this.isSessionDisposed(managed)) {
+            throw new AppError(
+              "SESSION_DISPOSED",
+              -32003,
+              `Session "${sessionId}" is disposed`,
+              { sessionId },
+            );
+          }
+          if (canStartNow()) {
+            const turn = this.beginPrompt(
+              sessionId,
+              effectiveInput,
+              opts.promptOptions,
+            );
+            return {
+              accepted: true,
+              status: "started",
+              messageId: id,
+              turn,
+            };
+          }
+        }
+        return enqueueFront(id);
+      };
+
+      if (managed.contextHandoffInProgress) {
+        return enqueueFront(messageId);
+      }
+      if (!managed.activePrompt || managed.status !== "running") {
+        return fallbackAsNextMessage(messageId);
+      }
+      if (managed.manualAbort || !managed.activeRuntimeTurn || !managed.runtimeSession) {
+        return enqueueFront(messageId);
+      }
+      const runtimeSession = managed.runtimeSession;
+      if (typeof runtimeSession.addToTurn !== "function") {
+        throw new AppError(
+          "CAPABILITY_UNSUPPORTED",
+          -32004,
+          `Runtime "${managed.runtimeId}" does not support adding a message to a running turn`,
+          { capability: "addToTurn", runtimeId: managed.runtimeId },
+        );
+      }
+
+      const targetTurn = managed.activePrompt;
+      const entry: PendingTurnAddition = {
+        id: messageId,
+        messageId,
+        input: effectiveInput,
+        options: opts.promptOptions,
+        ...(reqId ? { requestId: reqId } : {}),
+        createdAt: Date.now(),
+        turn: targetTurn,
+      };
+      (managed.pendingTurnAdditions ??= []).push(entry);
+
+      const runtimeInput: UserInput =
+        opts.promptOptions?.runtimeText !== undefined
+          ? { ...effectiveInput, text: opts.promptOptions.runtimeText }
+          : effectiveInput;
+
+      let res: import("@mira/runtime-api").RuntimeAddToTurnResult;
+      try {
+        res = await runtimeSession.addToTurn(runtimeInput, { messageId });
+      } catch (err: unknown) {
+        if (!entry.settled && managed.pendingTurnAdditions) {
+          const idx = managed.pendingTurnAdditions.indexOf(entry);
+          if (idx >= 0) managed.pendingTurnAdditions.splice(idx, 1);
+          if (managed.pendingTurnAdditions.length === 0) {
+            managed.pendingTurnAdditions = undefined;
+          }
+        }
+        throw err;
+      }
+
+      if (res.status === "handled") {
+        entry.settled = true;
+        if (managed.pendingTurnAdditions) {
+          const idx = managed.pendingTurnAdditions.indexOf(entry);
+          if (idx >= 0) managed.pendingTurnAdditions.splice(idx, 1);
+          if (managed.pendingTurnAdditions.length === 0) {
+            managed.pendingTurnAdditions = undefined;
+          }
+        }
+        this.persistSessionSummary(managed);
+        return { accepted: true, status: "handled", messageId };
+      }
+
+      if (res.status === "not_running") {
+        if (entry.settled) {
+          return { accepted: true, status: "queued", messageId };
+        }
+        entry.settled = true;
+        if (managed.pendingTurnAdditions) {
+          const idx = managed.pendingTurnAdditions.indexOf(entry);
+          if (idx >= 0) managed.pendingTurnAdditions.splice(idx, 1);
+          if (managed.pendingTurnAdditions.length === 0) {
+            managed.pendingTurnAdditions = undefined;
+          }
+        }
+        if (managed.activePrompt === targetTurn && managed.status === "running") {
+          return enqueueFront(messageId);
+        }
+        return fallbackAsNextMessage(messageId);
+      }
+
+      // res.status === "queued"
+      if (entry.settled) {
+        return { accepted: true, status: "added", messageId };
+      }
+      entry.accepted = true;
+      if (res.emitsConsumedEvent) {
+        this.persistSessionSummary(managed);
+        return { accepted: true, status: "added", messageId };
+      }
+
+      // Runtime committed the addition without a correlated `input.consumed` event.
+      const commitHook = managed.addToTurnCommitHook;
+      if (commitHook) {
+        await commitHook(entry);
+      } else {
+        entry.settled = true;
+        if (managed.pendingTurnAdditions) {
+          const idx = managed.pendingTurnAdditions.indexOf(entry);
+          if (idx >= 0) managed.pendingTurnAdditions.splice(idx, 1);
+          if (managed.pendingTurnAdditions.length === 0) {
+            managed.pendingTurnAdditions = undefined;
+          }
+        }
+        const committedIds = (managed.committedAddToTurnIds ??= new Set());
+        if (!committedIds.has(entry.messageId)) {
+          committedIds.add(entry.messageId);
+          const addedPayload: SessionUserPromptPayload = {
+            sessionId,
+            text: entry.input.text,
+            ...(entry.input.attachments
+              ? { attachments: entry.input.attachments }
+              : {}),
+            addedToTurn: true,
+            messageId: entry.messageId,
+            ...(entry.options?.source ? { source: entry.options.source } : {}),
+            ...(entry.options?.programmatic ? { programmatic: true } : {}),
+            ...(entry.options?.display ? { display: entry.options.display } : {}),
+            ...(managed.model ? { model: managed.model } : {}),
+          };
+          const store = this.getStore();
+          if (store) {
+            await store.events
+              .append({
+                type: SESSION_USER_PROMPT_TOPIC,
+                streamId: sessionId,
+                payload: addedPayload,
+              })
+              .catch(ignoreError("events.append.addedToTurnFallback"));
+          }
+          this.persistSessionSummary(managed);
+          this.kernel.events.emit(SESSION_USER_PROMPT_TOPIC, addedPayload);
+        }
+      }
+      return { accepted: true, status: "added", messageId };
+    };
+
+    const runPromise = execute();
+    if (reqId) {
+      const inFlightMap = (managed.addToTurnInFlight ??= new Map());
+      const publicPromise = runPromise.then(({ turn: _turn, ...rest }) => rest);
+      void publicPromise.catch(() => {});
+      inFlightMap.set(reqId, publicPromise);
+      try {
+        const fullResult = await runPromise;
+        const { turn: _turn, ...publicResult } = fullResult;
+        const recent = (managed.addToTurnRecentResults ??= new Map());
+        recent.set(reqId, publicResult);
+        if (recent.size > 200) {
+          const oldest = recent.keys().next().value;
+          if (oldest !== undefined) recent.delete(oldest);
+        }
+        return fullResult;
+      } finally {
+        inFlightMap.delete(reqId);
+      }
+    }
+    return runPromise;
   }
 
   async abort(

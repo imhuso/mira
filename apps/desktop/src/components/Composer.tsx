@@ -493,6 +493,9 @@ export const Composer = memo(function Composer() {
   const sessionCapabilities =
     sessionRuntimeEntry?.capabilities ?? globalCapabilities;
   const supportsSteer = sessionCapabilities?.steer ?? true;
+  const supportsAddToTurn = sessionCapabilities?.addToTurn === true;
+  const supportsAddToTurnAttachments =
+    sessionCapabilities?.addToTurnAttachments === true;
   const projects = useProjectsStore((s) => s.projects);
   const activeProject = useEffectiveActiveProject();
   const isSecretaryView = useIsSecretaryView();
@@ -557,6 +560,7 @@ export const Composer = memo(function Composer() {
     return () => clearTimeout(timer);
   }, [draftScopeKey, text]);
   const steerPrompt = useSessionStore((s) => s.steerPrompt);
+  const addToTurnPrompt = useSessionStore((s) => s.addToTurnPrompt);
   const dequeuePrompt = useSessionStore((s) => s.dequeuePrompt);
   const compactActiveSession = useSessionStore((s) => s.compactActiveSession);
   const shakeActiveSession = useSessionStore((s) => s.shakeActiveSession);
@@ -1537,6 +1541,9 @@ export const Composer = memo(function Composer() {
     savingAttachments: hasSavingAttachments,
     hasTarget: Boolean(activeSessionId || activeProject),
     submitting,
+    supportsAddToTurn,
+    supportsAddToTurnAttachments,
+    hasAttachments: readyAttachments.length > 0,
     supportsSteer,
     hasSourceThread: Boolean(sourceThread),
     creatingThread,
@@ -1598,10 +1605,20 @@ export const Composer = memo(function Composer() {
     );
   };
 
-  const submit = (delivery: "auto" | "queue" | "steer" = "auto") => {
+  const submit = (
+    delivery: "auto" | "queue" | "addToTurn" | "steer" = "auto",
+  ) => {
     const mode =
       delivery === "auto" ? (isRunning ? "queue" : "normal") : delivery;
     if (mode === "normal" && !canSend) return;
+    if (
+      mode === "addToTurn" &&
+      (!canQueueOrSteer ||
+        !supportsAddToTurn ||
+        (outgoingAttachments.length > 0 && !supportsAddToTurnAttachments))
+    ) {
+      return;
+    }
     if (mode === "steer" && (!canQueueOrSteer || !supportsSteer)) return;
     if (mode === "queue" && !canQueueOrSteer) return;
 
@@ -1616,7 +1633,10 @@ export const Composer = memo(function Composer() {
     const dispatchPrompt = async () => {
       // E11 / E15 / E9 prefix & slash shortcuts
       const rawPrefixCmd =
-        mode !== "steer" && refsToSend.length === 0 && outgoing.length === 0
+        mode !== "steer" &&
+        mode !== "addToTurn" &&
+        refsToSend.length === 0 &&
+        outgoing.length === 0
           ? parseComposerPrefixCommand(trimmed, prefixConfig)
           : null;
       const prefixCmd =
@@ -1906,6 +1926,13 @@ export const Composer = memo(function Composer() {
         await getCoreClient().dispatch({
           name: "agents.message",
           payload: { id: activeSessionId, text: finalPrompt },
+        });
+        return;
+      }
+      if (mode === "addToTurn") {
+        await addToTurnPrompt({
+          text: finalPrompt,
+          ...(nextAttachments ? { attachments: nextAttachments } : {}),
         });
         return;
       }

@@ -381,6 +381,8 @@ export const AGY_CAPABILITIES: RuntimeCapabilities = {
   listModels: true,
   modelRefresh: true,
   modelSwitchInTurn: true,
+  addToTurn: false,
+  addToTurnAttachments: false,
   permissionModes: ["review", "default", "auto", "turbo"],
   inProcessTools: false,
   builtinToolsOverridable: false,

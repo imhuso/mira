@@ -1009,6 +1009,96 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
   });
 
   ctx.commands.register({
+    id: "session.addToTurn",
+    domain: "session",
+    action: "addToTurn",
+    kind: "command",
+    description:
+      "Add a message to a running turn without aborting it or its current action",
+    positionalArgs: ["sessionId", "text"],
+    inputSchema: {
+      type: "object",
+      required: ["sessionId"],
+      properties: {
+        sessionId: { type: "string", description: "Target session ID" },
+        text: {
+          type: "string",
+          description: "Message text to add to the running turn",
+        },
+        image: {
+          type: "string",
+          description: "Optional local image path to attach",
+        },
+        attachments: { type: "array", description: "Optional attachments" },
+        requestId: {
+          type: "string",
+          description: "Optional idempotency key to prevent duplicate delivery",
+        },
+        driverEpoch: DRIVER_EPOCH_SCHEMA,
+      },
+    },
+    handler: async (p, caller) => {
+      const sessionId = requireString(p, "sessionId");
+      assertSessionsDriverEpoch(ctx, [sessionId], p.driverEpoch, caller);
+      if (p.text !== undefined && typeof p.text !== "string") {
+        throw new RpcParamError('Missing or invalid string parameter "text"');
+      }
+      const rawText = typeof p.text === "string" ? p.text : "";
+      const parsedAttachments = parseAttachments(p.attachments);
+      const mergedAttachments: UserAttachment[] = parsedAttachments
+        ? [...parsedAttachments]
+        : [];
+      if (p.image !== undefined) {
+        if (typeof p.image !== "string" || p.image.trim().length === 0) {
+          throw new RpcParamError(
+            'Parameter "image" must be a non-empty file path string',
+          );
+        }
+        const sessionCwd = ctx.sessions.getSession(sessionId)?.cwd;
+        const [resolved] = ctx.attachments.resolvePaths([p.image], sessionCwd);
+        if (!resolved?.exists || resolved.kind !== "image") {
+          throw new RpcParamError(
+            `Image file not found or unsupported format: "${p.image}"`,
+          );
+        }
+        mergedAttachments.push({
+          type: "image",
+          path: resolved.path,
+          name: resolved.name,
+          ...(resolved.mimeType ? { mimeType: resolved.mimeType } : {}),
+          ...(resolved.size !== undefined ? { size: resolved.size } : {}),
+        });
+      }
+      if (rawText.length === 0 && mergedAttachments.length === 0) {
+        throw new RpcParamError(
+          'Provide "text" or attachments to add to the running turn',
+        );
+      }
+      const requestId = optionalString(p, "requestId");
+      const input: UserInput = {
+        text: rawText,
+        ...(mergedAttachments.length > 0
+          ? { attachments: mergedAttachments }
+          : {}),
+      };
+      const { turn, ...result } = await ctx.sessions.addToTurn(sessionId, {
+        input,
+        ...(requestId ? { requestId } : {}),
+      });
+      if (turn) {
+        if (ctx.sessions.getSession(sessionId)?.parentSessionId) {
+          ctx.agents.trackExternalTurn(sessionId, turn, {
+            reason: "User follow-up",
+            allowFailed: true,
+          });
+        }
+        void turn.catch(() => {});
+      }
+      return result;
+    },
+  });
+
+  ctx.commands.register({
     id: "session.steer",
     domain: "session",
     action: "steer",

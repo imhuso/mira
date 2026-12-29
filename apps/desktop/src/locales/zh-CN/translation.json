@@ -516,6 +516,7 @@
       "label": "发送方式",
       "send": "发送",
       "queue": "加入队列",
+      "addToTurn": "补充到当前回合",
       "steer": "打断并立即发送",
       "newThread": "发到新对话",
       "sent": "已发到新对话",
@@ -527,6 +528,8 @@
         "empty": "先输入内容",
         "noProject": "先选择一个项目",
         "sending": "正在发送消息",
+        "addToTurnUnsupported": "此对话不支持中途补充消息",
+        "addToTurnAttachmentsUnsupported": "请移除附件后再补充到当前回合",
         "steerUnsupported": "此对话不支持",
         "creatingThread": "正在新建对话",
         "localCommand": "这条命令只能在当前对话使用"

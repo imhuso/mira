@@ -13,6 +13,9 @@ const context: SendContext = {
   savingAttachments: false,
   hasTarget: true,
   submitting: false,
+  supportsAddToTurn: true,
+  supportsAddToTurnAttachments: true,
+  hasAttachments: false,
   supportsSteer: true,
   hasSourceThread: true,
   creatingThread: false,
@@ -29,12 +32,48 @@ describe("ways to send", () => {
     ]);
     expect(usable({ isRunning: true })).toEqual([
       ["queue", null],
+      ["addToTurn", null],
       ["steer", null],
       ["newThread", null],
     ]);
-    expect(usable({ isRunning: true, supportsSteer: false })[1]).toEqual([
+    expect(usable({ isRunning: true, supportsAddToTurn: false })).toEqual([
+      ["queue", null],
+      ["addToTurn", "addToTurnUnsupported"],
+      ["steer", null],
+      ["newThread", null],
+    ]);
+    expect(
+      usable({
+        isRunning: true,
+        supportsAddToTurn: true,
+        supportsAddToTurnAttachments: false,
+        hasAttachments: true,
+      }),
+    ).toEqual([
+      ["queue", null],
+      ["addToTurn", "addToTurnAttachmentsUnsupported"],
+      ["steer", null],
+      ["newThread", null],
+    ]);
+    expect(
+      usable({
+        isRunning: true,
+        supportsAddToTurn: true,
+        supportsAddToTurnAttachments: true,
+        hasAttachments: true,
+      })[1],
+    ).toEqual(["addToTurn", null]);
+    expect(usable({ isRunning: true, supportsSteer: false })[2]).toEqual([
       "steer",
       "steerUnsupported",
+    ]);
+    expect(
+      sendOptions({ ...context, isRunning: true }).map((o) => [o.id, o.keys]),
+    ).toEqual([
+      ["queue", "Enter"],
+      ["addToTurn", ""],
+      ["steer", "Mod+Enter"],
+      ["newThread", "Mod+Shift+Enter"],
     ]);
   });
 });

@@ -48,7 +48,7 @@ export function SendOptionsMenu({
                 </span>
               )}
             </span>
-            {!shortcutsTaken.includes(id) && (
+            {Boolean(keys) && !shortcutsTaken.includes(id) && (
               <span className="text-[11px] text-[var(--fg-muted)]">
                 {formatKeybindingDisplay(keys)}
               </span>

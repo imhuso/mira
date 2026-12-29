@@ -46,6 +46,7 @@ export type TurnActions = Pick<
   SessionStoreState,
   | "sendPrompt"
   | "queuePrompt"
+  | "addToTurnPrompt"
   | "steerPrompt"
   | "dequeuePrompt"
   | "compactActiveSession"
@@ -159,8 +160,9 @@ export function createTurnActions(
       // Native shell feedback only (no-op on desktop); postToNative swallows bridge failures.
       nativeBridge.haptic("send");
       const existingUserTurns = sessionId
-        ? (get().messagesBySession[sessionId]?.filter((m) => m.role === "user")
-            .length ?? 0)
+        ? (get().messagesBySession[sessionId]?.filter(
+            (m) => m.role === "user" && !m.addedToTurn,
+          ).length ?? 0)
         : 0;
 
       const now = Date.now();
@@ -1122,6 +1124,39 @@ export function createTurnActions(
           text: trimmed,
           mode: "queue",
           ...(validAttachments ? { attachments: validAttachments } : {}),
+        },
+      });
+    },
+
+    async addToTurnPrompt(options: {
+      readonly text?: string;
+      readonly attachments?: readonly UserAttachment[];
+      readonly requestId?: string;
+    }) {
+      const sessionId = get().activeSessionId;
+      if (!sessionId || isDraftSessionId(sessionId)) return;
+
+      const trimmed = options.text?.trim() ?? "";
+      const validAttachments =
+        options.attachments && options.attachments.length > 0
+          ? [...options.attachments]
+          : undefined;
+      if (!trimmed && !validAttachments) return;
+      nativeBridge.haptic("send");
+
+      const requestId =
+        options.requestId ??
+        (typeof crypto?.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `add-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+
+      await client.dispatch({
+        name: "session.addToTurn",
+        payload: {
+          sessionId,
+          text: trimmed,
+          ...(validAttachments ? { attachments: validAttachments } : {}),
+          requestId,
         },
       });
     },

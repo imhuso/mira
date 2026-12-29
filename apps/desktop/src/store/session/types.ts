@@ -400,6 +400,10 @@ export type SystemNoticeKind =
 export interface ChatMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
+  /** True when added into a running turn without aborting it. */
+  readonly addedToTurn?: boolean;
+  /** Correlation ID for deduplicating `addedToTurn` entries across live events and replay. */
+  readonly messageId?: string;
   /** `system`: internal nudge (e.g. delivery reminder) rendered as a compact notice. */
   readonly source?: "user" | "inbox" | "system";
   /** Sub-kind of a `system` continuation selecting its folded-row label. */
@@ -958,6 +962,11 @@ export interface SessionStoreState {
     text: string,
     attachments?: readonly UserAttachment[],
   ) => Promise<void>;
+  addToTurnPrompt: (options: {
+    readonly text?: string;
+    readonly attachments?: readonly UserAttachment[];
+    readonly requestId?: string;
+  }) => Promise<void>;
   steerPrompt: (options: {
     readonly text?: string;
     readonly attachments?: readonly UserAttachment[];

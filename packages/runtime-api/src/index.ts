@@ -26,6 +26,18 @@ export interface RuntimeCapabilities {
   readonly steer: boolean;
   readonly listModels: boolean;
   readonly modelSwitchInTurn: boolean;
+  /**
+   * Whether the runtime can add a message to an already running turn without
+   * aborting the turn or its current action, reading it next.
+   * Distinct from `steer`, which existing callers treat as interrupting the
+   * active turn or falling back to a follow-up.
+   */
+  readonly addToTurn?: boolean;
+  /**
+   * Whether `addToTurn` delivers `UserInput.attachments`. When omitted or
+   * `false`, callers must reject attachments instead of silently dropping them.
+   */
+  readonly addToTurnAttachments?: boolean;
   readonly permissionModes: readonly PermissionMode[];
   /**
    * Whether the runtime natively executes in-process `SessionOptions.tools`.
@@ -847,6 +859,15 @@ export type RuntimeEvent =
       readonly direction?: "fallback" | "revert";
     }
   | {
+      /**
+       * Emitted when a message submitted via `addToTurn()` is taken into the
+       * active turn's transcript (after the current action finishes, before
+       * the next model request reads it).
+       */
+      readonly type: "input.consumed";
+      readonly messageId: string;
+    }
+  | {
       readonly type: "turn.end";
       readonly reason: "done" | "aborted" | "error" | "interrupted";
       readonly error?: string;
@@ -906,9 +927,47 @@ export interface UserShellExecutionRecord {
   readonly excludeFromContext?: boolean;
 }
 
+export interface RuntimeAddToTurnOptions {
+  /** Caller-assigned correlation ID echoed in `{ type: "input.consumed", messageId }`. */
+  readonly messageId?: string;
+}
+
+export type RuntimeAddToTurnResult =
+  | {
+      /**
+       * Accepted into the active turn without aborting it or its current action.
+       * When `emitsConsumedEvent` is `true`, the runtime guarantees it will emit
+       * `{ type: "input.consumed", messageId }` when read into the turn and will
+       * remove any unconsumed message from its internal queue when the turn ends.
+       * When `false` or omitted, acceptance means delivery is already committed
+       * to the runtime and Core must persist it without re-sending on turn end.
+       */
+      readonly status: "queued";
+      readonly messageId: string;
+      readonly emitsConsumedEvent?: boolean;
+    }
+  | {
+      /** Consumed immediately without needing a transcript entry or retry. */
+      readonly status: "handled";
+    }
+  | {
+      /** No turn is active right now; nothing was delivered and Core should send it next. */
+      readonly status: "not_running";
+    };
+
 export interface RuntimeSession {
   readonly ref: SessionRef;
   prompt(input: UserInput): AsyncIterable<RuntimeEvent>;
+  /**
+   * Add a user message to the currently running turn without aborting it or
+   * its current action. Returns `{ status: "not_running" }` if no turn is
+   * active so callers can send it as the next message without losing or
+   * duplicating it.
+   */
+  addToTurn?(
+    input: UserInput,
+    options?: RuntimeAddToTurnOptions,
+  ): Promise<RuntimeAddToTurnResult>;
   abort(): Promise<void>;
   setModel(model: ModelRef): Promise<void>;
   setThinkingLevel?(level: ThinkingLevel): Promise<void>;

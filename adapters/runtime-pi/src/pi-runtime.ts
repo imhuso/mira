@@ -44,6 +44,8 @@ import type {
   OutboundPrivacyFilter,
   PermissionMode,
   PromptCacheRetention,
+  RuntimeAddToTurnOptions,
+  RuntimeAddToTurnResult,
   RuntimeBuiltinProviderInfo,
   RuntimeCapabilities,
   RuntimeCompletionRequest,
@@ -394,6 +396,16 @@ export interface PiSessionLike {
       readonly streamingBehavior?: "steer" | "followUp";
     },
   ): Promise<unknown>;
+  steer?(
+    text: string,
+    images?: readonly PiPromptImage[],
+    options?: { readonly source?: string },
+  ): Promise<"handled" | "queued">;
+  clearQueue?(): {
+    readonly steering: readonly string[];
+    readonly followUp: readonly string[];
+  };
+  getFollowUpMessages?(): readonly string[];
   abort(): Promise<void>;
   abortRetry?(): void;
   setModel(model: unknown): Promise<void>;
@@ -484,6 +496,8 @@ const PI_CAPABILITIES: RuntimeCapabilities = {
   listModels: true,
   modelRefresh: true,
   modelSwitchInTurn: true,
+  addToTurn: true,
+  addToTurnAttachments: true,
   permissionModes: ["review", "default", "auto", "turbo"],
   inProcessTools: true,
   builtinToolsOverridable: true,
@@ -1930,6 +1944,14 @@ class PiRuntimeSession implements RuntimeSession {
   private readonly sessionAllowedTools = new Set<string>();
   private readonly pendingApprovals = new Map<ApprovalRequestId, PendingApproval>();
   private activeQueue?: AsyncEventQueue<RuntimeEvent>;
+  private activeTurnToken?: object;
+  private addToTurnSeq = 0;
+  private readonly pendingAddedMessages: Array<{
+    readonly messageId: string;
+    readonly piText: string;
+    readonly turnToken: object;
+    state: "pending" | "consumed" | "cleared";
+  }> = [];
   private activeModelId?: string;
   private fallbackPersistedTurnContextBlock?: string;
   private nextApprovalSeq = 0;
@@ -2118,20 +2140,171 @@ class PiRuntimeSession implements RuntimeSession {
     }
   }
 
+  private clearPiSteeringQueue(): void {
+    const followUps = this.session.getFollowUpMessages?.();
+    if ((!followUps || followUps.length === 0) && typeof this.session.clearQueue === "function") {
+      this.session.clearQueue();
+      return;
+    }
+    const agent = this.session.agent as
+      | { clearSteeringQueue?(): void }
+      | undefined;
+    agent?.clearSteeringQueue?.();
+  }
+
+  private extractPiMessageText(content: unknown): string {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    const parts: string[] = [];
+    for (const block of content) {
+      if (
+        block &&
+        typeof block === "object" &&
+        (block as { type?: unknown }).type === "text" &&
+        typeof (block as { text?: unknown }).text === "string"
+      ) {
+        parts.push((block as { text: string }).text);
+      }
+    }
+    return parts.join("");
+  }
+
+  private consumeMatchingAddedMessage(
+    turnToken: object,
+    content: unknown,
+  ): string | undefined {
+    const messageText = this.extractPiMessageText(content);
+    let idx = this.pendingAddedMessages.findIndex(
+      (entry) =>
+        entry.turnToken === turnToken &&
+        entry.state === "pending" &&
+        entry.piText === messageText,
+    );
+    if (idx === -1 && messageText.includes("\n\n")) {
+      idx = this.pendingAddedMessages.findIndex(
+        (entry) =>
+          entry.turnToken === turnToken &&
+          entry.state === "pending" &&
+          messageText.startsWith(`${entry.piText}\n\n`),
+      );
+    }
+    if (idx === -1) return undefined;
+    const [entry] = this.pendingAddedMessages.splice(idx, 1);
+    if (!entry) return undefined;
+    entry.state = "consumed";
+    return entry.messageId;
+  }
+
+  async addToTurn(
+    input: UserInput,
+    options?: RuntimeAddToTurnOptions,
+  ): Promise<RuntimeAddToTurnResult> {
+    if (this.disposed) {
+      throw new Error(`Session "${this.ref.sessionId}" is already disposed`);
+    }
+    if (typeof this.session.steer !== "function") {
+      throw new Error(`Runtime session "${this.ref.sessionId}" does not support addToTurn`);
+    }
+    const turnToken = this.activeTurnToken;
+    if (!turnToken || !this.isPiStreamingNow() || this.isPiEmittingSettled()) {
+      return { status: "not_running" };
+    }
+    const prepared = await preparePiPromptInput(
+      input,
+      this.cwd,
+      this.skillNames,
+    );
+    if (this.disposed) {
+      throw new Error(`Session "${this.ref.sessionId}" is already disposed`);
+    }
+    if (
+      this.activeTurnToken !== turnToken ||
+      !this.isPiStreamingNow() ||
+      this.isPiEmittingSettled()
+    ) {
+      return { status: "not_running" };
+    }
+    const messageId =
+      options?.messageId ?? `pi-add-${++this.addToTurnSeq}-${Date.now()}`;
+    const entry = {
+      messageId,
+      piText: prepared.text,
+      turnToken,
+      state: "pending" as "pending" | "consumed" | "cleared",
+    };
+    this.pendingAddedMessages.push(entry);
+    try {
+      const outcome = await this.session.steer(
+        prepared.text,
+        prepared.images,
+        { source: "interactive" },
+      );
+      if (outcome === "handled") {
+        entry.state = "consumed";
+        const idx = this.pendingAddedMessages.indexOf(entry);
+        if (idx >= 0) this.pendingAddedMessages.splice(idx, 1);
+        return { status: "handled" };
+      }
+      if (entry.state === "consumed") {
+        return { status: "queued", messageId, emitsConsumedEvent: true };
+      }
+      if (
+        entry.state === "cleared" ||
+        this.activeTurnToken !== turnToken ||
+        !this.isPiStreamingNow()
+      ) {
+        const idx = this.pendingAddedMessages.indexOf(entry);
+        if (idx >= 0) this.pendingAddedMessages.splice(idx, 1);
+        entry.state = "cleared";
+        if (!this.isPiStreamingNow()) {
+          this.clearPiSteeringQueue();
+        }
+        return { status: "not_running" };
+      }
+      return { status: "queued", messageId, emitsConsumedEvent: true };
+    } catch (err: unknown) {
+      if (entry.state === "pending") {
+        const idx = this.pendingAddedMessages.indexOf(entry);
+        if (idx >= 0) this.pendingAddedMessages.splice(idx, 1);
+        entry.state = "cleared";
+      }
+      throw err;
+    }
+  }
+
   prompt(input: UserInput): AsyncIterable<RuntimeEvent> {
     if (this.disposed) {
       throw new Error(`Session "${this.ref.sessionId}" is already disposed`);
     }
 
     const queue = new AsyncEventQueue<RuntimeEvent>();
+    const turnToken = {};
     this.activeQueue = queue;
+    this.activeTurnToken = turnToken;
     const mapperState = createEventMapperState();
     let sawTurnEnd = false;
+    let initialUserMessageSeen = false;
     let shortCircuitedRetryError: string | undefined;
     let emittedRetryStart = false;
 
     const unsubscribe = this.session.subscribe((rawEvent) => {
       const rawRec = rawEvent as unknown as Record<string, unknown>;
+      if (rawRec?.type === "message_start") {
+        const msg = rawRec.message as Record<string, unknown> | undefined;
+        if (msg?.role === "user") {
+          if (!initialUserMessageSeen) {
+            initialUserMessageSeen = true;
+          } else {
+            const consumedId = this.consumeMatchingAddedMessage(
+              turnToken,
+              msg.content,
+            );
+            if (consumedId) {
+              queue.push({ type: "input.consumed", messageId: consumedId });
+            }
+          }
+        }
+      }
       if (rawRec?.type === "auto_retry_start") {
         const retryMsg =
           typeof rawRec.errorMessage === "string"
@@ -2284,6 +2457,23 @@ class PiRuntimeSession implements RuntimeSession {
         this.clearPendingApprovals("Turn ended before approval decision");
         if (this.activeQueue === queue) {
           this.activeQueue = undefined;
+        }
+        if (this.activeTurnToken === turnToken) {
+          this.activeTurnToken = undefined;
+        }
+        let clearedAnyAdded = false;
+        for (let i = this.pendingAddedMessages.length - 1; i >= 0; i--) {
+          const entry = this.pendingAddedMessages[i]!;
+          if (entry.turnToken === turnToken) {
+            if (entry.state === "pending") {
+              entry.state = "cleared";
+              clearedAnyAdded = true;
+            }
+            this.pendingAddedMessages.splice(i, 1);
+          }
+        }
+        if (clearedAnyAdded && !this.isPiStreamingNow()) {
+          this.clearPiSteeringQueue();
         }
         try {
           this.onPromptFinished?.();
