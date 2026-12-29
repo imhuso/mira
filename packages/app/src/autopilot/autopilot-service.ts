@@ -4128,7 +4128,7 @@ export class AutopilotService {
           continue;
         }
         try {
-          await this.options.automations.setEnabled(automation.id, false, "autopilot");
+          await this.options.automations.setEnabled(automation.id, false, { source: "autopilot" });
           pausedAutomationIds.push(automation.id);
         } catch (err) {
           console.error(`[autopilot] failed to pause automation ${automation.id}:`, err);
@@ -6611,7 +6611,7 @@ export class AutopilotService {
     }
     for (const id of paused) {
       try {
-        await this.options.automations.setEnabled(id, true);
+        await this.options.automations.setEnabled(id, true, { source: "autopilot" });
       } catch (err) {
         console.error(`[autopilot] failed to restore automation ${id}:`, err);
       }

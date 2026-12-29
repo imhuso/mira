@@ -502,7 +502,8 @@ export async function executeCli(
             }),
       });
       return {
-        dispatch: (method, params) => core.router.dispatch(method, params),
+        dispatch: (method, params) =>
+          core.router.dispatch(method, params, { kind: "local", surface: "cli" }),
         dispose: () => core.dispose(),
       };
     },

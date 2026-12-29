@@ -3471,6 +3471,11 @@ export async function runCli(
       cmd.id === "github.merge-gate" ||
       cmd.id === "github.merge-gate.request" ||
       cmd.id === "automation.confirmCommandApproval" ||
+      cmd.id === "automation.update" ||
+      cmd.id === "automation.enable" ||
+      cmd.id === "automation.disable" ||
+      cmd.id === "schedule.enable" ||
+      cmd.id === "schedule.disable" ||
       cmd.id === "storage.clean" ||
       cmd.id === "storage.confirm" ||
       cmd.id === "storage.policy.set" ||
@@ -3479,7 +3484,8 @@ export async function runCli(
     ) {
       // Calls from an agent's shell carry its session id: `request` raises the approval card in
       // that session; Core refuses user-only approvals (`session.respond` on user-only cards,
-      // command-source approvals, delegated decision reversal/seen) from agents.
+      // command-source approvals, delegated decision reversal/seen) from agents. Automation
+      // changes only record it in their history.
       const invokerSessionId =
         process.env.MIRA_SESSION_ID?.trim() || process.env.MIRA_AGENT_SESSION_ID?.trim();
       if (invokerSessionId) finalParams.invokerSessionId = invokerSessionId;

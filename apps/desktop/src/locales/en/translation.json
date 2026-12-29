@@ -6875,7 +6875,23 @@
       "resetAllConfirmDesc": "This clears every deduplication entry of \"{{name}}\". Items that still match are processed again from the next run, up to {{max}} per run, which may create new threads and use tokens. This cannot be undone.",
       "resetAllConfirmDescItems": "This clears every deduplication entry of \"{{name}}\", not only the items shown in recent runs ({{items}}). Items that still match are processed again from the next run, up to {{max}} per run, which may create new threads and use tokens. This cannot be undone.",
       "runTokens": "{{tokens}} tokens",
-      "runCacheRead": "(cache read {{tokens}})"
+      "runCacheRead": "(cache read {{tokens}})",
+      "changesTitle": "On/off changes",
+      "changeEnabled": "Turned on",
+      "changeDisabled": "Turned off"
+    },
+    "changeSource": {
+      "desktop": "Desktop app",
+      "mobile": "Mobile app",
+      "attention": "Attention card",
+      "cli": "Command line",
+      "chat": "Chat channel",
+      "agent": "Agent",
+      "autopilot": "Autopilot",
+      "failures": "Repeated failures",
+      "budget": "Daily token budget",
+      "once": "One-time run",
+      "system": "Mira"
     },
     "templates": {
       "githubAutoStart": {
