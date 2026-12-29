@@ -14,6 +14,7 @@ import type { Store, StoredEvent } from "@mira/store-api";
 import { describe, expect, it } from "vitest";
 import {
   CoreRpcRouter,
+  executeReadTool,
   SESSION_EVENT_TOPIC,
   SESSION_USER_PROMPT_TOPIC,
   SessionService,
@@ -1045,6 +1046,121 @@ describe("SessionService addToTurn & race handling", () => {
       await waitFor(() => ctrl.turns.length === 2);
       expect(ctrl.turns[1]!.input.text).toBe("during-runtime-compact");
       ctrl.turns[1]!.finish("done");
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("merges addedToTurn messages into the current turn when reading session history by ?turn= and preserves open approvals across restart recovery", async () => {
+    const ctrl = createControlledRuntime();
+    const kernel = createKernel();
+    const store = createInMemoryStore();
+    kernel.services.register("runtime", ctrl.runtime);
+    kernel.services.register("store", store);
+    const sessions = new SessionService(kernel);
+
+    try {
+      const session = await sessions.createSession({ cwd: os.tmpdir() });
+      const turn0 = sessions.beginPrompt(session.id, { text: "turn-zero-start" });
+      await waitFor(() => ctrl.turns.length === 1);
+      const t0 = ctrl.turns[0]!;
+
+      const added = await sessions.addToTurn(session.id, {
+        input: { text: "turn-zero-added" },
+      });
+      t0.push({ type: "input.consumed", messageId: added.messageId! });
+      await waitFor(() =>
+        store.allEvents.some(
+          (e) =>
+            e.type === SESSION_USER_PROMPT_TOPIC &&
+            (e.payload as SessionUserPromptPayload).addedToTurn === true,
+        ),
+      );
+      t0.push({ type: "text.delta", text: "reply-zero" });
+      t0.finish("done");
+      await turn0;
+
+      const turn1 = sessions.beginPrompt(session.id, { text: "turn-one-start" });
+      await waitFor(() => ctrl.turns.length === 2);
+      ctrl.turns[1]!.push({ type: "text.delta", text: "reply-one" });
+      ctrl.turns[1]!.finish("done");
+      await turn1;
+
+      const readTurn0 = await executeReadTool(
+        { path: `mira://session/${session.id}?turn=0` },
+        { cwd: os.tmpdir() },
+        kernel,
+      );
+      expect(readTurn0.isError).toBeFalsy();
+      const text0 = readTurn0.content[0]?.type === "text" ? readTurn0.content[0].text : "";
+      expect(text0).toContain("### Turn 0");
+      expect(text0).toContain("turn-zero-start");
+      expect(text0).toContain("turn-zero-added");
+      expect(text0).toContain("reply-zero");
+      expect(text0).not.toContain("turn-one-start");
+
+      const readTurn1 = await executeReadTool(
+        { path: `mira://session/${session.id}?turn=1` },
+        { cwd: os.tmpdir() },
+        kernel,
+      );
+      expect(readTurn1.isError).toBeFalsy();
+      const text1 = readTurn1.content[0]?.type === "text" ? readTurn1.content[0].text : "";
+      expect(text1).toContain("### Turn 1");
+      expect(text1).toContain("turn-one-start");
+      expect(text1).toContain("reply-one");
+      expect(text1).not.toContain("turn-zero-added");
+
+      // Restart recovery must still detect an open tool/approval even if an addedToTurn row appears later.
+      const crashSessionId = "sess-crash-added";
+      await store.events.append({
+        type: SESSION_USER_PROMPT_TOPIC,
+        streamId: crashSessionId,
+        payload: { sessionId: crashSessionId, text: "crash-turn" },
+      });
+      await store.events.append({
+        type: SESSION_EVENT_TOPIC,
+        streamId: crashSessionId,
+        payload: {
+          sessionId: crashSessionId,
+          event: { type: "tool.start", id: "open-t1", name: "ask", input: {} },
+        },
+      });
+      await store.events.append({
+        type: SESSION_EVENT_TOPIC,
+        streamId: crashSessionId,
+        payload: {
+          sessionId: crashSessionId,
+          event: { type: "approval.request", id: "open-a1", action: "ask", detail: {} },
+        },
+      });
+      await store.events.append({
+        type: SESSION_USER_PROMPT_TOPIC,
+        streamId: crashSessionId,
+        payload: {
+          sessionId: crashSessionId,
+          text: "added-before-crash",
+          addedToTurn: true,
+          messageId: "m-crash",
+        },
+      });
+      const rec = await (
+        sessions as unknown as {
+          reconcileInterruptedSessionEvents(
+            s: Store,
+            id: string,
+          ): Promise<{ readonly wasWaitingForUser: boolean }>;
+        }
+      ).reconcileInterruptedSessionEvents(store, crashSessionId);
+      expect(rec.wasWaitingForUser).toBe(true);
+      expect(
+        store.allEvents.some(
+          (e) =>
+            e.streamId === crashSessionId &&
+            e.type === SESSION_EVENT_TOPIC &&
+            (e.payload as { event: RuntimeEvent }).event.type === "tool.end",
+        ),
+      ).toBe(true);
     } finally {
       await kernel.dispose();
     }

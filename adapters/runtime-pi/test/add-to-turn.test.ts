@@ -6,8 +6,11 @@ import type { RuntimeEvent } from "@mira/runtime-api";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createPiRuntime,
+  PI_ADDED_TO_TURN_CUSTOM_TYPE,
+  shakePiSession,
   type PiPromptImage,
   type PiSessionLike,
+  type PiShakeEntry,
 } from "../src/index.ts";
 
 const tempDirs: string[] = [];
@@ -320,5 +323,189 @@ describe("@mira/runtime-pi addToTurn", () => {
 
     fake.finishPrompt();
     await drain;
+  });
+
+  it("persists non-text markers for added-to-turn messages so rewindToTurn and reopened sessions keep turn 0 intact even with identical text", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-pi-rewind-add-"));
+    tempDirs.push(dir);
+
+    let entrySeq = 0;
+    const makePersistentSession = (
+      initialEntries: PiShakeEntry[],
+      options?: { readonly includeSessionRewind?: boolean },
+    ) => {
+      const entries: PiShakeEntry[] = [...initialEntries];
+      const listeners = new Set<(event: AgentSessionEvent) => void>();
+      const navigateCalls: Array<{ targetId: string; summarize?: boolean }> = [];
+      const sessionRewindCalls: number[] = [];
+      let streaming = false;
+      let promptGate: Deferred | null = null;
+      const emit = (ev: Record<string, unknown>) => {
+        for (const fn of listeners) {
+          fn(ev as unknown as AgentSessionEvent);
+        }
+      };
+      const session: PiSessionLike = {
+        sessionId: "pi-persist-add",
+        model: { id: "demo" },
+        get isStreaming() {
+          return streaming;
+        },
+        sessionManager: {
+          getBranch: () => entries,
+          appendCustomEntry(customType: string, data?: unknown) {
+            const id = `entry-${++entrySeq}`;
+            entries.push({ id, type: "custom", customType, data });
+            return id;
+          },
+        },
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        async prompt(text) {
+          streaming = true;
+          promptGate = deferred();
+          const uMsg = { role: "user", content: [{ type: "text", text }] };
+          emit({ type: "message_start", message: uMsg });
+          emit({ type: "message_end", message: uMsg });
+          // Real AgentSession appends synchronously right after `_emit("message_end")`.
+          entries.push({ id: `entry-${++entrySeq}`, type: "message", message: uMsg });
+          await promptGate.promise;
+          streaming = false;
+          emit({ type: "agent_end", messages: [] });
+        },
+        async steer() {
+          return "queued";
+        },
+        async abort() {
+          streaming = false;
+          promptGate?.resolve();
+        },
+        async setModel() {},
+        ...(options?.includeSessionRewind
+          ? {
+              async rewindToTurn(keepTurns: number) {
+                sessionRewindCalls.push(keepTurns);
+              },
+            }
+          : {}),
+        async navigateTree(targetId, opts) {
+          navigateCalls.push({ targetId, summarize: opts?.summarize });
+          return { cancelled: false };
+        },
+        async dispose() {
+          streaming = false;
+          promptGate?.resolve();
+        },
+      };
+      return {
+        session,
+        entries,
+        emit,
+        navigateCalls,
+        sessionRewindCalls,
+        appendMessageAfterEmit(msg: { role: string; content: unknown }) {
+          emit({ type: "message_start", message: msg });
+          emit({ type: "message_end", message: msg });
+          const id = `entry-${++entrySeq}`;
+          entries.push({ id, type: "message", message: msg });
+          return id;
+        },
+        finishPrompt() {
+          streaming = false;
+          promptGate?.resolve();
+        },
+      };
+    };
+
+    const live = makePersistentSession([], { includeSessionRewind: true });
+    const rt = createPiRuntime({
+      agentDir: dir,
+      sessionFactory: async () => ({ session: live.session }),
+    });
+    const session = await rt.createSession({ cwd: dir });
+
+    // Turn 0 with identical text "same" + mid-turn addition also saying "same" + assistant continuation.
+    const drain0 = (async () => {
+      for await (const _ev of session.prompt({ text: "same" })) {
+        // drain
+      }
+    })();
+    await new Promise((r) => setTimeout(r, 10));
+    await session.addToTurn!({ text: "same" }, { messageId: "add-same-1" });
+    const addedMsg = { role: "user", content: [{ type: "text", text: "same" }] };
+    const addedEntryId = live.appendMessageAfterEmit(addedMsg);
+    live.entries.push({
+      id: `entry-${++entrySeq}`,
+      type: "message",
+      message: { role: "assistant", content: [{ type: "text", text: "turn-0-cont" }] },
+    });
+    live.finishPrompt();
+    await drain0;
+
+    // Turn 1 also has identical text "same".
+    const drain1 = (async () => {
+      for await (const _ev of session.prompt({ text: "same" })) {
+        // drain
+      }
+    })();
+    await new Promise((r) => setTimeout(r, 10));
+    const turn1EntryId = [...live.entries]
+      .reverse()
+      .find((e) => e.type === "message" && (e.message as { role?: string })?.role === "user")!
+      .id as string;
+    live.finishPrompt();
+    await drain1;
+
+    // Persisted custom marker must target ONLY the added message entry ID.
+    const markers = live.entries.filter(
+      (e) => e.type === "custom" && e.customType === PI_ADDED_TO_TURN_CUSTOM_TYPE,
+    );
+    expect(markers).toHaveLength(1);
+    expect((markers[0]!.data as { targetEntryId?: string }).targetEntryId).toBe(
+      addedEntryId,
+    );
+    expect(turn1EntryId).not.toBe(addedEntryId);
+
+    // Rewinding to turn 1 skips the added message and preserves all of turn 0,
+    // even when `session.rewindToTurn` is defined alongside `navigateTree`.
+    await session.rewindToTurn!(1);
+    expect(live.sessionRewindCalls).toEqual([]);
+    expect(live.navigateCalls).toEqual([{ targetId: turn1EntryId, summarize: false }]);
+
+    // Simulate closing and reopening from serialized JSONL (zero shared memory / object identity).
+    const serialized = JSON.parse(JSON.stringify(live.entries)) as PiShakeEntry[];
+    await session.dispose();
+    const reopened = makePersistentSession(serialized);
+    const rt2 = createPiRuntime({
+      agentDir: dir,
+      sessionFactory: async () => ({ session: reopened.session }),
+    });
+    const resumed = await rt2.createSession({ cwd: dir });
+    await resumed.rewindToTurn!(1);
+    expect(reopened.navigateCalls).toEqual([{ targetId: turn1EntryId, summarize: false }]);
+    await resumed.dispose();
+
+    // Context shake counts real turns (turn 0 + turn 1) rather than treating the addition as a separate turn.
+    const shakeEntries = [
+      { id: "u0", type: "message", message: { role: "user", content: "u0" } },
+      { id: "t0", type: "message", message: { role: "toolResult", toolName: "bash", content: "x".repeat(5000) } },
+      { id: "a0", type: "message", message: { role: "user", content: "added" } },
+      {
+        id: "m0",
+        type: "custom",
+        customType: PI_ADDED_TO_TURN_CUSTOM_TYPE,
+        data: { messageId: "add-1", targetEntryId: "a0" },
+      },
+      { id: "u1", type: "message", message: { role: "user", content: "u1" } },
+    ];
+    const shakeRes = await shakePiSession(
+      { getBranch: () => shakeEntries },
+      undefined,
+      { keepRecentTurns: 2, minResultChars: 100, preview: true },
+    );
+    // Only 2 real turns exist, so keepRecentTurns=2 protects t0 completely.
+    expect(shakeRes.shakenCount).toBe(0);
   });
 });

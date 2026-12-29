@@ -99,6 +99,8 @@ import {
   type CacheWarmerStreamLike,
 } from "./cache-warmer.ts";
 import {
+  collectAddedToTurnEntryIds,
+  PI_ADDED_TO_TURN_CUSTOM_TYPE,
   shakePiSession,
   type PiShakeAgentLike,
   type PiShakeSessionManager,
@@ -1946,6 +1948,7 @@ class PiRuntimeSession implements RuntimeSession {
   private activeQueue?: AsyncEventQueue<RuntimeEvent>;
   private activeTurnToken?: object;
   private addToTurnSeq = 0;
+  private readonly pendingMarkerFlushers: Array<() => void> = [];
   private readonly pendingAddedMessages: Array<{
     readonly messageId: string;
     readonly piText: string;
@@ -2169,6 +2172,78 @@ class PiRuntimeSession implements RuntimeSession {
     return parts.join("");
   }
 
+  private flushPendingAddedMarkers(): void {
+    while (this.pendingMarkerFlushers.length > 0) {
+      const flush = this.pendingMarkerFlushers.shift()!;
+      flush();
+    }
+  }
+
+  private recordAddedToTurnMarker(consumedId: string, msg: object): void {
+    const sessionManager = this.session.sessionManager;
+    if (
+      !sessionManager ||
+      typeof sessionManager.appendCustomEntry !== "function"
+    ) {
+      return;
+    }
+    const writeMarker = (allowRoleFallback: boolean): boolean => {
+      const branch = sessionManager.getBranch();
+      const alreadyMarked = collectAddedToTurnEntryIds(branch);
+      let targetId: string | undefined;
+      // Match by message object identity first so identical texts never collide.
+      for (let i = branch.length - 1; i >= 0; i--) {
+        const entry = branch[i]!;
+        if (
+          entry.type === "message" &&
+          entry.message === msg &&
+          !alreadyMarked.has(entry.id)
+        ) {
+          targetId = entry.id;
+          break;
+        }
+      }
+      if (!targetId && allowRoleFallback) {
+        const firstUserId = branch.find(
+          (entry) => entry.type === "message" && entry.message?.role === "user",
+        )?.id;
+        for (let i = branch.length - 1; i >= 0; i--) {
+          const entry = branch[i]!;
+          if (
+            entry.type === "message" &&
+            entry.message?.role === "user" &&
+            entry.id !== firstUserId &&
+            !alreadyMarked.has(entry.id)
+          ) {
+            targetId = entry.id;
+            break;
+          }
+        }
+      }
+      if (!targetId) return false;
+      sessionManager.appendCustomEntry!(PI_ADDED_TO_TURN_CUSTOM_TYPE, {
+        messageId: consumedId,
+        targetEntryId: targetId,
+      });
+      return true;
+    };
+
+    // Real AgentSession appends the message synchronously right after emitting `message_end`.
+    // Only allow role-based fallback after the microtask so an unappended stub cannot match turn 0.
+    if (!writeMarker(false)) {
+      let done = false;
+      const flush = () => {
+        if (done) return;
+        done = true;
+        writeMarker(true);
+        const idx = this.pendingMarkerFlushers.indexOf(flush);
+        if (idx >= 0) this.pendingMarkerFlushers.splice(idx, 1);
+      };
+      this.pendingMarkerFlushers.push(flush);
+      queueMicrotask(flush);
+    }
+  }
+
   private consumeMatchingAddedMessage(
     turnToken: object,
     content: unknown,
@@ -2290,6 +2365,9 @@ class PiRuntimeSession implements RuntimeSession {
     const mapperState = createEventMapperState();
     let sawTurnEnd = false;
     let initialUserMessageSeen = false;
+    let initialUserMessageRef: object | undefined;
+    const consumedUserMessages = new WeakMap<object, string>();
+    const pendingConsumedForEnd: string[] = [];
     let shortCircuitedRetryError: string | undefined;
     let emittedRetryStart = false;
 
@@ -2300,14 +2378,28 @@ class PiRuntimeSession implements RuntimeSession {
         if (msg?.role === "user") {
           if (!initialUserMessageSeen) {
             initialUserMessageSeen = true;
+            initialUserMessageRef = msg;
           } else {
             const consumedId = this.consumeMatchingAddedMessage(
               turnToken,
               msg.content,
             );
             if (consumedId) {
+              consumedUserMessages.set(msg, consumedId);
+              pendingConsumedForEnd.push(consumedId);
               queue.push({ type: "input.consumed", messageId: consumedId });
             }
+          }
+        }
+      }
+      if (rawRec?.type === "message_end") {
+        const msg = rawRec.message as Record<string, unknown> | undefined;
+        if (msg?.role === "user" && msg !== initialUserMessageRef) {
+          const consumedId =
+            consumedUserMessages.get(msg) ?? pendingConsumedForEnd.shift();
+          if (consumedId) {
+            consumedUserMessages.delete(msg);
+            this.recordAddedToTurnMarker(consumedId, msg);
           }
         }
       }
@@ -2481,6 +2573,7 @@ class PiRuntimeSession implements RuntimeSession {
         if (clearedAnyAdded && !this.isPiStreamingNow()) {
           this.clearPiSteeringQueue();
         }
+        this.flushPendingAddedMarkers();
         try {
           this.onPromptFinished?.();
         } catch {
@@ -2603,17 +2696,30 @@ class PiRuntimeSession implements RuntimeSession {
     }
     const normalizedKeep = Math.max(0, Math.floor(keepTurns));
     this.fallbackPersistedTurnContextBlock = undefined;
-    if (typeof this.session.rewindToTurn === "function") {
+    this.flushPendingAddedMarkers();
+    const branch = this.session.sessionManager?.getBranch?.();
+    const addedEntryIds = branch
+      ? collectAddedToTurnEntryIds(branch)
+      : new Set<string>();
+    // If added-to-turn entries exist on the branch, navigate directly using Mira's persisted
+    // markers so a generic `session.rewindToTurn` cannot miscount them as new turns.
+    if (
+      typeof this.session.rewindToTurn === "function" &&
+      !(
+        addedEntryIds.size > 0 &&
+        branch &&
+        typeof this.session.navigateTree === "function"
+      )
+    ) {
       await this.session.rewindToTurn(normalizedKeep);
       return;
     }
-    if (
-      this.session.sessionManager &&
-      typeof this.session.navigateTree === "function"
-    ) {
-      const branch = this.session.sessionManager.getBranch();
+    if (branch && typeof this.session.navigateTree === "function") {
       const userEntries = branch.filter(
-        (entry) => entry.type === "message" && entry.message?.role === "user",
+        (entry) =>
+          entry.type === "message" &&
+          entry.message?.role === "user" &&
+          !addedEntryIds.has(entry.id),
       );
       if (normalizedKeep < userEntries.length) {
         const target = userEntries[normalizedKeep]!;

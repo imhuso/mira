@@ -8076,14 +8076,21 @@ export class SessionService {
       let events: readonly StoredEvent[] = readChronologicalTail(tailRaw, 400);
       if (
         tailRaw.length >= 400 &&
-        !events.some((e) => e.type === SESSION_USER_PROMPT_TOPIC)
+        !events.some(
+          (e) =>
+            e.type === SESSION_USER_PROMPT_TOPIC &&
+            (e.payload as SessionUserPromptPayload | undefined)?.addedToTurn !== true,
+        )
       ) {
         events = readChronologicalTail(await store.events.read({ streamId: sessionId }));
       }
 
       let lastPromptIdx = -1;
       for (let i = events.length - 1; i >= 0; i--) {
-        if (events[i]?.type === SESSION_USER_PROMPT_TOPIC) {
+        if (
+          events[i]?.type === SESSION_USER_PROMPT_TOPIC &&
+          (events[i]?.payload as SessionUserPromptPayload | undefined)?.addedToTurn !== true
+        ) {
           lastPromptIdx = i;
           break;
         }

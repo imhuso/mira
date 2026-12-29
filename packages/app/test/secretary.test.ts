@@ -1503,4 +1503,121 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
       fs.rmSync(projDir, { recursive: true, force: true });
     }
   });
+
+  it("keeps taintedTurnSessions and userTurnSessions intact on addedToTurn messages until a real new turn starts, while keeping mention grants", async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "mira-sec-add-"));
+    const projDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-sec-add-proj-"));
+    const prevHome = process.env.MIRA_HOME;
+    process.env.MIRA_HOME = tmpHome;
+
+    const kernel = createKernel();
+    const mock = createCapturingMockRuntime();
+    const store = createTestStore();
+    kernel.contributions.add(RUNTIME_POINT, mock.runtime, "runtime-mock-pi");
+    kernel.contributions.add(
+      SECRETARY_CONTRIBUTION_POINT,
+      { id: "sec-test" },
+      "sec-test",
+    );
+    kernel.services.register("runtime", mock.runtime);
+    kernel.services.register("store", store);
+    const configStore = new MiraConfigStore(path.join(tmpHome, "config.yml"));
+    configStore.update((cur) => ({
+      ...cur,
+      modelRoles: {
+        ...cur.modelRoles,
+        default: { model: "mock/swe-mock" },
+      },
+    }));
+    const models = new ModelService(kernel, { configStore });
+    Object.assign(models, {
+      assertModelAvailable: async () => {},
+      recordRecentModel: () => {},
+    });
+    const sessions = new SessionService(kernel);
+    const router = new CoreRpcRouter(kernel, sessions, models, undefined, {
+      headless: true,
+    });
+    await router.waitForHydration();
+
+    try {
+      await router.dispatch("workspace.add", { path: projDir, name: "proj" });
+      const opened = (await router.dispatch("secretary.open", {})) as {
+        sessionId: string;
+      };
+      const target = await sessions.createSession({ cwd: projDir });
+      const internal = router.secretary as unknown as {
+        taintedTurnSessions: Set<string>;
+        userTurnSessions: Map<string, string>;
+      };
+
+      // 1. Real user turn starts clean.
+      kernel.events.emit("session.user_prompt", {
+        sessionId: opened.sessionId,
+        source: "user",
+        text: "initial request",
+      });
+      expect(router.secretary.isUserInitiatedTurn(opened.sessionId)).toBe(true);
+      expect(router.secretary.isTurnTainted(opened.sessionId)).toBe(false);
+      expect(internal.userTurnSessions.get(opened.sessionId)).toBe(
+        "initial request",
+      );
+
+      // 2. Web content taints the active turn.
+      internal.taintedTurnSessions.add(opened.sessionId);
+      expect(router.secretary.isTurnTainted(opened.sessionId)).toBe(true);
+
+      // 3. Mid-turn user addition must NOT clear taint or overwrite userTurnSessions,
+      //    while explicit mira://session/<id> mention still grants access.
+      kernel.events.emit("session.user_prompt", {
+        sessionId: opened.sessionId,
+        source: "user",
+        addedToTurn: true,
+        messageId: "sec-add-1",
+        text: `also check mira://session/${target.id}`,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(router.secretary.isTurnTainted(opened.sessionId)).toBe(true);
+      expect(router.secretary.isUserInitiatedTurn(opened.sessionId)).toBe(true);
+      expect(internal.userTurnSessions.get(opened.sessionId)).toBe(
+        "initial request",
+      );
+      const board = (await router.dispatch("secretary.board", {})) as SecretaryBoardSnapshot;
+      expect(board.grants.map((g) => g.sessionId)).toContain(target.id);
+
+      // 4. Non-user turn tainted -> addedToTurn with source: "user" must NOT promote userTurnSessions.
+      kernel.events.emit("session.user_prompt", {
+        sessionId: opened.sessionId,
+        source: "system",
+        text: "system wake",
+      });
+      internal.taintedTurnSessions.add(opened.sessionId);
+      expect(router.secretary.isUserInitiatedTurn(opened.sessionId)).toBe(false);
+      kernel.events.emit("session.user_prompt", {
+        sessionId: opened.sessionId,
+        source: "user",
+        addedToTurn: true,
+        messageId: "sec-add-2",
+        text: "extra hint",
+      });
+      expect(router.secretary.isTurnTainted(opened.sessionId)).toBe(true);
+      expect(router.secretary.isUserInitiatedTurn(opened.sessionId)).toBe(false);
+
+      // 5. Next real new turn clears taint and updates userTurnSessions.
+      kernel.events.emit("session.user_prompt", {
+        sessionId: opened.sessionId,
+        source: "user",
+        text: "fresh turn",
+      });
+      expect(router.secretary.isTurnTainted(opened.sessionId)).toBe(false);
+      expect(router.secretary.isUserInitiatedTurn(opened.sessionId)).toBe(true);
+      expect(internal.userTurnSessions.get(opened.sessionId)).toBe("fresh turn");
+    } finally {
+      await router.dispose();
+      if (prevHome === undefined) delete process.env.MIRA_HOME;
+      else process.env.MIRA_HOME = prevHome;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+      fs.rmSync(projDir, { recursive: true, force: true });
+    }
+  });
 });
