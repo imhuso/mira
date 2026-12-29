@@ -578,6 +578,8 @@
       "tooltipOff": "Enable team mode so Lead delegates work across parallel teammates"
     },
     "removeSessionRef": "Remove reference to {{title}}",
+    "removeQuote": "Remove quote",
+    "quoteTruncated": "The quote was too long and has been shortened",
     "openSkillInInspector": "Click to open this skill in the right sidebar",
     "slashTokenKind": {
       "skill": "Skill",
@@ -794,6 +796,7 @@
     "openFolder": "Open folder…"
   },
   "stream": {
+    "quote": "Quote",
     "startPrompt": {
       "showIssueDetails": "Show description and comments",
       "hideIssueDetails": "Hide description and comments",
@@ -6978,6 +6981,7 @@
     },
     "items": {
       "findInThread": "Find in current thread",
+      "quoteSelection": "Quote selected text",
       "pinThread": "Pin / unpin current thread",
       "archiveThread": "Archive current thread",
       "sendOrNewline": "Send / new line",

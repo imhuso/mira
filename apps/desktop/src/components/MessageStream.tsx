@@ -65,6 +65,7 @@ import { useProjectsStore } from "../store/projects-store.ts";
 import {
   type ApprovalItem,
   type ChatMessage,
+  isDraftSessionId,
   useSessionStore,
 } from "../store/session-store.ts";
 import { useSettingsStore } from "../store/settings-store.ts";
@@ -84,6 +85,7 @@ import {
   shouldShowInlineOutcomeBanner,
 } from "./stream/OutcomeBanner.tsx";
 import { RetryBanner } from "./stream/RetryBanner.tsx";
+import { QuoteSelection } from "./stream/QuoteSelection.tsx";
 import { ThreadFind } from "./stream/ThreadFind.tsx";
 import { TurnRail } from "./stream/TurnRail.tsx";
 import { StreamDisclosureProvider, StreamRowResizeContext } from "./stream/stream-disclosure-context.tsx";
@@ -1512,6 +1514,7 @@ export const MessageStream = memo(function MessageStream() {
                     <div
                       key={virtualRow.key}
                       data-index={virtualRow.index}
+                      data-message-id={msg.id}
                       ref={virtualizer.measureElement}
                       className={isUserToAssistant ? "pb-3" : "pb-8"}
                       style={{
@@ -1664,6 +1667,12 @@ export const MessageStream = memo(function MessageStream() {
         </div>
 
         <TurnRail turns={turns} activeTurnIndex={activeTurnIndex} onSelectTurn={handleSelectTurn} />
+        <QuoteSelection
+          scrollRef={scrollContainerRef}
+          sessionId={
+            activeSessionId && !isDraftSessionId(activeSessionId) ? activeSessionId : null
+          }
+        />
         {activeSessionId && (
           <ThreadFind
             key={activeSessionId}

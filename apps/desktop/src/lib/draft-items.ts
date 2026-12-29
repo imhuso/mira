@@ -20,6 +20,11 @@ export interface LineReviewComment {
   readonly comment: string;
 }
 
+export interface QuoteItem {
+  readonly id: string;
+  readonly text: string;
+}
+
 export interface ReferencedSessionChip {
   readonly sessionId: string;
   readonly title: string;

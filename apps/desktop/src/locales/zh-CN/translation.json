@@ -578,6 +578,8 @@
       "tooltipOff": "开启团队模式，由主控自动分工并协调并行队员"
     },
     "removeSessionRef": "移除会话引用 {{title}}",
+    "removeQuote": "移除引用",
+    "quoteTruncated": "引用内容过长，已截断",
     "openSkillInInspector": "点击在右侧边栏查看此 Skill",
     "slashTokenKind": {
       "skill": "技能",
@@ -794,6 +796,7 @@
     "openFolder": "打开文件夹…"
   },
   "stream": {
+    "quote": "引用",
     "startPrompt": {
       "showIssueDetails": "展开正文与评论",
       "hideIssueDetails": "收起正文与评论",
@@ -6978,6 +6981,7 @@
     },
     "items": {
       "findInThread": "在当前对话中查找",
+      "quoteSelection": "引用选中内容",
       "pinThread": "置顶 / 取消置顶当前会话",
       "archiveThread": "归档当前会话",
       "sendOrNewline": "发送 / 换行",
