@@ -1410,12 +1410,62 @@ describe("AutopilotService delivery target", () => {
     harness.service.dispose();
   });
 
-  it("keeps real progress after the user stops early", async () => {
+  it("keeps real progress after the user stops early and settles running items to stopped", async () => {
     const harness = createHarness({ pollItems: six });
     await harness.service.start({ cwd: harness.cwd, batchSize: 1, target: 5 });
     await merge(harness, 1);
     const status = await harness.service.stop({ cwd: harness.cwd });
-    expect(status.progress).toMatchObject({ done: 1, total: 5, target: 5 });
+    expect(status.enabled).toBe(false);
+    expect(status.stoppedReason).toBe("user");
+    expect(status.progress).toMatchObject({ done: 1, running: 0, total: 5, target: 5 });
+    const item2 = status.items.find((item) => item.issueId === "local:2");
+    expect(item2?.state).toBe("stopped");
+    expect(item2?.finishedAt).toBeTypeOf("number");
+    harness.service.dispose();
+  });
+
+  it("settles legacy running items on a stopped run during hydration", async () => {
+    const store = createMemoryAutopilotStore();
+    const cwd = "/tmp/ap-hydrate-stopped";
+    await store.saveRun({
+      cwd,
+      enabled: false,
+      mode: "rolling",
+      batchSize: 1,
+      currentBatch: 1,
+      driverId: "external",
+      driverLabel: "Oh My Pi",
+      driverEpoch: 1,
+      stoppedReason: "user",
+      pausedAutomationIds: [],
+      consecutiveHighFailureBatches: 0,
+      updatedAt: 2_000,
+    });
+    await store.saveItem({
+      cwd,
+      batch: 1,
+      issueId: "github:imhuso/mira#1135",
+      title: "Stale running item",
+      sessionId: "sess-stale",
+      state: "running",
+      retries: 0,
+      startedAt: 1_500,
+    });
+
+    const harness = createHarness({ cwd, store, pollItems: [] });
+    await harness.service.hydrateFromStore();
+    const rawStatus = await harness.service.status({ cwd });
+    expect(Array.isArray(rawStatus)).toBe(false);
+    if (Array.isArray(rawStatus)) throw new Error("expected single status");
+    expect(rawStatus.enabled).toBe(false);
+    expect(rawStatus.progress?.running).toBe(0);
+    expect(rawStatus.progress?.done).toBe(0);
+    const settled = rawStatus.items.find((item) => item.issueId === "github:imhuso/mira#1135");
+    expect(settled?.state).toBe("stopped");
+    expect(settled?.finishedAt).toBe(2_000);
+    const persisted = await store.listItems(cwd);
+    expect(persisted[0]?.state).toBe("stopped");
+    expect(persisted[0]?.finishedAt).toBe(2_000);
     harness.service.dispose();
   });
 

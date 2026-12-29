@@ -17,7 +17,8 @@ export type AutopilotItemState =
   | "pr_open"
   | "failed"
   | "taken_over"
-  | "skipped";
+  | "skipped"
+  | "stopped";
 
 /** An open question or approval only the user can answer. */
 export interface AutopilotUserWaitView {
@@ -279,7 +280,7 @@ export function resolveAutopilotProgress(
       running += 1;
     } else if (item.state === "failed") {
       failed += 1;
-    } else if (item.state !== "skipped") {
+    } else if (item.state !== "skipped" && item.state !== "stopped") {
       done += 1;
       if (item.state === "taken_over") takenOver += 1;
     }

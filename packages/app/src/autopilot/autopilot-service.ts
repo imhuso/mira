@@ -3486,6 +3486,8 @@ export class AutopilotService {
         } else if (!isRepickableItem(item)) {
           settledOrActiveIds.add(item.issueId);
         }
+      } else if (item.state === "stopped") {
+        settledOrActiveIds.add(item.issueId);
       } else {
         if (item.state === "failed") failed += 1;
         else {
@@ -6477,7 +6479,13 @@ export class AutopilotService {
       }
       const hadPersistedWait = item.userWaitRecord !== undefined;
       this.clearItemUserWait(item);
-      if (hadPersistedWait) {
+      if (item.state === "running") {
+        // Nothing manages the item once the run stops (a new run starts with fresh items), so
+        // settle it as stopped instead of leaving it "running" forever or counting it as done.
+        item.state = "stopped";
+        item.finishedAt = this.now();
+        itemsToPersist.push(item);
+      } else if (hadPersistedWait) {
         itemsToPersist.push(item);
       }
     }
@@ -7844,7 +7852,10 @@ export class AutopilotService {
     if (!state.record.enabled || state.record.mode !== "rolling") return false;
     const windowSize = Math.min(MAX_FAILURE_WINDOW, Math.max(4, state.record.batchSize * 2));
     const settled = state.items
-      .filter((item) => item.state !== "running" && item.state !== "skipped")
+      .filter(
+        (item) =>
+          item.state !== "running" && item.state !== "skipped" && item.state !== "stopped",
+      )
       .map((item, idx) => ({ item, idx }))
       .sort((a, b) => (a.item.finishedAt ?? 0) - (b.item.finishedAt ?? 0) || a.idx - b.idx);
     if (settled.length < windowSize) return false;
@@ -10595,6 +10606,7 @@ export class AutopilotService {
       let hasRestoredUserWait = false;
 
       for (const item of state.items) {
+        let needsPersist = false;
         if (item.userWaitRecord) {
           if (
             !run.enabled ||
@@ -10602,11 +10614,22 @@ export class AutopilotService {
             this.isStaleUserWaitRecord(item.userWaitRecord)
           ) {
             this.clearItemUserWait(item);
-            itemsToPersistAfterHydrate.push(item);
+            needsPersist = true;
           } else {
             item.userWaitRestoredFromStore = true;
             hasRestoredUserWait = true;
           }
+        }
+        if (!run.enabled && item.state === "running") {
+          // Runs stopped before stopping settled their items: nothing manages them anymore.
+          item.state = "stopped";
+          item.finishedAt = item.finishedAt ?? run.updatedAt;
+          needsPersist = true;
+          itemsToPersistAfterHydrate.push(item);
+          continue;
+        }
+        if (needsPersist) {
+          itemsToPersistAfterHydrate.push(item);
         }
         if ((item.state === "running" || item.state === "pr_open") && item.sessionId) {
           const summary = this.options.sessions.getSession(item.sessionId);

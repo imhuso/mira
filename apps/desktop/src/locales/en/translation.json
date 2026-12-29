@@ -5749,7 +5749,8 @@
       "pr_open": "PR open",
       "failed": "Failed",
       "taken_over": "Taken over by you",
-      "skipped": "Skipped"
+      "skipped": "Skipped",
+      "stopped": "Stopped"
     },
     "stopped": {
       "user": "Stopped by you.",

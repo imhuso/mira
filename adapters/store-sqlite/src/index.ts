@@ -3861,6 +3861,7 @@ function parseAutopilotItemState(raw: unknown): AutopilotItemState {
     case "failed":
     case "taken_over":
     case "skipped":
+    case "stopped":
     case "running":
       return raw;
     default:

@@ -725,7 +725,8 @@ export type AutopilotItemState =
   | "pr_open"
   | "failed"
   | "taken_over"
-  | "skipped";
+  | "skipped"
+  | "stopped";
 
 export type AutopilotEventKind =
   | "ask_pending"
