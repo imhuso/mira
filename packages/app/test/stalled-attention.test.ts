@@ -336,6 +336,28 @@ async function waitFor(predicate: () => boolean | Promise<boolean>): Promise<voi
   throw new Error("Timed out waiting for condition");
 }
 
+async function waitForEvent(
+  kernel: ReturnType<typeof createKernel>,
+  eventType: string,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      off();
+      reject(new Error(`Timed out waiting for session event "${eventType}"`));
+    }, 500);
+    const off = kernel.events.on<{ readonly event?: { readonly type?: string } }>(
+      "session.event",
+      (ev) => {
+        if (ev?.event?.type === eventType) {
+          clearTimeout(timer);
+          off();
+          resolve();
+        }
+      },
+    );
+  });
+}
+
 describe("stalled root session attention", () => {
   const tempDirs: string[] = [];
 
@@ -817,8 +839,10 @@ describe("stalled root session attention", () => {
     try {
       const created = await h.sessions.createSession({ cwd: dir });
       const turn = h.nextTurn();
+      const sawThinking = waitForEvent(h.kernel, "thinking.delta");
       const running = h.sessions.beginPrompt(created.id, { text: "lead work" });
       turn.push({ type: "thinking.delta", text: "delegating" });
+      await sawThinking;
       await waitFor(
         () => h.sessions.getSessionStatus(created.id).activity.state === "thinking",
       );
@@ -952,8 +976,10 @@ describe("stalled root session attention", () => {
     try {
       const created = await h.sessions.createSession({ cwd: dir });
       const turn = h.nextTurn();
+      const sawThinking = waitForEvent(h.kernel, "thinking.delta");
       const running = h.sessions.beginPrompt(created.id, { text: "run heavy build" });
       turn.push({ type: "thinking.delta", text: "waiting for teammate" });
+      await sawThinking;
       await waitFor(
         () => h.sessions.getSessionStatus(created.id).activity.state === "thinking",
       );
