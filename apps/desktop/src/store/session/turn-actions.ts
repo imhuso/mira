@@ -6,6 +6,7 @@ import type {
 } from "@mira/runtime-api";
 import { requestComposerDraft } from "../../lib/composer-focus.ts";
 import type { CoreWsClient } from "../../lib/core-client.ts";
+import { formatUserError } from "../../lib/humanize-error.ts";
 import { i18n } from "../../i18n/index.ts";
 import { fetchSessionHistoryIfMissing } from "./hydration.ts";
 import {
@@ -13,6 +14,7 @@ import {
   showRollbackUndoToast,
 } from "./rollback-undo-toast.ts";
 import { nativeBridge } from "../../lib/native-bridge.ts";
+import { toast } from "../toast-store.ts";
 import {
   abortedDraftIds,
   closeOpenThinking,
@@ -81,6 +83,16 @@ export function sessionSupportsRewind(
       state.capabilities)
     : state.capabilities;
   return caps ? caps.rewind !== "none" : true;
+}
+
+/** Drops a session whose draft was cancelled while Core was still creating it. */
+function disposeOrphanSession(get: SessionStoreGet, sessionId: string): void {
+  get()
+    .disposeSession(sessionId)
+    .catch((err: unknown) => {
+      // It stays listed, so tell why an unwanted thread is there.
+      toast.error(formatUserError(err));
+    });
 }
 
 function assistantHasOutput(message: ChatMessage): boolean {
@@ -257,7 +269,7 @@ export function createTurnActions(
             abortedDraftIds.delete(targetSessionId);
             streamingMessageIdBySession.delete(targetSessionId);
             if (created) {
-              void get().disposeSession(created.id);
+              disposeOrphanSession(get, created.id);
             }
             return;
           }
@@ -443,7 +455,7 @@ export function createTurnActions(
             abortedDraftIds.delete(sessionId);
             streamingMessageIdBySession.delete(sessionId);
             if (created) {
-              void get().disposeSession(created.id);
+              disposeOrphanSession(get, created.id);
             }
             return;
           }

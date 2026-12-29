@@ -9,6 +9,12 @@ export class RpcError extends Error {
   }
 }
 
+/** Core reports a session that no longer exists with the `SESSION_NOT_FOUND` business code. */
+export function isSessionNotFoundError(err: unknown): boolean {
+  if (!(err instanceof RpcError)) return false;
+  return (err.data as { readonly code?: unknown } | null | undefined)?.code === "SESSION_NOT_FOUND";
+}
+
 import type {
   CommandMetadata,
   UiClient,

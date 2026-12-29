@@ -408,7 +408,7 @@ export function AutomationsPanel({
       toast.error(
         t("automations.toast.failed", {
           name: auto.name,
-          error: err instanceof Error ? err.message : String(err),
+          error: formatUserError(err, t),
         }),
       );
     }
@@ -1169,6 +1169,8 @@ export function AutomationsPanel({
                       <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
                         {completedOnceAutomations.map((auto) => {
                           const latestSessionId = auto.lastRun?.sessionIds[0];
+                          const isRunningNow =
+                            runningIds.includes(auto.id) || auto.lastRun?.status === "running";
                           const completedAtText = auto.state.completedAt
                             ? new Date(auto.state.completedAt).toLocaleString(undefined, {
                                 month: "numeric",
@@ -1215,6 +1217,16 @@ export function AutomationsPanel({
                               </button>
 
                               <div className="flex shrink-0 items-center gap-1">
+                                {canRun && (
+                                  <IconButton
+                                    small
+                                    label={t("automations.runNow")}
+                                    disabled={isRunningNow}
+                                    onClick={() => void handleRunNow(auto)}
+                                  >
+                                    <Play className="size-3.5" strokeWidth={1.5} />
+                                  </IconButton>
+                                )}
                                 {latestSessionId && (
                                   <IconButton
                                     small
@@ -1222,15 +1234,6 @@ export function AutomationsPanel({
                                     onClick={() => onJumpToSession(latestSessionId)}
                                   >
                                     <ExternalLink className="size-3.5" strokeWidth={1.5} />
-                                  </IconButton>
-                                )}
-                                {canRun && (
-                                  <IconButton
-                                    small
-                                    label={t("automations.runNow")}
-                                    onClick={() => void handleRunNow(auto)}
-                                  >
-                                    <Play className="size-3.5" strokeWidth={1.5} />
                                   </IconButton>
                                 )}
                                 {canRemove && (

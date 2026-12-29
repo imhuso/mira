@@ -73,7 +73,7 @@ export interface AutomationDetailViewProps {
   readonly onRunNow: (auto: AutomationView) => void;
   readonly onCancelRun: (runId: string) => void;
   readonly onRefreshRuns: (automationId: string) => void;
-  readonly onResetSeen: (automationId: string, key?: string) => Promise<void>;
+  readonly onResetSeen: (automationId: string, key?: string) => Promise<number>;
   readonly onRequestDelete: (auto: AutomationView) => void;
   readonly onJumpToSession: (sessionId: string) => void;
 }

@@ -11,9 +11,11 @@ import {
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
+import { formatUserError } from "../../lib/humanize-error.ts";
 import type { AutomationRunView, AutomationView } from "../../store/automations-store.ts";
 import { toast } from "../../store/toast-store.ts";
 import { Button } from "../ui/button.tsx";
+import { ConfirmDialog } from "../ui/confirm-dialog.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { StatusDot, type StatusTone } from "../ui/status-dot.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
@@ -31,6 +33,11 @@ function runStatusToDot(status?: AutomationRunView["status"]): StatusTone {
   return "idle";
 }
 
+/** Items that came from the automation's source, as opposed to its own action. */
+function isSourceItemKey(key: string): boolean {
+  return key !== "prompt" && key !== "command" && key !== "inbox";
+}
+
 export interface AutomationRunHistoryViewProps {
   readonly automation: AutomationView;
   readonly runs: readonly AutomationRunView[];
@@ -38,7 +45,8 @@ export interface AutomationRunHistoryViewProps {
   readonly onRefresh: () => void;
   readonly onRunNow: () => void;
   readonly onCancelRun: (runId: string) => void;
-  readonly onResetSeen: (key?: string) => Promise<void>;
+  /** Resolves with how many deduplication entries were cleared. */
+  readonly onResetSeen: (key?: string) => Promise<number>;
   readonly onJumpToSession: (sessionId: string) => void;
 }
 
@@ -56,6 +64,30 @@ export function AutomationRunHistoryView({
   const [expandedErrorRunIds, setExpandedErrorRunIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+  /** Item key being reset, or `"*"` for all of them. */
+  const [resetting, setResetting] = useState<string | null>(null);
+  const recentItemCount = new Set(
+    runs.flatMap((run) => run.items.map((item) => item.key).filter(isSourceItemKey)),
+  ).size;
+
+  const resetSeen = async (key?: string) => {
+    if (resetting !== null) return;
+    setResetting(key ?? "*");
+    try {
+      const removed = await onResetSeen(key);
+      if (key === undefined) setConfirmResetAll(false);
+      toast.success(
+        key === undefined
+          ? t("automations.history.resetAllDone", { count: removed })
+          : t("automations.history.reprocessDone", { key }),
+      );
+    } catch (err: unknown) {
+      toast.error(formatUserError(err, t));
+    } finally {
+      setResetting(null);
+    }
+  };
 
   const toggleRunErrorDetails = (runId: string) => {
     setExpandedErrorRunIds((prev) => {
@@ -80,11 +112,8 @@ export function AutomationRunHistoryView({
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => {
-                void onResetSeen(undefined).then(() => {
-                  toast.success(t("automations.history.resetAllDone"));
-                });
-              }}
+              disabled={resetting !== null}
+              onClick={() => setConfirmResetAll(true)}
             >
               <RotateCcw className="size-3.5" strokeWidth={1.5} />
               <span>{t("automations.history.resetAllSeen")}</span>
@@ -221,8 +250,7 @@ export function AutomationRunHistoryView({
                 {run.items.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
                     {run.items.map((item) => {
-                      const isSourceItem =
-                        item.key !== "prompt" && item.key !== "command" && item.key !== "inbox";
+                      const isSourceItem = isSourceItemKey(item.key);
                       return (
                         <div
                           key={`${run.id}-${item.key}`}
@@ -261,23 +289,15 @@ export function AutomationRunHistoryView({
                           )}
 
                           {isSourceItem && (
-                            <Tooltip content={t("automations.history.reprocessItem")} side="top">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void onResetSeen(item.key).then(() => {
-                                    toast.success(
-                                      t("automations.history.reprocessDone", {
-                                        key: item.key,
-                                      }),
-                                    );
-                                  });
-                                }}
-                                className="ml-0.5 inline-flex size-4 cursor-pointer items-center justify-center rounded-[4px] text-[var(--fg-subtle)] transition-colors duration-[120ms] hover:bg-[var(--hover)] hover:text-[var(--fg)]"
-                              >
-                                <RotateCcw className="size-3 shrink-0" strokeWidth={1.5} />
-                              </button>
-                            </Tooltip>
+                            <IconButton
+                              small
+                              label={t("automations.history.reprocessItem")}
+                              className="-mr-1"
+                              disabled={resetting !== null}
+                              onClick={() => void resetSeen(item.key)}
+                            >
+                              <RotateCcw strokeWidth={1.5} />
+                            </IconButton>
                           )}
                         </div>
                       );
@@ -289,6 +309,21 @@ export function AutomationRunHistoryView({
           </ul>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmResetAll}
+        title={t("automations.history.resetAllConfirmTitle")}
+        description={t("automations.history.resetAllConfirmDesc", {
+          name: automation.name,
+          items: recentItemCount,
+          max: automation.policy.maxItemsPerRun,
+        })}
+        confirmLabel={t("automations.history.resetAllSeen")}
+        cancelLabel={t("common.cancel")}
+        busy={resetting !== null}
+        onConfirm={() => void resetSeen()}
+        onCancel={() => setConfirmResetAll(false)}
+      />
     </div>
   );
 }

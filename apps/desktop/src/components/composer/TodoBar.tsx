@@ -13,6 +13,10 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
+import { formatUserError } from "../../lib/humanize-error.ts";
+import { toast } from "../../store/toast-store.ts";
+import { ConfirmDialog } from "../ui/confirm-dialog.tsx";
+import { IconButton } from "../ui/icon-button.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
 import {
   AUTO_DONE_COLLAPSE_MS,
@@ -47,7 +51,8 @@ export interface TodoBarProps {
   readonly onEditText?: (id: string, nextText: string) => void;
   readonly onAdd?: (text: string) => void;
   readonly onRemove?: (id: string) => void;
-  readonly onClear?: () => void;
+  /** Called after the user confirmed; a rejection is reported and keeps the dialog open. */
+  readonly onClear?: () => void | Promise<unknown>;
   readonly onFocusTask?: (item: ToolProgressTodoItem) => void;
 }
 
@@ -210,6 +215,8 @@ export const TodoBar = memo(function TodoBar({
   const [draftNew, setDraftNew] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");
+  const [confirmingClear, setConfirmingClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const addInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const mountedRef = useRef(false);
@@ -243,6 +250,12 @@ export const TodoBar = memo(function TodoBar({
   useEffect(() => {
     mountedRef.current = true;
   }, []);
+
+  // Emptied elsewhere while asking: the question must not come back with the next plan.
+  const isEmptyPlan = items.length === 0;
+  useEffect(() => {
+    if (isEmptyPlan) setConfirmingClear(false);
+  }, [isEmptyPlan]);
 
   // Sync items & running state into the contextual fold state machine.
   useEffect(() => {
@@ -405,6 +418,19 @@ export const TodoBar = memo(function TodoBar({
     setEditingText(item.text);
   };
 
+  const confirmClear = async () => {
+    if (!onClear || clearing) return;
+    setClearing(true);
+    try {
+      await onClear();
+      setConfirmingClear(false);
+    } catch (err: unknown) {
+      toast.error(formatUserError(err, t));
+    } finally {
+      setClearing(false);
+    }
+  };
+
   let rowIndex = 0;
 
   return (
@@ -453,7 +479,7 @@ export const TodoBar = memo(function TodoBar({
         {(onAdd || onClear) && (
           <div
             className={cn(
-              "touch-reveal relative flex shrink-0 items-center gap-0.5 transition-opacity duration-[140ms] [transition-timing-function:var(--ease)] focus-within:opacity-100",
+              "touch-reveal relative flex shrink-0 items-center gap-1 transition-opacity duration-[140ms] [transition-timing-function:var(--ease)] focus-within:opacity-100",
               open ? "opacity-100" : "touch-reveal opacity-0 group-hover/header:opacity-100",
             )}
           >
@@ -474,16 +500,13 @@ export const TodoBar = memo(function TodoBar({
               </Tooltip>
             )}
             {onClear && items.length > 0 && (
-              <Tooltip content={t("todo.clearAll")} side="top">
-                <button
-                  type="button"
-                  aria-label={t("todo.clearAll")}
-                  onClick={onClear}
-                  className={cn(ICON_BTN, "hover:text-[var(--danger)]")}
-                >
-                  <Trash2 className="size-3" strokeWidth={1.5} />
-                </button>
-              </Tooltip>
+              <IconButton
+                label={t("todo.clearAll")}
+                className="hover:text-[var(--danger)]"
+                onClick={() => setConfirmingClear(true)}
+              >
+                <Trash2 strokeWidth={1.5} />
+              </IconButton>
             )}
           </div>
         )}
@@ -692,6 +715,20 @@ export const TodoBar = memo(function TodoBar({
           </ul>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmingClear}
+        title={t("todo.clearConfirmTitle")}
+        description={t("todo.clearConfirmDesc", {
+          count: items.length,
+          open: items.filter((i) => i.status === "pending" || i.status === "active").length,
+        })}
+        confirmLabel={t("todo.clearConfirmAction")}
+        cancelLabel={t("common.cancel")}
+        busy={clearing}
+        onConfirm={() => void confirmClear()}
+        onCancel={() => setConfirmingClear(false)}
+      />
     </div>
   );
 });
