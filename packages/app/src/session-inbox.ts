@@ -317,6 +317,7 @@ export function formatInboxDelivery(
       typeof item.payload.continuable === "boolean"
         ? item.payload.continuable
         : undefined;
+    const inPlaceRecoverable = item.payload.inPlaceRecoverable === true;
     const reportedEarly = item.payload.reportedEarly === true;
     const completed =
       typeof item.payload.completed === "boolean"
@@ -381,7 +382,7 @@ export function formatInboxDelivery(
         metaLines.push(`- Duration: ${sec}s`);
       }
       if (refUrl) metaLines.push(`- Reference: \`${refUrl}\``);
-      if (continuable === true && refUrl) {
+      if ((continuable === true || inPlaceRecoverable) && refUrl) {
         metaLines.push(`- Follow-up: Use \`write ${refUrl}\` to continue or ask follow-up questions.`);
       }
 
