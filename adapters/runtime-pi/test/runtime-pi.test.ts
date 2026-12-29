@@ -1914,4 +1914,147 @@ describe("@mira/runtime-pi", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("resumes a moved session from disk when more than 4096 other transcripts exist, finds renamed transcripts, and rejects truly missing transcripts", async () => {
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "mira-pi-move-resume-many-"),
+    );
+    const dirA = path.join(tmpDir, "dir-a");
+    const dirB = path.join(tmpDir, "dir-b");
+    const agentDir = path.join(tmpDir, "pi-agent");
+    const sessionsDir = path.join(agentDir, "sessions");
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.mkdirSync(dirB, { recursive: true });
+    fs.mkdirSync(sessionsDir, { recursive: true });
+
+    interface PiInner {
+      readonly session: {
+        readonly agent: {
+          readonly state: {
+            readonly messages: readonly {
+              readonly role: string;
+              readonly content: unknown;
+            }[];
+          };
+        };
+        readonly sessionManager: {
+          appendMessage(m: unknown): void;
+          getSessionFile(): string | undefined;
+          getCwd(): string;
+        };
+      };
+    }
+
+    try {
+      // Seed 4100 older valid small transcripts so the 4096-entry cache evicts
+      // the newest entries when SessionManager.listAll iterates newest-first.
+      const baseTime = Date.now() - 10_000_000;
+      const oldIso = new Date(baseTime).toISOString();
+      const oldMtime = new Date(baseTime);
+      for (let i = 0; i < 4100; i++) {
+        const id = `filler-${i}`;
+        const filePath = path.join(sessionsDir, `${oldIso.replace(/[:.]/g, "-")}_${id}.jsonl`);
+        const header = JSON.stringify({
+          type: "session",
+          version: 3,
+          id,
+          timestamp: oldIso,
+          cwd: dirA,
+        });
+        fs.writeFileSync(filePath, `${header}\n`, "utf8");
+        fs.utimesSync(filePath, oldMtime, oldMtime);
+      }
+
+      // Create the target session in dirA after the fillers so it is among the newest.
+      const runtime1 = createPiRuntime({ agentDir });
+      const created = await runtime1.createSession({ cwd: dirA });
+      const createdInner = created as unknown as PiInner;
+      const now = Date.now();
+      createdInner.session.sessionManager.appendMessage({
+        role: "user",
+        content: "Keep me after move",
+        timestamp: now,
+      });
+      createdInner.session.sessionManager.appendMessage({
+        role: "assistant",
+        content: [{ type: "text", text: "MOVED_OK_118" }],
+        api: "x",
+        provider: "x",
+        model: "x",
+        usage: {
+          input: 1,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: now + 1,
+      });
+
+      const sessionFile = createdInner.session.sessionManager.getSessionFile();
+      expect(sessionFile).toBeTruthy();
+      expect(fs.existsSync(sessionFile!)).toBe(true);
+      const ref = created.ref;
+      await created.dispose();
+
+      // 1. Fresh runtime resumes moved session in dirB despite >4096 other transcripts.
+      const runtime2 = createPiRuntime({ agentDir });
+      const resumed = await runtime2.resumeSession(
+        { runtimeId: ref.runtimeId, sessionId: ref.sessionId, cwd: dirB },
+        { cwd: dirB },
+      );
+      const resumedInner = resumed as unknown as PiInner;
+      expect(resumedInner.session.sessionManager.getSessionFile()).toBe(
+        sessionFile,
+      );
+      expect(
+        resumedInner.session.agent.state.messages.some(
+          (m) => m.role === "user" && m.content === "Keep me after move",
+        ),
+      ).toBe(true);
+      expect(
+        resumedInner.session.agent.state.messages.some(
+          (m) =>
+            m.role === "assistant" &&
+            JSON.stringify(m.content).includes("MOVED_OK_118"),
+        ),
+      ).toBe(true);
+      await resumed.dispose();
+
+      // 2. Rename the transcript so its filename no longer contains the session ID.
+      const renamedFile = path.join(sessionsDir, "renamed-transcript.jsonl");
+      fs.renameSync(sessionFile!, renamedFile);
+      const runtime3 = createPiRuntime({ agentDir });
+      const resumedRenamed = await runtime3.resumeSession(
+        { runtimeId: ref.runtimeId, sessionId: ref.sessionId, cwd: dirB },
+        { cwd: dirB },
+      );
+      const renamedInner = resumedRenamed as unknown as PiInner;
+      expect(renamedInner.session.sessionManager.getSessionFile()).toBe(
+        renamedFile,
+      );
+      expect(
+        renamedInner.session.agent.state.messages.some(
+          (m) => m.role === "user" && m.content === "Keep me after move",
+        ),
+      ).toBe(true);
+      await resumedRenamed.dispose();
+
+      // 3. A truly missing transcript still rejects with the expected message.
+      await expect(
+        runtime3.resumeSession(
+          {
+            runtimeId: ref.runtimeId,
+            sessionId: "does-not-exist-118",
+            cwd: dirB,
+          },
+          { cwd: dirB },
+        ),
+      ).rejects.toThrow("could not be found on disk for resume");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

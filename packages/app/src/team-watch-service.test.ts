@@ -199,6 +199,150 @@ describe("T11 TeamWatchService", () => {
     expect(enqueuedPostTurnPrompts).toHaveLength(1);
   });
 
+  it("does not reset hardCapDenials across turns, aborting lead follow-ups immediately once exhausted", async () => {
+    const { kernel, hooks, abortedSessions, enqueuedPostTurnPrompts } = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    hardCap: 2"].join("\n"),
+      { requestCount: 2 },
+    );
+    const call = (toolName: string, args: Record<string, unknown>) =>
+      hooks.evaluate({ phase: "tool.before", sessionId: "s_child", toolName, args });
+    const denied = () => call("read", { path: "src/index.ts" });
+    const endTurn = () =>
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: { type: "turn.end", reason: "done" },
+      });
+
+    // Turn 1 crosses cap -> 1 abort + 1 forced-yield prompt.
+    expect((await denied()).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(1);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+    endTurn();
+
+    // Turn 2 (forced-yield) spends 2 denials then yields cleanly (no abort yet).
+    expect((await denied()).allow).toBe(false);
+    expect((await denied()).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(1);
+    expect((await call("yield", { data: { summary: "partial" } })).allow).toBe(true);
+    endTurn();
+
+    // Turn 3 (lead follow-up) hits the 3rd cumulative denial on its VERY FIRST denied call -> immediate abort.
+    expect((await denied()).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(2);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+    endTurn();
+
+    // Turn 4 (another lead follow-up) still allows handoff write + yield, but aborts on the first denied call.
+    expect((await call("write", { path: "temp/handoff.md", content: "x" })).allow).toBe(true);
+    expect((await call("yield", { data: { summary: "final" } })).allow).toBe(true);
+    expect(abortedSessions).toHaveLength(2);
+    expect((await denied()).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(3);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+  });
+
+  it("enforces hardCap on runtimes whose native tools bypass tool.before", async () => {
+    const { kernel, abortedSessions, enqueuedPostTurnPrompts, alerts } = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    hardCap: 2"].join("\n"),
+      { requestCount: 2 },
+    );
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    const emitTool = async (id: string, name: string, input: Record<string, unknown>, error?: string) => {
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: { type: "tool.start", id, name, input },
+      });
+      await flush();
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: { type: "tool.end", id, output: error ?? "ok", ...(error ? { error } : {}) },
+      });
+      await flush();
+    };
+    const endTurn = () =>
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: { type: "turn.end", reason: "aborted" },
+      });
+
+    // Turn 1: native read_file at hardCap (never hits tool.before) aborts once and queues 1 forced-yield turn.
+    await emitTool("t1", "read_file", { Path: "src/index.ts" });
+    expect(abortedSessions).toHaveLength(1);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+    expect(alerts.some((a) => a.rule === "hardCap")).toBe(true);
+    endTurn();
+
+    // Turn 2: native handoff write_file (Path under temp/) and yield remain allowed without aborting.
+    await emitTool("t2", "write_file", { Path: "temp/handoff.md", Content: "progress" });
+    await emitTool("t3", "yield", { data: { summary: "done" } });
+    expect(abortedSessions).toHaveLength(1);
+
+    // Turn 2: a native disallowed edit_file bypassing tool.before immediately aborts the turn.
+    await emitTool("t4", "edit_file", { Path: "src/index.ts" });
+    expect(abortedSessions).toHaveLength(2);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+    endTurn();
+
+    // Turn 3 (lead follow-up): a native run_command bypassing tool.before immediately aborts again.
+    await emitTool("t5", "run_command", { CommandLine: "bun test" });
+    expect(abortedSessions).toHaveLength(3);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+  });
+
+  it("does not double-count hardCap denials when both tool.start and tool.before fire", async () => {
+    const { kernel, hooks, abortedSessions, enqueuedPostTurnPrompts } = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    hardCap: 2"].join("\n"),
+      { requestCount: 2 },
+    );
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    const runHookedTool = async (id: string, name: string, args: Record<string, unknown>) => {
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: { type: "tool.start", id, name, input: args },
+      });
+      const verdict = await hooks.evaluate({
+        phase: "tool.before",
+        sessionId: "s_child",
+        toolName: name,
+        args,
+      });
+      await flush();
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: {
+          type: "tool.end",
+          id,
+          output: verdict.allow ? "ok" : (verdict.reason ?? "blocked"),
+          ...(!verdict.allow ? { error: verdict.reason ?? "blocked" } : {}),
+        },
+      });
+      await flush();
+      return verdict;
+    };
+    const endTurn = () =>
+      kernel.events.emit(SESSION_EVENT_TOPIC, {
+        sessionId: "s_child",
+        event: { type: "turn.end", reason: "aborted" },
+      });
+
+    // Turn 1: crossing cap aborts once and queues one forced-yield turn.
+    expect((await runHookedTool("h1", "read", { path: "src/a.ts" })).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(1);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+    endTurn();
+
+    // Turn 2: first 2 hooked denials do NOT abort early (no double-counting with tool.start/tool.end).
+    expect((await runHookedTool("h2", "read", { path: "src/b.ts" })).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(1);
+    expect((await runHookedTool("h3", "read", { path: "src/c.ts" })).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(1);
+
+    // 3rd hooked denial aborts Turn 2.
+    expect((await runHookedTool("h4", "read", { path: "src/d.ts" })).allow).toBe(false);
+    expect(abortedSessions).toHaveLength(2);
+    expect(enqueuedPostTurnPrompts).toHaveLength(1);
+  });
+
   it("does not deny or abort a member below hardCap", async () => {
     const { hooks, abortedSessions } = setupWatchEnv(
       ["team:", "  watch:", "    enforce: true", "    hardCap: 3"].join("\n"),
@@ -1228,5 +1372,174 @@ describe("T11 TeamWatchService", () => {
       args: { path: "services/catalog/src/CatalogService.java", content: "x" },
     });
     expect(allowed.allow).toBe(true);
+  });
+
+  it("emits exact structured notice for contextHandoff (absolute and percentage thresholds)", async () => {
+    const absEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    handoffNoticeAt: 1000"].join("\n"),
+    );
+    absEnv.kernel.events.emit(SESSION_EVENT_TOPIC, {
+      sessionId: "s_child",
+      event: { type: "usage", tokens: { input: 1200, output: 0, contextTokens: 1200 } },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect((absEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "contextHandoff",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { usageTokens: 1200, thresholdTokens: 1000 },
+    });
+
+    const pctEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    handoffNoticeAt: 80"].join("\n"),
+    );
+    pctEnv.kernel.events.emit(SESSION_EVENT_TOPIC, {
+      sessionId: "s_child",
+      event: { type: "usage", tokens: { input: 102400, output: 0, contextTokens: 102400 } },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect((pctEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "contextHandoff",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: {
+        usageTokens: 102400,
+        usagePercent: 80,
+        thresholdPercent: 80,
+        contextWindow: 128000,
+      },
+    });
+  });
+
+  it("emits exact structured notice for agentStalled and agentWaitingExternal", async () => {
+    const now = Date.now();
+    const stalledEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: false", "    stallMinutes: 10"].join("\n"),
+      { status: "running", lastActivityAt: now - 15 * 60_000 },
+    );
+    await stalledEnv.watch.checkStalledAgents(now);
+    expect((stalledEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "agentStalled",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { minutes: 15, limitMinutes: 10 },
+    });
+
+    const waitEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: false", "    externalWaitMinutes: 5"].join("\n"),
+      { status: "waiting_approval", lastActivityAt: now - 12 * 60_000 },
+    );
+    await waitEnv.watch.checkStalledAgents(now);
+    expect((waitEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "agentWaitingExternal",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { minutes: 12, limitMinutes: 5 },
+    });
+  });
+
+  it("emits exact watchAlert notice for hardCap (turn.end and tool-call paths)", async () => {
+    const recEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    hardCap: 2"].join("\n"),
+      { requestCount: 3 },
+    );
+    recEnv.kernel.events.emit(SESSION_EVENT_TOPIC, {
+      sessionId: "s_child",
+      event: { type: "turn.end" },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect((recEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "watchAlert",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { rule: "hardCap", enforced: true, count: 3, limit: 2 },
+    });
+
+    const toolEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    hardCap: 2"].join("\n"),
+      { requestCount: 2 },
+    );
+    await toolEnv.hooks.evaluate({
+      phase: "tool.before",
+      sessionId: "s_child",
+      toolName: "read",
+      args: { path: "README.md" },
+    });
+    expect((toolEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "watchAlert",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { rule: "hardCap", enforced: true, count: 2, limit: 2 },
+    });
+  });
+
+  it("emits exact watchAlert notice for non-enforced repeatLimit, memberCommands, and memberDelivery", async () => {
+    const repeatEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: false", "    repeatLimit: 2"].join("\n"),
+    );
+    for (let i = 0; i < 3; i++) {
+      await repeatEnv.hooks.evaluate({
+        phase: "tool.before",
+        sessionId: "s_child",
+        toolName: "bash",
+        args: { command: "bun test" },
+      });
+    }
+    expect((repeatEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "watchAlert",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { rule: "repeatLimit", enforced: false, count: 3, limit: 2 },
+    });
+
+    const cmdEnv = setupWatchEnv(
+      [
+        "team:",
+        "  watch:",
+        "    enforce: false",
+        "    memberCommands:",
+        "      'npm publish': Do not publish",
+      ].join("\n"),
+    );
+    await cmdEnv.hooks.evaluate({
+      phase: "tool.before",
+      sessionId: "s_child",
+      toolName: "bash",
+      args: { command: "npm publish" },
+    });
+    expect((cmdEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "watchAlert",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { rule: "memberCommands", enforced: false },
+    });
+
+    const deliveryEnv = setupWatchEnv(
+      [
+        "team:",
+        "  watch:",
+        "    enforce: true",
+        "    memberDelivery:",
+        "      requiredFields:",
+        "        - summary",
+      ].join("\n"),
+    );
+    await deliveryEnv.hooks.evaluate({
+      phase: "tool.before",
+      sessionId: "s_child",
+      toolName: "yield",
+      args: { data: {} },
+    });
+    expect((deliveryEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "watchAlert",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { rule: "memberDelivery", enforced: true },
+    });
+  });
+
+  it("does not enqueue inbox notice for enforced sleepPoll", async () => {
+    const sleepEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    repeatLimit: 50"].join("\n"),
+    );
+    await sleepEnv.hooks.evaluate({
+      phase: "tool.before",
+      sessionId: "s_child",
+      toolName: "bash",
+      args: { command: "sleep 10" },
+    });
+    expect(sleepEnv.alerts.some((a) => a.rule === "sleepPoll")).toBe(true);
+    expect(sleepEnv.inboxItems).toHaveLength(0);
   });
 });

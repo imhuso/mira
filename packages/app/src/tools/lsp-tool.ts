@@ -9,10 +9,10 @@ import {
   type ToolCall,
   type ToolContext,
   type ToolDefinition,
+  type ToolListContext,
   type ToolProvider,
   type ToolResult,
 } from "@mira/tool-api";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import { LspWorkspaceService } from "./lsp-service.ts";
 import { defaultWorkspaceFileIndex } from "./workspace-index.ts";
 
@@ -31,7 +31,7 @@ export const CORE_LSP_WRITE_PROCESSOR_ID = "mira.core.lsp.write-diagnostics";
 export const LSP_TOOL_DEFINITION: ToolDefinition = {
   name: "lsp",
   description:
-    "Workspace language intelligence (TS/JS, Rust, Python, Go, etc.): `definition`, `references`, `hover`, `diagnostics`, `symbols`, `codeAction`, `rename`.",
+    "Workspace language intelligence for a single supported source file: `definition`, `references`, `hover`, `diagnostics`, `symbols`, `codeAction`, `rename`. Built-in for TypeScript/JavaScript (.ts/.tsx/.js/.jsx/.mts/.cts/.mjs/.cjs); other languages (e.g. .rs, .py, .go) require an installed or configured language server. Never pass a directory, glob (`*`), or unsupported extension (e.g. .java, .vue, .md, .json); use `grep`/`glob` instead.",
   inputSchema: {
     type: "object",
     required: ["action", "path"],
@@ -48,14 +48,34 @@ export const LSP_TOOL_DEFINITION: ToolDefinition = {
           "rename",
         ],
       },
-      path: { type: "string" },
-      line: { type: "integer", description: "1-indexed line." },
-      column: { type: "integer", description: "1-indexed column (default 1)." },
-      query: { type: "string", description: "Symbol filter for `symbols`." },
-      newName: { type: "string" },
+      path: {
+        type: "string",
+        description:
+          "Path to a single supported source file (never a directory or glob pattern like '*'). For workspace-wide `symbols` with `query`, pass any supported source file in the target project.",
+      },
+      line: {
+        type: "integer",
+        description:
+          "1-indexed line number. Required for `definition`, `references`, `hover`, `codeAction`, and `rename`.",
+      },
+      column: {
+        type: "integer",
+        description:
+          "1-indexed column number (default 1). Used by `definition`, `references`, `hover`, `codeAction`, and `rename`.",
+      },
+      query: {
+        type: "string",
+        description:
+          "Workspace symbol query for `symbols`. Omit to list symbols in the given file.",
+      },
+      newName: {
+        type: "string",
+        description: "New identifier name. Required for `rename`.",
+      },
       apply: {
         type: "boolean",
-        description: "Apply edits for `rename`/`codeAction` (default false).",
+        description:
+          "Apply edits to disk for `rename`/`codeAction` (default false: preview only).",
       },
     },
   },
@@ -91,9 +111,6 @@ export async function executeLspTool(
   ctx?: ToolContext,
   kernel?: Kernel,
 ): Promise<ToolResult> {
-  const isEn = isEnglishUiLanguage(
-    kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-  );
   const action = typeof args.action === "string" ? args.action.trim() : "";
   const rawPath = typeof args.path === "string" ? args.path.trim() : "";
   if (!action || !rawPath) {
@@ -101,9 +118,7 @@ export async function executeLspTool(
       content: [
         {
           type: "text",
-          text: isEn
-            ? 'Missing required parameters "action" and "path".'
-            : '缺少必填参数 "action" 和 "path"。',
+          text: 'Missing required parameters "action" and "path".',
         },
       ],
       isError: true,
@@ -118,15 +133,34 @@ export async function executeLspTool(
   );
   const absPath = resolved.absPath ?? path.resolve(cwd, rawPath);
   if (!fs.existsSync(absPath)) {
+    const looksLikeGlob = /[*?[\]{}]/.test(rawPath);
     return {
       content: [
         {
           type: "text",
-          text: isEn ? `File not found: ${rawPath}` : `文件不存在：${rawPath}`,
+          text: looksLikeGlob
+            ? `Invalid path "${rawPath}": lsp requires a single source file path, not a glob pattern. Use \`glob\` or \`grep\` for pattern searches.`
+            : `File not found: ${rawPath}`,
         },
       ],
       isError: true,
     };
+  }
+
+  try {
+    if (fs.statSync(absPath).isDirectory()) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Path "${rawPath}" is a directory, not a file. Pass a single supported source file path (e.g. a .ts file); use \`grep\` or \`glob\` for directory-wide search.`,
+          },
+        ],
+        isError: true,
+      };
+    }
+  } catch {
+    // Fall through to executeAction if stat fails transiently
   }
 
   const line =
@@ -174,7 +208,26 @@ export function registerCoreLspTool(kernel: Kernel): void {
       TOOL_EXTENSION_POINT,
       {
         id: CORE_LSP_TOOL_PROVIDER_ID,
-        listTools: () => [LSP_TOOL_DEFINITION],
+        listTools: async (listCtx?: ToolListContext) => {
+          const statuses = await lspSvc.listServerStatuses(listCtx?.cwd);
+          const availableExts = [
+            ...new Set(
+              statuses
+                .filter((s) => s.status !== "not-installed")
+                .flatMap((s) => s.extensions),
+            ),
+          ];
+          if (availableExts.length === 0) {
+            return [];
+          }
+          return [
+            {
+              ...LSP_TOOL_DEFINITION,
+              description:
+                `Workspace language intelligence for a single supported source file: \`definition\`, \`references\`, \`hover\`, \`diagnostics\`, \`symbols\`, \`codeAction\`, \`rename\`. Currently available file extensions: ${availableExts.join(", ")}. Never pass a directory, glob (\`*\`), or unsupported extension; use \`grep\`/\`glob\` instead.`,
+            },
+          ];
+        },
         callTool: (call: ToolCall, ctx?: ToolContext) =>
           executeLspTool(call.arguments, ctx, kernel),
       },

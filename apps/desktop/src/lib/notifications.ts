@@ -3,6 +3,7 @@ import { invoke, isDesktopShell, listen } from "./shell/index.ts";
 
 export const DEFAULT_NOTIFICATIONS_CONFIG: NotificationsConfig = {
   enabled: true,
+  desktop: true,
   events: {
     needsInput: true,
     done: true,
@@ -83,6 +84,7 @@ export class NotificationDispatcher {
   setConfig(next: NotificationsConfig): void {
     this.config = {
       enabled: next.enabled,
+      desktop: next.desktop ?? true,
       events: { ...next.events },
       suppressWhenFocused: next.suppressWhenFocused,
       mergeWindowSec: next.mergeWindowSec,
@@ -94,6 +96,8 @@ export class NotificationDispatcher {
   patchKey(key: string, value: unknown): void {
     if (key === "notifications.enabled" && typeof value === "boolean") {
       this.config = { ...this.config, enabled: value };
+    } else if (key === "notifications.desktop" && typeof value === "boolean") {
+      this.config = { ...this.config, desktop: value };
     } else if (
       key === "notifications.suppressWhenFocused" &&
       typeof value === "boolean"
@@ -129,7 +133,7 @@ export class NotificationDispatcher {
   }
 
   async notify(req: NotificationDispatchRequest): Promise<boolean> {
-    if (!this.config.enabled) {
+    if (!this.config.enabled || this.config.desktop === false) {
       return false;
     }
     if (!this.config.events[req.eventType]) {

@@ -22,6 +22,7 @@
     "@mira/plugin-privacy-model": "workspace:*",
     "@mira/plugin-privacy-rules": "workspace:*",
     "@mira/plugin-ecosystem-discovery": "workspace:*",
-    "@mira/plugin-web-search": "workspace:*"
+    "@mira/plugin-web-search": "workspace:*",
+    "@mira/plugin-word-completion": "workspace:*"
   }
 }

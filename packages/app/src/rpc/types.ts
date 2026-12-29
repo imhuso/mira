@@ -35,6 +35,7 @@ import type { AutostartService } from "../autostart/autostart-service.ts";
 import type { DaemonService } from "../daemon/daemon-service.ts";
 import type { UpdateService } from "../update/update-service.ts";
 import type { DeviceService } from "../devices/device-service.ts";
+import type { ComposerCompletionService } from "../composer-completion-service.ts";
 import type { PromptHistoryService } from "../prompt-history-service.ts";
 import type { RemoteControlService } from "../remote-control/remote-control-service.ts";
 import type { SecretaryService } from "../secretary/secretary-service.ts";
@@ -45,6 +46,8 @@ import type { SessionInboxService } from "../session-inbox.ts";
 import type { SessionService } from "../session-service.ts";
 import type { SlashCommandRegistry } from "../slash-command-registry.ts";
 import type { StatusService } from "../status-service.ts";
+import type { StorageService } from "../storage/index.ts";
+import type { UsageService } from "../usage/index.ts";
 import type { TeamModeService } from "../team-mode-service.ts";
 import type { PlanModeService } from "../plan-mode-service.ts";
 import type { TeamService } from "../team-service.ts";
@@ -104,6 +107,8 @@ export interface CoreRpcRouterOptions {
   readonly attachmentsDir?: string;
   /** When true (one-shot headless CLI), skip background schedulers & file watchers. */
   readonly headless?: boolean;
+  /** Startup check on a copy of the data: loads everything but never starts or continues work. */
+  readonly probe?: boolean;
   /** Hosting mode of the current Core process (`launchd` | `sidecar` | `foreground`). */
   readonly daemonMode?: import("@mira/ui-api").DaemonMode;
   /** ISO timestamp when this Core instance started. */
@@ -166,9 +171,12 @@ export interface RpcContext {
   readonly appHost: AppPluginHost;
   readonly configService: LayeredConfigService;
   readonly privacy: PrivacyService;
+  readonly storage: StorageService;
+  readonly usage: UsageService;
   readonly prompts: PromptTemplateRegistry;
   readonly keybindings: KeybindingRegistry;
   readonly promptHistory: PromptHistoryService;
+  readonly composerCompletion: ComposerCompletionService;
   readonly slashCommands: SlashCommandRegistry;
   readonly unattended: UnattendedService;
   readonly pluginWatcher: PluginUpdateWatcher;

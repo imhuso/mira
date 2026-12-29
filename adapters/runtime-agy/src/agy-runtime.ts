@@ -1,8 +1,12 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  RuntimeProviderAuthError,
+  type RuntimeProviderAuthFailureReason,
+} from "@mira/runtime-api";
 import type {
   AgentRuntime,
   ApprovalRequestId,
@@ -16,7 +20,11 @@ import type {
   RuntimeCapabilities,
   RuntimeDescriptor,
   RuntimeEvent,
+  RuntimeManagedInstallSpec,
   RuntimeMcpServerSpec,
+  RuntimeModelProviderLoginOptions,
+  RuntimeModelProviderLoginResult,
+  RuntimePlatformKey,
   RuntimeRewindResult,
   RuntimeSession,
   SessionOptions,
@@ -30,8 +38,10 @@ import type {
   TurnContext,
   UserInput,
 } from "@mira/runtime-api";
+import type { StorageArea } from "@mira/storage-api";
 import { AcpRpcError, AcpStdioClient } from "./acp-client.ts";
 import { AsyncQueue } from "./async-queue.ts";
+import { AGY_LOCKED_VERSION, AGY_MANAGED_PLATFORMS } from "./managed-install.ts";
 import {
   BackgroundExecLeaseWatcher,
   findMatchingDescendant,
@@ -39,6 +49,7 @@ import {
   type ProcessEntry,
   type ProcessListProvider,
 } from "./process-monitor.ts";
+import { createAgyStorageArea } from "./storage-area.ts";
 
 export const AGY_RUNTIME_ID = "agy";
 export const AGY_BUILTIN_PROVIDER_ID = "antigravity";
@@ -48,6 +59,9 @@ const DEFAULT_CONTEXT_WINDOW = 1_048_576;
 const MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_MIRA_TOOLS_TIMEOUT_SECONDS = 86_400;
 const AGY_IDLE_HOLD_MS = 10 * 60 * 1000;
+const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
+/** First release with the `agy login` / `agy logout` subcommands. */
+const MIN_ACCOUNT_COMMANDS_VERSION = [1, 5, 28] as const;
 const MIRA_BRIDGE_KEY_URL_RE = /\/mcp\/([a-f0-9]{8,})(?:$|[/?#])/i;
 
 /**
@@ -367,6 +381,8 @@ export const AGY_CAPABILITIES: RuntimeCapabilities = {
   listModels: true,
   modelRefresh: true,
   modelSwitchInTurn: true,
+  addToTurn: false,
+  addToTurnAttachments: false,
   permissionModes: ["review", "default", "auto", "turbo"],
   inProcessTools: false,
   builtinToolsOverridable: false,
@@ -389,6 +405,16 @@ export type AgyCommandRunner = (
   command: string,
   args: readonly string[],
   timeoutMs?: number,
+) => Promise<AgyCommandProbeResult>;
+
+/** Runs `agy login` until it exits, streaming stdout; aborting `signal` kills it. */
+export type AgyLoginRunner = (
+  command: string,
+  args: readonly string[],
+  options: {
+    readonly signal: AbortSignal;
+    readonly onStdout: (chunk: string) => void;
+  },
 ) => Promise<AgyCommandProbeResult>;
 
 export interface AgyClientLike {
@@ -418,6 +444,10 @@ export interface AgyRuntimeOptions {
   readonly commandArgs?: readonly string[];
   /** Optional custom command probe runner (useful in tests). */
   readonly commandRunner?: AgyCommandRunner;
+  /** Optional custom `agy login` runner (useful in tests). */
+  readonly loginRunner?: AgyLoginRunner;
+  /** Platform used for discovery, managed install and command hints (useful in tests). */
+  readonly platformKey?: RuntimePlatformKey;
   /** Optional custom ACP client factory (useful in tests). */
   readonly clientFactory?: (
     command: string,
@@ -517,6 +547,43 @@ function defaultCommandRunner(
   });
 }
 
+const defaultLoginRunner: AgyLoginRunner = (command, args, { signal, onStdout }) =>
+  new Promise((resolve) => {
+    const child = spawn(command, [...args], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      signal,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+      onStdout(chunk);
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", (err: NodeJS.ErrnoException) => {
+      resolve({ ok: false, stdout, stderr: stderr || err.message, code: err.code ?? 1 });
+    });
+    child.once("close", (code) => {
+      resolve({ ok: code === 0, stdout, stderr, code });
+    });
+  });
+
+function supportsAccountCommands(versionOutput: string): boolean {
+  const match = /(\d+)\.(\d+)\.(\d+)/.exec(versionOutput);
+  // An unreadable version is not proof of an old one: let the command itself decide.
+  if (!match) return true;
+  for (const [i, min] of MIN_ACCOUNT_COMMANDS_VERSION.entries()) {
+    const part = Number(match[i + 1]);
+    if (part !== min) return part > min;
+  }
+  return true;
+}
+
 function isExecutableFile(candidate: string): boolean {
   try {
     const stat = fs.statSync(candidate);
@@ -537,11 +604,18 @@ export function discoverAgyExecutable(explicitPath?: string): string | undefined
   if (fromEnv && isExecutableFile(fromEnv)) {
     return fromEnv;
   }
-  const candidates = [
-    path.join(os.homedir(), ".local", "bin", "agy"),
-    "/opt/homebrew/bin/agy",
-    "/usr/local/bin/agy",
-  ];
+  // The official Windows installer's directory: PATH changes made by it only reach
+  // processes started later, so a running Mira has to look there directly.
+  const localAppData =
+    process.env.LOCALAPPDATA?.trim() || path.join(os.homedir(), "AppData", "Local");
+  const candidates =
+    process.platform === "win32"
+      ? [path.join(localAppData, "agy", "bin", "agy.exe")]
+      : [
+          path.join(os.homedir(), ".local", "bin", "agy"),
+          "/opt/homebrew/bin/agy",
+          "/usr/local/bin/agy",
+        ];
   for (const candidate of candidates) {
     if (isExecutableFile(candidate)) {
       return candidate;
@@ -1846,6 +1920,8 @@ const DEFAULT_AGY_CLIENT_IDLE_TIMEOUT_MS = 3 * 60_000;
 export class AgyRuntime implements AgentRuntime {
   readonly id = AGY_RUNTIME_ID;
   private readonly commandRunner: AgyCommandRunner;
+  private readonly loginRunner: AgyLoginRunner;
+  private readonly platformKey: RuntimePlatformKey;
   private readonly commandArgs: readonly string[];
   private readonly dataDir?: string;
   private readonly clientFactory?: AgyRuntimeOptions["clientFactory"];
@@ -1863,12 +1939,21 @@ export class AgyRuntime implements AgentRuntime {
   private cachedModels?: { readonly models: readonly ModelInfo[]; readonly fetchedAt: number };
   private lastKnownVersion?: string;
   private lastKnownAuth = false;
+  /** Bumped on sign-in/out so a model probe started before it cannot restore old state. */
+  private authEpoch = 0;
+  private accountName?: string;
+  /** Model snapshot `accountName` was read with; a newer snapshot means reading it again. */
+  private accountReadFor?: AgyRuntime["cachedModels"];
 
   constructor(options: AgyRuntimeOptions = {}) {
     this.customPath = options.command?.trim() || undefined;
     this.dataDir = options.dataDir?.trim() || undefined;
     this.commandArgs = options.commandArgs ?? [];
     this.commandRunner = options.commandRunner ?? defaultCommandRunner;
+    this.loginRunner = options.loginRunner ?? defaultLoginRunner;
+    this.platformKey =
+      options.platformKey ??
+      (`${process.platform}-${process.arch}` as RuntimePlatformKey);
     this.clientFactory = options.clientFactory;
     this.logger = options.logger;
     this.modelSetRetryDelayMs = options.modelSetRetryDelayMs ?? 750;
@@ -1915,6 +2000,12 @@ export class AgyRuntime implements AgentRuntime {
     return AGY_CAPABILITIES;
   }
 
+  storageArea(): StorageArea {
+    return createAgyStorageArea({
+      dataDir: this.dataDir ?? resolveDefaultAgyDataDir(),
+    });
+  }
+
   supportedApis(): readonly string[] {
     return [AGY_API_ID];
   }
@@ -1929,19 +2020,44 @@ export class AgyRuntime implements AgentRuntime {
     await this.restart();
   }
 
+  /** Executable installed by Mira; the user's own `agy` always wins over it. */
+  private managedExecutable(): string | undefined {
+    const asset = AGY_MANAGED_PLATFORMS[this.platformKey];
+    return asset
+      ? path.join(this.dataDir ?? resolveDefaultAgyDataDir(), "bin", asset.executable)
+      : undefined;
+  }
+
   private resolveCommand(): string | undefined {
-    return discoverAgyExecutable(this.customPath);
+    const own = discoverAgyExecutable(this.customPath);
+    if (own) return own;
+    const managed = this.managedExecutable();
+    return managed && isExecutableFile(managed) ? managed : undefined;
+  }
+
+  installSpec(): RuntimeManagedInstallSpec | undefined {
+    // A custom path takes precedence, so installing would not change anything.
+    if (this.customPath || !AGY_MANAGED_PLATFORMS[this.platformKey]) {
+      return undefined;
+    }
+    return {
+      version: AGY_LOCKED_VERSION,
+      platforms: AGY_MANAGED_PLATFORMS,
+      homeDir: this.dataDir ?? resolveDefaultAgyDataDir(),
+    };
   }
 
   async describe(): Promise<RuntimeDescriptor> {
     const cmd = this.resolveCommand();
     if (!cmd) {
+      const spec = this.installSpec();
       return {
         id: AGY_RUNTIME_ID,
         label: "Antigravity",
         description: "Google Antigravity CLI (ACP) native runtime",
-        source: "external",
+        source: spec ? "managed" : "external",
         state: "not-installed",
+        ...(spec ? { requiredVersion: spec.version } : {}),
         unavailableReason:
           "Antigravity CLI (`agy`) not found. Install `agy` or set its path in Settings.",
       };
@@ -1962,7 +2078,7 @@ export class AgyRuntime implements AgentRuntime {
       id: AGY_RUNTIME_ID,
       label: "Antigravity",
       description: "Google Antigravity CLI (ACP) native runtime",
-      source: "external",
+      source: cmd === this.managedExecutable() ? "managed" : "external",
       state: "ready",
       ...(this.lastKnownVersion ? { version: this.lastKnownVersion } : {}),
     };
@@ -2139,12 +2255,13 @@ export class AgyRuntime implements AgentRuntime {
       return [];
     }
 
+    const epoch = this.authEpoch;
     const probe = await this.commandRunner(
       cmd,
       [...this.commandArgs, "models"],
       10_000,
     );
-    if (!probe.ok) {
+    if (!probe.ok || epoch !== this.authEpoch) {
       return this.cachedModels?.models ?? [];
     }
     const parsed = parseAgyModelsOutput(probe.stdout);
@@ -2161,6 +2278,7 @@ export class AgyRuntime implements AgentRuntime {
       return [];
     }
     const models = await this.listModels(options);
+    await this.refreshAccountName(cmd);
     return [
       {
         id: AGY_BUILTIN_PROVIDER_ID,
@@ -2175,11 +2293,195 @@ export class AgyRuntime implements AgentRuntime {
     ];
   }
 
+  private async refreshAccountName(cmd: string): Promise<void> {
+    const snapshot = this.cachedModels;
+    if (!this.lastKnownAuth || !snapshot || snapshot === this.accountReadFor) {
+      return;
+    }
+    this.accountReadFor = snapshot;
+    const epoch = this.authEpoch;
+    // Releases without `login` would take the arguments for something else.
+    const version = await this.commandRunner(cmd, [...this.commandArgs, "--version"]);
+    if (!version.ok || !supportsAccountCommands(version.stdout)) {
+      return;
+    }
+    const status = await this.commandRunner(cmd, [
+      ...this.commandArgs,
+      "login",
+      "--status",
+    ]);
+    if (epoch !== this.authEpoch) {
+      return;
+    }
+    // "Signed in as user@example.com (Google OAuth)."
+    this.accountName = status.ok
+      ? /signed in as (\S+)/i.exec(status.stdout)?.[1]?.replace(/\.$/, "")
+      : undefined;
+  }
+
+  modelProviderAccountName(providerId: string): string | undefined {
+    return providerId === AGY_BUILTIN_PROVIDER_ID ? this.accountName : undefined;
+  }
+
   hasModelProviderAuth(providerId: string): boolean {
     if (providerId !== AGY_BUILTIN_PROVIDER_ID) {
       return false;
     }
     return this.lastKnownAuth;
+  }
+
+  private authError(
+    reason: RuntimeProviderAuthFailureReason,
+    message: string,
+    options: {
+      readonly command?: string;
+      readonly args?: readonly string[];
+      readonly output?: string;
+    } = {},
+  ): RuntimeProviderAuthError {
+    const windows = this.platformKey.startsWith("win32");
+    const command = options.command
+      ? [
+          windows
+            ? `& '${options.command.replaceAll("'", "''")}'`
+            : quotePosixShellArg(options.command),
+          ...(options.args ?? []),
+        ].join(" ")
+      : undefined;
+    // The authorization URL carries one-time state; keep it out of error details.
+    const detail = options.output?.replace(/https?:\/\/\S+/g, "<url>").trim();
+    return new RuntimeProviderAuthError(
+      command
+        ? `${message}. Run this in ${windows ? "PowerShell" : "a terminal"}, then try again: ${command}`
+        : message,
+      {
+        reason,
+        ...(command
+          ? { command, shell: windows ? ("powershell" as const) : ("terminal" as const) }
+          : {}),
+        ...(detail ? { detail } : {}),
+      },
+    );
+  }
+
+  private notInstalledError(output?: string): RuntimeProviderAuthError {
+    return this.authError(
+      "not-installed",
+      "Antigravity CLI (`agy`) is not installed. Install it from Mira's runtime settings or run `mira runtime install agy`",
+      output ? { output } : {},
+    );
+  }
+
+  /** Resolves an `agy` that has the account subcommands, or throws what to do instead. */
+  private async requireAccountCommand(providerId: string): Promise<string> {
+    if (providerId !== AGY_BUILTIN_PROVIDER_ID) {
+      throw new Error(`Unknown model provider "${providerId}"`);
+    }
+    const cmd = this.resolveCommand();
+    if (!cmd) {
+      throw this.notInstalledError();
+    }
+    const version = await this.commandRunner(cmd, [...this.commandArgs, "--version"]);
+    if (version.code === "ENOENT") {
+      throw this.notInstalledError(version.stderr);
+    }
+    if (version.ok && !supportsAccountCommands(version.stdout)) {
+      throw this.authError(
+        "outdated",
+        "This Antigravity CLI version is too old to manage the account from Mira",
+        { command: cmd, args: ["update"], output: version.stdout },
+      );
+    }
+    return cmd;
+  }
+
+  /** Drops cached account state. A client with open sessions stays: closing it would break them. */
+  private async resetAccountState(): Promise<void> {
+    this.authEpoch += 1;
+    this.accountName = undefined;
+    this.cachedModels = undefined;
+    this.lastKnownAuth = false;
+    if (this.sessions.size === 0) {
+      await this.restart();
+    }
+  }
+
+  async loginModelProvider(
+    providerId: string,
+    options?: RuntimeModelProviderLoginOptions,
+  ): Promise<RuntimeModelProviderLoginResult> {
+    const cmd = await this.requireAccountCommand(providerId);
+    const status = await this.commandRunner(
+      cmd,
+      [...this.commandArgs, "login", "--status"],
+      10_000,
+    );
+    if (!status.ok) {
+      const timeout = AbortSignal.timeout(options?.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS);
+      const signal = options?.signal
+        ? AbortSignal.any([options.signal, timeout])
+        : timeout;
+      let output = "";
+      let urlSent = false;
+      const result = await this.loginRunner(cmd, [...this.commandArgs, "login"], {
+        signal,
+        onStdout: (chunk) => {
+          if (urlSent) return;
+          output += chunk;
+          // Require the trailing whitespace: a chunk may end in the middle of the URL.
+          const url = /https:\/\/\S+(?=\s)/.exec(output)?.[0];
+          if (url) {
+            urlSent = true;
+            options?.onAuthorizationUrl?.(url, { browserOpened: true });
+          }
+        },
+      });
+      if (!result.ok) {
+        if (options?.signal?.aborted) {
+          throw new Error("Sign-in was cancelled");
+        }
+        if (result.code === "ENOENT") {
+          throw this.notInstalledError(result.stderr);
+        }
+        throw this.authError(
+          timeout.aborted ? "timeout" : "failed",
+          timeout.aborted
+            ? "Antigravity sign-in was not finished in time"
+            : "Antigravity sign-in did not complete",
+          { command: cmd, args: ["login"], output: result.stderr },
+        );
+      }
+      await this.resetAccountState();
+    }
+    const models = await this.listModels({ refresh: true });
+    this.lastKnownAuth = true;
+    return {
+      providerId,
+      alreadySignedIn: status.ok,
+      modelCount: models.length,
+    };
+  }
+
+  async logoutModelProvider(
+    providerId: string,
+  ): Promise<{ readonly removed: boolean }> {
+    const cmd = await this.requireAccountCommand(providerId);
+    const result = await this.commandRunner(
+      cmd,
+      [...this.commandArgs, "logout"],
+      15_000,
+    );
+    if (!result.ok) {
+      throw this.authError("failed", "Antigravity sign-out did not complete", {
+        command: cmd,
+        args: ["logout"],
+        output: result.stderr,
+      });
+    }
+    await this.resetAccountState();
+    return {
+      removed: !/not currently signed in/i.test(`${result.stdout}\n${result.stderr}`),
+    };
   }
 
   private async applyInitialSessionModel(

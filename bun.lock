@@ -20,6 +20,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@mira/runtime-api": "workspace:*",
+        "@mira/storage-api": "workspace:*",
       },
     },
     "adapters/runtime-dim": {
@@ -27,6 +28,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@mira/runtime-api": "workspace:*",
+        "@mira/storage-api": "workspace:*",
       },
     },
     "adapters/runtime-pi": {
@@ -38,6 +40,7 @@
         "@earendil-works/pi-mcp": "1.11.0",
         "@mira/model-api": "workspace:*",
         "@mira/runtime-api": "workspace:*",
+        "@mira/storage-api": "workspace:*",
       },
     },
     "adapters/store-sqlite": {
@@ -56,7 +59,7 @@
     },
     "apps/cli": {
       "name": "@mira/cli",
-      "version": "0.1.13",
+      "version": "0.1.38",
       "bin": {
         "mira": "./src/index.ts",
       },
@@ -82,7 +85,7 @@
     },
     "apps/desktop": {
       "name": "@mira/desktop",
-      "version": "0.1.13",
+      "version": "0.1.38",
       "dependencies": {
         "@codemirror/commands": "^6.11.2",
         "@codemirror/lang-cpp": "^6.0.3",
@@ -155,6 +158,7 @@
         "@mira/model-api": "workspace:*",
         "@mira/privacy-api": "workspace:*",
         "@mira/runtime-api": "workspace:*",
+        "@mira/storage-api": "workspace:*",
         "@mira/store-api": "workspace:*",
         "@mira/supervisor-api": "workspace:*",
         "@mira/tool-api": "workspace:*",
@@ -197,6 +201,10 @@
       "name": "@mira/runtime-api",
       "version": "0.1.0",
     },
+    "packages/storage-api": {
+      "name": "@mira/storage-api",
+      "version": "0.1.0",
+    },
     "packages/store-api": {
       "name": "@mira/store-api",
       "version": "0.1.0",
@@ -228,6 +236,7 @@
         "@mira/plugin-privacy-model": "workspace:*",
         "@mira/plugin-privacy-rules": "workspace:*",
         "@mira/plugin-web-search": "workspace:*",
+        "@mira/plugin-word-completion": "workspace:*",
       },
     },
     "plugins/ecosystem-discovery": {
@@ -323,6 +332,15 @@
       "dependencies": {
         "@mira/kernel": "workspace:*",
         "@mira/tool-api": "workspace:*",
+        "zod": "^4.0.0",
+      },
+    },
+    "plugins/word-completion": {
+      "name": "@mira/plugin-word-completion",
+      "version": "0.3.0",
+      "dependencies": {
+        "@mira/kernel": "workspace:*",
+        "@mira/ui-api": "workspace:*",
         "zod": "^4.0.0",
       },
     },
@@ -650,6 +668,8 @@
 
     "@mira/plugin-web-search": ["@mira/plugin-web-search@workspace:plugins/web-search"],
 
+    "@mira/plugin-word-completion": ["@mira/plugin-word-completion@workspace:plugins/word-completion"],
+
     "@mira/plugins-all": ["@mira/plugins-all@workspace:plugins/all"],
 
     "@mira/privacy-api": ["@mira/privacy-api@workspace:packages/privacy-api"],
@@ -661,6 +681,8 @@
     "@mira/runtime-dim": ["@mira/runtime-dim@workspace:adapters/runtime-dim"],
 
     "@mira/runtime-pi": ["@mira/runtime-pi@workspace:adapters/runtime-pi"],
+
+    "@mira/storage-api": ["@mira/storage-api@workspace:packages/storage-api"],
 
     "@mira/store-api": ["@mira/store-api@workspace:packages/store-api"],
 

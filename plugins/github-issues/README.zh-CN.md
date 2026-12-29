@@ -41,11 +41,22 @@
 - **enforceClaimGuard**：开启认领守卫拦截。派发执行子智能体或运行 `gh pr create / merge` 之前，自动核对关联 Issue 的认领归属和时间预算（默认关闭；派发子智能体时，引用到的未认领 Issue 如果已关闭（`state=closed`）会自动跳过，查询失败时仍按安全策略拦截）。
 - **checkBlockedDependencies**：远程认领和开工前，自动核对 GitHub 原生 `blockedBy` 依赖中是否有未关闭的（默认开启）。
 - **skipParentIssues**：还有未关闭 GitHub 原生子 Issue（`subIssuesSummary` 未全部完成）的父级 Issue 不会自动开工：自动化、智能开工和批量自动挑选都会跳过（跳过原因 `parent_issue`，并写明子 Issue 数量）；手动 `mira github start` 默认拒绝，只有显式传 `--ignore-parent "<原因>"` 才放行；子 Issue 全部关闭后恢复正常（默认开启）。
+- **requiredCommentHeading**：开工前 Issue 评论（或正文）中必须有的 Markdown 标题文字，如「设计说明」，只认可信作者。没有的 Issue 会跳过（原因 `missing_required_comment`）；评论读取失败时也不开工（默认留空，不检查）。
+- **requiredCommentPrompt**：缺少该评论时的处理说明。自动驾驶按这段说明为每个 Issue 派一次只读分诊会话，每个项目同时最多两个，评论补上后自动开工（默认留空，只跳过）。
 - **blockingLabels**：视为暂缓或受限的标签列表（逗号分隔；命中后 Issue 归为不可开工，智能体不能自动认领）。
 - **overlapBaseBranch**：改动路径重叠检查的基线分支（例如 `main` 或 `dev`；留空自动识别仓库默认分支）。
 - **syncStatusLabels**：自动同步 GitHub 状态标签（认领或开工 → 开发中，关联 PR → 待审查，受阻 → 阻塞，完成或关闭 → 清除状态标签；默认关闭）。
 - **statusLabelMap**：状态标签映射（默认 `ready=状态:待开工,in_progress=状态:开发中,review=状态:待审查,blocked=状态:阻塞`）。
 - **deliveryTarget**：按仓库覆盖默认交付终点（`auto` / `pr`）；未设置时沿用全局的 `defaultDeliveryTarget`。
+
+### 收到回复后在原分诊会话中继续
+
+自动化使用 `github.issues.triage` 来源（已配置 `retriggerMarker`）和 `github.triage` 动作时，默认每条回复都会新开会话。要在上次分诊该 Issue 的会话中继续，请在动作参数中加上 `"replyCommentId": "{{item.data.replyCommentId}}"`。Issue 的首次分诊不受影响。
+
+- 原会话正忙时不会打断，回复留到之后的运行再送达。
+- 原会话已归档时先恢复再继续。
+- 原会话已删除、无法恢复，或上下文已用到 75% 及以上时，改为新开会话，并在新会话上记录原因。
+- 提示词缓存过期后继续一个很长的会话，费用可能比新开会话更高。
 
 ### 自动交付（`auto`）与改动闸门
 

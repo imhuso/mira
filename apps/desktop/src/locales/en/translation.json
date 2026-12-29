@@ -34,6 +34,10 @@
       "menuFinish": "Finish current work, then stop",
       "menuResume": "Keep picking up issues",
       "menuStopNow": "Stop full hosting now",
+      "stopConfirmTitle": "Stop full hosting for \"{{name}}\" now?",
+      "stopConfirmDesc": "No new issues are picked up. Threads in progress keep running, but full hosting no longer follows them, so the rest is up to you.",
+      "stopConfirmAction": "Stop now",
+      "stoppedToast": "Full hosting stopped for \"{{name}}\"",
       "trayStatus": "Standard hosting",
       "trayToggle": "Standard hosting"
     },
@@ -120,7 +124,7 @@
     "update": {
       "available": {
         "title": "Mira v{{version}} is available",
-        "message": "Install it in Settings → General."
+        "message": "Click Update in the Mira sidebar to install it."
       }
     },
     "automation": {
@@ -255,7 +259,9 @@
     "loading": "Loading…",
     "enabled": "Enabled",
     "disabled": "Disabled",
-    "fieldHint": "Show explanation for {{label}}"
+    "fieldHint": "Show explanation for {{label}}",
+    "justNow": "just now",
+    "justNowCap": "Just now"
   },
   "app": {
     "expandSidebar": "Show sidebar",
@@ -273,7 +279,6 @@
       "closed": "Closed"
     },
     "openExternalModifierHint": "{{shortcut}}+Click for browser",
-    "topbarControlsLabel": "Background controls",
     "backToPrevious": "Back",
     "backToSessionTooltip": "Back to “{{title}}”",
     "otherSessionWaitingApproval": "Approval waiting"
@@ -332,7 +337,27 @@
     "moreFiles": "{{count}} more"
   },
   "sidebar": {
+    "wait": {
+      "approval": "Needs approval",
+      "answer": "Needs your answer",
+      "stalled": "Stalled",
+      "stalledFor": "{{minutes}} min",
+      "stalledForTool": "{{minutes}} min · {{tool}}",
+      "subagent": "Subagent needs you",
+      "failed": "Failed",
+      "automationFailed": "Automation failed",
+      "input": "Waiting for you",
+      "other": "Needs your attention",
+      "withObject": "{{label}} · {{object}}",
+      "multiple": "{{count}} items · {{text}}"
+    },
     "collapse": "Hide sidebar",
+    "updateAvailable": "v{{version}} available",
+    "updateAction": "Update",
+    "updateFailed": "Update to v{{version}} failed",
+    "updateRetry": "Retry",
+    "updateVerifying": "Checking the new version…",
+    "updateSwitching": "Restarting shortly…",
     "projectsHeading": "Projects",
     "statusFilter": "Filter threads by status",
     "threads": "Threads",
@@ -378,6 +403,7 @@
     "openBoundIssue": "View linked Issue {{label}}",
     "openBoundPr": "Open PR #{{number}}",
     "renameThread": "Rename",
+    "newThreadSameSettings": "New thread with same settings",
     "pin": "Pin",
     "unpin": "Unpin",
     "moreActions": "More actions",
@@ -479,7 +505,39 @@
     "pathPrompt": "Enter the absolute path of the project folder",
     "dropHintIdle": "Or drag a folder onto the window"
   },
+  "newThread": {
+    "unavailable": "Not available any more, using the default instead: {{settings}}",
+    "settingSeparator": ", ",
+    "setting": {
+      "model": "model",
+      "thinking": "thinking level",
+      "permission": "permission mode"
+    }
+  },
   "composer": {
+    "sendOptions": {
+      "label": "Ways to send",
+      "send": "Send",
+      "queue": "Add to queue",
+      "addToTurn": "Add to current turn",
+      "steer": "Interrupt and send now",
+      "newThread": "Send to a new thread",
+      "sent": "Sent to a new thread",
+      "open": "Open",
+      "blocked": {
+        "disconnected": "Not connected",
+        "runtimeUnavailable": "This thread cannot take messages right now",
+        "savingAttachments": "Attachments are still being added",
+        "empty": "Type a message first",
+        "noProject": "Choose a project first",
+        "sending": "A message is being sent",
+        "addToTurnUnsupported": "This thread cannot add messages mid-turn",
+        "addToTurnAttachmentsUnsupported": "This runtime cannot send attachments mid-turn",
+        "steerUnsupported": "Not supported for this thread",
+        "creatingThread": "A new thread is being created",
+        "localCommand": "This command only works in the current thread"
+      }
+    },
     "privacyUnsupported": "No masking",
     "privacyUnsupportedTitle": "This model does not support masking",
     "privacyUnsupportedHint": "An external program connects it to its provider directly. Messages and the files it reads are sent as they are.",
@@ -523,6 +581,8 @@
       "tooltipOff": "Enable team mode so Lead delegates work across parallel teammates"
     },
     "removeSessionRef": "Remove reference to {{title}}",
+    "removeQuote": "Remove quote",
+    "quoteTruncated": "The quote was too long and has been shortened",
     "openSkillInInspector": "Click to open this skill in the right sidebar",
     "slashTokenKind": {
       "skill": "Skill",
@@ -644,6 +704,7 @@
     "missingFile": "Original image file was moved or deleted",
     "missingShort": "Image file missing",
     "previewUnavailable": "Image unavailable",
+    "unavailable": "This file can no longer be found, so it will not be sent",
     "copyImage": "Copy image",
     "copyPath": "Copy image path",
     "zoomIn": "Zoom in",
@@ -738,6 +799,7 @@
     "openFolder": "Open folder…"
   },
   "stream": {
+    "quote": "Quote",
     "startPrompt": {
       "showIssueDetails": "Show description and comments",
       "hideIssueDetails": "Hide description and comments",
@@ -794,6 +856,16 @@
     "processing": "Processing…",
     "responding": "Generating reply…",
     "stopped": "Stopped",
+    "stoppedBy": "Stopped by {{name}}",
+    "stoppedByReason": "Stopped by {{name}}: {{reason}}",
+    "stoppedBySource": {
+      "secretary": "the secretary",
+      "external": "an external tool",
+      "session": "the session itself",
+      "automation": "an automation",
+      "plugin": "a plugin",
+      "system": "Mira"
+    },
     "interruptedTitle": "Response interrupted",
     "interruptedDetail": "Output before the app closed was saved. Continue or start over.",
     "interruptedSystemTitle": "Response interrupted by system",
@@ -824,6 +896,13 @@
     "starting": "Starting…",
     "noResponse": "No response from the model yet. Waiting",
     "stopAll": "Stop all",
+    "stopAllConfirmTitle": "Stop everything?",
+    "stopAllConfirmDesc": "This ends the current turn and also stops:",
+    "stopAllConfirmUnknown": "This ends the current turn and stops any running subagents and background jobs. Their number isn't available right now.",
+    "stopAllAgents_one": "{{count}} subagent",
+    "stopAllAgents_other": "{{count}} subagents",
+    "stopAllJobs_one": "{{count}} background job",
+    "stopAllJobs_other": "{{count}} background jobs",
     "retryStillRunning": "The previous turn hasn't stopped yet. Try again in a moment.",
     "stopWorkAll": "Stop all",
     "stopWorkTargets_one": "Stop {{count}} item",
@@ -897,7 +976,13 @@
       "authEndpoint": "Self-hosted",
       "answerHeading": "Summary",
       "sourcesHeading": "Sources",
-      "openSource": "Open {{url}} in browser"
+      "openSource": "Open {{url}} in browser",
+      "ageMinutes": "{{count}}m ago",
+      "ageHours": "{{count}}h ago",
+      "ageDays": "{{count}}d ago",
+      "ageWeeks": "{{count}}w ago",
+      "ageMonths": "{{count}}mo ago",
+      "ageYears": "{{count}}y ago"
     },
     "memoryRetain": {
       "savingTitle": "Saving memory…",
@@ -907,7 +992,11 @@
       "scopeGlobal": "Global",
       "showMoreItems_one": "Show {{count}} more memory",
       "showMoreItems_other": "Show {{count}} more memories",
-      "collapseItems": "Show fewer memories"
+      "collapseItems": "Show fewer memories",
+      "countOnly_one": "{{count}} memory item",
+      "countOnly_other": "{{count}} memory items",
+      "countWithPreview_one": "{{count}} item · {{preview}}",
+      "countWithPreview_other": "{{count}} items · {{preview}}"
     },
     "changedFilesCount_one": "{{count}} file changed",
     "changedFilesCount_other": "{{count}} files changed",
@@ -1154,15 +1243,23 @@
     "inboxReport": {
       "badge": "Report",
       "defaultTitle": "Background report",
-      "mergedTitle": "{{count}} reports received",
-      "memberCount": "{{count}} members",
+      "mergedTitle_one": "{{count}} report received",
+      "mergedTitle_other": "{{count}} reports received",
+      "memberCount_one": "{{count}} member",
+      "memberCount_other": "{{count}} members",
       "statusNotice": "Notice",
       "summaryCompleted": "done",
-      "summaryNotice": "notices",
-      "summaryError": "issues",
+      "summaryNotice_one": "notice",
+      "summaryNotice_other": "notices",
+      "summaryError_one": "issue",
+      "summaryError_other": "issues",
       "summaryRunning": "active",
-      "noticeCountBadge": "{{count}} notices",
-      "totalItemsBadge": "{{count}} items",
+      "noticeCountBadge_one": "{{count}} notice",
+      "noticeCountBadge_other": "{{count}} notices",
+      "moreNoticesBadge_one": "{{count}} more notice",
+      "moreNoticesBadge_other": "{{count}} more notices",
+      "totalItemsBadge_one": "{{count}} item",
+      "totalItemsBadge_other": "{{count}} items",
       "relatedNotices": "Related notices ({{count}})",
       "relatedReports": "Other updates ({{count}})",
       "showMoreGroups": "Show {{count}} more",
@@ -1170,13 +1267,192 @@
       "openSource": "Open",
       "showRaw": "Raw",
       "hideRaw": "Summary",
-      "truncatedHint": "Output truncated",
+      "truncatedHint": "Long content was truncated",
+      "truncatedWithLength": "Long content was truncated (original: {{chars}} characters)",
+      "openFullResult": "View full result",
+      "omittedEntries_one": "{{count}} more entry not shown",
+      "omittedEntries_other": "{{count}} more entries not shown",
+      "showEntries_one": "{{count}} detailed entry",
+      "showEntries_other": "{{count}} detailed entries",
+      "entryCount_one": "{{count}} entry",
+      "entryCount_other": "{{count}} entries",
+      "labelValue": "{{label}}: {{value}}",
+      "kindWithRoles": "{{kind}} ({{roles}})",
+      "duration": {
+        "seconds": "{{seconds}}s",
+        "minutes": "{{minutes}}m",
+        "minutesSeconds": "{{minutes}}m {{seconds}}s",
+        "hours": "{{hours}}h",
+        "hoursMinutes": "{{hours}}h {{minutes}}m"
+      },
+      "fields": {
+        "acceptance": "Acceptance",
+        "action": "Action",
+        "agent": "Agent",
+        "architecture": "Architecture",
+        "blockedReason": "Blocked reason",
+        "blocker": "Blocker",
+        "blockers": "Blockers",
+        "branch": "Branch",
+        "changedFiles": "Changed files",
+        "checks": "Checks",
+        "command": "Command",
+        "commands": "Commands",
+        "commit": "Commit",
+        "conclusion": "Conclusion",
+        "confidence": "Confidence",
+        "decisions": "Decisions",
+        "deliveryTarget": "Delivery target",
+        "description": "Description",
+        "details": "Details",
+        "deviations": "Deviations",
+        "duration": "Duration",
+        "error": "Error",
+        "errors": "Errors",
+        "evidence": "Evidence",
+        "exitCode": "Exit code",
+        "explanation": "Explanation",
+        "failed": "Failed",
+        "file": "File",
+        "files": "Files",
+        "findings": "Findings",
+        "gaps": "Gaps",
+        "impact": "Impact",
+        "issue": "Issue",
+        "issues": "Issues",
+        "items": "Entries",
+        "kind": "Type",
+        "level": "Level",
+        "line": "Line",
+        "message": "Message",
+        "missing": "Missing verdicts",
+        "model": "Model",
+        "name": "Name",
+        "needsMigration": "Needs migration",
+        "nextSteps": "Next steps",
+        "notes": "Notes",
+        "outcome": "Outcome",
+        "output": "Output",
+        "passed": "Passed",
+        "path": "Path",
+        "pr": "Pull request",
+        "priority": "Priority",
+        "problem": "Problem",
+        "questions": "Questions",
+        "reason": "Reason",
+        "recommendation": "Recommendation",
+        "recommendations": "Recommendations",
+        "references": "References",
+        "result": "Result",
+        "rigor": "Rigor",
+        "risks": "Risks",
+        "role": "Role",
+        "roles": "Roles",
+        "scope": "Scope",
+        "severity": "Severity",
+        "skipped": "Skipped",
+        "status": "Status",
+        "suggestion": "Suggestion",
+        "summary": "Summary",
+        "testResults": "Test results",
+        "tests": "Tests",
+        "title": "Title",
+        "total": "Total",
+        "type": "Type",
+        "url": "Link",
+        "verdict": "Verdict",
+        "verified": "Verified",
+        "version": "Version",
+        "warning": "Warning",
+        "warnings": "Warnings"
+      },
+      "values": {
+        "true": "Yes",
+        "false": "No",
+        "self": "Self-check",
+        "standard": "Standard",
+        "strict": "Strict",
+        "gate": "Gate check",
+        "review": "Code review",
+        "test": "Test",
+        "pr": "Pull request",
+        "pass": "Passed",
+        "passed": "Passed",
+        "fail": "Failed",
+        "failed": "Failed",
+        "changesRequested": "Changes requested",
+        "critical": "Critical",
+        "high": "High",
+        "medium": "Medium",
+        "low": "Low",
+        "major": "Major",
+        "minor": "Minor",
+        "info": "Info",
+        "warning": "Warning",
+        "error": "Error",
+        "ok": "OK",
+        "success": "Succeeded",
+        "completed": "Completed",
+        "done": "Done",
+        "partial": "Partly done",
+        "blocked": "Blocked",
+        "pending": "Pending",
+        "running": "Running",
+        "idle": "Completed",
+        "skipped": "Skipped",
+        "aborted": "Aborted",
+        "killed": "Terminated"
+      },
       "openSubagentTooltip": "Open subagent session: {{name}}",
       "openAgentHubTooltip": "View in Agent Hub: {{name}}",
       "notices": {
         "agentsResumed": "Resumed {{count}} subagent(s) after restart",
         "agentsInterrupted": "Restart interrupted {{count}} subagent(s)",
-        "agentsWaitingOnLead": "{{count}} teammate(s) waiting for your reply"
+        "agentsWaitingOnLead": "{{count}} teammate(s) waiting for your reply",
+        "contextHandoff": "Context reached {{usage}} tokens (reminder at {{threshold}})",
+        "contextHandoffPercent": "Context is {{percent}}% full ({{usage}} of {{window}} tokens, reminder at {{threshold}}%)",
+        "contextHandoffPercentOnly": "Context is {{percent}}% full (reminder at {{threshold}}%)",
+        "agentStalled": "No activity for {{minutes}} min (limit {{limit}} min)",
+        "agentWaitingExternal": "Waiting for approval or input for {{minutes}} min (limit {{limit}} min)",
+        "silenceWatch": "Verification incomplete",
+        "silenceWatchPr": "Verification incomplete before pull request delivery",
+        "verifierTerminatedTitle": "Verifier terminated",
+        "verifierTerminated": "Verifier terminated, still missing: {{kind}}",
+        "verifierTerminatedNoKind": "Verifier terminated, its verdict is still missing",
+        "unknownTitle": "System notice",
+        "unknown": "System notice received; see the raw view for details",
+        "watchBlocked": "{{line}} (blocked)",
+        "watchReminder": "{{line}} (reminder only)",
+        "watchRuleUnknown": "Watch rule triggered",
+        "watchRules": {
+          "hardCap": "Request limit reached",
+          "sleepPoll": "Waiting by polling with sleep",
+          "repeatLimit": "Same command repeated too often",
+          "replyMaxChars": "Reply longer than the limit",
+          "handoffNoticeAt": "Context usage reached the reminder threshold",
+          "stall": "No activity for a long time",
+          "externalWait": "Waiting a long time for approval or input",
+          "memberCommands": "Command forbidden by the project",
+          "memberDelivery": "Delivery is missing required fields",
+          "memberWritePaths": "Write to a path restricted by the project",
+          "scriptGuard": "Source code edited through a script"
+        },
+        "watchRulesCounted": {
+          "hardCap": "Request limit reached: {{used}} made, limit {{limit}}",
+          "repeatLimit": "Same command repeated {{used}} times, limit {{limit}}"
+        }
+      },
+      "legacyText": {
+        "sleepBlocked": "Blocked sleep polling ({{command}})",
+        "replyTooLong": "Reply too long ({{actual}} chars, limit {{limit}})",
+        "turnInterrupted": "Turn interrupted",
+        "turnInterruptedReason": "Turn interrupted ({{reason}})",
+        "restartResumed": "Resumed after restart",
+        "restartInterrupted": "Interrupted by restart, not resumed",
+        "restoreFailed": "Could not restore after restart; check for partial changes before re-dispatching",
+        "restoreFailedRole": "Could not restore after restart (role and permission restrictions missing); check for partial changes before re-dispatching",
+        "restoreFailedSession": "Could not restore after restart (session record missing); check for partial changes before re-dispatching",
+        "agentsResumed": "In-progress agents resumed after restart"
       }
     },
     "rewindUnsupportedHint": "Conversation rewind is not supported by this session's runtime",
@@ -1261,7 +1537,8 @@
       "miraSettings": "Settings",
       "miraWorkspace": "Workspace",
       "miraNewSession": "New Session",
-      "miraPlugin": "Plugin"
+      "miraPlugin": "Plugin",
+      "openConversation": "Open conversation: {{title}}"
     },
     "table": {
       "chart": "Chart",
@@ -1364,8 +1641,252 @@
       "changeGate": "Change Gate",
       "privacy": "Privacy",
       "remote": "Remote Access & Devices",
+      "usage": "Usage",
+      "storage": "Storage",
       "plugins": "Plugins",
       "about": "About"
+    },
+    "usage": {
+      "overview": {
+        "title": "Usage",
+        "hint": "Tokens and known cost across threads, stored locally on this computer."
+      },
+      "offline": "Not connected to the Mira background service. Usage can be viewed once it is back.",
+      "rangeLabel": "Time range",
+      "range": {
+        "today": "Today",
+        "7d": "7 days",
+        "30d": "30 days"
+      },
+      "refresh": "Refresh",
+      "tokensUnit": "tokens",
+      "costLabel": "Cost",
+      "unpricedBadge": "Partial price",
+      "noPriceBadge": "No price",
+      "unpricedTokens": "{{count}} tokens without price",
+      "unpricedEvents": "{{count}} events without price",
+      "empty": "No usage recorded in this period.",
+      "completeSince": "Complete since {{completeDay}}",
+      "completeSinceWithHistory": "Complete since {{completeDay}} (includes retained history from {{earliestDay}})",
+      "timezoneNote": "Time zone: {{timezone}}",
+      "localOnly": "Stored locally only",
+      "backfillRunning": "Indexing earlier history ({{percent}}%). Totals update as it finishes.",
+      "showingTop": "Top {{shown}} of {{total}}",
+      "deletedThread": "Deleted thread",
+      "deletedBadge": "Deleted",
+      "breakdown": {
+        "input": "Input {{count}}",
+        "output": "Output {{count}}",
+        "cacheRead": "Cache read {{count}}",
+        "cacheWrite": "Cache write {{count}}",
+        "reasoning": "Reasoning {{count}}",
+        "background": "Background {{count}}"
+      },
+      "daily": {
+        "title": "By day",
+        "noActivity": "No usage",
+        "unpricedLegend": "Includes usage without a known price"
+      },
+      "projects": {
+        "title": "Top projects",
+        "none": "No project"
+      },
+      "models": {
+        "title": "Top models"
+      },
+      "sessions": {
+        "title": "Top threads"
+      }
+    },
+    "storage": {
+      "showAll": "Show all",
+      "showLess": "Show less",
+      "offline": "Not connected to the Mira background service. Storage can be checked and cleaned once it is back.",
+      "sizeUnknown": "Size unknown",
+      "permanent": "Permanently deletes",
+      "days_one": "{{count}} day",
+      "days_other": "{{count}} days",
+      "items_one": "{{count}} item",
+      "items_other": "{{count}} items",
+      "overview": {
+        "title": "Storage usage",
+        "hint": "Space used by each part of Mira's data",
+        "total": "Used by Mira",
+        "reclaimable": "Can be cleaned",
+        "scanning": "Scanning…",
+        "scannedAt": "Scanned {{time}}",
+        "never": "Not scanned yet",
+        "rescan": "Rescan",
+        "empty": "Nothing to show yet",
+        "rest_one": "{{count}} more",
+        "rest_other": "{{count}} more",
+        "areaFailed": "Could not be measured",
+        "compressionSaved": "Older session records are compressed, {{size}} saved",
+        "compression": {
+          "running": "Compressing older session records… {{percent}}%",
+          "waiting": "Older session records are compressed. Disk space is freed once running sessions finish, or within 30 minutes.",
+          "done": "Older session records are compressed"
+        }
+      },
+      "cleanup": {
+        "title": "Clean up",
+        "hint": "Choose what to remove and check the details first",
+        "empty": "Nothing to clean up right now",
+        "emptyCategories_one": "{{count}} category has nothing to clean up",
+        "emptyCategories_other": "{{count}} categories have nothing to clean up",
+        "age": "Not used for at least",
+        "ageHint": "Only affects: {{names}}",
+        "separator": ", ",
+        "selected_one": "{{count}} category selected",
+        "selected_other": "{{count}} categories selected",
+        "selectedSize_one": "{{count}} category selected, about {{size}}",
+        "selectedSize_other": "{{count}} categories selected, about {{size}}",
+        "busy": "Finish the current cleanup before starting another",
+        "review": "Check and clean up…",
+        "preview": "Show what can be cleaned",
+        "dialogTitle": "Check and clean up",
+        "checking": "Checking what can be cleaned…",
+        "checkingHint": "This can take a minute or two with many files. Nothing is deleted until you confirm."
+      },
+      "preview": {
+        "nothing": "Nothing to remove with this selection",
+        "summary_one": "{{count}} item will be removed, about {{size}}",
+        "summary_other": "{{count}} items will be removed, about {{size}}",
+        "willRemove": "Remove {{count}}, about {{size}}",
+        "willKeep": "Keep {{count}}",
+        "incomplete": "Could not be checked",
+        "removes": "Will be removed ({{count}})",
+        "keeps": "Will be kept ({{count}})",
+        "lastUsed": "last used {{time}}",
+        "more": "{{count}} more not shown"
+      },
+      "confirm": {
+        "title": "Clean up now?",
+        "body_one": "{{count}} item will be removed. It is checked again right before removal.",
+        "body_other": "{{count}} items will be removed. Each is checked again right before removal.",
+        "action": "Clean up",
+        "permanentTitle": "Permanently delete session content?",
+        "permanentBody_one": "{{count}} item with session content will be permanently deleted. This cannot be undone.",
+        "permanentBody_other": "{{count}} items with session content will be permanently deleted. This cannot be undone.",
+        "permanentAction": "Delete permanently",
+        "others_one": "{{count}} other item will also be removed.",
+        "others_other": "{{count}} other items will also be removed.",
+        "size": "About {{size}} will be freed."
+      },
+      "run": {
+        "state": {
+          "awaiting_confirmation": "A cleanup is waiting for your confirmation",
+          "running": "Cleaning up…",
+          "done": "Cleanup finished",
+          "cancelled": "Cleanup cancelled",
+          "interrupted": "Cleanup was interrupted; you can run it again"
+        },
+        "waitingHint": "It was requested from the command line or by an agent and deletes session content. Nothing is deleted until you confirm it here.",
+        "waitingElsewhere": "It was requested from the command line or by an agent and deletes session content. Someone has to confirm it in the Mira app on the computer or a paired phone.",
+        "age_one": "Not used for at least {{count}} day",
+        "age_other": "Not used for at least {{count}} days",
+        "ageAny": "Any age",
+        "lapsed": "This cleanup was cancelled or expired before you confirmed it. Nothing was deleted.",
+        "review": "Confirm…",
+        "reject": "Cancel cleanup",
+        "stop": "Stop",
+        "progress": "{{processed}} of {{total}} · {{size}} freed",
+        "freed": "{{size}} freed",
+        "removed_one": "{{value}} removed",
+        "removed_other": "{{value}} removed",
+        "skipped_one": "{{value}} skipped",
+        "skipped_other": "{{value}} skipped",
+        "failed_one": "{{value}} failed",
+        "failed_other": "{{value}} failed",
+        "failedItems": "Failed",
+        "skippedItems": "Skipped",
+        "nothing": "Nothing needed to be removed"
+      },
+      "automatic": {
+        "title": "Automatic cleanup",
+        "hint": "How long finished subagent sessions and old transcripts are kept",
+        "keepFor": "Keep for: {{name}}",
+        "defaultDays_one": "{{count}} day (default)",
+        "defaultDays_other": "{{count}} days (default)",
+        "rules": {
+          "subagentSessions": "Delete finished subagent sessions",
+          "subagentSessionsHint": "Removes the whole session once it has been finished for this long",
+          "subagentTranscripts": "Delete archived subagent transcripts",
+          "subagentTranscriptsHint": "Removes the conversation of archived subagent sessions. When off, archived subagent sessions that still have a conversation are kept",
+          "archivedTranscripts": "Trim archived transcripts",
+          "archivedTranscriptsHint": "Shortens long tool output and removes thinking; your messages and the replies stay"
+        },
+        "worktrees": "Archived and idle worktrees",
+        "worktreesOn_one": "Removed after {{count}} day when nothing is uncommitted or unpushed",
+        "worktreesOn_other": "Removed after {{count}} days when nothing is uncommitted or unpushed",
+        "worktreesOff": "Not removed automatically",
+        "openWorktrees": "Change",
+        "fixed": "Also cleaned regularly",
+        "confirmTitle": "Delete more automatically?",
+        "confirmBody_one": "“{{name}}” will apply after {{count}} day. Content that is already older is deleted in the next automatic cleanup and cannot be recovered.",
+        "confirmBody_other": "“{{name}}” will apply after {{count}} days. Content that is already older is deleted in the next automatic cleanup and cannot be recovered.",
+        "confirmAction": "Apply"
+      },
+      "history": {
+        "title": "Cleanup history",
+        "hint": "What earlier cleanups removed",
+        "empty": "No cleanups yet",
+        "quiet": "Recent automatic cleanups found nothing to remove",
+        "latest": "Latest",
+        "trigger": {
+          "manual": "Manual cleanup",
+          "automatic": "Automatic cleanup",
+          "compact": "Database compaction"
+        },
+        "state": {
+          "cancelled": "Cancelled",
+          "interrupted": "Interrupted"
+        }
+      },
+      "fixedRules": {
+        "deliveredInbox": "Delivered session messages",
+        "orphanData": "Data left over from deleted sessions",
+        "activityLogs": "Autopilot, secretary and unattended logs",
+        "automationSeen": "Automation trigger records"
+      },
+      "counts": {
+        "inboxDeleted": "Delivered session messages",
+        "agentsDeleted": "Finished subagent records",
+        "orphanEventsDeleted": "Conversation records of deleted or archived sessions",
+        "archivedRootEventsPruned": "Records trimmed from archived sessions",
+        "archivedToolPayloadsTrimmed": "Tool outputs shortened",
+        "staleKvDeleted": "Leftover session data",
+        "staleLogsDeleted": "Old log entries",
+        "subagentSessionsDeleted": "Subagent sessions",
+        "subagentTranscriptEventsDeleted": "Subagent conversation records",
+        "worktreesScanned": "Worktrees checked",
+        "worktreesRemoved": "Worktrees removed",
+        "worktreesRetained": "Worktrees kept"
+      },
+      "reasons": {
+        "running": "Still running",
+        "waiting": "Waiting for you",
+        "pinned": "Pinned",
+        "undelivered": "Has work that is not delivered yet",
+        "open_todos": "Has open to-dos",
+        "has_session": "Belongs to an existing session",
+        "not_archived": "Not archived",
+        "too_recent": "Used too recently",
+        "in_use": "In use",
+        "current_version": "Current version",
+        "previous_version": "Previous version, kept for rollback",
+        "pending_upgrade": "Needed by a pending upgrade",
+        "dirty": "Has uncommitted changes",
+        "untracked": "Has untracked files",
+        "unpushed": "Has unpushed commits",
+        "locked": "Locked",
+        "outside_root": "Outside Mira's data folder",
+        "symlink": "Is a link to another place",
+        "protected": "Protected data",
+        "already_gone": "Already gone",
+        "changed": "Changed since the preview",
+        "unknown": "Its state could not be determined"
+      }
     },
     "privacy": {
       "loading": "Loading…",
@@ -1686,6 +2207,10 @@
           "label": "Cycle reasoning effort",
           "desc": "Cycle through reasoning effort levels while focused in the composer"
         },
+        "cyclePermission": {
+          "label": "Cycle permission mode",
+          "desc": "Cycle through Plan, Request Review, Default and Auto; never enters Turbo"
+        },
         "commandPalette": {
           "label": "Command palette",
           "desc": "Search and run commands, sessions, and plugin apps"
@@ -1697,6 +2222,10 @@
         "sessionSwitcher": {
           "label": "Quick session switcher",
           "desc": "Search and jump to any active or archived thread"
+        },
+        "recentSession": {
+          "label": "Switch to recent thread",
+          "desc": "Press once for the previous thread; hold the modifier and press again to pick from recent ones"
         },
         "historySearch": {
           "label": "Search prompt history",
@@ -2069,9 +2598,9 @@
         "groups": {
           "general": "Notification Behavior",
           "events": "Notification Events",
-          "channels": "External Notification Channels"
+          "channels": "Notification Channels"
         },
-        "channelsHint": "Status notifications from business plugins and automations are routed to all enabled channel plugins.",
+        "channelsHint": "Turn each channel on or off without affecting the others.",
         "channelsEmpty": "In-app notifications are built in. Other channels are plugins you can install or enable in Plugins.",
         "managePlugins": "Open Plugins",
         "configureChannel": "Configure",
@@ -2107,8 +2636,12 @@
         },
         "fields": {
           "enabled": {
-            "label": "Enable system notifications",
-            "hint": "Send desktop notifications for completed runs, approvals, and stalls."
+            "label": "Enable notifications",
+            "hint": "Master switch. Off stops both popups on the computer and external channels."
+          },
+          "desktop": {
+            "label": "Popups on this computer",
+            "hint": "Off stops system notifications on the computer. Other channels keep working."
           },
           "suppressWhenFocused": {
             "label": "Suppress when focused",
@@ -2366,6 +2899,10 @@
         "ask": {
           "title": "Ask User",
           "desc": "Prompt you with structured questions when clarification is needed"
+        },
+        "mcp_sign_in": {
+          "title": "Service sign-in",
+          "desc": "Asks you to sign in when a task needs a connected service"
         },
         "report_outcome": {
           "title": "Turn Outcome",
@@ -2647,6 +3184,7 @@
       "updateChecking": "Checking for updates…",
       "updateDownloading": "Downloading… {{percent}}%",
       "updateInstalling": "Verifying and installing…",
+      "updateVerifying": "Checking that the new version starts, for up to about 2 minutes. You can keep working…",
       "updateSwitching": "Restarting shortly. Running tasks continue after the update…",
       "updateRestartRequired": "Update installed. Reopen Mira to finish.",
       "updateUpToDate": "You have the latest version on this channel.",
@@ -2658,7 +3196,7 @@
       "updateChannelStable": "Stable",
       "updateChannelBeta": "Beta",
       "updateAutoCheckLabel": "Check automatically",
-      "updateAutoCheckHint": "Looks for a new version on GitHub once a day and notifies you. You choose when to install.",
+      "updateAutoCheckHint": "Looks for a new version on GitHub (daily, or hourly on Beta) and notifies you. You choose when to install.",
       "updateDowngradeTitle": "Install the older v{{version}}?",
       "updateDowngradeDescription": "You are running v{{current}}. Data or settings created by the newer version may not work in v{{version}}. Mira checks that the older version can start before switching.",
       "updateErrors": {
@@ -2671,6 +3209,8 @@
         "downgrade": "The version on this channel is older than yours. Confirm before installing it.",
         "verification-failed": "The download failed its security check and was not installed.",
         "install-failed": "The update could not be installed. Your current version is unchanged.",
+        "self-check-failed": "The new version did not pass its startup check and was not installed. You can keep using the current version.",
+        "self-check-timeout": "The startup check of the new version timed out, so it was not installed. You can keep using the current version and try again later.",
         "rolled-back": "The new version did not start correctly, so the previous version was restored."
       },
       "daemonSection": "Background Service",
@@ -2733,6 +3273,13 @@
       "batchRestoredToast": "Restored {{count}} threads to sidebar",
       "deletedToast": "Thread permanently deleted",
       "batchDeletedToast": "Permanently deleted {{count}} threads",
+      "batchRestorePartial": "Threads restored: {{done}}, failed: {{failed}}",
+      "batchRestoreFailed": "Threads that could not be restored: {{count}}",
+      "batchDeletePartial": "Threads permanently deleted: {{done}}, failed: {{failed}}",
+      "batchDeleteFailed": "Threads that could not be deleted: {{count}}",
+      "batchRearchived": "Threads archived again: {{count}}",
+      "batchRearchivePartial": "Threads archived again: {{done}}, failed: {{failed}}",
+      "batchRearchiveFailed": "Threads that could not be archived again: {{count}}",
       "copiedIdToast": "Thread ID copied",
       "allProjects": "All projects",
       "currentProjectBadge": "Current",
@@ -3136,6 +3683,16 @@
           "name": "Issue Board",
           "description": "View, create, claim, and start work on project issues in one place without requiring GitHub."
         },
+        "word-completion": {
+          "name": "Word Completion",
+          "description": "Suggests the rest of the word you are typing as gray text, learned from the messages you sent. Runs on this computer and does not call a model.",
+          "fields": {
+            "learnFromOtherTools": {
+              "label": "Learn from Claude Code and Codex",
+              "description": "Also learns from the prompts you wrote in Claude Code and Codex on this computer. They are not added to the Mira input history."
+            }
+          }
+        },
         "issue-local": {
           "name": "Local Issues",
           "description": "Stores project issues as Markdown files in the repository so any project can use the issue board."
@@ -3330,7 +3887,7 @@
   "models": {
     "identity": {
       "model": "Model",
-      "vendor": "Supplier",
+      "vendor": "Upstream",
       "channel": "Provider",
       "via": "Routed via",
       "lastServed": "Last served by",
@@ -3511,21 +4068,30 @@
     "leadOverrideAllowTitle": "Extra allowed models",
     "leadOverrideAllowAdd": "Add model",
     "leadOverrideAllowRemove": "Remove",
+    "redirectChain": {
+      "original": "original",
+      "missing": "Not found",
+      "unavailable": "Unavailable"
+    },
     "redirectsTitle": "Model Route Redirects",
     "redirectsDesc": "Transparently forward matching model refs or ordered routing-group candidates to another provider and runtime; dynamic load-balanced groups stay untouched.",
     "redirectsEmptyHint": "No redirect rules yet. Supports exact matches (provider/model) or trailing wildcards (gateway/prefix/* → provider/*).",
     "redirectsFromLabel": "Source pattern",
     "redirectsToLabel": "Target pattern",
+    "redirectsRemoveTarget": "Remove target",
+    "redirectsFallbackTargetLabel": "Fallback target {{index}}",
+    "redirectsAddTarget": "Add fallback target",
+    "redirectsThenTarget": "then",
     "redirectsFromPlaceholder": "e.g. gateway/prefix/*",
     "redirectsToPlaceholder": "e.g. target/*",
     "redirectsAddButton": "Add rule",
     "redirectsRemove": "Remove rule",
     "redirectsToggleAria": "Toggle redirect rule {{from}}",
     "redirectsStrictBadge": "Strict",
-    "redirectsStrictTooltip": "Do not fall back to the original model when target is unavailable or cooling down",
+    "redirectsStrictTooltip": "Do not fall back to the original model when no target is available",
     "redirectsTargetInactiveBadge": "Inactive",
-    "redirectsTargetProviderInactive": "Target provider \"{{provider}}\" is not added or disabled; this rule will be skipped or fall back",
-    "redirectsFallbackOnUnavailableLabel": "Fall back to next candidate or original model when target is unavailable or cooling down",
+    "redirectsTargetProviderInactive": "Target provider \"{{provider}}\" is not added or disabled; it will be skipped",
+    "redirectsFallbackOnUnavailableLabel": "Fall back to the original model when no target is available",
     "redirectsPreviewTitle": "Route preview",
     "redirectsPreviewDesc": "Pick any model or routing group to inspect its resolved target and fallback chain.",
     "redirectsPreviewPickPlaceholder": "Pick a model or group…",
@@ -3580,6 +4146,8 @@
       "strong": "Set as Strong"
     },
     "wizard": {
+      "groupInstallable": "Needs installing first",
+      "installRuntimeHint": "Download, install, then sign in",
       "stepsAria": "Add provider steps",
       "stepChoose": "1. Choose source",
       "stepConnect": "2. Connect & test",
@@ -3796,6 +4364,13 @@
     "deviceCodeLabel": "Device code",
     "copyDeviceCode": "Copy device code",
     "deviceCodeCopied": "Copied",
+    "signedInAccount": "Signed in as",
+    "authRecovery": {
+      "runInPowerShell": "Open PowerShell, paste this command and press Enter, then come back and try again:",
+      "runInTerminal": "Open a terminal, paste this command and press Enter, then come back and try again:",
+      "copyCommand": "Copy command",
+      "installAndSignIn": "Install and sign in"
+    },
     "emptyRuntimeSignInRequired": "Not signed in yet. Click Sign in above and finish authorization in your browser to load available models.",
     "emptyRuntimeNoModels": "No models are currently exposed by this runtime source.",
     "viewErrorDetails": "Details",
@@ -3900,6 +4475,8 @@
     "fromSettingsTooltip": "Inherited from Settings → General",
     "openSettings": "Default permission settings",
     "unsupportedByRuntime": "Not supported by this session's runtime",
+    "switched": "Permission mode: {{mode}}",
+    "switchFailed": "Couldn't change the permission mode",
     "modes": {
       "plan": {
         "label": "Plan",
@@ -3935,12 +4512,30 @@
     "allowOnce": "Allow once",
     "allowSession": "Allow {{name}} for this session",
     "allowSessionShort": "Allow session",
-    "allowAlways": "Always allow {{name}}",
+    "allowAlways": "Always allow this site",
+    "allowSiteForNow": "Allow this site for now",
+    "effect": {
+      "once": {
+        "tool": "This call only",
+        "request": "This request only",
+        "site": "This site, until the agent's browser closes"
+      },
+      "session": "Stops asking about {{name}} in this session, at most until restart; risky calls still ask",
+      "agentSession": "Stops asking this sub-agent about {{name}}, at most until restart; risky calls still ask",
+      "always": "Saved for every project until you remove it",
+      "deny": {
+        "tool": "Blocks this call only",
+        "request": "Rejects this request only",
+        "site": "Blocks this site until the agent's browser closes"
+      },
+      "instruct": "Blocks this call and tells the agent what to do instead"
+    },
     "instructInstead": "Instruct",
     "reasonPlaceholder": "Tell the agent what to do instead (Enter to send)…",
     "sendInstruction": "Send",
     "riskHigh": "High risk",
     "riskSensitive": "Sensitive path",
+    "clickRequired": "This is a high-risk action. Shortcuts can't approve it; use the button.",
     "merge": {
       "title": "Approve merging PR #{{number}}",
       "reasonsTitle": "Why approval is needed",
@@ -3962,8 +4557,7 @@
       "subagent": "Run subagent",
       "mcp": "Call {{name}}",
       "other": "Run {{name}}"
-    },
-    "rememberForRepo": "Don't ask again for this rule in this repo"
+    }
   },
   "errorBoundary": {
     "title": "Something went wrong",
@@ -4306,6 +4900,15 @@
     "loadingFile": "Loading file…",
     "markdownPreview": "Preview",
     "markdownSource": "Source",
+    "rangeJumpStart": "Jump to first line",
+    "rangeJumpEnd": "Jump to last line",
+    "rangeJumpTo": "Jump to {{range}}",
+    "rangePrev": "Previous reference",
+    "rangeNext": "Next reference",
+    "rangeOnlyRelevant": "Only relevant sections",
+    "rangeFoldedLines_one": "+{{count}} line",
+    "rangeFoldedLines_other": "+{{count}} lines",
+    "rangeOutOfBounds": "File changed: line {{line}} is out of range (last line is {{total}})",
     "fileNotFound": "File not found in workspace: {{path}}",
     "binaryFile": "Binary file cannot be previewed as text",
     "closeFileTab": "Close file tab",
@@ -4342,7 +4945,6 @@
     "overviewInterrupted": "Interrupted",
     "overviewInterruptedRestart": "Interrupted by restart",
     "overviewInterruptedSystem": "Interrupted by system",
-    "overviewInterruptedUser": "Stopped",
     "overviewTurns_one": "{{count}} turn",
     "overviewTurns_other": "{{count}} turns",
     "overviewCopyId": "Copy session ID",
@@ -4480,6 +5082,7 @@
     "empty": "No matching commands",
     "copyCli": "Copy CLI",
     "runCommand": "Run",
+    "confirmTitle": "Run this command?",
     "openUiEntry": "Open in UI",
     "copiedCli": "Copied CLI command: {{cmd}}",
     "commandExecuted": "Executed: {{cmd}}",
@@ -4573,6 +5176,17 @@
   "quit": {
     "holdLabel": "Hold {{shortcut}} to quit Mira",
     "ariaLabel": "Hold to quit progress"
+  },
+  "topbarLayout": {
+    "title": "Customize top bar",
+    "open": "Customize top bar…",
+    "hint": "Drag to reorder or move. A tucked-away button still appears while it is running or needs you.",
+    "bar": "In the top bar",
+    "menu": "Behind “⋯”",
+    "showInBar": "{{name}}: keep in the top bar",
+    "settingLabel": "Top bar buttons",
+    "settingHint": "Choose which buttons stay in the bar, which go behind “⋯”, and their order.",
+    "customize": "Customize"
   },
   "statusLine": {
     "ariaLabel": "Session status line",
@@ -4809,6 +5423,12 @@
     "addPlaceholder": "Add a task…",
     "allDone": "All tasks completed",
     "clearAll": "Clear task list",
+    "clearConfirmTitle": "Clear the task list?",
+    "clearConfirmDesc_one": "This removes {{count}} task and cannot be undone.",
+    "clearConfirmDesc_other": "This removes all {{count}} tasks and cannot be undone.",
+    "clearConfirmDescOpen_one": "This removes {{count}} task ({{open}} unfinished) and cannot be undone.",
+    "clearConfirmDescOpen_other": "This removes all {{count}} tasks ({{open}} unfinished) and cannot be undone.",
+    "clearConfirmAction": "Clear",
     "collapse": "Collapse task list",
     "editTask": "Edit task",
     "expand": "Expand task list",
@@ -5049,6 +5669,8 @@
     "startFlow": "Start",
     "flowRuns": "Team flows",
     "abortFlow": "Abort flow",
+    "abortFlowConfirmTitle": "Abort this team flow?",
+    "abortFlowConfirmDesc": "Agents working on \"{{goal}}\" are stopped and unfinished steps are skipped. The flow cannot be continued afterwards.",
     "emptyTitle": "No team activity yet",
     "empty": "When team mode or a workflow runs, sub-agent progress, approvals, and changes ready to merge appear here.",
     "emptyAttentionTitle": "Nothing needs your attention",
@@ -5243,6 +5865,9 @@
     "emergencyStopAllTooltip": "Stop lead & all {{count}} active/queued agents",
     "inFlightSummary": "{{count}} running"
   },
+  "recentSessions": {
+    "title": "Recent threads"
+  },
   "sessionSwitcher": {
     "title": "Quick Session Switcher",
     "placeholder": "Search titles, session IDs, recaps, or content across projects…",
@@ -5271,7 +5896,7 @@
   },
   "autopilot": {
     "driverStatus": {
-      "lastActivity": "External driver last active {{time}}",
+      "lastActivity": "last active {{time}}",
       "takeover": "The secretary took over {{time}}: {{driver}} did not respond for over {{minutes}} min, {{count}} waiting.",
       "needsSecretary": "Automatic takeover needs the secretary plugin."
     },
@@ -5428,6 +6053,7 @@
           "external_author": "External, needs review",
           "blocked_dependency": "Waiting on a dependency",
           "parent_issue": "Parent issue",
+          "missing_required_comment": "Missing a required comment",
           "active_session": "Thread already working",
           "label_mismatch": "Labels don't match",
           "blocking_label": "Held back by a label",
@@ -5441,6 +6067,7 @@
           "external_author": "Approve it on the issue board to queue it.",
           "blocked_dependency": "Finish the issue it depends on first.",
           "parent_issue": "Work on its sub-issues instead.",
+          "missing_required_comment": "Add the comment this project requires before work starts; the issue then queues automatically.",
           "active_session": "Wait for that thread to finish, or open it and continue there.",
           "label_mismatch": "Update the issue labels to queue it.",
           "blocking_label": "Remove the label once the issue can go ahead; it queues automatically.",
@@ -5491,6 +6118,7 @@
       "intake": "Take new issues",
       "settings": "Run settings",
       "settingsSummaryAll": "{{size}} at a time · everything",
+      "settingsSummaryScoped": "{{size}} at a time · chosen issues",
       "settingsSummaryTarget": "{{size}} at a time · goal {{target}}",
       "intakeOnHint": "Turn off to stop once current work is done",
       "intakeOffHint": "No new issues; stops when current work is done",
@@ -5528,7 +6156,8 @@
       "pr_open": "PR open",
       "failed": "Failed",
       "taken_over": "Taken over by you",
-      "skipped": "Skipped"
+      "skipped": "Skipped",
+      "stopped": "Stopped"
     },
     "stopped": {
       "user": "Stopped by you.",
@@ -5556,6 +6185,7 @@
       "already_claimed": "Already claimed",
       "branch_or_pr_exists": "A branch or PR already exists",
       "parent_issue": "Parent issue, split into sub-issues",
+      "missing_required_comment": "Missing a comment this project requires",
       "path_overlap": "Touches files another thread is changing",
       "not_ready": "Not ready to start",
       "skipped": "Skipped",
@@ -5995,7 +6625,6 @@
       "resumeEverywhereHint": "Resumes scheduled and event triggers in every project and global",
       "emptyProject": "No automations for this project",
       "emptyGlobal": "No global automations",
-      "emptyOtherProjects": "No automations in other projects",
       "openLastSession": "Open last run session",
       "openRunningSession": "Open running session",
       "cancelRun": "Stop run"
@@ -6196,6 +6825,7 @@
       "already_claimed": "Issue already claimed",
       "branch_or_pr_exists": "Branch, worktree or open PR already exists",
       "parent_issue": "Parent issue with open sub-issues",
+      "missing_required_comment": "Missing a comment this project requires",
       "path_overlap": "Overlaps files changed by another active task",
       "not_ready": "Issue is not ready to start"
     },
@@ -6226,7 +6856,11 @@
       "reprocessItem": "Clear deduplication entry so this item can be processed again",
       "reprocessDone": "Reset deduplication ledger for \"{{key}}\"",
       "resetAllSeen": "Reset Deduplication",
-      "resetAllDone": "Cleared deduplication ledger",
+      "resetAllDone_one": "Cleared the deduplication ledger ({{count}} entry)",
+      "resetAllDone_other": "Cleared the deduplication ledger ({{count}} entries)",
+      "resetAllConfirmTitle": "Reset the deduplication ledger?",
+      "resetAllConfirmDesc": "This clears every deduplication entry of \"{{name}}\". Items that still match are processed again from the next run, up to {{max}} per run, which may create new threads and use tokens. This cannot be undone.",
+      "resetAllConfirmDescItems": "This clears every deduplication entry of \"{{name}}\", not only the items shown in recent runs ({{items}}). Items that still match are processed again from the next run, up to {{max}} per run, which may create new threads and use tokens. This cannot be undone.",
       "runTokens": "{{tokens}} tokens",
       "runCacheRead": "(cache read {{tokens}})"
     },
@@ -6319,6 +6953,10 @@
       "modelLabel": "Model & thinking effort",
       "permissionLabel": "Permission mode",
       "worktreeToggle": "Use isolated Git worktree",
+      "teamModeLabel": "Team mode",
+      "teamModeDefault": "Project default",
+      "teamModeOn": "On",
+      "teamModeOff": "Off",
       "commandPresetLabel": "Command",
       "commandPresetCustom": "Custom command…",
       "commandLabel": "Command ID",
@@ -6362,20 +7000,35 @@
       "approvals": "Approvals & System"
     },
     "items": {
+      "findInThread": "Find in current thread",
+      "quoteSelection": "Quote selected text",
       "pinThread": "Pin / unpin current thread",
       "archiveThread": "Archive current thread",
       "sendOrNewline": "Send / new line",
       "steerRunning": "Steer running reply",
+      "sendToNewThread": "Send to a new thread",
       "scrollToBottom": "Scroll to bottom (empty input)",
       "abortRunning": "Abort running reply",
       "recallHistory": "Recall prompt history",
       "restoreQueued": "Restore queued prompt to composer",
       "acceptSuggestion": "Accept inline suggestion",
-      "approveOnce": "Approval: allow once",
-      "approveSession": "Approval: allow for session",
+      "approveOnce": "Approval: allow once (not high-risk or merge)",
+      "approveSession": "Approval: allow for session (not high-risk)",
       "denyApproval": "Approval: deny",
       "holdToQuit": "Quit app"
     }
+  },
+  "threadFind": {
+    "label": "Find in thread",
+    "placeholder": "Find in thread",
+    "count": "{{current}}/{{total}}",
+    "noMatches": "No results",
+    "previous": "Previous match",
+    "next": "Next match",
+    "close": "Close search",
+    "loadingOlder": "Searching earlier messages…",
+    "loadFailed": "Couldn't load earlier messages",
+    "retry": "Try again"
   },
   "teamMode": {
     "toggle": "Toggle Team Mode"
@@ -6506,7 +7159,13 @@
     "composerAiVisible": "! Visible to AI",
     "composerAiVisibleTooltip": "Run shell command and record output for your next turn (click to switch to !! Only You)",
     "composerLocalOnly": "!! Only You",
-    "composerLocalOnlyTooltip": "Run shell command locally without sending output to AI (click to switch to ! Visible to AI)"
+    "composerLocalOnlyTooltip": "Run shell command locally without sending output to AI (click to switch to ! Visible to AI)",
+    "confirm": {
+      "title": "Run this command?",
+      "dangerous": "This command may delete data, change your system or affect others, and is hard to undo. Check it before you run it.",
+      "multiline": "This block has several lines that run one after another. Check them before you run it.",
+      "run": "Run"
+    }
   },
   "secretary": {
     "unavailable": "Install and enable the secretary plugin first.",
@@ -6731,7 +7390,17 @@
     "previous": "Previous",
     "next": "Next",
     "count_one": "{{count}} item",
-    "count_other": "{{count}} items"
+    "count_other": "{{count}} items",
+    "mcpSignIn": {
+      "title": "Sign in to {{server}} to continue",
+      "hint": "Your browser opens on the computer running Mira. The task continues by itself once you have signed in.",
+      "waiting": "Finish signing in in your browser. You can leave this page; the task continues by itself afterwards.",
+      "failed": "Sign-in did not finish: {{reason}}",
+      "signIn": "Sign in",
+      "retry": "Try again",
+      "openAgain": "Open the browser again",
+      "notNow": "Not now"
+    }
   },
   "inbox": {
     "title": "Inbox",
@@ -6805,10 +7474,34 @@
     "cleanupNotedHeading": "Sessions to clean that have notes"
   },
   "humanError": {
+    "storagePlanExpired": "This preview is no longer valid",
+    "storagePlanExpiredHint": "Create a new preview and clean up again",
+    "storageRunActive": "Another cleanup is already running or waiting",
+    "storageRunActiveHint": "Wait for it to finish or cancel it first",
+    "storageRunNotWaiting": "This cleanup is no longer waiting for confirmation",
+    "storageRunNotWaitingHint": "It was cancelled, expired or already confirmed",
     "autopilotNotRunning": "Autopilot is no longer running for this project",
     "autopilotSwitchFailed": "The new driver could not take over; the previous one is still in charge",
     "autopilotUnknownDriver": "The selected driver is not available",
     "worktreeInUse": "This worktree is already in use",
+    "providerAuthNotInstalled": "The command-line tool this needs is not installed on this computer",
+    "providerAuthNotInstalledHint": "Install it to sign in",
+    "providerAuthOutdated": "The installed command-line tool is too old to sign in or out from Mira",
+    "providerAuthOutdatedHint": "Update it, then try again",
+    "providerAuthTimeout": "Browser authorization timed out",
+    "providerAuthTimeoutHint": "Click Sign in again and finish authorization in the browser",
+    "providerAuthFailed": "The account action did not finish",
+    "providerAuthFailedHint": "Try again, or finish it from the command line",
+    "runtimeDownloadFailed": "The download did not finish",
+    "runtimeDownloadFailedHint": "Check your network or proxy settings and try again",
+    "runtimeIntegrityMismatch": "The downloaded file failed its integrity check and was not installed",
+    "runtimeIntegrityMismatchHint": "Download it again",
+    "runtimeUnsupportedPlatform": "There is no package for this system",
+    "runtimeUnsupportedPlatformHint": "Install it yourself, then set its path in the runtime settings",
+    "addToTurnUnsupported": "This runtime cannot add messages to a running turn",
+    "addToTurnUnsupportedHint": "Wait for the turn to finish, add to the queue, or interrupt and send now",
+    "addToTurnAttachmentsUnsupported": "This runtime cannot send attachments into a running turn",
+    "addToTurnAttachmentsUnsupportedHint": "Remove the attachments, or wait and send them in the next turn",
     "sourceUnavailable": "This trigger source does not work on this system",
     "sourceUnavailableHint": "Scripts run only on macOS. Turn this automation off, choose another source, or delete it",
     "pluginSourceNotFound": "The plugin source was not found",

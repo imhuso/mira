@@ -19,15 +19,18 @@ import {
   Power,
   Search,
   Settings,
+  Shield,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Square,
+  TextQuote,
   Users,
   XCircle,
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { QUOTE_SELECTION_CHORD } from "./stream/QuoteSelection.tsx";
 import { cn } from "../lib/cn.ts";
 import {
   formatKeybindingDisplay,
@@ -115,11 +118,29 @@ export function ShortcutsCheatsheetModal({
           onRun: () => runAndClose(onOpenCommandPalette),
         },
         {
+          id: "findInThread",
+          icon: Search,
+          label: t("shortcutsModal.items.findInThread"),
+          keys: [fmt("Mod+F")],
+        },
+        {
+          id: "quoteSelection",
+          icon: TextQuote,
+          label: t("shortcutsModal.items.quoteSelection"),
+          keys: [fmt(QUOTE_SELECTION_CHORD)],
+        },
+        {
           id: "sessionSwitcher",
           icon: ListFilter,
           label: t("settings.shortcuts.actions.sessionSwitcher.label"),
           keys: [fmt(keybindings.sessionSwitcher)],
           onRun: () => runAndClose(onOpenSessionSwitcher),
+        },
+        {
+          id: "recentSession",
+          icon: History,
+          label: t("settings.shortcuts.actions.recentSession.label"),
+          keys: [fmt(keybindings.recentSession)],
         },
         {
           id: "historySearch",
@@ -268,6 +289,12 @@ export function ShortcutsCheatsheetModal({
           keys: [fmt(keybindings.cycleEffort)],
         },
         {
+          id: "cyclePermission",
+          icon: Shield,
+          label: t("settings.shortcuts.actions.cyclePermission.label"),
+          keys: [fmt(keybindings.cyclePermission)],
+        },
+        {
           id: "sendOrNewline",
           icon: CornerDownLeft,
           label: t("shortcutsModal.items.sendOrNewline"),
@@ -278,6 +305,12 @@ export function ShortcutsCheatsheetModal({
           icon: Command,
           label: t("shortcutsModal.items.steerRunning"),
           keys: [fmt("Mod+Enter")],
+        },
+        {
+          id: "sendToNewThread",
+          icon: CornerDownLeft,
+          label: t("shortcutsModal.items.sendToNewThread"),
+          keys: [fmt("Mod+Shift+Enter")],
         },
         {
           id: "scrollToBottom",

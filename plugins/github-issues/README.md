@@ -41,11 +41,22 @@ The plugin has built-in script-free mechanisms for task claim locks, path overla
 - **enforceClaimGuard**: Enable claim guard interception — before dispatching execution subagents or running `gh pr create / merge`, automatically verify the claim ownership and time budget of the linked issue (disabled by default; when dispatching a subagent, if a referenced unclaimed issue is closed (`state=closed`) it is skipped automatically, while query failures still block per the safety policy).
 - **checkBlockedDependencies**: Automatically verify unclosed GitHub native `blockedBy` dependencies before remote claims and starting work (enabled by default).
 - **skipParentIssues**: Parent issues with unclosed GitHub native sub-issues (`subIssuesSummary` not all complete) do not start automatically — automation, Smart start, and batch auto-pick all skip them (skip reason `parent_issue`, stating the sub-issue count); manual `mira github start` refuses by default and allows it only when explicitly passed `--ignore-parent "<reason>"`; normal behavior resumes once all sub-issues are closed (enabled by default).
+- **requiredCommentHeading**: Text that a Markdown heading in an issue comment (or the body) must contain before the issue starts, such as `Design notes`. Only trusted authors count. Issues without it are skipped with reason `missing_required_comment`; when comments cannot be read, the issue does not start either (empty by default: no check).
+- **requiredCommentPrompt**: What to do when that comment is missing. Autopilot starts one read-only triage session per issue with these instructions, two at a time per project, and starts the issue once the comment exists (empty by default: the issue is only skipped).
 - **blockingLabels**: List of labels treated as deferred or restricted (comma-separated; a match classifies the issue as Unavailable and prevents agents from auto-claiming).
 - **overlapBaseBranch**: Base branch for change-path overlap checks (e.g. `main` or `dev`; leave empty to auto-detect the repository default branch).
 - **syncStatusLabels**: Automatically sync GitHub status labels (claim/start → in progress, linked PR → in review, blocked → blocked, done or closed → clear status labels; disabled by default).
 - **statusLabelMap**: Status label mapping (default `ready=状态:待开工,in_progress=状态:开发中,review=状态:待审查,blocked=状态:阻塞` — i.e. ready = status: ready to start, in progress = status: in development, review = status: in review, blocked = status: blocked).
 - **deliveryTarget**: Per-repository override for the default delivery target (`auto` / `pr`); inherits the global `defaultDeliveryTarget` when unset.
+
+### Continue the original triage session on a reply
+
+An automation that uses the `github.issues.triage` source with `retriggerMarker` and the `github.triage` action starts a new session for every reply by default. To continue the session that triaged the issue before, add `"replyCommentId": "{{item.data.replyCommentId}}"` to the action arguments. The first triage of an issue is not affected.
+
+- A busy session is not interrupted; the reply is delivered by a later run.
+- An archived session is restored first.
+- A new session is started when the original one was deleted, cannot be restored, or has used 75% or more of its context window. The reason is recorded on the new session.
+- Continuing a long session after its prompt cache has expired can cost more than starting a new one.
 
 ### Automatic delivery (`auto`) and the change gate
 

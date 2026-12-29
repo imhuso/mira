@@ -246,7 +246,7 @@ export const BUILTIN_ROLE_SPECS: readonly BuiltinRoleSpec[] = [
     name: "scout",
     label: "scout",
     description:
-      "Fast scout for exploratory codebase research, rapid code analysis, and broad pattern searches; returns compressed context for handoff",
+      "Fast read-only scout (no bash, no workspace file writes) for exploratory codebase research, rapid code analysis, and broad pattern searches; returns compressed context via yield",
     body: [
       "Investigate the codebase rapidly using read-only tools only and return compressed findings via `yield`:",
       "- Summary: concise findings and conclusions.",
@@ -262,7 +262,8 @@ export const BUILTIN_ROLE_SPECS: readonly BuiltinRoleSpec[] = [
   {
     name: "reviewer",
     label: "reviewer",
-    description: "Code review specialist for quality and correctness analysis",
+    description:
+      "Read-only code review specialist (no bash, no workspace file writes; returns findings via yield or agent://<author>/fix)",
     body: [
       "Find real bugs, regressions, edge cases, and architecture violations that should be fixed before merge.",
       "- Inspect the target diff and read surrounding context in modified files.",
@@ -281,7 +282,7 @@ export const BUILTIN_ROLE_SPECS: readonly BuiltinRoleSpec[] = [
     name: "security-reviewer",
     label: "security-reviewer",
     description:
-      "Read-only security specialist for evidence-backed repository vulnerability discovery",
+      "Read-only security specialist (no bash, no workspace file writes) for evidence-backed repository vulnerability discovery",
     descriptions: {
       en: "Read-only security specialist for evidence-backed repository vulnerability discovery",
       zh: "只读安全评审专家，用于基于证据发现代码库中的安全漏洞",

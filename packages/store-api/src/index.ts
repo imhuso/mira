@@ -725,7 +725,8 @@ export type AutopilotItemState =
   | "pr_open"
   | "failed"
   | "taken_over"
-  | "skipped";
+  | "skipped"
+  | "stopped";
 
 export type AutopilotEventKind =
   | "ask_pending"
@@ -935,6 +936,15 @@ export type AutomationTrigger =
 
 export type AutomationPermissionMode = "review" | "default" | "auto" | "turbo";
 
+/** Team options any entry point can set when it starts a new session. Unset fields keep the project default. */
+export interface SessionLaunchOptions {
+  /** `true` turns team mode on and locks it for the user; `false` turns it off for this session. */
+  readonly teamMode?: boolean;
+  /** Upward-only rigor raise. */
+  readonly rigor?: "strict";
+  readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+}
+
 export type AutomationAction =
   | {
       readonly kind: "prompt";
@@ -943,6 +953,8 @@ export type AutomationAction =
       readonly model?: string;
       readonly permissionMode?: AutomationPermissionMode;
       readonly worktree?: boolean;
+      /** Only valid with `session: "new"`. */
+      readonly launch?: SessionLaunchOptions;
     }
   | {
       readonly kind: "command";
@@ -1005,6 +1017,11 @@ export interface AutomationSourceRef {
 export interface AutomationMetadata {
   /** Set when the automation is a `remind_me` reminder bound to (and delivered back into) this session. */
   readonly ownerSessionId?: string;
+  /**
+   * Set by Core on one-shot commands that undo a temporary change. They use no model, so neither
+   * the global pause nor the daily token budget holds them back.
+   */
+  readonly alwaysRun?: boolean;
 }
 
 export interface AutomationRecord {
@@ -1060,6 +1077,7 @@ export const AUTOMATION_SKIP_REASONS = [
   "already_claimed",
   "branch_or_pr_exists",
   "parent_issue",
+  "missing_required_comment",
   "path_overlap",
   "not_ready",
 ] as const;
@@ -1140,10 +1158,12 @@ export interface AutomationStore {
     options?: { readonly limit?: number },
   ): Promise<readonly AutomationRunRecord[]>;
   pruneRuns(automationId: string, keepCount: number): Promise<number>;
+  /** Counts runs started at or after `sinceMs`, optionally filtered by status and excluding triggers. */
   countRunsSince(
     automationId: string,
     sinceMs: number,
     statuses?: readonly AutomationRunStatus[],
+    excludeTriggers?: readonly AutomationRunTrigger[],
   ): Promise<number>;
   hasSeen(automationId: string, itemKey: string): Promise<boolean>;
   listSeen(automationId: string): Promise<readonly AutomationSeenRecord[]>;
@@ -1335,6 +1355,23 @@ export interface SecretaryStore {
   }): Promise<readonly SecretaryAuditRecord[]>;
 }
 
+export interface StorageRetentionRule {
+  readonly enabled: boolean;
+  readonly days: number;
+}
+
+export interface StorageRetentionPolicy {
+  readonly subagentSessions: StorageRetentionRule;
+  readonly subagentTranscripts: StorageRetentionRule;
+  readonly archivedTranscripts: StorageRetentionRule;
+}
+
+export const DEFAULT_STORAGE_RETENTION_POLICY: StorageRetentionPolicy = {
+  subagentSessions: { enabled: true, days: 14 },
+  subagentTranscripts: { enabled: true, days: 2 },
+  archivedTranscripts: { enabled: true, days: 14 },
+};
+
 export interface StoragePruneResult {
   readonly inboxDeleted: number;
   readonly agentsDeleted: number;
@@ -1343,6 +1380,8 @@ export interface StoragePruneResult {
   readonly archivedToolPayloadsTrimmed?: number;
   readonly staleKvDeleted?: number;
   readonly staleLogsDeleted?: number;
+  readonly subagentSessionsDeleted?: number;
+  readonly subagentTranscriptEventsDeleted?: number;
 }
 
 export interface StorageCompactResult {
@@ -1351,6 +1390,115 @@ export interface StorageCompactResult {
   readonly reclaimedBytes: number;
   readonly vacuumed: boolean;
   readonly pruned: StoragePruneResult;
+}
+
+export interface EventCompressionProgress {
+  /** True when every stored event has been looked at. */
+  readonly done: boolean;
+  /** Share of stored events looked at so far, from 0 to 1. */
+  readonly progress: number;
+  /** Bytes saved by compressing older events. */
+  readonly savedBytes: number;
+  /** Bytes a full compaction would return to the disk. Measured only when `done`, otherwise 0. */
+  readonly looseBytes: number;
+}
+
+export type UsageRange = "today" | "7d" | "30d";
+
+export interface UsageTotals {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly reasoningTokens: number;
+  /** Sum of input, output, cacheRead, and cacheWrite tokens (`reasoningTokens` is already inside `outputTokens`). */
+  readonly totalTokens: number;
+  /** Sum of known costs in USD only. Never includes events without a known price. */
+  readonly knownCostUsd: number;
+  /** Sum of input, output, cacheRead, and cacheWrite tokens from events without a known price. */
+  readonly unpricedTokens: number;
+  /** Number of events without a known price. */
+  readonly unpricedEvents: number;
+  readonly eventsCount: number;
+  readonly backgroundEvents: number;
+}
+
+export interface UsageDayBucket extends UsageTotals {
+  /** Local calendar date (`YYYY-MM-DD`). */
+  readonly day: string;
+}
+
+export interface UsageProjectRow extends UsageTotals {
+  readonly projectCwd: string;
+  readonly sessionCount: number;
+}
+
+export interface UsageModelRow extends UsageTotals {
+  readonly modelSource: string;
+  readonly model: string;
+  readonly sessionCount: number;
+}
+
+export interface UsageSessionRow extends UsageTotals {
+  readonly sessionId: string;
+  readonly title?: string;
+  readonly projectCwd: string;
+  readonly deleted: boolean;
+  readonly lastEventAt?: number;
+}
+
+export interface UsageBackfillStatus {
+  readonly done: boolean;
+  readonly cursorSeq: number;
+  readonly highWatermarkSeq: number;
+  /** Progress ratio in `[0, 1]` based on sequence range while running, `1` when done. */
+  readonly progress: number;
+  readonly processedEvents: number;
+}
+
+export interface UsageBackfillStepResult extends UsageBackfillStatus {
+  readonly ingestedEvents: number;
+  readonly completeSinceDay: string;
+  readonly earliestDataDay?: string;
+  readonly timezone: string;
+}
+
+export interface UsageQueryOptions {
+  readonly range?: UsageRange;
+  readonly limit?: number;
+  readonly nowMs?: number;
+}
+
+export interface UsageOverview {
+  readonly range: UsageRange;
+  /** Inclusive local `YYYY-MM-DD` start date. */
+  readonly fromDay: string;
+  /** Inclusive local `YYYY-MM-DD` end date. */
+  readonly toDay: string;
+  /** Current local IANA timezone used when bucketing new events. */
+  readonly timezone: string;
+  /** Local `YYYY-MM-DD` date from which daily aggregates are complete. */
+  readonly completeSinceDay: string;
+  /** Earliest local `YYYY-MM-DD` present in stored daily usage, if any. */
+  readonly earliestDataDay?: string;
+  readonly backfill: UsageBackfillStatus;
+  readonly totals: UsageTotals;
+  /** One entry per calendar day in `[fromDay, toDay]`, ascending, zero-filled for quiet days. */
+  readonly days: readonly UsageDayBucket[];
+  readonly projects: readonly UsageProjectRow[];
+  readonly models: readonly UsageModelRow[];
+  readonly sessions: readonly UsageSessionRow[];
+  readonly limit: number;
+  readonly totalProjectCount: number;
+  readonly totalModelCount: number;
+  readonly totalSessionCount: number;
+}
+
+export interface UsageStore {
+  /** Processes up to `maxRows` historical `usage` events up to the upgrade watermark. */
+  backfillStep(maxRows: number): UsageBackfillStepResult;
+  getBackfillStatus(): UsageBackfillStatus;
+  getOverview(options?: UsageQueryOptions): UsageOverview;
 }
 
 export interface Store {
@@ -1366,13 +1514,27 @@ export interface Store {
   readonly autopilot?: AutopilotStore;
   readonly devices?: DeviceStore;
   readonly secretary?: SecretaryStore;
+  readonly usage?: UsageStore;
   /** Optional background storage hygiene hook for reclaiming expired inbox, terminal agent, and orphan event rows. */
-  pruneStaleData?(nowMs?: number): StoragePruneResult;
+  pruneStaleData?(
+    nowMs?: number,
+    policy?: StorageRetentionPolicy,
+  ): StoragePruneResult;
   /** Optional on-demand compaction hook (prune + incremental/full vacuum + WAL truncate). */
   compactStorage?(options?: {
     readonly vacuum?: boolean;
     readonly nowMs?: number;
+    readonly prune?: boolean;
+    readonly policy?: StorageRetentionPolicy;
   }): StorageCompactResult;
+  /**
+   * Optional event compression. The first call also turns it on for new events; every call
+   * compresses up to `maxRows` older ones and continues where the last call stopped.
+   * Call it only when any build the user may roll back to can read compressed events.
+   */
+  compressEvents?(maxRows: number): EventCompressionProgress;
+  /** Optional read-only estimate of reclaimable bytes from SQLite freelist pages. */
+  reclaimableBytes?(): number;
   /** Optional hint for SQLite-backed stores to release non-essential page cache memory when idle. */
   shrinkMemory?(): void;
   close(): Promise<void>;

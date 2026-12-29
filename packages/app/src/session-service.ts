@@ -36,9 +36,15 @@ import {
   type UserInput,
 } from "@mira/runtime-api";
 import type {
+  StorageKeepReason,
+  StorageSessionRef,
+  StorageSessionState,
+} from "@mira/storage-api";
+import type {
   AgentReasonCode,
   AgentReasonParams,
   SessionAgentQueueSummary,
+  SessionLaunchOptions,
   AgentModelSwitchRecord,
   AgentTerminationRecord,
   Store,
@@ -53,6 +59,7 @@ import {
   mergePinnedOrder,
   resolvePinToTop,
   type SessionActivity,
+  type SessionInterruptedBy,
   type SessionDeliveryChangedPayload,
   type SessionDeliveryPrChecker,
   type SessionDeliveryPrInfo,
@@ -68,6 +75,7 @@ import {
   type SessionPromptSuggestion,
   type SessionRecap,
   type UserPromptDisplay,
+  type ApprovalEffects,
 } from "@mira/ui-api";
 import type { ModelExecutionPlan } from "./model-redirects.ts";
 import {
@@ -115,6 +123,14 @@ import {
   resolvePromptLanguage,
   type PromptTemplateRegistry,
 } from "./config/prompt-registry.ts";
+import { createScopedTranslator } from "./i18n/index.ts";
+import sessionEnCatalog from "./locales/en/session.json";
+import sessionZhCnCatalog from "./locales/zh-CN/session.json";
+
+const SESSION_LOCALE_CATALOGS = {
+  en: sessionEnCatalog,
+  "zh-CN": sessionZhCnCatalog,
+} as const;
 import {
   GitService,
   WORKTREE_TRASH_DIR,
@@ -344,7 +360,6 @@ import {
   resolveWorktreeCleanupConfig,
   type MiraConfigStore,
   type SmartShakeMode,
-  isEnglishUiLanguage,
   type ResolvedSessionExperienceConfig,
 } from "./mira-config.ts";
 import { RuntimeService } from "./runtime-service.ts";
@@ -356,6 +371,7 @@ import {
   transitionSessionActivity,
   type SessionInterruptReason,
 } from "./session-activity.ts";
+import { parseInterruptedBy } from "./session-interrupt.ts";
 import {
   buildExtractiveRecap,
   buildSearchableContent,
@@ -402,7 +418,6 @@ import {
   matchHardGate,
   requiresApprovalForToolClass,
   SECRET_READ_CONFIG_GUIDANCE_EN,
-  SECRET_READ_CONFIG_GUIDANCE_ZH,
 } from "./tool-permissions.ts";
 import {
   REPORT_OUTCOME_TOOL_DEFINITION,
@@ -514,7 +529,13 @@ interface RoleRegistryLike {
 interface AgentServiceLike {
   listAgents(options?: {
     readonly sessionId?: string;
-  }): ReadonlyArray<{ readonly status: string; readonly name?: string }>;
+  }): ReadonlyArray<{
+    readonly status: string;
+    readonly name?: string;
+    readonly childSessionId?: string;
+    readonly lastActivityAt?: number;
+    readonly stalled?: boolean;
+  }>;
   collectDescendantAgents?(
     parentSessionId?: string,
   ): ReadonlyArray<{ readonly childSessionId?: string }>;
@@ -593,9 +614,28 @@ export type SessionStatus = "idle" | "running" | "error" | "disposed";
 export type PermissionSource = "settings" | "session";
 export type ThinkingSource = "settings" | "session";
 
+const IGNORED_ERROR_REPEAT_LOG_MS = 10_000;
+let lastIgnoredError = { line: "", loggedAt: 0, suppressed: 0 };
+
+/** Logs a tolerated error; an identical line repeated in a row is logged at most once per 10s. */
 function logIgnoredError(op: string, err: unknown): void {
   const detail = err instanceof Error ? err.message : String(err);
-  console.debug(`[session-service] ignored error in ${op}: ${detail}`);
+  const line = `[session-service] ignored error in ${op}: ${detail}`;
+  const now = Date.now();
+  if (
+    line === lastIgnoredError.line &&
+    now - lastIgnoredError.loggedAt < IGNORED_ERROR_REPEAT_LOG_MS
+  ) {
+    lastIgnoredError.suppressed += 1;
+    return;
+  }
+  if (lastIgnoredError.suppressed > 0) {
+    console.debug(
+      `${lastIgnoredError.line} (repeated ${lastIgnoredError.suppressed} more times)`,
+    );
+  }
+  lastIgnoredError = { line, loggedAt: now, suppressed: 0 };
+  console.debug(line);
 }
 
 function ignoreError(op: string): (err: unknown) => void {
@@ -917,7 +957,7 @@ export interface SessionWorktreeState {
   readonly suggestedBranch?: string;
 }
 
-export interface CreateSessionOptions extends SessionOptions {
+export interface CreateSessionOptions extends SessionOptions, SessionLaunchOptions {
   /**
    * When true, worktree creation is deferred to the Agent upon starting the
    * session rather than eagerly creating a worktree on disk before a prompt.
@@ -928,16 +968,6 @@ export interface CreateSessionOptions extends SessionOptions {
    * without polluting the visible user prompt.
    */
   readonly worktreeBranch?: string;
-  /**
-   * Optional explicit team mode toggle at session creation time.
-   * When `true`, enables & user-locks team mode before the first turn and trims lead write tools.
-   * When `false`, explicitly disables team mode for this session (overriding project default).
-   */
-  readonly teamMode?: boolean;
-  /** Optional upward-only rigor raise (`strict`) at session creation time. */
-  readonly rigor?: "strict";
-  /** Optional explicit team shape (`solo` | `delegate` | `boost` | `swarm` | `milestone`). */
-  readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
   /** Optional deterministic opening rigor prediction inputs. */
   readonly rigorPredictionInput?: {
     readonly text?: string;
@@ -1024,6 +1054,7 @@ export interface SessionDisposeResult {
   readonly worktreeRemoved?: boolean;
   readonly worktreeBranchDeleted?: boolean;
   readonly worktreeRetained?: SessionWorktreeRetainedInfo;
+  readonly releasedRuntimeBytes?: number;
 }
 
 export interface WorktreePruneItem {
@@ -1087,6 +1118,8 @@ export interface SessionSummary {
   readonly lastError?: string;
   readonly interrupted?: boolean;
   readonly interruptReason?: SessionInterruptReason;
+  /** Set only with `interruptReason: "user"`, when the caller that stopped it is known. */
+  readonly interruptedBy?: SessionInterruptedBy;
   readonly activity?: SessionActivity;
   readonly outcome?: SessionOutcome;
   /** Last fact-based delivery check; refreshed on turn end and before archive. */
@@ -1147,6 +1180,8 @@ interface PersistedSessionSummary extends SessionSummary {
   readonly governedLeadCandidate?: string;
   /** Prompts waiting to be sent; survive a Core restart. */
   readonly queuedPrompts?: readonly QueuedPromptItem[];
+  /** Mid-turn additions accepted by the runtime but not yet consumed; survive a Core restart. */
+  readonly pendingTurnAdditions?: readonly QueuedPromptItem[];
   /** Underlying runtime transcript ID when distinct from Mira's canonical session ID (e.g. after context handoff). */
   readonly runtimeSessionId?: string;
   /** Pending context handoff flag so a restart before the next turn still opens a fresh runtime transcript. */
@@ -1227,14 +1262,35 @@ export interface InspectSessionDeliveryOptions {
   readonly withForeignChanges?: boolean;
 }
 
+export interface CleanSkippedDetail {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly reason: StorageKeepReason;
+  readonly detail?: string;
+  readonly lastUsedAt?: number;
+}
+
+export interface CleanFailedItem {
+  readonly sessionId: string;
+  readonly error: string;
+}
+
 export interface CleanSessionsOptions {
   readonly projectCwd?: string;
   readonly mode?: "archive" | "dispose";
   readonly keepRecent?: number;
   readonly olderThanDays?: number;
+  /** Exact age threshold in milliseconds; takes precedence over `olderThanDays` when set. */
+  readonly olderThanMs?: number;
+  /** Optional clock override (ms since epoch) for deterministic age checks. */
+  readonly now?: number;
   readonly excludeSessionIds?: readonly string[];
   readonly includePinned?: boolean;
   readonly includeArchived?: boolean;
+  /** Only clean sessions that are currently archived (non-archived sessions are skipped as `not_archived`). */
+  readonly archivedOnly?: boolean;
+  /** Target root sessions (default `"roots"`) or finished child subagent sessions (`"subagents"`). */
+  readonly targetKind?: "roots" | "subagents";
   /** Also clean sessions with undelivered or pending follow-up work (default: false). */
   readonly includeUndelivered?: boolean;
   readonly dryRun?: boolean;
@@ -1257,6 +1313,10 @@ export interface CleanSessionsResult {
   readonly skippedUndeliveredCount: number;
   /** Sessions kept because of undelivered or pending follow-up work. */
   readonly skippedUndelivered: readonly CleanSkippedUndelivered[];
+  /** Per-session skip details with normalized storage keep reasons. */
+  readonly skippedDetails?: readonly CleanSkippedDetail[];
+  /** Per-session failures during dispose (one failure never aborts the rest). */
+  readonly failedItems?: readonly CleanFailedItem[];
   /** Dry-run classification of candidate root sessions by delivery. */
   readonly groups?: CleanSessionGroups;
   /** Non-dry-run archive mode: root session ids actually archived in this run. */
@@ -1298,6 +1358,13 @@ export interface CleanSkippedUndelivered {
   readonly reasons: readonly string[];
 }
 
+export interface SessionUsageEventMeta {
+  readonly projectCwd?: string;
+  readonly provider?: string;
+  readonly model?: string;
+  readonly title?: string;
+}
+
 export interface SessionRuntimeEventPayload {
   readonly sessionId: string;
   readonly event: RuntimeEvent;
@@ -1306,6 +1373,8 @@ export interface SessionRuntimeEventPayload {
    * Keeps historical relative paths tied to that root after the session's cwd moves.
    */
   readonly cwd?: string;
+  /** Point-in-time attribution attached to `usage` events for daily rollup accuracy. */
+  readonly usageMeta?: SessionUsageEventMeta;
 }
 
 export interface SessionCheckpointInfo {
@@ -1507,16 +1576,80 @@ function extractSessionMetadataPrBase(
 }
 
 /** Structured system notice so UIs can localize title and list instead of showing the lead-facing English text. */
-export interface SessionInboxNotice {
-  readonly code: "agentsResumed" | "agentsInterrupted" | "agentsWaitingOnLead";
-  readonly agents: readonly {
-    readonly id: string;
-    readonly name: string;
-    readonly role?: string;
-    readonly state?: "running" | "queued" | "aborted";
-    readonly detail?: string;
-  }[];
+export interface SessionInboxNoticeAgent {
+  readonly id: string;
+  readonly name: string;
+  readonly role?: string;
+  readonly state?: "running" | "queued" | "aborted";
+  readonly detail?: string;
 }
+
+export interface SessionInboxNoticeParamsMap {
+  readonly contextHandoff: {
+    readonly usageTokens: number;
+    readonly thresholdTokens?: number;
+    readonly usagePercent?: number;
+    readonly thresholdPercent?: number;
+    readonly contextWindow?: number;
+  };
+  readonly agentStalled: {
+    readonly minutes: number;
+    readonly limitMinutes: number;
+  };
+  readonly agentWaitingExternal: {
+    readonly minutes: number;
+    readonly limitMinutes: number;
+  };
+  readonly silenceWatch: {
+    readonly level: string;
+    readonly deliveryTarget?: string;
+    readonly missing: readonly {
+      readonly kind: string;
+      readonly roles: readonly string[];
+    }[];
+  };
+  readonly verifierTerminated: {
+    readonly missingKind: string;
+  };
+  readonly watchAlert: {
+    readonly rule: string;
+    readonly enforced: boolean;
+    readonly count?: number;
+    readonly limit?: number;
+  };
+}
+
+export type SessionInboxNotice =
+  | {
+      readonly code: "agentsResumed" | "agentsInterrupted" | "agentsWaitingOnLead";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params?: never;
+    }
+  | {
+      readonly code: "contextHandoff";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["contextHandoff"];
+    }
+  | {
+      readonly code: "agentStalled" | "agentWaitingExternal";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["agentStalled"];
+    }
+  | {
+      readonly code: "silenceWatch";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["silenceWatch"];
+    }
+  | {
+      readonly code: "verifierTerminated";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["verifierTerminated"];
+    }
+  | {
+      readonly code: "watchAlert";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["watchAlert"];
+    };
 
 export interface SessionInboxDeliveryItemMeta {
   readonly id: string;
@@ -1532,6 +1665,7 @@ export interface SessionInboxDeliveryItemMeta {
   readonly childSessionId?: string;
   readonly refUrl?: string;
   readonly truncated?: boolean;
+  readonly originalChars?: number;
   readonly reportedEarly?: boolean;
   readonly completed?: boolean;
   /** Chinese reason for the lead's context; UIs render `reasonCode` + `reasonParams` via i18n. */
@@ -1672,6 +1806,10 @@ export interface SessionUserPromptPayload {
   readonly noticeKind?: SystemNoticeKind;
   readonly inboxMeta?: SessionInboxDeliveryMeta;
   readonly display?: UserPromptDisplay;
+  /** True when this user message was added into an already running turn without aborting it. */
+  readonly addedToTurn?: boolean;
+  /** Correlation ID for `addedToTurn` entries (used for deduplication across live events and replay). */
+  readonly messageId?: string;
   /** Model selected when the turn started; a later `model.fallback` in the turn supersedes it. */
   readonly model?: ModelRef;
 }
@@ -1718,6 +1856,32 @@ export interface QueuedPromptItem {
 export interface SessionQueueUpdatedPayload {
   readonly sessionId: string;
   readonly queue: readonly QueuedPromptItem[];
+}
+
+export interface AddToTurnResult {
+  readonly accepted: true;
+  readonly status: "added" | "queued" | "handled" | "started";
+  readonly messageId?: string;
+  readonly queueId?: string;
+  readonly position?: number;
+  readonly deduped?: boolean;
+}
+
+interface PendingTurnAddition {
+  readonly id: string;
+  readonly messageId: string;
+  readonly input: UserInput;
+  readonly options?: PromptTurnOptions;
+  readonly requestId?: string;
+  readonly createdAt: number;
+  accepted?: boolean;
+  settled?: boolean;
+  commitWhenIdle?: boolean;
+  inFlight?: boolean;
+  emitsConsumedEvent?: boolean;
+  turnEndedWhileInFlight?: boolean;
+  turnEndedReason?: "done" | "aborted" | "error" | "interrupted";
+  turn?: Promise<void>;
 }
 
 export interface RollbackSessionOptions {
@@ -1796,6 +1960,8 @@ interface RollbackUndoStash {
   readonly events: readonly StoredEvent[];
   readonly checkpoints: readonly ManagedCheckpointRecord[];
   readonly runtimePosition?: RuntimeRewindPosition;
+  /** Runtime session ref before the rollback, kept referenced while undo is available. */
+  readonly previousRuntimeRef?: StorageSessionRef;
   /** Workspace before a file-restoring rollback, so undo can return the files too. */
   readonly files?: {
     readonly cwd: string;
@@ -1935,6 +2101,8 @@ interface ManagedSession {
   lastError?: string;
   interrupted?: boolean;
   interruptReason?: SessionInterruptReason;
+  /** Source of the latest abort; meaningful only while `interruptReason` is `"user"`. */
+  interruptedBy?: SessionInterruptedBy;
   activity: SessionActivity;
   outcome?: SessionOutcome;
   /**
@@ -1967,6 +2135,10 @@ interface ManagedSession {
   lastAskTitle?: string;
   isStalled?: boolean;
   stallDetail?: string;
+  stalledAt?: number;
+  lastStalledAt?: number;
+  stallMinutes?: number;
+  stallToolName?: string;
   needsContextRebuild?: boolean;
   /** Set when team mode, model, or tool config changes so the runtime tool surface refreshes. */
   toolsDirty?: boolean;
@@ -2023,6 +2195,14 @@ interface ManagedSession {
   readonly pendingApprovalDetails: Map<ApprovalRequestId, PendingApprovalRecord>;
   readonly pendingAsks: Set<string>;
   readonly queuedPrompts: QueuedPromptItem[];
+  pendingTurnAdditions?: PendingTurnAddition[];
+  addToTurnInFlight?: Map<string, Promise<AddToTurnResult>>;
+  addToTurnInFlightBySig?: Map<string, Promise<AddToTurnResult>>;
+  addToTurnRecentResults?: Map<string, AddToTurnResult>;
+  committedAddToTurnIds?: Set<string>;
+  addToTurnCommitHook?: (entry: PendingTurnAddition) => Promise<void>;
+  runtimeCompacting?: boolean;
+  activeCompactionCount?: number;
   checkpointsLoaded?: boolean;
   readonly checkpoints: ManagedCheckpointRecord[];
   rollbackUndo?: RollbackUndoStash;
@@ -2262,6 +2442,11 @@ const PROMPT_BLOB_KV_PREFIX = "prompt_blob:";
 const DELTA_FLUSH_INTERVAL_MS = 1200;
 const DELTA_FLUSH_CHAR_THRESHOLD = 2048;
 const STALL_CHECK_INTERVAL_MS = 30_000;
+/**
+ * Wall-clock gap larger than this between consecutive stall-monitor ticks
+ * indicates the host slept (timers pause while wall clock advances).
+ */
+const STALL_SLEEP_GAP_MS = Math.max(2 * STALL_CHECK_INTERVAL_MS, 90_000);
 
 const DEFAULT_HARD_GATE_ONCE_TTL_MS = 10 * 60_000;
 /** Default approval timeout for scheduled (automation) or unattended sessions before auto-deny-and-continue. */
@@ -2389,6 +2574,7 @@ export class SessionService {
   private readonly pendingAutoResumeIds = new Set<string>();
   private readonly eventUnsubs: Unsubscribe[] = [];
   private stallCheckTimer?: ReturnType<typeof setInterval>;
+  private lastStallMonitorTickAt?: number;
   private readonly forwardedApprovals = new Map<
     ApprovalRequestId,
     {
@@ -2416,6 +2602,30 @@ export class SessionService {
   private lastIdleGcAt = 0;
   private worktreeCleanupStartupTimer?: ReturnType<typeof setTimeout>;
   private worktreeCleanupIntervalTimer?: ReturnType<typeof setInterval>;
+  /** True if startup `hydrateFromStore()` failed to load or parse any persisted session record (sticky, S3). */
+  private sessionHydrationFailed = false;
+  /**
+   * Result of the latest `checkPersistedSessionsHealthy()` run (`undefined` before the first check).
+   * Non-sticky: a later healthy check clears a transient post-startup failure.
+   */
+  private lastPersistedCheckHealthy: boolean | undefined = undefined;
+  /**
+   * Runtime refs (`${runtimeId}\0${runtimeSessionId}`) owned by non-disposed persisted `session:*`
+   * records not currently in `this.sessions`, rebuilt on every healthy check.
+   */
+  private persistedOnlyRuntimeRefs = new Set<string>();
+  /**
+   * Session IDs of non-disposed persisted `session:*` records observed during the latest
+   * healthy check (excluding sessions permanently disposed in this process), rebuilt on every check.
+   */
+  private persistedSessionIds = new Set<string>();
+  /**
+   * Session IDs permanently disposed (`!keepPersisted`) in this process so a stale or failed-delete
+   * persisted KV record never blocks releasing the session's own runtime files.
+   */
+  private readonly disposedSessionIds = new Set<string>();
+  /** Runtime refs currently undergoing async disposal or runtime rebind so storage never treats them as orphan. */
+  private readonly disposingRuntimeRefs = new Set<string>();
 
   constructor(
     kernel: Kernel,
@@ -2453,7 +2663,14 @@ export class SessionService {
       void this.pruneWorktrees({
         dryRun: false,
         respectArchivedAge: true,
-      }).catch(ignoreError("worktreeCleanup.scheduledScan"));
+      })
+        .then((result) => {
+          const storageSvc = this.kernel.services.tryGet<{
+            recordScheduledWorktreePrune?(res: WorktreePruneResult): void;
+          }>("storage");
+          storageSvc?.recordScheduledWorktreePrune?.(result);
+        })
+        .catch(ignoreError("worktreeCleanup.scheduledScan"));
     };
     const startupTimer = setTimeout(() => {
       this.worktreeCleanupStartupTimer = undefined;
@@ -2772,12 +2989,50 @@ export class SessionService {
 
   private startStallMonitor(): void {
     if (this.stallCheckTimer) return;
+    this.lastStallMonitorTickAt = Date.now();
     this.stallCheckTimer = setInterval(() => {
-      this.checkStalledSessions(Date.now());
+      this.handleStallMonitorTick(Date.now());
     }, STALL_CHECK_INTERVAL_MS);
     if (typeof this.stallCheckTimer.unref === "function") {
       this.stallCheckTimer.unref();
     }
+  }
+
+  private clearStallState(managed: ManagedSession): void {
+    managed.isStalled = false;
+    managed.stallDetail = undefined;
+    managed.stalledAt = undefined;
+    managed.stallMinutes = undefined;
+    managed.stallToolName = undefined;
+  }
+
+  /**
+   * Advances the stall monitor by one tick. If wall-clock time jumped far
+   * beyond the interval (computer sleep/wake), shifts active sessions'
+   * `lastEventAt` forward so time spent asleep does not count toward stalling.
+   * Public so unit tests can simulate sleep/wake deterministically.
+   */
+  handleStallMonitorTick(now = Date.now()): readonly string[] {
+    const prevTick = this.lastStallMonitorTickAt;
+    this.lastStallMonitorTickAt = now;
+    if (prevTick !== undefined && now - prevTick > STALL_SLEEP_GAP_MS) {
+      // Pause across the entire missed interval so short stallMinutes (e.g. 1m)
+      // cannot falsely fire immediately upon waking from sleep.
+      const sleepMs = Math.max(0, now - prevTick);
+      if (sleepMs > 0) {
+        for (const managed of this.sessions.values()) {
+          if (managed.status !== "running" || managed.isStalled) continue;
+          const shifted = Math.min(now, managed.activity.lastEventAt + sleepMs);
+          if (shifted > managed.activity.lastEventAt) {
+            managed.activity = {
+              ...managed.activity,
+              lastEventAt: shifted,
+            };
+          }
+        }
+      }
+    }
+    return this.checkStalledSessions(now);
   }
 
   private getLayeredConfig(): LayeredConfigService | undefined {
@@ -2949,7 +3204,7 @@ export class SessionService {
     title: string,
     message: string,
     attention?: {
-      readonly kind: "approval" | "ask" | "outcome";
+      readonly kind: "approval" | "ask" | "outcome" | "stalled";
       readonly id?: string;
     },
     options?: {
@@ -3218,6 +3473,7 @@ export class SessionService {
         : null;
       return waitingHeavySessionIds;
     };
+    const agents = this.kernel.services.tryGet<AgentServiceLike>("agents");
 
     for (const managed of this.sessions.values()) {
       if (managed.status !== "running") continue;
@@ -3226,33 +3482,135 @@ export class SessionService {
       const stallThresholdMs = stallMinutes * 60_000;
       if (
         managed.pendingApprovals.size > 0 ||
-        this.countPendingAsks(managed) > 0
+        this.countPendingAsks(managed) > 0 ||
+        this.listTeammateApprovals(managed.id).length > 0
       ) {
         continue;
       }
-      if (getWaitingHeavySessionIds()?.has(managed.id)) {
-        // Waiting for a machine-wide heavy-task slot does not count as stalled;
+      if (
+        managed.runtimeCompacting ||
+        (managed.activeCompactionCount ?? 0) > 0 ||
+        this.hasPendingAutoContinuation(managed.id) ||
+        getWaitingHeavySessionIds()?.has(managed.id)
+      ) {
+        // Compaction, retry waits, and heavy-task slot waits do not count as stalled;
         // keep the stall clock pinned to `now` so it restarts fresh when the wait ends.
         if (now > managed.activity.lastEventAt) {
           this.refreshActivity(managed, now, true);
         }
         continue;
       }
-      if (managed.isStalled) continue;
-      const idleMs = now - managed.activity.lastEventAt;
+      const waitingHeavy = getWaitingHeavySessionIds();
+      let descendantWaitingApproval = false;
+      let descendantWaitingHeavy = false;
+      let latestProgressAt: number | undefined;
+      if (agents) {
+        const visited = new Set<string>([managed.id]);
+        const queue: string[] = [managed.id];
+        while (queue.length > 0) {
+          const parentId = queue.shift()!;
+          const childAgents = agents.listAgents({ sessionId: parentId });
+          for (const agent of childAgents) {
+            if (agent.status === "waiting_approval") {
+              descendantWaitingApproval = true;
+              break;
+            }
+            if (
+              agent.status === "running" &&
+              agent.childSessionId &&
+              waitingHeavy?.has(agent.childSessionId)
+            ) {
+              descendantWaitingHeavy = true;
+            }
+            if (
+              agent.status === "running" &&
+              agent.stalled !== true &&
+              typeof agent.lastActivityAt === "number" &&
+              Number.isFinite(agent.lastActivityAt) &&
+              (latestProgressAt === undefined ||
+                agent.lastActivityAt > latestProgressAt)
+            ) {
+              latestProgressAt = agent.lastActivityAt;
+            }
+            if (agent.childSessionId && !visited.has(agent.childSessionId)) {
+              visited.add(agent.childSessionId);
+              queue.push(agent.childSessionId);
+            }
+          }
+          if (descendantWaitingApproval) break;
+        }
+      }
+      if (descendantWaitingApproval) {
+        if (managed.isStalled) {
+          this.clearStallState(managed);
+          this.refreshActivity(managed, now, true);
+        }
+        continue;
+      }
+      if (descendantWaitingHeavy) {
+        // A descendant waiting for a heavy-task slot does not count as stalled;
+        // clear any stale stall and pin the clock so it restarts fresh when the wait ends.
+        if (managed.isStalled) {
+          this.clearStallState(managed);
+          this.refreshActivity(managed, now, true);
+        } else if (now > managed.activity.lastEventAt) {
+          this.refreshActivity(managed, now, true);
+        }
+        continue;
+      }
+      if (managed.isStalled) {
+        const stalledAt = managed.stalledAt ?? managed.activity.lastEventAt;
+        if (latestProgressAt !== undefined && latestProgressAt > stalledAt) {
+          this.clearStallState(managed);
+          this.refreshActivity(managed, Math.min(now, latestProgressAt), true);
+        }
+        continue;
+      }
+      let effectiveLastEventAt = managed.activity.lastEventAt;
+      if (latestProgressAt !== undefined) {
+        effectiveLastEventAt = Math.max(
+          effectiveLastEventAt,
+          Math.min(now, latestProgressAt),
+        );
+      }
+      const idleMs = now - effectiveLastEventAt;
       if (idleMs >= stallThresholdMs) {
+        const quietMinutes =
+          idleMs >= 60_000
+            ? Math.floor(idleMs / 60_000)
+            : Math.round(stallMinutes * 10) / 10;
+        const stalledAt = Math.max(now, (managed.lastStalledAt ?? 0) + 1);
+        const t = createScopedTranslator(
+          SESSION_LOCALE_CATALOGS,
+          this.getConfigStore()?.read().language,
+        );
+        const runningToolName = managed.runningToolName?.trim() || undefined;
         managed.isStalled = true;
-        managed.stallDetail = managed.runningToolName
-          ? `No progress for ${stallMinutes}m while running ${managed.runningToolName}`
-          : `No progress for ${stallMinutes}m`;
+        managed.stalledAt = stalledAt;
+        managed.lastStalledAt = stalledAt;
+        managed.stallMinutes = quietMinutes;
+        managed.stallToolName = runningToolName;
+        managed.stallDetail = runningToolName
+          ? t("notification.stalledDetailWithTool", {
+              minutes: quietMinutes,
+              tool: runningToolName,
+            })
+          : t("notification.stalledDetail", { minutes: quietMinutes });
         this.refreshActivity(managed, now, false);
         newlyStalled.push(managed.id);
         if (!managed.parentSessionId) {
           this.notifySessionAttention(
             managed,
             "warning",
-            "会话可能已停滞",
-            `会话「${managed.title || managed.id}」：${managed.stallDetail}`,
+            t("notification.stalledTitle"),
+            t("notification.stalledMessage", {
+              session: managed.title || managed.id,
+              detail: managed.stallDetail,
+            }),
+            {
+              kind: "stalled",
+              id: `stalled:${managed.id}:${stalledAt}`,
+            },
           );
         }
       }
@@ -3267,6 +3625,7 @@ export class SessionService {
     readonly outcome?: SessionOutcome;
     readonly interrupted: boolean;
     readonly interruptReason?: SessionInterruptReason;
+    readonly interruptedBy?: SessionInterruptedBy;
     readonly parentSessionId?: string;
     readonly agentQueue?: SessionAgentQueueSummary;
   } {
@@ -3281,6 +3640,9 @@ export class SessionService {
       interrupted: Boolean(managed.interrupted),
       ...(managed.interruptReason
         ? { interruptReason: managed.interruptReason }
+        : {}),
+      ...(managed.interruptReason === "user" && managed.interruptedBy
+        ? { interruptedBy: managed.interruptedBy }
         : {}),
       ...(managed.parentSessionId
         ? { parentSessionId: managed.parentSessionId }
@@ -3633,11 +3995,8 @@ export class SessionService {
   }
 
   private sendOutcomeReminder(managed: ManagedSession, turn: MissingOutcomeTurnInfo): void {
-    const configStore = this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
     const text =
-      resolvePromptLanguage(configStore?.read().language) === "en"
-        ? "Your last turn ended without a reported result. Check the actual state, then: if everything is finished, call `report_outcome` with `done`; if work remains, finish it first and then report; if only the user can unblock it, report `needs_user` or `blocked` and say exactly what is needed. Do not repeat a conclusion you already gave."
-        : "上一轮结束时没有汇报结果。请核对实际状态：已全部完成，调用 `report_outcome` 标记 `done`；还没做完，先继续做完再汇报；确实只有用户才能解决，标记 `needs_user` 或 `blocked` 并写明需要什么。已经给出过的结论不要重复。";
+      "Your last turn ended without a reported result. Check the actual state, then: if everything is finished, call `report_outcome` with `done`; if work remains, finish it first and then report; if only the user can unblock it, report `needs_user` or `blocked` and say exactly what is needed. Do not repeat a conclusion you already gave.";
     // The turn end kept the session `running` so nobody acted on a gap between the two turns.
     managed.status = "idle";
     try {
@@ -3751,7 +4110,7 @@ export class SessionService {
    */
   hasBusySessions(): boolean {
     for (const managed of this.sessions.values()) {
-      if (managed.status === "disposed") {
+      if (this.disposedSessionIds.has(managed.id)) {
         continue;
       }
       if (managed.queuedPrompts.length > 0) {
@@ -3791,7 +4150,7 @@ export class SessionService {
    */
   hasRunningTurns(): boolean {
     for (const managed of this.sessions.values()) {
-      if (managed.status === "disposed") {
+      if (this.disposedSessionIds.has(managed.id)) {
         continue;
       }
       const isRunning =
@@ -4408,11 +4767,10 @@ export class SessionService {
     return {
       presence: away ? "away" : "present",
       // Read per turn so a Settings language change applies to an already-running session.
-      reply_language: isEnglishUiLanguage(
+      reply_language: createScopedTranslator(
+        SESSION_LOCALE_CATALOGS,
         this.kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read()?.language,
-      )
-        ? "en"
-        : "zh-CN",
+      )("replyLanguage"),
       permission_mode: away ? "turbo" : managed.permissionMode,
       ...(teamStatus
         ? { team_mode: toolLess ? "unavailable" : teamOn ? "on" : "off" }
@@ -4912,17 +5270,18 @@ export class SessionService {
   private formatReloginDisplayError(
     managed: ManagedSession,
     errorMessage: string,
-    isEn: boolean,
   ): string {
+    const t = createScopedTranslator(
+      SESSION_LOCALE_CATALOGS,
+      this.getConfigStore()?.read().language,
+    );
     const stripped = errorMessage
       .replace(/\s*Run\s+\/login\s+to\s+sign\s+in\s+again\.?\s*$/i, "")
       .trim();
     const base = stripped || errorMessage.trim();
     const provider = managed.model?.provider?.trim();
-    const p = provider ? ` ${provider}` : "";
-    return isEn
-      ? `${base} (Sign-in expired or credential refresh failed; please sign in again${p} under Settings -> Models, or run mira model provider login${p})`
-      : `${base}（登录状态已失效或凭据刷新失败，请在「设置 → 模型」中重新登录${p}，或运行 mira model provider login${p}）`;
+    const providerSuffix = provider ? ` ${provider}` : "";
+    return t("error.relogin", { base, providerSuffix });
   }
 
   /**
@@ -4988,23 +5347,24 @@ export class SessionService {
   ): { readonly scheduled: boolean; readonly displayError: string } {
     const classified = classifyModelError(errorMessage);
     const configStore = this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
-    const isEn = resolvePromptLanguage(configStore?.read().language) === "en";
+    const t = createScopedTranslator(
+      SESSION_LOCALE_CATALOGS,
+      configStore?.read().language,
+    );
 
     if (classified.kind === "quota-exhausted") {
       if (!alreadyRecordedGlobalFailure) {
-        this.recordGlobalModelFailure(managed, "quota-exhausted", errorMessage, isEn);
+        this.recordGlobalModelFailure(managed, "quota-exhausted", errorMessage);
       }
-      const displayError = isEn
-        ? `${errorMessage} (Model quota exhausted; please switch to another model or role model and retry)`
-        : `${errorMessage}（当前模型配额已耗尽，请切换其他模型或角色模型后重试）`;
+      const displayError = t("error.quotaExhausted", { error: errorMessage });
       return { scheduled: false, displayError };
     }
     if (classified.kind === "auth-or-region") {
       if (!alreadyRecordedGlobalFailure) {
-        this.recordGlobalModelFailure(managed, "auth-or-region", errorMessage, isEn);
+        this.recordGlobalModelFailure(managed, "auth-or-region", errorMessage);
       }
       const displayError = classified.requiresRelogin
-        ? this.formatReloginDisplayError(managed, errorMessage, isEn)
+        ? this.formatReloginDisplayError(managed, errorMessage)
         : errorMessage;
       return { scheduled: false, displayError };
     }
@@ -5023,7 +5383,6 @@ export class SessionService {
         managed,
         classified.kind === "rate-limit" ? "rate-limit" : "upstream-down",
         errorMessage,
-        isEn,
       );
       // If consecutive failures tripped the global circuit breaker and this session has fallback
       // routing available, skip local retry loops and hand straight to the fallback chain.
@@ -5075,12 +5434,8 @@ export class SessionService {
 
     const continuationText =
       classified.kind === "rate-limit"
-        ? isEn
-          ? "The previous turn hit a provider rate limit and is now resuming. Please continue from where you left off."
-          : "上一轮因模型限流中断，现已自动恢复重试，请接着刚才的进度继续完成任务。"
-        : isEn
-          ? "The previous turn hit a temporary upstream or network error and is now resuming. Please continue from where you left off."
-          : "上一轮因模型上游短暂故障或网络超时中断，现已自动恢复重试，请接着刚才的进度继续完成任务。";
+        ? "The previous turn hit a provider rate limit and is now resuming. Please continue from where you left off."
+        : "The previous turn hit a temporary upstream or network error and is now resuming. Please continue from where you left off.";
     const continuationInput: UserInput = {
       text: continuationText,
     };
@@ -5183,7 +5538,6 @@ export class SessionService {
     managed: ManagedSession,
     kind: "quota-exhausted" | "auth-or-region" | "rate-limit" | "upstream-down",
     errorMessage: string,
-    isEn: boolean,
   ): boolean {
     const provider = managed.model?.provider;
     const modelId = managed.model?.id;
@@ -5239,40 +5593,55 @@ export class SessionService {
     }
 
     if (entered && (kind === "quota-exhausted" || kind === "auth-or-region")) {
+      const t = createScopedTranslator(
+        SESSION_LOCALE_CATALOGS,
+        this.getConfigStore()?.read().language,
+      );
       const targetLabel = scope === "model" && modelId ? `${provider}/${modelId}` : provider;
       const untilText =
         entryUntil !== undefined
-          ? new Date(entryUntil).toLocaleString(isEn ? "en-US" : "zh-CN")
+          ? new Date(entryUntil).toLocaleString(t("dateLocale"))
           : "";
       const isAuth = kind === "auth-or-region";
       const requiresRelogin = isAuth && isCredentialReloginError(errorMessage);
       const loginCmd = `mira model provider login ${provider}`;
+      const title = requiresRelogin
+        ? t("notification.modelReloginTitle", { target: targetLabel })
+        : isAuth
+          ? t("notification.modelUnavailableTitle", { target: targetLabel })
+          : t("notification.modelQuotaTitle", { target: targetLabel });
+      const message = requiresRelogin
+        ? untilText
+          ? t("notification.modelReloginMessageUntil", {
+              target: targetLabel,
+              loginCmd,
+              until: untilText,
+            })
+          : t("notification.modelReloginMessage", {
+              target: targetLabel,
+              loginCmd,
+            })
+        : isAuth
+          ? untilText
+            ? t("notification.modelUnavailableMessageUntil", {
+                target: targetLabel,
+                until: untilText,
+              })
+            : t("notification.modelUnavailableMessage", {
+                target: targetLabel,
+              })
+          : untilText
+            ? t("notification.modelQuotaMessageUntil", {
+                target: targetLabel,
+                until: untilText,
+              })
+            : t("notification.modelQuotaMessage", { target: targetLabel });
       void this.kernel.services
         .tryGet<SessionNotificationSink>(NOTIFICATION_SERVICE_KEY)
         ?.notify({
           source: "core",
-          title: requiresRelogin
-            ? isEn
-              ? `Model provider sign-in expired: ${targetLabel}`
-              : `模型渠道登录已失效：${targetLabel}`
-            : isAuth
-              ? isEn
-                ? `Model provider unavailable: ${targetLabel}`
-                : `模型渠道不可用：${targetLabel}`
-              : isEn
-                ? `Model quota exhausted: ${targetLabel}`
-                : `模型额度已用尽：${targetLabel}`,
-          message: requiresRelogin
-            ? isEn
-              ? `${targetLabel} sign-in expired or credential refresh failed; please sign in again under Settings -> Models or run ${loginCmd}. New tasks will skip it${untilText ? ` until ${untilText}` : ""} and use backup models instead.`
-              : `${targetLabel} 登录状态已失效或凭据刷新失败，请在「设置 → 模型」中重新登录或运行 ${loginCmd}。新任务将${untilText ? `在 ${untilText} 前` : ""}自动避让并改用备用模型。`
-            : isAuth
-              ? isEn
-                ? `${targetLabel} hit an auth or region error. New tasks will skip it${untilText ? ` until ${untilText}` : ""} and use backup models instead.`
-                : `${targetLabel} 遇到鉴权或地区限制，新任务将${untilText ? `在 ${untilText} 前` : ""}自动避让并改用备用模型。`
-              : isEn
-                ? `New tasks skip ${targetLabel}${untilText ? ` until ${untilText}` : ""} and use backup models instead.`
-                : `${untilText ? `在 ${untilText} 之前，` : ""}新任务不再使用 ${targetLabel}，改用备用模型。`,
+          title,
+          message,
           tone: "warning",
           level: "warning",
           code: isAuth ? "model.auth-or-region" : "model.quota-exhausted",
@@ -5568,7 +5937,6 @@ export class SessionService {
     const resetAt = parseErrorResetAt(errorMessage, now);
     if (resetAt === undefined || resetAt <= now) return false;
 
-    const isEn = resolvePromptLanguage(configStore?.read().language) === "en";
     const delayMs = resetAt - now;
     managed.status = "running";
     managed.lastError = undefined;
@@ -5584,9 +5952,7 @@ export class SessionService {
     } satisfies SessionRuntimeEventPayload);
 
     const continuationInput: UserInput = {
-      text: isEn
-        ? "The provider usage window has reset and this turn is now resuming. Please continue from where you left off."
-        : "模型额度窗口已重置，现已自动恢复，请接着刚才的进度继续完成任务。",
+      text: "The provider usage window has reset and this turn is now resuming. Please continue from where you left off.",
     };
 
     const MAX_TIMEOUT_CHUNK_MS = 2_147_000_000;
@@ -5786,11 +6152,8 @@ export class SessionService {
       })
       .catch(ignoreError("events.append.modelFallback"));
 
-    const isEn = resolvePromptLanguage(configStore?.read().language) === "en";
     const continuationInput: UserInput = {
-      text: isEn
-        ? `The previous turn failed on model ${fromRef} and has switched to backup model ${toRef}. Please continue from where you left off.`
-        : `上一轮在模型 ${fromRef} 上失败，已自动切换到备用模型 ${toRef}，请接着刚才的进度继续完成任务。`,
+      text: `The previous turn failed on model ${fromRef} and has switched to backup model ${toRef}. Please continue from where you left off.`,
     };
     const fail = (cur: ManagedSession, err: unknown): void => {
       const msg = err instanceof Error ? err.message : String(err);
@@ -5878,6 +6241,12 @@ export class SessionService {
   private readonly persistedPromptBlobKeys = new Set<string>();
   private readonly persistedPrefixBlobKeys = new Set<string>();
   private readonly inFlightPrefixBlobWrites = new Map<string, Promise<void>>();
+
+  /** Cleanup may have deleted shared blobs, so the next save has to write them again. */
+  forgetPersistedBlobs(): void {
+    this.persistedPromptBlobKeys.clear();
+    this.persistedPrefixBlobKeys.clear();
+  }
 
   private ensurePrefixSnapshotBlobStored(
     store: Store,
@@ -6960,6 +7329,9 @@ export class SessionService {
       ...(managed.interruptReason
         ? { interruptReason: managed.interruptReason }
         : {}),
+      ...(managed.interruptReason === "user" && managed.interruptedBy
+        ? { interruptedBy: managed.interruptedBy }
+        : {}),
       activity: managed.activity,
       ...(managed.outcome ? { outcome: managed.outcome } : {}),
       ...(managed.delivery ? { delivery: managed.delivery } : {}),
@@ -7038,6 +7410,21 @@ export class SessionService {
       ...(managed.queuedPrompts.length > 0
         ? { queuedPrompts: [...managed.queuedPrompts] }
         : {}),
+      ...(() => {
+        const acceptedPending = managed.pendingTurnAdditions?.filter(
+          (e) =>
+            e.accepted &&
+            !e.settled &&
+            !e.commitWhenIdle &&
+            e.emitsConsumedEvent !== false,
+        );
+        if (!acceptedPending || acceptedPending.length === 0) return {};
+        return {
+          pendingTurnAdditions: acceptedPending.map((e) =>
+            this.toQueuedPromptItem(e.messageId, e.input, e.options, e.createdAt),
+          ),
+        };
+      })(),
       ...(managed.modelRole ? { modelRole: managed.modelRole } : {}),
       ...(managed.governedLeadCandidate
         ? { governedLeadCandidate: managed.governedLeadCandidate }
@@ -7160,19 +7547,54 @@ export class SessionService {
     if (!store) {
       return;
     }
-    const entries: Array<{
+    let allKeys: readonly string[] = [];
+    try {
+      allKeys = await store.kv.list(SESSION_KV_PREFIX);
+    } catch (err) {
+      this.sessionHydrationFailed = true;
+      throw err;
+    }
+    let entries: Array<{
       readonly key: string;
       readonly summary: PersistedSessionSummary | undefined;
-    }> = store.kv.listEntries
-      ? (await store.kv.listEntries<PersistedSessionSummary>(SESSION_KV_PREFIX)).map(
-          (e) => ({ key: e.key, summary: e.value }),
-        )
-      : await Promise.all(
-          (await store.kv.list(SESSION_KV_PREFIX)).map(async (key) => ({
-            key,
-            summary: await store.kv.get<PersistedSessionSummary>(key),
-          })),
-        );
+    }>;
+    if (store.kv.listEntries) {
+      try {
+        entries = (
+          await store.kv.listEntries<PersistedSessionSummary>(SESSION_KV_PREFIX)
+        ).map((e) => ({ key: e.key, summary: e.value }));
+      } catch (err) {
+        this.sessionHydrationFailed = true;
+        throw err;
+      }
+      const parsedKeys = new Set(entries.map((e) => e.key));
+      for (const k of allKeys) {
+        if (!parsedKeys.has(k)) {
+          this.sessionHydrationFailed = true;
+          break;
+        }
+      }
+    } else {
+      entries = await Promise.all(
+        allKeys.map(async (key) => {
+          try {
+            return {
+              key,
+              summary: await store.kv.get<PersistedSessionSummary>(key),
+            };
+          } catch {
+            this.sessionHydrationFailed = true;
+            return { key, summary: undefined };
+          }
+        }),
+      );
+    }
+    for (const { summary } of entries) {
+      if (!summary || typeof summary.id !== "string") {
+        this.sessionHydrationFailed = true;
+        break;
+      }
+    }
     const openTodoCounts = await this.readOpenTodoCounts(store);
     const agentRows = store.agents ? await store.agents.list() : [];
     const agentByChildSessionId = new Map<string, (typeof agentRows)[number]>();
@@ -7292,6 +7714,8 @@ export class SessionService {
                 summary.interruptReason === "system"
               ? summary.interruptReason
               : undefined;
+      const interruptedBy =
+        interruptReason === "user" ? parseInterruptedBy(summary.interruptedBy) : undefined;
       const initialActivity: SessionActivity =
         interrupted
           ? {
@@ -7392,6 +7816,7 @@ export class SessionService {
         lastError: wasRunning ? undefined : summary.lastError,
         ...(interrupted ? { interrupted: true } : {}),
         ...(interruptReason ? { interruptReason } : {}),
+        ...(interruptedBy ? { interruptedBy } : {}),
         activity: initialActivity,
         ...(summary.outcome ? { outcome: summary.outcome } : {}),
         ...(summary.delivery ? { delivery: summary.delivery } : {}),
@@ -7463,12 +7888,26 @@ export class SessionService {
         pendingApprovals: new Set(),
       pendingApprovalDetails: new Map(),
         pendingAsks: new Set(),
-        queuedPrompts: Array.isArray(summary.queuedPrompts)
-          ? summary.queuedPrompts.filter(
-              (q): q is QueuedPromptItem =>
-                typeof q?.id === "string" && typeof q.text === "string",
-            )
-          : [],
+        queuedPrompts: (() => {
+          const validQueued = Array.isArray(summary.queuedPrompts)
+            ? summary.queuedPrompts.filter(
+                (q): q is QueuedPromptItem =>
+                  typeof q?.id === "string" && typeof q.text === "string",
+              )
+            : [];
+          const validPending = Array.isArray(summary.pendingTurnAdditions)
+            ? summary.pendingTurnAdditions.filter(
+                (q): q is QueuedPromptItem =>
+                  typeof q?.id === "string" && typeof q.text === "string",
+              )
+            : [];
+          if (validPending.length === 0) return validQueued;
+          const seenIds = new Set(validQueued.map((q) => q.id));
+          return [
+            ...validPending.filter((q) => !seenIds.has(q.id)),
+            ...validQueued,
+          ];
+        })(),
         checkpoints: [],
       };
       this.registerManagedSession(managed);
@@ -7705,7 +8144,10 @@ export class SessionService {
         .then((res) =>
           res?.turn?.catch((err: unknown) => {
             logIgnoredError("session.autoResume.turn", err);
-            const isEn = isEnglishUiLanguage(this.getConfigStore()?.read().language);
+            const t = createScopedTranslator(
+              SESSION_LOCALE_CATALOGS,
+              this.getConfigStore()?.read().language,
+            );
             const errMsg = err instanceof Error ? err.message : String(err);
             this.kernel.services
               .tryGet<SessionNotificationSink>(NOTIFICATION_SERVICE_KEY)
@@ -7714,12 +8156,11 @@ export class SessionService {
                 category: "session",
                 level: "error",
                 tone: "danger",
-                title: isEn
-                  ? "Auto-resumed session failed"
-                  : "重启自动续跑会话失败",
-                message: isEn
-                  ? `Session ${id} failed after restart resume: ${errMsg.slice(0, 180)}`
-                  : `会话 ${id} 重启续跑后执行失败：${errMsg.slice(0, 180)}`,
+                title: t("notification.autoResumeTurnFailedTitle"),
+                message: t("notification.autoResumeTurnFailedMessage", {
+                  id,
+                  error: errMsg.slice(0, 180),
+                }),
                 navigate: { kind: "session", sessionId: id },
                 details: { sessionId: id, event: "restart_resume_turn_failed", error: errMsg.slice(0, 240) },
                 read: false,
@@ -7728,7 +8169,10 @@ export class SessionService {
         )
         .catch((err: unknown) => {
           logIgnoredError("session.autoResume", err);
-          const isEn = isEnglishUiLanguage(this.getConfigStore()?.read().language);
+          const t = createScopedTranslator(
+            SESSION_LOCALE_CATALOGS,
+            this.getConfigStore()?.read().language,
+          );
           const errMsg = err instanceof Error ? err.message : String(err);
           this.kernel.services
             .tryGet<SessionNotificationSink>(NOTIFICATION_SERVICE_KEY)
@@ -7737,12 +8181,11 @@ export class SessionService {
               category: "session",
               level: "error",
               tone: "danger",
-              title: isEn
-                ? "Failed to auto-resume session"
-                : "重启自动续跑会话启动失败",
-              message: isEn
-                ? `Failed to auto-resume session ${id}: ${errMsg.slice(0, 180)}`
-                : `会话 ${id} 重启自动续跑启动失败：${errMsg.slice(0, 180)}`,
+              title: t("notification.autoResumeFailedTitle"),
+              message: t("notification.autoResumeFailedMessage", {
+                id,
+                error: errMsg.slice(0, 180),
+              }),
               navigate: { kind: "session", sessionId: id },
               details: { sessionId: id, event: "restart_resume_failed", error: errMsg.slice(0, 240) },
               read: false,
@@ -7750,7 +8193,10 @@ export class SessionService {
         });
     }
     if (resumed.length > 0) {
-      const isEn = isEnglishUiLanguage(this.getConfigStore()?.read().language);
+      const t = createScopedTranslator(
+        SESSION_LOCALE_CATALOGS,
+        this.getConfigStore()?.read().language,
+      );
       this.kernel.services
         .tryGet<SessionNotificationSink>(NOTIFICATION_SERVICE_KEY)
         ?.recordEvent?.({
@@ -7758,12 +8204,10 @@ export class SessionService {
           category: "runtime",
           level: "info",
           tone: "brand",
-          title: isEn
-            ? "Auto-resumed interrupted sessions"
-            : "已自动续跑中断会话",
-          message: isEn
-            ? `Resumed ${resumed.length} session(s) interrupted by restart`
-            : `Core 重启后自动续跑了 ${resumed.length} 个中断会话`,
+          title: t("notification.autoResumedTitle"),
+          message: t("notification.autoResumedMessage", {
+            count: resumed.length,
+          }),
           ...(resumed.length === 1
             ? { navigate: { kind: "session", sessionId: resumed[0]! } }
             : {}),
@@ -7800,14 +8244,21 @@ export class SessionService {
       let events: readonly StoredEvent[] = readChronologicalTail(tailRaw, 400);
       if (
         tailRaw.length >= 400 &&
-        !events.some((e) => e.type === SESSION_USER_PROMPT_TOPIC)
+        !events.some(
+          (e) =>
+            e.type === SESSION_USER_PROMPT_TOPIC &&
+            (e.payload as SessionUserPromptPayload | undefined)?.addedToTurn !== true,
+        )
       ) {
         events = readChronologicalTail(await store.events.read({ streamId: sessionId }));
       }
 
       let lastPromptIdx = -1;
       for (let i = events.length - 1; i >= 0; i--) {
-        if (events[i]?.type === SESSION_USER_PROMPT_TOPIC) {
+        if (
+          events[i]?.type === SESSION_USER_PROMPT_TOPIC &&
+          (events[i]?.payload as SessionUserPromptPayload | undefined)?.addedToTurn !== true
+        ) {
           lastPromptIdx = i;
           break;
         }
@@ -7850,7 +8301,7 @@ export class SessionService {
       }
 
       const hasOpenAskTool = [...openTools.values()].some(
-        (name) => name === "ask",
+        (name) => name === "ask" || name === "mcp_sign_in",
       );
       const wasWaitingForUser =
         !hasTurnEnd && (hasOpenAskTool || openApprovals.size > 0);
@@ -8037,18 +8488,11 @@ export class SessionService {
                 const target =
                   typeof call.arguments.path === "string" ? call.arguments.path : "";
                 if (!parseInternalUrl(target)) {
-                  const isEn = isEnglishUiLanguage(
-                    this.kernel.services
-                      .tryGet<MiraConfigStore>("mira.config.store")
-                      ?.read().language,
-                  );
                   return {
                     content: [
                       {
                         type: "text" as const,
-                        text: isEn
-                          ? `Read-only reviewer role cannot write workspace files ("${target}"); use write("agent://<author>/fix", json) for peer direct-fix.`
-                          : `只读评审角色不可写入工作区文件（"${target}"）；返修请使用 write("agent://<原作者>/fix", json)。`,
+                        text: `Read-only reviewer role cannot write workspace files ("${target}"); use write("agent://<author>/fix", json) for peer direct-fix.`,
                       },
                     ],
                     isError: true,
@@ -8079,13 +8523,7 @@ export class SessionService {
                   content: [
                     {
                       type: "text" as const,
-                      text: isEnglishUiLanguage(
-                        this.kernel.services
-                          .tryGet<MiraConfigStore>("mira.config.store")
-                          ?.read().language,
-                      )
-                        ? `Team mode is on: the lead can only write virtual URLs (agent://, team://plan, proc://). Delegate writing "${target}" via \`task\`.`
-                        : `团队模式已开启：主控仅可写入虚拟 URL（agent://、team://plan、proc://）。请通过 \`task\` 委派写入 "${target}"。`,
+                      text: `Team mode is on: the lead can only write virtual URLs (agent://, team://plan, proc://). Delegate writing "${target}" via \`task\`.`,
                     },
                   ],
                   isError: true,
@@ -8423,7 +8861,8 @@ export class SessionService {
     this.kernel.events.emit(SESSION_COMPACTED_TOPIC, payload);
 
     if (!managed.parentSessionId) {
-      const isEn = isEnglishUiLanguage(
+      const t = createScopedTranslator(
+        SESSION_LOCALE_CATALOGS,
         this.kernel.services
           .tryGet<MiraConfigStore>("mira.config.store")
           ?.read().language,
@@ -8432,10 +8871,8 @@ export class SessionService {
         .tryGet<SessionNotificationSink>(NOTIFICATION_SERVICE_KEY)
         ?.notify({
           source: "core",
-          title: isEn ? "Context restored as summary" : "上下文已降级为摘要",
-          message: isEn
-            ? "Original session transcript could not be restored; continuing with a summary."
-            : "原会话记录无法恢复，上下文已降级为摘要继续。",
+          title: t("notification.contextDegradedTitle"),
+          message: t("notification.contextDegradedMessage"),
           tone: "warning",
           level: "info",
           skipInboxAlert: true,
@@ -9391,6 +9828,24 @@ export class SessionService {
     return isChildSession ? { ...base, idleWarming: false } : base;
   }
 
+  private buildUsageEventMeta(managed: ManagedSession): SessionUsageEventMeta {
+    const projectCwd = (managed.projectCwd || managed.cwd || "").trim();
+    const provider = managed.model?.provider?.trim();
+    const model =
+      managed.servedModel &&
+      managed.model?.id &&
+      managed.servedModel.via === managed.model.id
+        ? managed.servedModel.id.trim()
+        : managed.model?.id?.trim();
+    const title = managed.title?.trim();
+    return {
+      ...(projectCwd ? { projectCwd } : {}),
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      ...(title ? { title } : {}),
+    };
+  }
+
   private buildBackgroundUsageHandler(
     getSessionId: () => string | undefined,
   ): NonNullable<SessionOptions["onBackgroundUsage"]> {
@@ -9403,8 +9858,13 @@ export class SessionService {
         type: "usage",
         tokens,
         ...(cost !== undefined ? { cost } : {}),
+        background: true,
       };
-      const payload: SessionRuntimeEventPayload = { sessionId, event };
+      const payload: SessionRuntimeEventPayload = {
+        sessionId,
+        event,
+        usageMeta: this.buildUsageEventMeta(managed),
+      };
       this.kernel.events.emit(SESSION_EVENT_TOPIC, payload);
       const store = this.getStore();
       if (store) {
@@ -10302,6 +10762,23 @@ export class SessionService {
         "NO_MODEL_CONFIGURED",
         -32004,
         "没有可用模型，请在设置→模型里添加",
+      );
+    }
+
+    // A team lead needs Mira's team tools, delivered in-process or over the MCP bridge.
+    // Checked before any worktree or session record exists.
+    const runtimeCaps = runtime.capabilities();
+    if (
+      opts.teamMode === true &&
+      !rawParentSessionId &&
+      runtimeCaps.inProcessTools === false &&
+      !runtimeCaps.mcp
+    ) {
+      throw new AppError(
+        "CAPABILITY_UNSUPPORTED",
+        -32010,
+        `Runtime "${targetRuntimeId}" cannot run team mode: it supports neither in-process tools nor MCP`,
+        { runtimeId: targetRuntimeId, capability: "teamMode" },
       );
     }
 
@@ -11795,12 +12272,9 @@ export class SessionService {
       });
 
     if (shouldAutoContinue) {
-      const isEn = isEnglishUiLanguage(this.getConfigStore()?.read().language);
       const res = await this.continueSession(sessionId, {
         noticeKind: "cwd-moved",
-        prompt: isEn
-          ? `Working directory moved from ${previousCwd} to ${resolvedCwd}. Please continue.`
-          : `工作目录已从 ${previousCwd} 移动到 ${resolvedCwd}，请继续。`,
+        prompt: `Working directory moved from ${previousCwd} to ${resolvedCwd}. Please continue.`,
       });
       void res.turn.catch(ignoreError("move.autoContinue"));
     }
@@ -11852,6 +12326,7 @@ export class SessionService {
   }
 
   private registerManagedSession(managed: ManagedSession): void {
+    this.disposedSessionIds.delete(managed.id);
     this.sessions.set(managed.id, managed);
     if (managed.parentSessionId) {
       let bucket = this.childSessionIdsByParent.get(managed.parentSessionId);
@@ -11973,6 +12448,11 @@ export class SessionService {
     readonly lastActiveAt?: number;
     readonly createdAt: number;
     readonly metadata?: SessionSummary["metadata"];
+    readonly stallInfo?: {
+      readonly stalledAt: number;
+      readonly minutes?: number;
+      readonly toolName?: string;
+    };
   } | undefined {
     const managed = this.sessions.get(sessionId);
     if (!managed) return undefined;
@@ -11991,14 +12471,28 @@ export class SessionService {
       ...(managed.lastActiveAt !== undefined ? { lastActiveAt: managed.lastActiveAt } : {}),
       createdAt: managed.createdAt,
       ...(managed.metadata ? { metadata: managed.metadata } : {}),
+      ...(managed.isStalled && managed.stalledAt !== undefined
+        ? {
+            stallInfo: {
+              stalledAt: managed.stalledAt,
+              ...(managed.stallMinutes !== undefined
+                ? { minutes: managed.stallMinutes }
+                : {}),
+              ...(managed.stallToolName
+                ? { toolName: managed.stallToolName }
+                : {}),
+            },
+          }
+        : {}),
     };
   }
 
   /**
    * Zero-FS fast candidate scan for `AttentionService`: returns only active root
-   * sessions that currently need user outcome attention (`needs_user` / `blocked`)
-   * or failed (`error` / `lastError` without interruption), skipping archived/child
-   * sessions and avoiding 1,000+ `toSummary()` / `TeamModeService.getStatus` calls.
+   * sessions that currently need user outcome attention (`needs_user` / `blocked`),
+   * failed (`error` / `lastError` without interruption), or stalled while running,
+   * skipping archived/child sessions and avoiding 1,000+ `toSummary()` /
+   * `TeamModeService.getStatus` calls.
    */
   listAttentionSessionCandidates(): ReadonlyArray<
     NonNullable<ReturnType<SessionService["getAttentionSessionMeta"]>>
@@ -12010,9 +12504,14 @@ export class SessionService {
       if (
         managed.archived ||
         managed.parentSessionId ||
-        managed.status === "disposed" ||
-        managed.status === "running"
+        managed.status === "disposed"
       ) {
+        continue;
+      }
+      if (managed.status === "running") {
+        if (!managed.isStalled) continue;
+        const meta = this.getAttentionSessionMeta(managed.id);
+        if (meta) out.push(meta);
         continue;
       }
       const needsOutcome =
@@ -12072,7 +12571,9 @@ export class SessionService {
         // Snap forward to the first complete turn boundary (`session.user_prompt`) when present
         // so prepending older pages with `beforeSeq = earliestSeq` never splits or duplicates a turn.
         const firstPromptIdx = chronological.findIndex(
-          (e) => e.type === SESSION_USER_PROMPT_TOPIC,
+          (e) =>
+            e.type === SESSION_USER_PROMPT_TOPIC &&
+            (e.payload as SessionUserPromptPayload | undefined)?.addedToTurn !== true,
         );
         rawEvents =
           firstPromptIdx > 0 ? chronological.slice(firstPromptIdx) : chronological;
@@ -12340,10 +12841,14 @@ export class SessionService {
     return [...new Set([...mentioned, ...changed])].map((s) => this.toSummary(s));
   }
 
-  private collectDescendantSessions(rootSessionId: string): ManagedSession[] {
+  private collectDescendantSessions(
+    rootSessionId: string,
+    options?: { readonly includeDisposed?: boolean },
+  ): ManagedSession[] {
     const descendants: ManagedSession[] = [];
     const seen = new Set<string>([rootSessionId]);
     const queue: string[] = [rootSessionId];
+    const includeDisposed = options?.includeDisposed === true;
     for (let head = 0; head < queue.length; head++) {
       const parentId = queue[head]!;
       const childIds = this.childSessionIdsByParent.get(parentId);
@@ -12351,7 +12856,9 @@ export class SessionService {
       for (const childId of childIds) {
         if (seen.has(childId)) continue;
         const candidate = this.sessions.get(childId);
-        if (!candidate || candidate.status === "disposed") continue;
+        if (!candidate || (!includeDisposed && candidate.status === "disposed")) {
+          continue;
+        }
         seen.add(candidate.id);
         descendants.push(candidate);
         queue.push(candidate.id);
@@ -13661,6 +14168,7 @@ export class SessionService {
       target.archivedAt = now;
       target.interrupted = undefined;
       target.interruptReason = undefined;
+      this.clearStallState(target);
       if (target.parentSessionId) {
         const droppedKey =
           target.prefixSnapshotBlobKey ??
@@ -13764,59 +14272,560 @@ export class SessionService {
     });
   }
 
-  private isSessionBusyForCleanup(managed: ManagedSession): boolean {
-    if (managed.status === "running" || managed.activePrompt) {
+  /** True if startup hydration failed or the latest persisted-session health check failed (S3). */
+  hasSessionLoadFailure(): boolean {
+    return (
+      this.sessionHydrationFailed || this.lastPersistedCheckHealthy === false
+    );
+  }
+
+  private isValidPersistedSessionSummary(
+    val: unknown,
+  ): val is PersistedSessionSummary {
+    return (
+      val !== null &&
+      typeof val === "object" &&
+      typeof (val as { readonly id?: unknown }).id === "string" &&
+      (val as { readonly id: string }).id.length > 0
+    );
+  }
+
+  /**
+   * Re-checks persisted session KV records so corruption introduced after startup is also detected,
+   * and rebuilds persisted-only runtime references and persisted session IDs from the current store.
+   * Only startup `hydrateFromStore()` failures are sticky; post-startup failures recover on a later
+   * healthy check. Concurrent creates/deletes between `kv.list` and `kv.listEntries` are re-verified
+   * per suspicious key via `kv.get` (and `kv.list(key)` when `get` returns `undefined`).
+   */
+  async checkPersistedSessionsHealthy(): Promise<boolean> {
+    if (this.sessionHydrationFailed) {
+      this.lastPersistedCheckHealthy = false;
+      return false;
+    }
+    const store = this.getStore();
+    if (!store) {
+      this.persistedOnlyRuntimeRefs = new Set();
+      this.persistedSessionIds = new Set();
+      this.lastPersistedCheckHealthy = true;
       return true;
     }
-    if (managed.pendingApprovals.size > 0 || this.countPendingAsks(managed) > 0) {
+
+    const verifySuspiciousKey = async (
+      key: string,
+    ): Promise<
+      | { readonly ok: true; readonly summary?: PersistedSessionSummary }
+      | { readonly ok: false }
+    > => {
+      let reread: PersistedSessionSummary | undefined;
+      try {
+        reread = await store.kv.get<PersistedSessionSummary>(key);
+      } catch {
+        return { ok: false };
+      }
+      if (reread !== undefined) {
+        return this.isValidPersistedSessionSummary(reread)
+          ? { ok: true, summary: reread }
+          : { ok: false };
+      }
+      // `kv.get(key)` returned `undefined`: if `key` is no longer in `kv.list` it was
+      // concurrently deleted; if `kv.list` still contains it, the record is unreadable/corrupt.
+      const stillListed = await store.kv.list(key);
+      if (stillListed.includes(key)) {
+        return { ok: false };
+      }
+      return { ok: true };
+    };
+
+    try {
+      const allKeys = await store.kv.list(SESSION_KV_PREFIX);
+      const validSummaries = new Map<string, PersistedSessionSummary>();
+      if (store.kv.listEntries) {
+        const entries =
+          await store.kv.listEntries<PersistedSessionSummary>(SESSION_KV_PREFIX);
+        const entryByKey = new Map(entries.map((e) => [e.key, e.value]));
+        const keysToCheck = new Set<string>(allKeys);
+        for (const e of entries) {
+          keysToCheck.add(e.key);
+        }
+        for (const k of keysToCheck) {
+          const val = entryByKey.get(k);
+          if (this.isValidPersistedSessionSummary(val)) {
+            validSummaries.set(k, val);
+            continue;
+          }
+          const verified = await verifySuspiciousKey(k);
+          if (!verified.ok) {
+            this.lastPersistedCheckHealthy = false;
+            return false;
+          }
+          if (verified.summary) {
+            validSummaries.set(k, verified.summary);
+          }
+        }
+      } else {
+        for (const k of allKeys) {
+          const verified = await verifySuspiciousKey(k);
+          if (!verified.ok) {
+            this.lastPersistedCheckHealthy = false;
+            return false;
+          }
+          if (verified.summary) {
+            validSummaries.set(k, verified.summary);
+          }
+        }
+      }
+
+      const nextPersistedOnlyRefs = new Set<string>();
+      const nextPersistedSessionIds = new Set<string>();
+      for (const summary of validSummaries.values()) {
+        if (summary.status === "disposed") {
+          continue;
+        }
+        if (this.disposedSessionIds.has(summary.id)) {
+          continue;
+        }
+        nextPersistedSessionIds.add(summary.id);
+        const live = this.sessions.get(summary.id);
+        if (live && live.status !== "disposed") {
+          continue;
+        }
+        const rtSid =
+          typeof summary.runtimeSessionId === "string" &&
+          summary.runtimeSessionId.length > 0
+            ? summary.runtimeSessionId
+            : summary.id;
+        if (
+          typeof summary.runtimeId === "string" &&
+          summary.runtimeId.length > 0
+        ) {
+          nextPersistedOnlyRefs.add(`${summary.runtimeId}\0${rtSid}`);
+        }
+      }
+
+      this.persistedOnlyRuntimeRefs = nextPersistedOnlyRefs;
+      this.persistedSessionIds = nextPersistedSessionIds;
+      this.lastPersistedCheckHealthy = true;
+      return true;
+    } catch {
+      this.lastPersistedCheckHealthy = false;
+      return false;
+    }
+  }
+
+  /**
+   * Returns `true` unless `sessionId` is known to be permanently gone: returns `true` when
+   * persisted-session health is unknown/unhealthy (S3), when the session is still registered
+   * in `this.sessions` (any status, including in-progress `keepPersisted` or permanent dispose),
+   * or when a non-disposed persisted record is tracked.
+   */
+  hasPersistedOrLiveSession(sessionId: string): boolean {
+    if (!sessionId) {
       return true;
     }
-    const act = managed.activity.state;
-    if (
-      act === "thinking" ||
-      act === "tool" ||
-      act === "waiting_approval" ||
-      act === "waiting_input" ||
-      act === "waiting_agents" ||
-      act === "stalled"
-    ) {
+    if (this.sessionHydrationFailed || this.lastPersistedCheckHealthy !== true) {
       return true;
     }
-    const outcome = managed.outcome?.state;
-    if (
-      outcome === "needs_user" ||
-      outcome === "blocked" ||
-      outcome === "background"
-    ) {
+    if (this.disposedSessionIds.has(sessionId)) {
+      return false;
+    }
+    if (this.sessions.has(sessionId)) {
       return true;
     }
-    if (
-      this.countActiveSubagents(managed.id) > 0 ||
-      this.countRunningBashJobs(managed.id) > 0
-    ) {
-      return true;
+    return this.persistedSessionIds.has(sessionId);
+  }
+
+  /**
+   * Determines whether a runtime session file is still referenced by any non-disposed session,
+   * persisted-only session record, live runtime handle, rollback undo stash, or in-flight
+   * runtime disposal/rebind.
+   * Returns `"unknown"` unless startup hydration succeeded and the latest persisted-session
+   * health check passed (`lastPersistedCheckHealthy === true`) (S3).
+   */
+  getSessionStateForStorage(ref: StorageSessionRef): StorageSessionState {
+    if (this.sessionHydrationFailed || this.lastPersistedCheckHealthy !== true) {
+      return "unknown";
     }
+    const runtimeId = ref.runtimeId;
+    const runtimeSessionId = ref.runtimeSessionId;
+    if (!runtimeId || !runtimeSessionId) {
+      return "unknown";
+    }
+    const refKey = `${runtimeId}\0${runtimeSessionId}`;
+    if (this.disposingRuntimeRefs.has(refKey)) {
+      return "referenced";
+    }
+    if (this.persistedOnlyRuntimeRefs.has(refKey)) {
+      return "referenced";
+    }
+    for (const managed of this.sessions.values()) {
+      if (this.disposedSessionIds.has(managed.id)) {
+        continue;
+      }
+      if (
+        managed.runtimeId === runtimeId &&
+        (managed.runtimeSessionId ?? managed.id) === runtimeSessionId
+      ) {
+        return "referenced";
+      }
+      const liveRef = managed.runtimeSession?.ref;
+      if (
+        liveRef &&
+        liveRef.runtimeId === runtimeId &&
+        liveRef.sessionId === runtimeSessionId
+      ) {
+        return "referenced";
+      }
+      const undo = managed.rollbackUndo;
+      if (undo) {
+        if (
+          undo.previousRuntimeRef &&
+          undo.previousRuntimeRef.runtimeId === runtimeId &&
+          undo.previousRuntimeRef.runtimeSessionId === runtimeSessionId
+        ) {
+          return "referenced";
+        }
+        if (managed.runtimeId === runtimeId && managed.id === runtimeSessionId) {
+          return "referenced";
+        }
+        const pos = undo.runtimePosition as
+          | { readonly sessionId?: unknown }
+          | undefined;
+        if (
+          pos &&
+          typeof pos === "object" &&
+          typeof pos.sessionId === "string" &&
+          managed.runtimeId === runtimeId &&
+          pos.sessionId === runtimeSessionId
+        ) {
+          return "referenced";
+        }
+      }
+    }
+    return "unreferenced";
+  }
+
+  /** Collects deduplicated runtime session refs for a session and all of its descendants. */
+  collectRuntimeRefsForSessionTree(sessionId: string): readonly StorageSessionRef[] {
+    const managed = this.sessions.get(sessionId);
+    if (!managed) {
+      return [];
+    }
+    const seen = new Set<string>();
+    const out: StorageSessionRef[] = [];
+    const addRef = (runtimeId: string | undefined, runtimeSessionId: string | undefined) => {
+      if (!runtimeId || !runtimeSessionId) return;
+      const key = `${runtimeId}\0${runtimeSessionId}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ runtimeId, runtimeSessionId });
+    };
+    const nodes = [managed, ...this.collectDescendantSessions(sessionId)];
+    for (const node of nodes) {
+      addRef(node.runtimeId, node.runtimeSessionId ?? node.id);
+      if (node.runtimeSession?.ref) {
+        addRef(node.runtimeSession.ref.runtimeId, node.runtimeSession.ref.sessionId);
+      }
+      if (node.rollbackUndo?.previousRuntimeRef) {
+        addRef(
+          node.rollbackUndo.previousRuntimeRef.runtimeId,
+          node.rollbackUndo.previousRuntimeRef.runtimeSessionId,
+        );
+      }
+    }
+    return out;
+  }
+
+  private collectAncestorSessions(sessionId: string): ManagedSession[] {
+    const ancestors: ManagedSession[] = [];
+    const visited = new Set<string>([sessionId]);
+    let cur = this.sessions.get(sessionId)?.parentSessionId;
+    while (cur && !visited.has(cur)) {
+      visited.add(cur);
+      const parent = this.sessions.get(cur);
+      if (!parent) break;
+      ancestors.push(parent);
+      cur = parent.parentSessionId;
+    }
+    return ancestors;
+  }
+
+  private isSessionPinnedTree(managed: ManagedSession): boolean {
+    if (managed.pinned) return true;
+    for (const ancestor of this.collectAncestorSessions(managed.id)) {
+      if (ancestor.pinned) return true;
+    }
+    for (const child of this.collectDescendantSessions(managed.id)) {
+      if (child.pinned) return true;
+    }
+    return false;
+  }
+
+  private getSessionIsolationBlock(managed: ManagedSession): string | undefined {
+    const agentSvc = this.kernel.services.tryGet<{
+      listAgents?(): readonly {
+        readonly parentSessionId?: string;
+        readonly childSessionId?: string;
+        readonly isolation?: Readonly<Record<string, unknown>>;
+      }[];
+    }>("agents");
+    if (!agentSvc?.listAgents) return undefined;
+    const subtreeIds = new Set<string>([
+      managed.id,
+      ...this.collectDescendantSessions(managed.id).map((c) => c.id),
+    ]);
+    for (const rec of agentSvc.listAgents()) {
+      const isoStatus =
+        rec.isolation && typeof rec.isolation.status === "string"
+          ? rec.isolation.status
+          : undefined;
+      if (isoStatus !== "active" && isoStatus !== "patch_ready") {
+        continue;
+      }
+      if (
+        (rec.childSessionId && subtreeIds.has(rec.childSessionId)) ||
+        (rec.parentSessionId && subtreeIds.has(rec.parentSessionId))
+      ) {
+        return `subagent isolation is ${isoStatus}`;
+      }
+    }
+    return undefined;
+  }
+
+  private getSessionBusyReason(
+    managed: ManagedSession,
+    options?: { readonly checkAncestors?: boolean },
+  ): { readonly reason: StorageKeepReason; readonly detail?: string } | undefined {
     const unattendedSvc = this.kernel.services.tryGet<{
       hasPendingAttentionForSession?(sessionId: string): boolean;
     }>("unattended");
-    if (unattendedSvc?.hasPendingAttentionForSession?.(managed.id)) {
-      return true;
-    }
-    const descendants = this.collectDescendantSessions(managed.id);
-    for (const child of descendants) {
+    const secretarySvc = this.kernel.services.tryGet<{
+      hasPendingSwitchTarget?(sessionId: string): boolean;
+    }>("secretary");
+    const autopilotSvc = this.kernel.services.tryGet<{
+      isSessionManaged?(sessionId: string): boolean;
+    }>("autopilot");
+
+    const checkNode = (
+      node: ManagedSession,
+    ): { readonly reason: StorageKeepReason; readonly detail?: string } | undefined => {
       if (
-        child.status === "running" ||
-        child.activePrompt ||
-        child.pendingApprovals.size > 0 ||
-        this.countPendingAsks(child) > 0 ||
-        this.countActiveSubagents(child.id) > 0 ||
-        this.countRunningBashJobs(child.id) > 0 ||
-        unattendedSvc?.hasPendingAttentionForSession?.(child.id)
+        node.status === "running" ||
+        node.activePrompt ||
+        node.activity.state === "thinking" ||
+        node.activity.state === "tool" ||
+        node.activity.state === "stalled" ||
+        this.countActiveSubagents(node.id) > 0 ||
+        this.countRunningBashJobs(node.id) > 0
       ) {
-        return true;
+        return { reason: "running" };
+      }
+      if (secretarySvc?.hasPendingSwitchTarget?.(node.id)) {
+        return { reason: "waiting", detail: "pending secretary switch" };
+      }
+      if (autopilotSvc?.isSessionManaged?.(node.id)) {
+        return { reason: "in_use", detail: "managed by autopilot" };
+      }
+      if (
+        node.queuedPrompts.length > 0 ||
+        node.pendingApprovals.size > 0 ||
+        this.countPendingAsks(node) > 0 ||
+        node.activity.state === "waiting_approval" ||
+        node.activity.state === "waiting_input" ||
+        node.activity.state === "waiting_agents" ||
+        node.outcome?.state === "needs_user" ||
+        node.outcome?.state === "blocked" ||
+        node.outcome?.state === "background" ||
+        unattendedSvc?.hasPendingAttentionForSession?.(node.id)
+      ) {
+        return { reason: "waiting" };
+      }
+      return undefined;
+    };
+
+    const selfBusy = checkNode(managed);
+    if (selfBusy) return selfBusy;
+
+    for (const child of this.collectDescendantSessions(managed.id)) {
+      const childBusy = checkNode(child);
+      if (childBusy) return childBusy;
+    }
+
+    if (options?.checkAncestors) {
+      for (const ancestor of this.collectAncestorSessions(managed.id)) {
+        const ancestorBusy = checkNode(ancestor);
+        if (ancestorBusy) return ancestorBusy;
       }
     }
-    return false;
+
+    const isoDetail = this.getSessionIsolationBlock(managed);
+    if (isoDetail) {
+      return { reason: "undelivered", detail: isoDetail };
+    }
+    return undefined;
+  }
+
+  private getSubagentEligibilityBlock(
+    managed: ManagedSession,
+  ): { readonly reason: StorageKeepReason; readonly detail?: string; readonly endedAt?: number } | undefined {
+    const agentSvc = this.kernel.services.tryGet<{
+      listAgents?(): readonly {
+        readonly childSessionId?: string;
+        readonly status?: string;
+        readonly endedAt?: number;
+        readonly lastActivityAt?: number;
+        readonly isolation?: Readonly<Record<string, unknown>>;
+      }[];
+    }>("agents");
+    const allAgents = agentSvc?.listAgents?.() ?? [];
+    const byChildId = new Map(
+      allAgents
+        .filter((a) => typeof a.childSessionId === "string" && a.childSessionId.length > 0)
+        .map((a) => [a.childSessionId!, a]),
+    );
+    const ancestors = this.collectAncestorSessions(managed.id);
+    const rootAncestor =
+      ancestors.length > 0 ? ancestors[ancestors.length - 1] : undefined;
+    const isRootArchived = Boolean(
+      rootAncestor &&
+        !rootAncestor.parentSessionId &&
+        rootAncestor.archived === true,
+    );
+
+    const checkOne = (
+      child: ManagedSession,
+    ): { readonly reason: StorageKeepReason; readonly detail?: string } | undefined => {
+      const rec = byChildId.get(child.id);
+      if (!rec) {
+        return { reason: "unknown", detail: "no agent record for child session" };
+      }
+      const status = rec.status;
+      if (status === "queued" || status === "running") {
+        return { reason: "running", detail: `subagent status is ${status}` };
+      }
+      if (status === "waiting_approval") {
+        return { reason: "waiting", detail: "subagent is waiting for approval" };
+      }
+      if (status === "idle" || status === "aborted") {
+        if (!isRootArchived) {
+          return { reason: "in_use", detail: `subagent is continuable (${status})` };
+        }
+      } else if (status !== "expired" && status !== "failed" && status !== "killed") {
+        return { reason: "unknown", detail: `unrecognized subagent status: ${String(status)}` };
+      }
+      const isoStatus =
+        rec.isolation && typeof rec.isolation.status === "string"
+          ? rec.isolation.status
+          : undefined;
+      if (isoStatus === "active" || isoStatus === "patch_ready") {
+        return { reason: "undelivered", detail: `subagent isolation is ${isoStatus}` };
+      }
+      return undefined;
+    };
+
+    const selfBlock = checkOne(managed);
+    if (selfBlock) return selfBlock;
+    for (const desc of this.collectDescendantSessions(managed.id)) {
+      const descBlock = checkOne(desc);
+      if (descBlock) return descBlock;
+    }
+    return undefined;
+  }
+
+  private getPendingWorkWithDescendants(
+    managed: ManagedSession,
+  ): { readonly openTodos: number; readonly reminder: boolean } | undefined {
+    const automations = this.kernel.services.tryGet<{
+      hasPendingReminder?(sessionId: string): boolean;
+    }>("automations");
+    let openTodos = managed.openTodos ?? 0;
+    let reminder = automations?.hasPendingReminder?.(managed.id) === true;
+    for (const child of this.collectDescendantSessions(managed.id)) {
+      openTodos += child.openTodos ?? 0;
+      if (automations?.hasPendingReminder?.(child.id) === true) {
+        reminder = true;
+      }
+    }
+    return openTodos > 0 || reminder ? { openTodos, reminder } : undefined;
+  }
+
+  private resolveSessionLastUsedAt(managed: ManagedSession, targetKind: "roots" | "subagents"): number {
+    if (targetKind === "subagents") {
+      const agentSvc = this.kernel.services.tryGet<{
+        listAgents?(): readonly {
+          readonly childSessionId?: string;
+          readonly endedAt?: number;
+        }[];
+      }>("agents");
+      const rec = agentSvc?.listAgents?.().find((a) => a.childSessionId === managed.id);
+      if (typeof rec?.endedAt === "number" && Number.isFinite(rec.endedAt)) {
+        return rec.endedAt;
+      }
+    }
+    return managed.archivedAt ?? managed.lastActiveAt ?? managed.createdAt;
+  }
+
+  private recheckSessionSyncForDispose(
+    sessionId: string,
+    opts: {
+      readonly archivedOnly: boolean;
+      readonly includePinned: boolean;
+      readonly includeUndelivered: boolean;
+      readonly targetKind: "roots" | "subagents";
+      readonly cutoffAt?: number;
+    },
+  ):
+    | { readonly ok: true; readonly managed: ManagedSession }
+    | { readonly ok: false; readonly reason: StorageKeepReason; readonly detail?: string } {
+    const managed = this.sessions.get(sessionId);
+    if (!managed || managed.status === "disposed") {
+      return { ok: false, reason: "already_gone" };
+    }
+    if (opts.targetKind === "subagents") {
+      if (!managed.parentSessionId) {
+        return { ok: false, reason: "changed", detail: "not a subagent session" };
+      }
+      const subBlock = this.getSubagentEligibilityBlock(managed);
+      if (subBlock) {
+        return { ok: false, reason: subBlock.reason, detail: subBlock.detail };
+      }
+    } else if (managed.parentSessionId) {
+      return { ok: false, reason: "changed", detail: "not a root session" };
+    }
+    if (opts.archivedOnly && !managed.archived) {
+      return { ok: false, reason: "not_archived" };
+    }
+    if (!opts.includePinned && this.isSessionPinnedTree(managed)) {
+      return { ok: false, reason: "pinned" };
+    }
+    const busy = this.getSessionBusyReason(managed, {
+      checkAncestors: opts.targetKind === "subagents",
+    });
+    if (busy) {
+      return { ok: false, reason: busy.reason, detail: busy.detail };
+    }
+    if (!opts.includeUndelivered) {
+      const pendingWork = this.getPendingWorkWithDescendants(managed);
+      if (pendingWork) {
+        return pendingWork.openTodos > 0
+          ? {
+              ok: false,
+              reason: "open_todos",
+              detail: `${pendingWork.openTodos} unfinished todo item(s)`,
+            }
+          : { ok: false, reason: "waiting", detail: "pending reminder" };
+      }
+    }
+    if (opts.cutoffAt !== undefined) {
+      const lastUsed = this.resolveSessionLastUsedAt(managed, opts.targetKind);
+      if (lastUsed > opts.cutoffAt) {
+        return { ok: false, reason: "too_recent" };
+      }
+    }
+    return { ok: true, managed };
+  }
+
+  private isSessionBusyForCleanup(managed: ManagedSession): boolean {
+    return this.getSessionBusyReason(managed) !== undefined;
   }
 
   private async selectCleanTargets(options?: CleanSessionsOptions): Promise<{
@@ -13825,15 +14834,23 @@ export class SessionService {
     readonly skippedPinnedCount: number;
     readonly skippedActiveCount: number;
     readonly skippedUndelivered: CleanSkippedUndelivered[];
+    readonly skippedDetails: CleanSkippedDetail[];
     readonly groups: CleanSessionGroups;
     readonly groupOf: Map<string, keyof CleanArchivedCounts>;
   }> {
     const mode = options?.mode === "dispose" ? "dispose" : "archive";
     const dryRun = options?.dryRun === true;
     const includePinned = options?.includePinned === true;
+    const archivedOnly = options?.archivedOnly === true;
+    const targetKind = options?.targetKind === "subagents" ? "subagents" : "roots";
     const includeArchived =
-      mode === "dispose" ? options?.includeArchived === true : false;
+      archivedOnly || targetKind === "subagents"
+        ? true
+        : mode === "dispose"
+          ? options?.includeArchived === true
+          : false;
     const includeUndelivered = options?.includeUndelivered === true;
+    const now = options?.now ?? Date.now();
     const keepRecent =
       typeof options?.keepRecent === "number" &&
       Number.isFinite(options.keepRecent) &&
@@ -13841,13 +14858,16 @@ export class SessionService {
         ? Math.floor(options.keepRecent)
         : 0;
     const olderThanMs =
-      typeof options?.olderThanDays === "number" &&
-      Number.isFinite(options.olderThanDays) &&
-      options.olderThanDays > 0
-        ? options.olderThanDays * 24 * 60 * 60 * 1000
-        : undefined;
-    const cutoffAt =
-      olderThanMs !== undefined ? Date.now() - olderThanMs : undefined;
+      typeof options?.olderThanMs === "number" &&
+      Number.isFinite(options.olderThanMs) &&
+      options.olderThanMs > 0
+        ? options.olderThanMs
+        : typeof options?.olderThanDays === "number" &&
+            Number.isFinite(options.olderThanDays) &&
+            options.olderThanDays > 0
+          ? options.olderThanDays * 24 * 60 * 60 * 1000
+          : undefined;
+    const cutoffAt = olderThanMs !== undefined ? now - olderThanMs : undefined;
     const excludedIds = new Set(
       (options?.excludeSessionIds ?? []).filter(
         (id): id is string => typeof id === "string" && id.trim().length > 0,
@@ -13868,13 +14888,31 @@ export class SessionService {
 
     let skippedPinnedCount = 0;
     let skippedActiveCount = 0;
+    const skippedDetails: CleanSkippedDetail[] = [];
     const eligible: ManagedSession[] = [];
 
+    const pushSkipped = (
+      managed: ManagedSession,
+      reason: StorageKeepReason,
+      detail?: string,
+    ) => {
+      skippedDetails.push({
+        sessionId: managed.id,
+        title: managed.title ?? "",
+        reason,
+        ...(detail ? { detail } : {}),
+        lastUsedAt: this.resolveSessionLastUsedAt(managed, targetKind),
+      });
+    };
+
     for (const managed of this.sessions.values()) {
-      if (managed.status === "disposed" || managed.parentSessionId) {
+      if (this.disposedSessionIds.has(managed.id)) {
         continue;
       }
-      if (managed.archived && !includeArchived) {
+      if (targetKind === "roots" && managed.parentSessionId) {
+        continue;
+      }
+      if (targetKind === "subagents" && !managed.parentSessionId) {
         continue;
       }
       if (targetProjectPath !== undefined) {
@@ -13891,12 +14929,37 @@ export class SessionService {
       if (excludedIds.has(managed.id)) {
         continue;
       }
-      if (managed.pinned && !includePinned) {
-        skippedPinnedCount++;
+      if (archivedOnly) {
+        if (!managed.archived) {
+          if (allowlist?.has(managed.id)) {
+            pushSkipped(managed, "not_archived");
+          }
+          continue;
+        }
+      } else if (managed.archived && !includeArchived) {
         continue;
       }
-      if (this.isSessionBusyForCleanup(managed)) {
+      if (targetKind === "subagents") {
+        const subBlock = this.getSubagentEligibilityBlock(managed);
+        if (subBlock) {
+          if (subBlock.reason === "running" || subBlock.reason === "waiting") {
+            skippedActiveCount++;
+          }
+          pushSkipped(managed, subBlock.reason, subBlock.detail);
+          continue;
+        }
+      }
+      if (this.isSessionPinnedTree(managed) && !includePinned) {
+        skippedPinnedCount++;
+        pushSkipped(managed, "pinned");
+        continue;
+      }
+      const busy = this.getSessionBusyReason(managed, {
+        checkAncestors: targetKind === "subagents",
+      });
+      if (busy) {
         skippedActiveCount++;
+        pushSkipped(managed, busy.reason, busy.detail);
         continue;
       }
       eligible.push(managed);
@@ -13904,17 +14967,22 @@ export class SessionService {
 
     // Sort newest first so `keepRecent` preserves the N most recently active sessions
     eligible.sort((a, b) => {
-      const aAt = a.lastActiveAt ?? a.createdAt;
-      const bAt = b.lastActiveAt ?? b.createdAt;
+      const aAt = this.resolveSessionLastUsedAt(a, targetKind);
+      const bAt = this.resolveSessionLastUsedAt(b, targetKind);
       if (bAt !== aAt) return bAt - aAt;
       return b.createdAt - a.createdAt;
     });
 
     const afterKeep = keepRecent > 0 ? eligible.slice(keepRecent) : eligible;
-    const candidateTargets =
-      cutoffAt !== undefined
-        ? afterKeep.filter((m) => (m.lastActiveAt ?? m.createdAt) <= cutoffAt)
-        : afterKeep;
+    const candidateTargets: ManagedSession[] = [];
+    for (const m of afterKeep) {
+      const lastUsed = this.resolveSessionLastUsedAt(m, targetKind);
+      if (cutoffAt !== undefined && lastUsed > cutoffAt) {
+        pushSkipped(m, "too_recent");
+        continue;
+      }
+      candidateTargets.push(m);
+    }
 
     const skippedUndelivered: CleanSkippedUndelivered[] = [];
     const targets: ManagedSession[] = [];
@@ -13927,7 +14995,29 @@ export class SessionService {
       pendingWork: [] as string[],
     };
     const groupOf = new Map<string, keyof CleanArchivedCounts>();
-    if (includeUndelivered && !dryRun) {
+
+    if (targetKind === "subagents") {
+      for (const candidate of candidateTargets) {
+        const pendingWork = this.getPendingWorkWithDescendants(candidate);
+        if (pendingWork && !includeUndelivered) {
+          const reason: StorageKeepReason =
+            pendingWork.openTodos > 0 ? "open_todos" : "waiting";
+          const detail =
+            pendingWork.openTodos > 0
+              ? `${pendingWork.openTodos} unfinished todo item(s)`
+              : "pending reminder";
+          pushSkipped(candidate, reason, detail);
+          skippedUndelivered.push({
+            sessionId: candidate.id,
+            title: candidate.title ?? "",
+            state: "none",
+            reasons: [detail],
+          });
+          continue;
+        }
+        targets.push(candidate);
+      }
+    } else if (includeUndelivered && !dryRun) {
       targets.push(...candidateTargets);
     } else {
       // Live re-check (never the cached summary) with bounded parallelism: each check
@@ -13958,7 +15048,7 @@ export class SessionService {
         } else {
           group = "needsWrapUp";
         }
-        const pendingWork = this.getPendingWork(candidate);
+        const pendingWork = this.getPendingWorkWithDescendants(candidate);
         if (pendingWork && group !== "needsWrapUp" && group !== "undetermined") {
           group = "pendingWork";
         }
@@ -13979,18 +15069,28 @@ export class SessionService {
           targets.push(candidate);
           return;
         }
+        const reasons = [
+          ...(delivery.archivable ? [] : [delivery.reason ?? delivery.state]),
+          ...(pendingWork?.openTodos
+            ? [`${pendingWork.openTodos} unfinished todo item(s)`]
+            : []),
+          ...(pendingWork?.reminder ? ["pending reminder"] : []),
+        ];
         skippedUndelivered.push({
           sessionId: candidate.id,
           title: candidate.title ?? "",
           state: delivery.state,
-          reasons: [
-            ...(delivery.archivable ? [] : [delivery.reason ?? delivery.state]),
-            ...(pendingWork?.openTodos
-              ? [`${pendingWork.openTodos} unfinished todo item(s)`]
-              : []),
-            ...(pendingWork?.reminder ? ["pending reminder"] : []),
-          ],
+          reasons,
         });
+        const keepReason: StorageKeepReason =
+          pendingWork?.openTodos
+            ? "open_todos"
+            : pendingWork?.reminder
+              ? "waiting"
+              : delivery.state === "unknown"
+                ? "unknown"
+                : "undelivered";
+        pushSkipped(candidate, keepReason, reasons.join("; ") || undefined);
       });
     }
 
@@ -14000,6 +15100,7 @@ export class SessionService {
       skippedPinnedCount,
       skippedActiveCount,
       skippedUndelivered,
+      skippedDetails,
       groups,
       groupOf,
     };
@@ -14013,24 +15114,124 @@ export class SessionService {
     },
   ): Promise<CleanSessionsResult> {
     const dryRun = options?.dryRun === true;
+    const archivedOnly = options?.archivedOnly === true;
+    const includePinned = options?.includePinned === true;
+    const includeUndelivered = options?.includeUndelivered === true;
+    const targetKind = options?.targetKind === "subagents" ? "subagents" : "roots";
+    const now = options?.now ?? Date.now();
+    const olderThanMs =
+      typeof options?.olderThanMs === "number" &&
+      Number.isFinite(options.olderThanMs) &&
+      options.olderThanMs > 0
+        ? options.olderThanMs
+        : typeof options?.olderThanDays === "number" &&
+            Number.isFinite(options.olderThanDays) &&
+            options.olderThanDays > 0
+          ? options.olderThanDays * 24 * 60 * 60 * 1000
+          : undefined;
+    const cutoffAt = olderThanMs !== undefined ? now - olderThanMs : undefined;
+
     const {
       mode,
       targets,
-      skippedPinnedCount,
-      skippedActiveCount,
+      skippedPinnedCount: initialSkippedPinned,
+      skippedActiveCount: initialSkippedActive,
       skippedUndelivered,
+      skippedDetails,
       groups,
       groupOf,
     } = await this.selectCleanTargets(options);
 
-    const sessionIds = targets.map((m) => m.id);
+    let skippedPinnedCount = initialSkippedPinned;
+    let skippedActiveCount = initialSkippedActive;
+    const sessionIds: string[] = [];
+    const failedItems: CleanFailedItem[] = [];
     const archivedSessionIds: string[] = [];
     const archivedCounts = { archivable: 0, superseded: 0, orphanedPrs: 0 };
-    if (!dryRun) {
-      hooks?.beforeExecute?.(sessionIds);
+
+    if (dryRun) {
+      for (const t of targets) {
+        sessionIds.push(t.id);
+      }
+    } else {
+      hooks?.beforeExecute?.(targets.map((m) => m.id));
       if (mode === "dispose") {
         for (const target of targets) {
-          await this.disposeSession(target.id);
+          if (!includeUndelivered && targetKind === "roots") {
+            const delivery = await this.inspectSessionDelivery(target.id);
+            if (!delivery.archivable && delivery.state !== "none") {
+              const reason: StorageKeepReason =
+                delivery.state === "unknown" ? "unknown" : "undelivered";
+              const detail = delivery.reason ?? delivery.state;
+              skippedDetails.push({
+                sessionId: target.id,
+                title: target.title ?? "",
+                reason,
+                detail,
+              });
+              skippedUndelivered.push({
+                sessionId: target.id,
+                title: target.title ?? "",
+                state: delivery.state,
+                reasons: [detail],
+              });
+              continue;
+            }
+          }
+          // Synchronous re-check right before starting removal, with NO await in between (S2).
+          const syncCheck = this.recheckSessionSyncForDispose(target.id, {
+            archivedOnly,
+            includePinned,
+            includeUndelivered,
+            targetKind,
+            cutoffAt,
+          });
+          if (!syncCheck.ok) {
+            if (syncCheck.reason === "pinned") skippedPinnedCount++;
+            else if (
+              syncCheck.reason === "running" ||
+              syncCheck.reason === "waiting" ||
+              syncCheck.reason === "in_use"
+            ) {
+              skippedActiveCount++;
+            }
+            skippedDetails.push({
+              sessionId: target.id,
+              title: target.title ?? "",
+              reason: syncCheck.reason,
+              ...(syncCheck.detail ? { detail: syncCheck.detail } : {}),
+            });
+            continue;
+          }
+          // Claim disposed synchronously on the target and its descendants before any await
+          // inside disposeSession so neither root nor child can be pinned/prompted mid-dispose.
+          const claimed: Array<{
+            readonly managed: ManagedSession;
+            readonly prevStatus: ManagedSession["status"];
+          }> = [
+            { managed: syncCheck.managed, prevStatus: syncCheck.managed.status },
+            ...this.collectDescendantSessions(target.id).map((child) => ({
+              managed: child,
+              prevStatus: child.status,
+            })),
+          ];
+          for (const entry of claimed) {
+            entry.managed.status = "disposed";
+          }
+          try {
+            await this.disposeSession(target.id);
+            sessionIds.push(target.id);
+          } catch (err) {
+            for (const entry of claimed) {
+              if (this.sessions.get(entry.managed.id) === entry.managed) {
+                entry.managed.status = entry.prevStatus;
+              }
+            }
+            failedItems.push({
+              sessionId: target.id,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
         }
       } else {
         const batchCtx = createBatchWorktreeCleanupContext();
@@ -14046,6 +15247,7 @@ export class SessionService {
           },
         );
         for (const target of targets) {
+          sessionIds.push(target.id);
           archivedSessionIds.push(target.id);
           archivedCounts[groupOf.get(target.id) ?? "archivable"]++;
         }
@@ -14062,6 +15264,8 @@ export class SessionService {
       skippedActiveCount,
       skippedUndeliveredCount: skippedUndelivered.length,
       skippedUndelivered,
+      skippedDetails,
+      ...(failedItems.length > 0 ? { failedItems } : {}),
       ...(dryRun ? { groups } : {}),
       ...(!dryRun && mode === "archive"
         ? { archivedSessionIds, archivedCounts }
@@ -14125,6 +15329,12 @@ export class SessionService {
     };
   }
 
+  /** Reconnects one MCP server of a live session; returns the tool names now offered to the model. */
+  async reconnectMcpServer(sessionId: string, name: string): Promise<readonly string[]> {
+    const runtimeSession = this.requireSession(sessionId).runtimeSession;
+    return (await runtimeSession?.reconnectMcpServer?.(name)) ?? [];
+  }
+
   getSession(sessionId: string): SessionSummary | undefined {
     const managed = this.lookupManagedSession(sessionId);
     return managed ? this.toSummary(managed) : undefined;
@@ -14151,12 +15361,23 @@ export class SessionService {
     if (!store || managed.checkpoints.length > 0) {
       return;
     }
-    const rows = await store.events.read<SessionUserPromptPayload>({
-      streamId: managed.id,
-      type: SESSION_USER_PROMPT_TOPIC,
-    });
-    rows.forEach((row, idx) => {
+    let rows: readonly StoredEvent<SessionUserPromptPayload>[];
+    try {
+      rows = await store.events.read<SessionUserPromptPayload>({
+        streamId: managed.id,
+        type: SESSION_USER_PROMPT_TOPIC,
+      });
+    } catch (err: unknown) {
+      // Retry on the next turn instead of numbering turns from an empty history.
+      managed.checkpointsLoaded = false;
+      throw err;
+    }
+    let turnIdx = 0;
+    for (const row of rows) {
       const payload = row.payload;
+      if (payload?.addedToTurn === true) {
+        continue;
+      }
       const persisted = payload?.checkpoint;
       const origin = extractTurnOrigin(payload);
       managed.checkpoints.push({
@@ -14167,7 +15388,7 @@ export class SessionService {
         ...(origin ? { origin } : {}),
         eventSeq: row.seq,
         info: {
-          turnIndex: idx,
+          turnIndex: turnIdx++,
           cwd: persisted?.cwd ?? managed.cwd,
           ...(persisted?.gitSnapshotSha
             ? { gitSnapshotSha: persisted.gitSnapshotSha }
@@ -14179,7 +15400,7 @@ export class SessionService {
           ),
         },
       });
-    });
+    }
   }
 
   /**
@@ -14427,8 +15648,7 @@ export class SessionService {
     managed.interruptReason = undefined;
     managed.runningToolName = undefined;
     managed.lastApprovalAction = undefined;
-    managed.isStalled = false;
-    managed.stallDetail = undefined;
+    this.clearStallState(managed);
     managed.promptSuggestionSeq = (managed.promptSuggestionSeq ?? 0) + 1;
     if (managed.promptSuggestion !== undefined) {
       managed.promptSuggestion = undefined;
@@ -14503,40 +15723,49 @@ export class SessionService {
       }
     };
 
-    const compactPersistedToolOutput = (output: unknown): unknown => {
-      const MAX_PERSISTED_TOOL_OUTPUT_CHARS = 32_768;
-      if (typeof output === "string") {
-        if (output.length <= MAX_PERSISTED_TOOL_OUTPUT_CHARS) return output;
-        const head = output.slice(0, 24_576);
-        const tail = output.slice(-8_192);
-        return `${head}\n…[truncated ${output.length - 32_768} chars]…\n${tail}`;
+    const compactPersistedToolPayload = (
+      value: unknown,
+      maxChars = 16_384,
+    ): unknown => {
+      const headChars = Math.floor(maxChars * 0.75);
+      const tailChars = maxChars - headChars;
+      if (typeof value === "string") {
+        if (value.length <= maxChars) return value;
+        const head = value.slice(0, headChars);
+        const tail = value.slice(-tailChars);
+        return `${head}\n…[truncated ${value.length - maxChars} chars]…\n${tail}`;
       }
-      if (output && typeof output === "object") {
+      if (value && typeof value === "object") {
         try {
-          const serialized = JSON.stringify(output);
-          if (serialized.length <= MAX_PERSISTED_TOOL_OUTPUT_CHARS) {
-            return output;
+          const serialized = JSON.stringify(value);
+          if (serialized.length <= maxChars) {
+            return value;
           }
-          const head = serialized.slice(0, 24_576);
-          const tail = serialized.slice(-8_192);
-          return `${head}\n…[truncated ${serialized.length - 32_768} chars]…\n${tail}`;
+          const head = serialized.slice(0, headChars);
+          const tail = serialized.slice(-tailChars);
+          return `${head}\n…[truncated ${serialized.length - maxChars} chars]…\n${tail}`;
         } catch {
-          return output;
+          return value;
         }
       }
-      return output;
+      return value;
     };
 
     const pendingNonStructuralPayloads: SessionRuntimeEventPayload[] = [];
 
     const appendPersistedBatch = async (
       extraPayloads?: readonly SessionRuntimeEventPayload[],
+      extraRawItems?: readonly {
+        readonly type: string;
+        readonly streamId: string;
+        readonly payload: unknown;
+      }[],
     ): Promise<void> => {
       if (!store) return;
       const batch: Array<{
         readonly type: string;
         readonly streamId: string;
-        readonly payload: SessionRuntimeEventPayload;
+        readonly payload: unknown;
       }> = [];
       if (thinkingBuf.length > 0) {
         const text = thinkingBuf;
@@ -14578,6 +15807,11 @@ export class SessionService {
             streamId: sessionId,
             payload: extra,
           });
+        }
+      }
+      if (extraRawItems) {
+        for (const raw of extraRawItems) {
+          batch.push(raw);
         }
       }
       if (batch.length === 0) return;
@@ -14622,6 +15856,21 @@ export class SessionService {
       return next;
     };
 
+    const flushDeltaBuffersAndAppend = (
+      type: string,
+      payload: unknown,
+    ): Promise<void> => {
+      clearDeltaFlushTimer();
+      if (!store) {
+        return flushChain;
+      }
+      const next = flushChain.then(() =>
+        appendPersistedBatch(undefined, [{ type, streamId: sessionId, payload }]),
+      );
+      flushChain = next.catch(() => {});
+      return next;
+    };
+
     const scheduleDeltaFlush = (): void => {
       if (!store) return;
       if (thinkingBuf.length + textBuf.length >= DELTA_FLUSH_CHAR_THRESHOLD) {
@@ -14636,6 +15885,7 @@ export class SessionService {
       }
     };
 
+    let currentTurnRun: Promise<void> | undefined;
     const run = (async () => {
       const turnPrepStartedAt = Date.now();
       const turnPrepPhases: Record<string, number> = {};
@@ -15253,16 +16503,96 @@ export class SessionService {
           string,
           readonly import("@mira/runtime-api").ToolProgressStep[]
         >();
+        const inFlightToolIds = new Set<string>();
+        const deferredAddedCommits: PendingTurnAddition[] = [];
+        const commitAddedPromptNow = async (
+          entry: PendingTurnAddition,
+        ): Promise<void> => {
+          if (entry.settled) return;
+          const committedIds = (managed.committedAddToTurnIds ??= new Set());
+          if (committedIds.has(entry.messageId)) {
+            entry.settled = true;
+            return;
+          }
+          entry.settled = true;
+          committedIds.add(entry.messageId);
+          if (committedIds.size > 500) {
+            const oldest = committedIds.values().next().value;
+            if (oldest !== undefined) committedIds.delete(oldest);
+          }
+          if (managed.pendingTurnAdditions) {
+            const idx = managed.pendingTurnAdditions.indexOf(entry);
+            if (idx >= 0) managed.pendingTurnAdditions.splice(idx, 1);
+          }
+          const addedPayload: SessionUserPromptPayload = {
+            sessionId,
+            text: entry.input.text,
+            ...(entry.input.attachments
+              ? { attachments: entry.input.attachments }
+              : {}),
+            addedToTurn: true,
+            messageId: entry.messageId,
+            ...(entry.options?.source ? { source: entry.options.source } : {}),
+            ...(entry.options?.programmatic ? { programmatic: true } : {}),
+            ...(entry.options?.display ? { display: entry.options.display } : {}),
+            ...(managed.model ? { model: managed.model } : {}),
+          };
+          if (this.isSessionDisposed(managed)) {
+            return;
+          }
+          await flushDeltaBuffersAndAppend(
+            SESSION_USER_PROMPT_TOPIC,
+            addedPayload,
+          );
+          if (this.isSessionDisposed(managed)) {
+            return;
+          }
+          this.persistSessionSummary(managed);
+          this.kernel.events.emit(SESSION_USER_PROMPT_TOPIC, addedPayload);
+        };
+        const flushDeferredAddedCommits = async (): Promise<void> => {
+          if (deferredAddedCommits.length === 0) return;
+          const batch = deferredAddedCommits.splice(0);
+          for (const entry of batch) {
+            await commitAddedPromptNow(entry);
+          }
+        };
+        managed.addToTurnCommitHook = async (entry) => {
+          if (entry.settled) return;
+          if (inFlightToolIds.size > 0) {
+            entry.commitWhenIdle = true;
+            if (!deferredAddedCommits.includes(entry)) {
+              deferredAddedCommits.push(entry);
+            }
+            return;
+          }
+          await commitAddedPromptNow(entry);
+        };
         managed.activeRuntimeTurn = true;
         try {
         for await (const event of runtimeSession.prompt(runtimeInput)) {
           if (managed.status === "disposed") {
             break;
           }
+          if (event.type === "input.consumed") {
+            const entry = managed.pendingTurnAdditions?.find(
+              (e) => e.messageId === event.messageId && !e.settled,
+            );
+            if (entry) {
+              if (inFlightToolIds.size > 0) {
+                entry.commitWhenIdle = true;
+                if (!deferredAddedCommits.includes(entry)) {
+                  deferredAddedCommits.push(entry);
+                }
+              } else {
+                await commitAddedPromptNow(entry);
+              }
+            }
+            continue;
+          }
           const eventNow = Date.now();
           if (managed.isStalled) {
-            managed.isStalled = false;
-            managed.stallDetail = undefined;
+            this.clearStallState(managed);
           }
           if (event.type === "text.delta") {
             commitPendingPrefixNotice();
@@ -15286,6 +16616,7 @@ export class SessionService {
               this.refreshActivity(managed, eventNow, true);
             }
           } else if (event.type === "tool.start") {
+            inFlightToolIds.add(event.id);
             commitPendingPrefixNotice();
             managed.runningToolName = event.name;
             this.recordWorktreeAddEvidence(managed, rootForWorktree, event.id, event.input);
@@ -15306,6 +16637,7 @@ export class SessionService {
           }
           let effectiveApprovalDetail: unknown;
           if (event.type === "tool.end") {
+            inFlightToolIds.delete(event.id);
             this.scheduleFinishOpaqueWriteSnapshot(managed, event.id);
             if (managed.runningToolName) {
               managed.runningToolName = undefined;
@@ -15346,9 +16678,23 @@ export class SessionService {
               ...(sessionBranches.length > 0 ? { sessionBranches } : {}),
               ...(customHardGates.length > 0 ? { customHardGates } : {}),
             });
+            const effects: ApprovalEffects = {
+              // Review mode asks every time, so a session grant changes nothing.
+              ...(managed.permissionMode === "review"
+                ? { approvalGrant: "request" as const }
+                : {}),
+              ...(this.getRuntimeCapabilities(managed.runtimeId)
+                .approvalDenyReason
+                ? {}
+                : { approvalNoteDropped: true as const }),
+            };
+            if (Object.keys(effects).length > 0) {
+              effectiveApprovalDetail = { ...(rawDetail ?? {}), ...effects };
+            }
             if (hardGate.gated) {
               effectiveApprovalDetail = {
                 ...(rawDetail ?? {}),
+                ...effects,
                 userOnly: true,
                 hardGate: true,
                 ...(hardGate.category
@@ -15410,14 +16756,10 @@ export class SessionService {
                   earlyClassified.kind === "quota-exhausted" ||
                   earlyClassified.kind === "auth-or-region"
                 ) {
-                  const cfgStore =
-                    this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
-                  const isEn = resolvePromptLanguage(cfgStore?.read().language) === "en";
                   this.recordGlobalModelFailure(
                     managed,
                     earlyClassified.kind,
                     endedWithError,
-                    isEn,
                   );
                   preRecordedHardCooldown = true;
                 }
@@ -15431,6 +16773,9 @@ export class SessionService {
               ? {
                   cwd: managed.worktree?.path || managed.cwd || os.homedir(),
                 }
+              : {}),
+            ...(enrichedEvent.type === "usage"
+              ? { usageMeta: this.buildUsageEventMeta(managed) }
               : {}),
           };
           this.kernel.events.emit(SESSION_EVENT_TOPIC, payload);
@@ -15471,7 +16816,7 @@ export class SessionService {
                 event.input !== undefined
                   ? {
                       ...enrichedEvent,
-                      input: compactPersistedToolOutput(event.input),
+                      input: compactPersistedToolPayload(event.input, 16_384),
                     }
                   : enrichedEvent;
               await flushDeltaBuffers({
@@ -15479,13 +16824,28 @@ export class SessionService {
                 event: compactedStart,
               });
             } else if (event.type === "tool.end") {
-              const compactedEvent =
-                "output" in enrichedEvent
-                  ? {
-                      ...enrichedEvent,
-                      output: compactPersistedToolOutput(enrichedEvent.output),
-                    }
-                  : enrichedEvent;
+              let compactedEvent = enrichedEvent;
+              if ("output" in compactedEvent) {
+                compactedEvent = {
+                  ...compactedEvent,
+                  output: compactPersistedToolPayload(
+                    compactedEvent.output,
+                    16_384,
+                  ),
+                };
+              }
+              if (
+                "error" in compactedEvent &&
+                typeof compactedEvent.error === "string"
+              ) {
+                compactedEvent = {
+                  ...compactedEvent,
+                  error: compactPersistedToolPayload(
+                    compactedEvent.error,
+                    8_192,
+                  ) as string,
+                };
+              }
               await flushDeltaBuffers({
                 ...payload,
                 event: compactedEvent,
@@ -15493,6 +16853,10 @@ export class SessionService {
             } else {
               await flushDeltaBuffers(payload);
             }
+          }
+
+          if (event.type === "tool.end" && inFlightToolIds.size === 0) {
+            await flushDeferredAddedCommits();
           }
 
           if (event.type === "model.resolved") {
@@ -15509,6 +16873,23 @@ export class SessionService {
             if (contextTokens > 0) {
               latestContextTokens = contextTokens;
               managed.lastObservedContextTokens = contextTokens;
+            }
+            if (managed.activity.state === "stalled") {
+              this.refreshActivity(managed, eventNow, true);
+            }
+          }
+
+          if (event.type === "compaction.start") {
+            managed.runtimeCompacting = true;
+            if (managed.activity.state === "stalled") {
+              this.refreshActivity(managed, eventNow, true);
+            }
+          }
+
+          if (event.type === "compaction.end") {
+            managed.runtimeCompacting = false;
+            if (managed.activity.state === "stalled") {
+              this.refreshActivity(managed, eventNow, true);
             }
           }
 
@@ -15536,6 +16917,9 @@ export class SessionService {
         }
         } finally {
           managed.activeRuntimeTurn = false;
+          managed.runtimeCompacting = false;
+          managed.addToTurnCommitHook = undefined;
+          await flushDeferredAddedCommits();
         }
         if (endedReason === "done") {
           commitPendingPrefixNotice();
@@ -15559,8 +16943,7 @@ export class SessionService {
         await this.detectWorktreeForTurn(managed, rootForWorktree, baselineWorktrees, true);
         if (managed.status !== "disposed") {
           managed.runningToolName = undefined;
-          managed.isStalled = false;
-          managed.stallDetail = undefined;
+          this.clearStallState(managed);
           this.clearPendingApprovalsForSession(managed, "Turn ended");
           managed.lastActiveAt = Date.now();
           if (assistantTurnText.trim().length > 0) {
@@ -15759,14 +17142,10 @@ export class SessionService {
               earlyClassified.kind === "quota-exhausted" ||
               earlyClassified.kind === "auth-or-region"
             ) {
-              const cfgStore =
-                this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
-              const isEn = resolvePromptLanguage(cfgStore?.read().language) === "en";
               this.recordGlobalModelFailure(
                 managed,
                 earlyClassified.kind,
                 message,
-                isEn,
               );
               preRecordedHardCooldown = true;
             }
@@ -15792,8 +17171,7 @@ export class SessionService {
             }
           }
           managed.runningToolName = undefined;
-          managed.isStalled = false;
-          managed.stallDetail = undefined;
+          this.clearStallState(managed);
           this.clearPendingApprovalsForSession(managed, message);
           managed.lastActiveAt = Date.now();
 
@@ -15843,6 +17221,49 @@ export class SessionService {
           this.refreshActivity(managed, Date.now(), true);
         }
         this.emitActivityChanged(sessionId);
+        // Drain any accepted mid-turn additions whose `input.consumed` never arrived
+        // before this turn ended (for example, turn-end race or abort).
+        let requeuedFromTurn = false;
+        if (managed.pendingTurnAdditions && managed.pendingTurnAdditions.length > 0) {
+          const remaining: PendingTurnAddition[] = [];
+          const keep: PendingTurnAddition[] = [];
+          for (const entry of managed.pendingTurnAdditions) {
+            if (!entry.settled && entry.turn === currentTurnRun) {
+              if (entry.inFlight) {
+                entry.turnEndedWhileInFlight = true;
+                entry.turnEndedReason = endedReason;
+                keep.push(entry);
+              } else if (entry.emitsConsumedEvent !== false) {
+                entry.settled = true;
+                remaining.push(entry);
+              } else {
+                keep.push(entry);
+              }
+            } else if (!entry.settled) {
+              keep.push(entry);
+            }
+          }
+          managed.pendingTurnAdditions = keep.length > 0 ? keep : undefined;
+          if (remaining.length > 0 && managed.status !== "disposed") {
+            const items = remaining.map((e) =>
+              this.toQueuedPromptItem(e.messageId, e.input, e.options, e.createdAt),
+            );
+            managed.queuedPrompts.unshift(...items);
+            requeuedFromTurn = true;
+            this.emitQueueUpdated(managed);
+            if (
+              endedReason === "done" &&
+              !managed.manualAbort &&
+              !managed.steeringInProgress &&
+              !managed.contextHandoffPending &&
+              !managed.contextHandoffInProgress &&
+              !this.draining
+            ) {
+              outcomeReminderTurn = undefined;
+              managed.status = "idle";
+            }
+          }
+        }
         if (outcomeReminderTurn && managed.status === "running") {
           this.sendOutcomeReminder(managed, outcomeReminderTurn);
         } else if (
@@ -15851,8 +17272,9 @@ export class SessionService {
           !managed.manualAbort &&
           !managed.contextHandoffPending &&
           !managed.contextHandoffInProgress &&
-          endedReason !== "aborted" &&
-          endedReason !== "interrupted" &&
+          (requeuedFromTurn
+            ? endedReason === "done"
+            : endedReason !== "aborted" && endedReason !== "interrupted") &&
           managed.queuedPrompts.length > 0 &&
           !this.draining
         ) {
@@ -15864,14 +17286,51 @@ export class SessionService {
     })();
 
     managed.manualAbort = false;
+    currentTurnRun = run;
     managed.activePrompt = run;
     managed.activePromptSource = turnSource;
+    // A failure while preparing the turn skips the turn's own cleanup. Without this,
+    // everything waiting for `activePrompt` to clear would spin on the rejected promise.
+    run.catch((err: unknown) => {
+      if (managed.activePrompt !== run) return;
+      managed.activePrompt = undefined;
+      managed.activePromptSource = undefined;
+      if (managed.status === "running") {
+        managed.status = "error";
+        managed.lastError =
+          (err instanceof Error ? err.message : String(err)) || "Turn failed";
+      }
+      this.refreshActivity(managed, Date.now(), true);
+      this.persistSessionSummary(managed);
+      this.emitActivityChanged(sessionId);
+      this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(managed));
+    });
     this.emitActivityChanged(sessionId);
     return run;
   }
 
   private queueSeq = 0;
+  private addToTurnSeq = 0;
   private draining = false;
+
+  private toQueuedPromptItem(
+    id: string,
+    input: UserInput,
+    options?: PromptTurnOptions,
+    createdAt: number = Date.now(),
+  ): QueuedPromptItem {
+    const origin = extractTurnOrigin(options);
+    return {
+      id,
+      text: input.text,
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+      ...(options?.runtimeText !== undefined
+        ? { runtimeText: options.runtimeText }
+        : {}),
+      ...(origin ?? {}),
+      createdAt,
+    };
+  }
 
   private emitQueueUpdated(managed: ManagedSession): void {
     const payload: SessionQueueUpdatedPayload = {
@@ -16215,6 +17674,388 @@ export class SessionService {
     }
   }
 
+  supportsAddToTurn(sessionId: string): {
+    readonly supported: boolean;
+    readonly attachments: boolean;
+    readonly runtimeId?: string;
+  } {
+    const managed = this.sessions.get(sessionId);
+    if (!managed) return { supported: false, attachments: false };
+    try {
+      const rt = this.getRuntimeService().get(managed.runtimeId);
+      const caps = rt?.capabilities();
+      return {
+        supported: caps?.addToTurn === true,
+        attachments: caps?.addToTurnAttachments === true,
+        runtimeId: managed.runtimeId,
+      };
+    } catch {
+      return { supported: false, attachments: false, runtimeId: managed.runtimeId };
+    }
+  }
+
+  /**
+   * Adds a user message to the currently running turn without aborting the turn
+   * or its current action. Throws `CAPABILITY_UNSUPPORTED` when the runtime does
+   * not support adding mid-turn (or attachments mid-turn) instead of falling
+   * back to interrupting. If the turn finishes before taking the message in,
+   * the message is sent as the next turn (or kept queued if aborted/errored/
+   * handoff/draining) so it is neither lost nor sent twice.
+   */
+  async addToTurn(
+    sessionId: string,
+    opts: {
+      readonly input: UserInput;
+      readonly requestId?: string;
+      readonly promptOptions?: PromptTurnOptions;
+    },
+  ): Promise<AddToTurnResult & { readonly turn?: Promise<void> }> {
+    const managed = this.requireSession(sessionId);
+    if (managed.status === "disposed") {
+      throw new AppError(
+        "SESSION_DISPOSED",
+        -32003,
+        `Session "${sessionId}" is disposed`,
+        { sessionId },
+      );
+    }
+    this.assertNotIncompleteAgentChild(managed);
+    if (managed.metadata?.role === "secretary" && this.isSecretaryDisabled()) {
+      throw new AppError(
+        "SECRETARY_DISABLED",
+        -32054,
+        "Secretary plugin is disabled. Enable the secretary plugin to continue.",
+      );
+    }
+
+    const reqId = opts.requestId?.trim() || undefined;
+    const contentSig = reqId
+      ? undefined
+      : JSON.stringify({
+          text: opts.input.text,
+          attachments: opts.input.attachments ?? [],
+        });
+    if (reqId) {
+      const cached = managed.addToTurnRecentResults?.get(reqId);
+      if (cached) {
+        return { ...cached, deduped: true };
+      }
+      const inFlight = managed.addToTurnInFlight?.get(reqId);
+      if (inFlight) {
+        const res = await inFlight;
+        return { ...res, deduped: true };
+      }
+    } else if (contentSig) {
+      const inFlight = managed.addToTurnInFlightBySig?.get(contentSig);
+      if (inFlight) {
+        const res = await inFlight;
+        return { ...res, deduped: true };
+      }
+    }
+
+    const execute = async (): Promise<
+      AddToTurnResult & { readonly turn?: Promise<void> }
+    > => {
+      const rt = this.getRuntimeService().get(managed.runtimeId);
+      if (!rt) {
+        throw new AppError(
+          "RUNTIME_UNAVAILABLE",
+          -32004,
+          `Runtime "${managed.runtimeId}" is not available or has been disabled`,
+          { sessionId, runtimeId: managed.runtimeId },
+        );
+      }
+      const caps = rt.capabilities();
+      if (caps.addToTurn !== true) {
+        throw new AppError(
+          "CAPABILITY_UNSUPPORTED",
+          -32004,
+          `Runtime "${managed.runtimeId}" does not support adding a message to a running turn`,
+          { capability: "addToTurn", runtimeId: managed.runtimeId },
+        );
+      }
+      if (
+        opts.input.attachments &&
+        opts.input.attachments.length > 0 &&
+        caps.addToTurnAttachments !== true
+      ) {
+        throw new AppError(
+          "CAPABILITY_UNSUPPORTED",
+          -32004,
+          `Runtime "${managed.runtimeId}" does not support attachments when adding a message to a running turn`,
+          { capability: "addToTurnAttachments", runtimeId: managed.runtimeId },
+        );
+      }
+
+      const enrichedAttachments = this.getAttachmentService().enrichPromptAttachments(
+        opts.input.text,
+        managed.cwd,
+        opts.input.attachments,
+      );
+      const effectiveInput: UserInput = enrichedAttachments
+        ? { text: opts.input.text, attachments: enrichedAttachments }
+        : { text: opts.input.text };
+      const messageId = `add-${++this.addToTurnSeq}-${Date.now()}`;
+
+      const enqueueFront = (id: string): AddToTurnResult => {
+        const item = this.toQueuedPromptItem(
+          id,
+          effectiveInput,
+          opts.promptOptions,
+        );
+        managed.queuedPrompts.unshift(item);
+        this.emitQueueUpdated(managed);
+        return {
+          accepted: true,
+          status: "queued",
+          messageId: id,
+          queueId: item.id,
+          position: 1,
+        };
+      };
+
+      const fallbackAsNextMessage = async (
+        id: string,
+      ): Promise<AddToTurnResult & { readonly turn?: Promise<void> }> => {
+        if (this.isSessionDisposed(managed)) {
+          throw new AppError(
+            "SESSION_DISPOSED",
+            -32003,
+            `Session "${sessionId}" is disposed`,
+            { sessionId },
+          );
+        }
+        const canStartNow = () =>
+          managed.status !== "running" &&
+          !managed.activePrompt &&
+          !managed.contextHandoffInProgress &&
+          managed.queuedPrompts.length === 0 &&
+          !this.draining;
+        if (canStartNow()) {
+          await this.ensureSessionModel(sessionId);
+          if (this.isSessionDisposed(managed)) {
+            throw new AppError(
+              "SESSION_DISPOSED",
+              -32003,
+              `Session "${sessionId}" is disposed`,
+              { sessionId },
+            );
+          }
+          if (canStartNow()) {
+            const turn = this.beginPrompt(
+              sessionId,
+              effectiveInput,
+              opts.promptOptions,
+            );
+            return {
+              accepted: true,
+              status: "started",
+              messageId: id,
+              turn,
+            };
+          }
+        }
+        return enqueueFront(id);
+      };
+
+      if (
+        managed.contextHandoffInProgress ||
+        managed.contextHandoffPending ||
+        managed.runtimeCompacting
+      ) {
+        return enqueueFront(messageId);
+      }
+      if (!managed.activePrompt || managed.status !== "running") {
+        return fallbackAsNextMessage(messageId);
+      }
+      if (managed.manualAbort || !managed.activeRuntimeTurn || !managed.runtimeSession) {
+        return enqueueFront(messageId);
+      }
+      const runtimeSession = managed.runtimeSession;
+      if (typeof runtimeSession.addToTurn !== "function") {
+        throw new AppError(
+          "CAPABILITY_UNSUPPORTED",
+          -32004,
+          `Runtime "${managed.runtimeId}" does not support adding a message to a running turn`,
+          { capability: "addToTurn", runtimeId: managed.runtimeId },
+        );
+      }
+
+      const removePendingEntry = (target: PendingTurnAddition): void => {
+        if (!managed.pendingTurnAdditions) return;
+        const idx = managed.pendingTurnAdditions.indexOf(target);
+        if (idx >= 0) managed.pendingTurnAdditions.splice(idx, 1);
+        if (managed.pendingTurnAdditions.length === 0) {
+          managed.pendingTurnAdditions = undefined;
+        }
+      };
+
+      const settleAfterTurnEnd = (
+        id: string,
+        turnEndedReason: PendingTurnAddition["turnEndedReason"],
+      ): Promise<AddToTurnResult & { readonly turn?: Promise<void> }> => {
+        if (
+          turnEndedReason === "done" &&
+          !managed.manualAbort &&
+          !managed.contextHandoffPending &&
+          !managed.contextHandoffInProgress &&
+          !this.draining
+        ) {
+          return fallbackAsNextMessage(id);
+        }
+        return Promise.resolve(enqueueFront(id));
+      };
+
+      const targetTurn = managed.activePrompt;
+      const entry: PendingTurnAddition = {
+        id: messageId,
+        messageId,
+        input: effectiveInput,
+        options: opts.promptOptions,
+        ...(reqId ? { requestId: reqId } : {}),
+        createdAt: Date.now(),
+        inFlight: true,
+        turn: targetTurn,
+      };
+      (managed.pendingTurnAdditions ??= []).push(entry);
+
+      const runtimeInput: UserInput =
+        opts.promptOptions?.runtimeText !== undefined
+          ? { ...effectiveInput, text: opts.promptOptions.runtimeText }
+          : effectiveInput;
+
+      let res: import("@mira/runtime-api").RuntimeAddToTurnResult;
+      try {
+        res = await runtimeSession.addToTurn(runtimeInput, { messageId });
+      } catch (err: unknown) {
+        entry.inFlight = false;
+        if (!entry.settled) {
+          entry.settled = true;
+          removePendingEntry(entry);
+        }
+        throw err;
+      }
+      entry.inFlight = false;
+
+      if (res.status === "handled") {
+        entry.settled = true;
+        removePendingEntry(entry);
+        this.persistSessionSummary(managed);
+        return { accepted: true, status: "handled", messageId };
+      }
+
+      if (res.status === "not_running") {
+        if (entry.settled) {
+          return { accepted: true, status: "queued", messageId };
+        }
+        entry.settled = true;
+        removePendingEntry(entry);
+        if (entry.turnEndedWhileInFlight) {
+          return settleAfterTurnEnd(messageId, entry.turnEndedReason);
+        }
+        if (managed.activePrompt === targetTurn && managed.status === "running") {
+          return enqueueFront(messageId);
+        }
+        return fallbackAsNextMessage(messageId);
+      }
+
+      // res.status === "queued"
+      entry.emitsConsumedEvent = res.emitsConsumedEvent === true;
+      if (entry.settled) {
+        return { accepted: true, status: "queued", messageId };
+      }
+      if (res.emitsConsumedEvent) {
+        if (entry.turnEndedWhileInFlight) {
+          entry.settled = true;
+          removePendingEntry(entry);
+          return settleAfterTurnEnd(messageId, entry.turnEndedReason);
+        }
+        entry.accepted = true;
+        this.persistSessionSummary(managed);
+        return { accepted: true, status: "added", messageId };
+      }
+
+      // Runtime committed the addition without a correlated `input.consumed` event.
+      entry.accepted = true;
+      const commitHook = managed.addToTurnCommitHook;
+      if (commitHook) {
+        await commitHook(entry);
+      } else {
+        entry.settled = true;
+        removePendingEntry(entry);
+        if (!this.isSessionDisposed(managed)) {
+          const committedIds = (managed.committedAddToTurnIds ??= new Set());
+          if (!committedIds.has(entry.messageId)) {
+            committedIds.add(entry.messageId);
+            if (committedIds.size > 500) {
+              const oldest = committedIds.values().next().value;
+              if (oldest !== undefined) committedIds.delete(oldest);
+            }
+            const addedPayload: SessionUserPromptPayload = {
+              sessionId,
+              text: entry.input.text,
+              ...(entry.input.attachments
+                ? { attachments: entry.input.attachments }
+                : {}),
+              addedToTurn: true,
+              messageId: entry.messageId,
+              ...(entry.options?.source ? { source: entry.options.source } : {}),
+              ...(entry.options?.programmatic ? { programmatic: true } : {}),
+              ...(entry.options?.display ? { display: entry.options.display } : {}),
+              ...(managed.model ? { model: managed.model } : {}),
+            };
+            const store = this.getStore();
+            if (store) {
+              await store.events
+                .append({
+                  type: SESSION_USER_PROMPT_TOPIC,
+                  streamId: sessionId,
+                  payload: addedPayload,
+                })
+                .catch(ignoreError("events.append.addedToTurnFallback"));
+            }
+            this.persistSessionSummary(managed);
+            this.kernel.events.emit(SESSION_USER_PROMPT_TOPIC, addedPayload);
+          }
+        }
+      }
+      return { accepted: true, status: "added", messageId };
+    };
+
+    const runPromise = execute();
+    if (reqId) {
+      const inFlightMap = (managed.addToTurnInFlight ??= new Map());
+      const publicPromise = runPromise.then(({ turn: _turn, ...rest }) => rest);
+      void publicPromise.catch(() => {});
+      inFlightMap.set(reqId, publicPromise);
+      try {
+        const fullResult = await runPromise;
+        const { turn: _turn, ...publicResult } = fullResult;
+        const recent = (managed.addToTurnRecentResults ??= new Map());
+        recent.set(reqId, publicResult);
+        if (recent.size > 200) {
+          const oldest = recent.keys().next().value;
+          if (oldest !== undefined) recent.delete(oldest);
+        }
+        return fullResult;
+      } finally {
+        inFlightMap.delete(reqId);
+      }
+    }
+    if (contentSig) {
+      const sigMap = (managed.addToTurnInFlightBySig ??= new Map());
+      const publicPromise = runPromise.then(({ turn: _turn, ...rest }) => rest);
+      void publicPromise.catch(() => {});
+      sigMap.set(contentSig, publicPromise);
+      try {
+        return await runPromise;
+      } finally {
+        sigMap.delete(contentSig);
+      }
+    }
+    return runPromise;
+  }
+
   async abort(
     sessionId: string,
     options?: {
@@ -16222,6 +18063,8 @@ export class SessionService {
       readonly jobs?: boolean;
       readonly wait?: boolean;
       readonly waitTimeoutMs?: number;
+      /** Who stopped the session; omit when unknown. */
+      readonly interruptedBy?: SessionInterruptedBy;
       readonly cascadeTermination?: {
         readonly by?: "user" | "lead" | "watch" | "system";
         readonly trigger?: string;
@@ -16246,6 +18089,10 @@ export class SessionService {
       hadPendingRetry ||
       hadHandoff;
     if (wasRunning) {
+      // A follow-up abort without a source must not erase who stopped the turn first.
+      if (options?.interruptedBy || !managed.manualAbort) {
+        managed.interruptedBy = options?.interruptedBy;
+      }
       managed.manualAbort = true;
       managed.interrupted = true;
       managed.interruptReason = "user";
@@ -16264,8 +18111,7 @@ export class SessionService {
     ) {
       managed.status = "idle";
     }
-    managed.isStalled = false;
-    managed.stallDetail = undefined;
+    this.clearStallState(managed);
     this.clearPendingApprovalsForSession(managed, "Session aborted");
     this.cancelPendingAsksForSession(sessionId, {
       includeSubagentAsks: options?.cascade === true,
@@ -16538,9 +18384,10 @@ export class SessionService {
     if (detail?.customized && detail.content.trim().length > 0) {
       return detail.content.trim();
     }
-    return isEnglishUiLanguage(this.getConfigStore()?.read().language)
-      ? DEFAULT_CONTINUE_PROMPT
-      : DEFAULT_CONTINUE_PROMPT_ZH;
+    return createScopedTranslator(
+      SESSION_LOCALE_CATALOGS,
+      this.getConfigStore()?.read().language,
+    )("continuePrompt");
   }
 
   private awaitTurnTerminalWithTimeout(
@@ -16615,6 +18462,33 @@ export class SessionService {
           finish({ error: err instanceof Error ? err.message : String(err) }),
       );
     });
+  }
+
+  /** Latest observed context occupancy; undefined when the session never reported usage. */
+  async getContextUsage(
+    sessionId: string,
+  ): Promise<{ readonly usedTokens: number; readonly windowTokens: number } | undefined> {
+    const managed = this.requireSession(sessionId);
+    let usedTokens = managed.lastObservedContextTokens;
+    if (usedTokens === undefined) {
+      // The in-memory value is lost on restart; the event log still has it.
+      const [latest] =
+        (await this.getStore()?.events.read<SessionRuntimeEventPayload>({
+          streamId: managed.id,
+          type: SESSION_EVENT_TOPIC,
+          eventKinds: ["usage", "compaction.end"],
+          order: "desc",
+          limit: 1,
+        })) ?? [];
+      const event = latest?.payload.event;
+      if (event?.type === "usage" && event.tokens) {
+        usedTokens = resolveContextTokens(event.tokens);
+      } else if (event?.type === "compaction.end") {
+        usedTokens = event.tokensAfter;
+      }
+    }
+    if (!usedTokens) return undefined;
+    return { usedTokens, windowTokens: await this.resolveSessionContextWindow(managed) };
   }
 
   private async resolveSessionContextWindow(
@@ -17432,8 +19306,7 @@ export class SessionService {
     managed.manualAbort = false;
     managed.status = "running";
     managed.lastError = undefined;
-    managed.isStalled = false;
-    managed.stallDetail = undefined;
+    this.clearStallState(managed);
     const now = Date.now();
     managed.lastActiveAt = Math.max(managed.lastActiveAt ?? 0, now);
     this.refreshActivity(managed, now, true);
@@ -17887,7 +19760,16 @@ export class SessionService {
         .flushBufferedTurns(managed.id, managed.projectCwd)
         .catch(ignoreError("memory.flushBufferedTurns"));
     }
-    const res = await runtimeSession.compact(instructions);
+    managed.activeCompactionCount = (managed.activeCompactionCount ?? 0) + 1;
+    let res: Awaited<ReturnType<NonNullable<RuntimeSession["compact"]>>>;
+    try {
+      res = await runtimeSession.compact(instructions);
+    } finally {
+      managed.activeCompactionCount = Math.max(
+        0,
+        (managed.activeCompactionCount ?? 1) - 1,
+      );
+    }
     if (typeof res?.tokensAfter === "number") {
       managed.lastObservedContextTokens = res.tokensAfter;
     }
@@ -18077,6 +19959,10 @@ export class SessionService {
       };
     }
 
+    const prevRuntimeRefForUndo: StorageSessionRef = {
+      runtimeId: managed.runtimeId,
+      runtimeSessionId: managed.runtimeSessionId ?? managed.id,
+    };
     if (managed.runtimeSession) {
       if (managed.runtimeSession.rewindToTurn) {
         const rewindRes = await managed.runtimeSession.rewindToTurn(turnIndex);
@@ -18132,6 +20018,7 @@ export class SessionService {
           events: removedEvents,
           checkpoints: removedCheckpoints,
           ...(runtimePosition ? { runtimePosition } : {}),
+          previousRuntimeRef: prevRuntimeRefForUndo,
           ...(filesBefore ? { files: filesBefore } : {}),
           hasActivity: hadActivity,
           ...(previousTitle !== undefined ? { title: previousTitle } : {}),
@@ -18514,6 +20401,12 @@ export class SessionService {
 
     const staleSession = managed.runtimeSession;
     const staleMcpDisposer = managed.mcpBridgeDisposer;
+    const staleRefKey = staleSession?.ref
+      ? `${staleSession.ref.runtimeId}\0${staleSession.ref.sessionId}`
+      : undefined;
+    if (staleRefKey) {
+      this.disposingRuntimeRefs.add(staleRefKey);
+    }
     managed.runtimeSession = undefined;
     managed.runtimeSessionId = undefined;
     managed.mcpBridgeDisposer = undefined;
@@ -18524,10 +20417,16 @@ export class SessionService {
     managed.runtimeId = nextRuntimeId;
     managed.servedModel = undefined;
     managed.pendingModelSwitchCompaction = false;
-    if (staleSession) {
-      await staleSession
-        .dispose()
-        .catch(ignoreError("setModel.rebindRuntime.dispose"));
+    try {
+      if (staleSession) {
+        await staleSession
+          .dispose()
+          .catch(ignoreError("setModel.rebindRuntime.dispose"));
+      }
+    } finally {
+      if (staleRefKey) {
+        this.disposingRuntimeRefs.delete(staleRefKey);
+      }
     }
     staleMcpDisposer?.();
     return true;
@@ -19135,12 +21034,18 @@ export class SessionService {
     const managed = this.requireSession(sessionId);
     const id = `appr_${crypto.randomUUID().slice(0, 8)}`;
     const now = Date.now();
+    // Core actions read only allow or deny, unless the caller says otherwise.
+    const detail: Readonly<Record<string, unknown>> = {
+      approvalGrant: "request",
+      approvalNoteDropped: true,
+      ...input.detail,
+    } satisfies ApprovalEffects & Record<string, unknown>;
     managed.pendingApprovals.add(id);
     managed.pendingApprovalDetails.set(id, {
       id,
       sessionId,
       action: input.action,
-      ...(input.detail !== undefined ? { detail: input.detail } : {}),
+      detail,
       createdAt: now,
     });
     managed.lastApprovalAction = input.action;
@@ -19151,7 +21056,7 @@ export class SessionService {
       this.coreApprovals.set(id, { sessionId, resolve });
     });
 
-    this.handleApprovalRequested(managed, id, input.action, input.detail);
+    this.handleApprovalRequested(managed, id, input.action, detail);
 
     this.kernel.events.emit(SESSION_EVENT_TOPIC, {
       sessionId,
@@ -19159,7 +21064,7 @@ export class SessionService {
         type: "approval.request",
         id,
         action: input.action,
-        detail: input.detail ?? {},
+        detail,
       },
     } satisfies SessionRuntimeEventPayload);
 
@@ -19201,16 +21106,9 @@ export class SessionService {
     if (!gate.gated || gate.category !== "secret-read") {
       return decision;
     }
-    const isEn = isEnglishUiLanguage(
-      this.kernel.services
-        .tryGet<MiraConfigStore>("mira.config.store")
-        ?.read()?.language,
-    );
     return {
       kind: "deny",
-      reason: isEn
-        ? `User denied secret/credential read. Do not retry with alternate commands. ${SECRET_READ_CONFIG_GUIDANCE_EN}`
-        : `用户拒绝了密钥/凭据读取请求，请勿换写法重试。${SECRET_READ_CONFIG_GUIDANCE_ZH}`,
+      reason: `User denied secret/credential read. Do not retry with alternate commands. ${SECRET_READ_CONFIG_GUIDANCE_EN}`,
     };
   }
 
@@ -19572,6 +21470,40 @@ export class SessionService {
     if (!managed) {
       return { ok: true };
     }
+    // Capture own runtime refs before disposal mutates runtimeSession/rollbackUndo.
+    const ownRuntimeRefs: StorageSessionRef[] = [];
+    const ownRefKeys: string[] = [];
+    const addOwnRef = (rtId: string | undefined, rtSid: string | undefined) => {
+      if (!rtId || !rtSid) return;
+      const key = `${rtId}\0${rtSid}`;
+      if (ownRefKeys.includes(key)) return;
+      ownRefKeys.push(key);
+      ownRuntimeRefs.push({ runtimeId: rtId, runtimeSessionId: rtSid });
+    };
+    addOwnRef(managed.runtimeId, managed.runtimeSessionId ?? managed.id);
+    if (managed.runtimeSession?.ref) {
+      addOwnRef(managed.runtimeSession.ref.runtimeId, managed.runtimeSession.ref.sessionId);
+    }
+    if (managed.rollbackUndo) {
+      if (managed.rollbackUndo.previousRuntimeRef) {
+        addOwnRef(
+          managed.rollbackUndo.previousRuntimeRef.runtimeId,
+          managed.rollbackUndo.previousRuntimeRef.runtimeSessionId,
+        );
+      }
+      addOwnRef(managed.runtimeId, managed.id);
+      const pos = managed.rollbackUndo.runtimePosition as
+        | { readonly sessionId?: unknown }
+        | undefined;
+      if (pos && typeof pos === "object" && typeof pos.sessionId === "string") {
+        addOwnRef(managed.runtimeId, pos.sessionId);
+      }
+    }
+    for (const k of ownRefKeys) {
+      this.disposingRuntimeRefs.add(k);
+    }
+    let releasedRuntimeBytes = 0;
+
     if (!options?.keepPersisted) {
       const agents = this.kernel.services.tryGet<AgentServiceLike>("agents");
       if (agents?.killAll) {
@@ -19592,13 +21524,17 @@ export class SessionService {
       if (agents?.purgeBySession) {
         await agents.purgeBySession(sessionId).catch(() => {});
       }
-      const descendants = this.collectDescendantSessions(sessionId);
+      const descendants = this.collectDescendantSessions(sessionId, {
+        includeDisposed: true,
+      });
       for (const child of [...descendants].reverse()) {
-        await this.disposeSession(child.id, options);
+        const childRes = await this.disposeSession(child.id, options);
+        releasedRuntimeBytes += childRes.releasedRuntimeBytes ?? 0;
       }
     }
     managed.status = "disposed";
     managed.pendingHandoffSettlement = undefined;
+    this.clearStallState(managed);
     this.clearCoreApprovalsForSession(sessionId, "Session disposed");
     this.clearApprovalTimeoutsForSession(sessionId);
     if (!options?.keepPersisted) {
@@ -19655,7 +21591,20 @@ export class SessionService {
           disposeSessionJobs?(sessionId: string): number;
         }>("bash.jobs");
       bashJobs?.disposeSessionJobs?.(sessionId);
+      if (options?.keepPersisted) {
+        this.persistedSessionIds.add(sessionId);
+        for (const k of ownRefKeys) {
+          this.persistedOnlyRuntimeRefs.add(k);
+        }
+      } else {
+        this.disposedSessionIds.add(sessionId);
+        this.persistedSessionIds.delete(sessionId);
+        this.dirtySessionPersistIds.delete(sessionId);
+      }
       this.unregisterManagedSession(sessionId);
+      for (const k of ownRefKeys) {
+        this.disposingRuntimeRefs.delete(k);
+      }
       defaultSessionFileLedger.invalidateSession(sessionId);
       this.hardGateOnceGrants.delete(sessionId);
       this.clearRateLimitRetry(sessionId);
@@ -19680,7 +21629,7 @@ export class SessionService {
             "team_rigor:",
             "team_plan:",
             "team_events:",
-            "team_alert:",
+            "team-alert:",
             "agent:silence_watch:",
             CACHE_INVALIDATION_KV_PREFIX,
             CACHE_FINGERPRINT_KV_PREFIX,
@@ -19721,6 +21670,14 @@ export class SessionService {
         if (cleanupResult.retained) {
           managed.worktreeRetained = cleanupResult.retained;
         }
+        const storageSvc = this.kernel.services.tryGet<{
+          releaseSessionRefs?(refs: readonly StorageSessionRef[]): Promise<number>;
+        }>("storage");
+        if (storageSvc?.releaseSessionRefs && ownRuntimeRefs.length > 0) {
+          releasedRuntimeBytes += await storageSvc
+            .releaseSessionRefs(ownRuntimeRefs)
+            .catch(() => 0);
+        }
       }
       this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(managed));
     }
@@ -19731,6 +21688,7 @@ export class SessionService {
       ...(cleanupResult.retained
         ? { worktreeRetained: cleanupResult.retained }
         : {}),
+      ...(releasedRuntimeBytes > 0 ? { releasedRuntimeBytes } : {}),
     };
   }
 
@@ -19759,6 +21717,30 @@ export class SessionService {
     }
   }
 
+  private hasSessionWorktreeOwnershipPath(
+    s: ManagedSession,
+    targetReal: string,
+  ): boolean {
+    if (s.ownedWorktreeAddPaths) {
+      for (const p of s.ownedWorktreeAddPaths) {
+        if (this.safeRealpath(p) === targetReal) return true;
+      }
+    }
+    if (s.reportedWorktreePaths) {
+      for (const p of s.reportedWorktreePaths) {
+        if (this.safeRealpath(p) === targetReal) return true;
+      }
+    }
+    if (s.pendingWorktreePaths) {
+      for (const paths of s.pendingWorktreePaths.values()) {
+        for (const p of paths) {
+          if (this.safeRealpath(p) === targetReal) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private findReferencingSessions(
     worktreePath: string,
     excludeSessionId?: string,
@@ -19775,6 +21757,10 @@ export class SessionService {
         : undefined;
       const sCwd = s.cwd ? this.safeRealpath(s.cwd) : undefined;
       if (sWtPath === targetReal || sCwd === targetReal) {
+        matches.push(s);
+        continue;
+      }
+      if (!s.archived && this.hasSessionWorktreeOwnershipPath(s, targetReal)) {
         matches.push(s);
         continue;
       }
@@ -19969,13 +21955,29 @@ export class SessionService {
         branch: branch ?? inspected.branch,
         inspected,
         ...(defaultBranch ? { defaultBranch } : {}),
+        verifyCleanBeforeRemove: true,
+        recheck: () => {
+          const latestOthers = this.findReferencingSessions(wtPath, managed.id);
+          if (latestOthers.some((s) => this.isSessionBusyForCleanup(s))) {
+            return "running";
+          }
+          if (latestOthers.some((s) => !s.archived)) {
+            return "in_use";
+          }
+          return undefined;
+        },
       });
       if (!rmRes.removed) {
-        logIgnoredError(
-          `worktreeCleanup.${trigger}.remove`,
-          new Error(rmRes.error || "worktreeRemove failed"),
-        );
-        return retain("remove_failed");
+        const reason =
+          (rmRes.skippedReason as WorktreeRetainReason | undefined) ??
+          "remove_failed";
+        if (reason === "remove_failed") {
+          logIgnoredError(
+            `worktreeCleanup.${trigger}.remove`,
+            new Error(rmRes.error || "worktreeRemove failed"),
+          );
+        }
+        return retain(reason);
       }
       if (trigger === "archive" && projectCwdMatchesWt) {
         managed.projectCwd = repoRoot;
@@ -20023,6 +22025,19 @@ export class SessionService {
       const cwdReal = s.cwd ? this.safeRealpath(s.cwd) : undefined;
       if (wtReal) addRef(wtReal, s);
       if (cwdReal && cwdReal !== wtReal) addRef(cwdReal, s);
+      if (!s.archived) {
+        if (s.ownedWorktreeAddPaths) {
+          for (const p of s.ownedWorktreeAddPaths) addRef(this.safeRealpath(p), s);
+        }
+        if (s.reportedWorktreePaths) {
+          for (const p of s.reportedWorktreePaths) addRef(this.safeRealpath(p), s);
+        }
+        if (s.pendingWorktreePaths) {
+          for (const paths of s.pendingWorktreePaths.values()) {
+            for (const p of paths) addRef(this.safeRealpath(p), s);
+          }
+        }
+      }
     }
 
     const enriched: GitWorktreeEntry[] = new Array(list.worktrees.length);
@@ -20219,18 +22234,100 @@ export class SessionService {
     return [...repoRoots.values()];
   }
 
+  private checkWorktreeLiveReferencesSync(
+    entry: { readonly path: string; readonly locked?: boolean },
+    policy: { readonly archivedDays: number },
+    now: number,
+    respectArchivedAge: boolean,
+  ): {
+    readonly refs: ManagedSession[];
+    readonly orphan: boolean;
+    readonly retainReason?: WorktreeRetainReason;
+  } {
+    const refs = this.findReferencingSessions(entry.path);
+    const orphan = refs.length === 0;
+    const entryReal = this.safeRealpath(entry.path);
+    const agentSvc = this.kernel.services.tryGet<{
+      listAgents?(): readonly {
+        readonly status?: string;
+        readonly assignment?: string;
+        readonly context?: string;
+        readonly isolation?: Readonly<Record<string, unknown>>;
+      }[];
+    }>("agents");
+    const referencedByActiveAgent =
+      agentSvc?.listAgents?.().some((a) => {
+        const activeStatus =
+          a.status === "running" ||
+          a.status === "queued" ||
+          a.status === "waiting_approval";
+        const isoPath =
+          typeof a.isolation?.worktreePath === "string"
+            ? this.safeRealpath(a.isolation.worktreePath)
+            : undefined;
+        const isoPending =
+          a.isolation?.status === "active" ||
+          a.isolation?.status === "patch_ready";
+        if (isoPath === entryReal && (activeStatus || isoPending)) {
+          return true;
+        }
+        if (
+          activeStatus &&
+          ((typeof a.assignment === "string" &&
+            a.assignment.includes(entry.path)) ||
+            (typeof a.context === "string" && a.context.includes(entry.path)))
+        ) {
+          return true;
+        }
+        return false;
+      }) ?? false;
+
+    const archivedCutoffMs = policy.archivedDays * 24 * 60 * 60 * 1000;
+    let retainReason: WorktreeRetainReason | undefined;
+    if (entry.locked) {
+      retainReason = "locked";
+    } else if (
+      referencedByActiveAgent ||
+      refs.some((s) => this.isSessionBusyForCleanup(s))
+    ) {
+      retainReason = "running";
+    } else if (!orphan) {
+      const allArchived = refs.every((s) => Boolean(s.archived));
+      if (!allArchived) {
+        retainReason = "in_use";
+      } else if (respectArchivedAge) {
+        if (policy.archivedDays <= 0) {
+          retainReason = "in_use";
+        } else {
+          const allOldEnough = refs.every((s) => {
+            const archivedAt = s.archivedAt ?? s.lastActiveAt ?? s.createdAt;
+            return now - archivedAt >= archivedCutoffMs;
+          });
+          if (!allOldEnough) {
+            retainReason = "in_use";
+          }
+        }
+      }
+    }
+    return { refs, orphan, retainReason };
+  }
+
   async pruneWorktrees(options?: {
     readonly dryRun?: boolean;
     readonly project?: string;
     readonly now?: number;
     readonly respectArchivedAge?: boolean;
+    /** Optional allowlist of worktree paths to inspect/remove (normalized via realpath). */
+    readonly paths?: readonly string[];
   }): Promise<WorktreePruneResult> {
     const dryRun = options?.dryRun ?? false;
     const now = options?.now ?? Date.now();
     const respectArchivedAge = options?.respectArchivedAge ?? false;
     const git = this.getGitService();
     const policy = resolveWorktreeCleanupConfig(this.getConfigStore()?.read());
-    const archivedCutoffMs = policy.archivedDays * 24 * 60 * 60 * 1000;
+    const pathAllowlist = Array.isArray(options?.paths)
+      ? new Set(options.paths.map((p) => this.safeRealpath(p)))
+      : undefined;
 
     const repoRoots = await this.collectKnownRepoRoots(options?.project);
     const items: WorktreePruneItem[] = [];
@@ -20251,78 +22348,24 @@ export class SessionService {
         if (entry.isMain) {
           continue;
         }
+        const entryReal = this.safeRealpath(entry.path);
+        if (pathAllowlist && !pathAllowlist.has(entryReal)) {
+          continue;
+        }
         const managed = await git.isManagedWorktreePath(repoRoot, entry.path);
         // Invariant 2: never touch user manually created worktrees outside Mira managed dirs.
         if (!managed) {
           continue;
         }
 
-        const refs = this.findReferencingSessions(entry.path);
-        const orphan = refs.length === 0;
-        const primarySession = refs[0];
-        const entryReal = this.safeRealpath(entry.path);
-        const agentSvc = this.kernel.services.tryGet<{
-          listAgents?(): readonly {
-            readonly status?: string;
-            readonly assignment?: string;
-            readonly context?: string;
-            readonly isolation?: Readonly<Record<string, unknown>>;
-          }[];
-        }>("agents");
-        const referencedByActiveAgent =
-          agentSvc?.listAgents?.().some((a) => {
-            const activeStatus =
-              a.status === "running" ||
-              a.status === "queued" ||
-              a.status === "waiting_approval";
-            const isoPath =
-              typeof a.isolation?.worktreePath === "string"
-                ? this.safeRealpath(a.isolation.worktreePath)
-                : undefined;
-            const isoPending =
-              a.isolation?.status === "active" ||
-              a.isolation?.status === "patch_ready";
-            if (isoPath === entryReal && (activeStatus || isoPending)) {
-              return true;
-            }
-            if (
-              activeStatus &&
-              ((typeof a.assignment === "string" &&
-                a.assignment.includes(entry.path)) ||
-                (typeof a.context === "string" && a.context.includes(entry.path)))
-            ) {
-              return true;
-            }
-            return false;
-          }) ?? false;
-
-        // Determine if this managed worktree is even eligible by lifecycle state.
-        let retainReason: WorktreeRetainReason | undefined;
-        if (entry.locked) {
-          retainReason = "locked";
-        } else if (
-          referencedByActiveAgent ||
-          refs.some((s) => this.isSessionBusyForCleanup(s))
-        ) {
-          retainReason = "running";
-        } else if (!orphan) {
-          const allArchived = refs.every((s) => Boolean(s.archived));
-          if (!allArchived) {
-            retainReason = "in_use";
-          } else if (respectArchivedAge) {
-            if (policy.archivedDays <= 0) {
-              retainReason = "in_use";
-            } else {
-              const allOldEnough = refs.every((s) => {
-                const archivedAt = s.archivedAt ?? s.lastActiveAt ?? s.createdAt;
-                return now - archivedAt >= archivedCutoffMs;
-              });
-              if (!allOldEnough) {
-                retainReason = "in_use";
-              }
-            }
-          }
-        }
+        let liveCheck = this.checkWorktreeLiveReferencesSync(
+          entry,
+          policy,
+          now,
+          respectArchivedAge,
+        );
+        let retainReason = liveCheck.retainReason;
+        const primarySession = liveCheck.refs[0];
 
         const inspected = await git.worktreeInspect(entry.path);
         if (!retainReason && inspected.exists) {
@@ -20338,6 +22381,18 @@ export class SessionService {
           }
         }
 
+        // Synchronous live-reference re-check right before starting removal (S2).
+        if (!retainReason && !dryRun) {
+          liveCheck = this.checkWorktreeLiveReferencesSync(
+            entry,
+            policy,
+            now,
+            respectArchivedAge,
+          );
+          retainReason = liveCheck.retainReason;
+        }
+
+        const orphan = liveCheck.orphan;
         if (retainReason) {
           retained += 1;
           items.push({
@@ -20379,6 +22434,16 @@ export class SessionService {
             branch: entry.branch ?? inspected.branch,
             inspected,
             ...(defaultBranch ? { defaultBranch } : {}),
+            verifyCleanBeforeRemove: true,
+            recheck: () => {
+              const latest = this.checkWorktreeLiveReferencesSync(
+                entry,
+                policy,
+                now,
+                respectArchivedAge,
+              );
+              return latest.retainReason;
+            },
           });
           if (!rmRes.removed) {
             retained += 1;
@@ -20390,7 +22455,9 @@ export class SessionService {
               managed: true,
               orphan,
               action: "retained",
-              retainReason: "remove_failed",
+              retainReason:
+                (rmRes.skippedReason as WorktreeRetainReason | undefined) ??
+                "remove_failed",
               ...(rmRes.error ? { error: rmRes.error } : {}),
             });
             continue;
@@ -20430,11 +22497,13 @@ export class SessionService {
       }
     }
 
-    const broken = this.findBrokenWorktrees(options?.project);
-    items.push(...broken);
-    retained += broken.length;
+    if (!pathAllowlist) {
+      const broken = this.findBrokenWorktrees(options?.project);
+      items.push(...broken);
+      retained += broken.length;
+    }
 
-    if (!dryRun) {
+    if (!dryRun && !pathAllowlist) {
       void git
         .sweepWorktreeTrash(this.getManagedWorktreeBaseDirs())
         .catch(ignoreError("worktreeCleanup.sweepTrash"));
@@ -20458,6 +22527,7 @@ export class SessionService {
       clearInterval(this.stallCheckTimer);
       this.stallCheckTimer = undefined;
     }
+    this.lastStallMonitorTickAt = undefined;
     if (this.idleRuntimeSweepTimer) {
       clearInterval(this.idleRuntimeSweepTimer);
       this.idleRuntimeSweepTimer = undefined;
@@ -20729,6 +22799,9 @@ export class SessionService {
       ...(managed.interrupted ? { interrupted: true } : {}),
       ...(managed.interruptReason
         ? { interruptReason: managed.interruptReason }
+        : {}),
+      ...(managed.interruptReason === "user" && managed.interruptedBy
+        ? { interruptedBy: managed.interruptedBy }
         : {}),
       activity: managed.activity,
       ...(managed.outcome ? { outcome: managed.outcome } : {}),

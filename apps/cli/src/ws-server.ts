@@ -1080,7 +1080,7 @@ export async function startCoreWsServer(
     }
 
     if (req.method === "GET" && req.url?.startsWith("/open/")) {
-      const lang: JumpPageLanguage = router.isEnglishUi() ? "en" : "zh-CN";
+      const lang: JumpPageLanguage = router.getUiLocale();
       const text = JUMP_PAGE_TEXT[lang];
       const isBeacon = /[?&]_beacon=1(?:&|$)/.test(req.url);
       const extracted = extractCanonicalOpenRoute(req.url);
@@ -1173,7 +1173,7 @@ export async function startCoreWsServer(
     }
 
     if (req.method === "GET" && req.url?.startsWith("/open-done/")) {
-      const lang: JumpPageLanguage = router.isEnglishUi() ? "en" : "zh-CN";
+      const lang: JumpPageLanguage = router.getUiLocale();
       const text = JUMP_PAGE_TEXT[lang];
       const extracted = extractCanonicalOpenDoneRoute(req.url);
       if (!extracted) {

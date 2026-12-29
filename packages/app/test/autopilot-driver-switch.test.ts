@@ -46,6 +46,7 @@ import {
   SESSION_USER_PROMPT_TOPIC,
 } from "../src/session-service.ts";
 import { SessionInboxService } from "../src/session-inbox.ts";
+import { createCoreTranslator } from "../src/i18n/index.ts";
 import { buildSecretaryDrivingTools } from "../src/secretary/driving-tools.ts";
 import {
   UNATTENDED_CHANGED_TOPIC,
@@ -366,7 +367,7 @@ function createHarness(options?: {
         return {};
       },
       hasCommand: (id) => id === "issue.start" || id === "issue.list",
-      isEnglish: () => options?.isEnglish ?? true,
+      getLanguage: () => ((options?.isEnglish ?? true) ? "en" : "zh-CN"),
       now: () => harness.clock,
       stallThresholdMs: 60_000,
       stallCheckIntervalMs: 0,
@@ -1819,6 +1820,8 @@ describe("Autopilot driver switch, epoch guard, multi-wait, maxTotalRunning, sta
     } as SessionSummary);
 
     const sec = new SecretaryService({
+      listCommands: () => [],
+      dispatchCommand: async () => ({}),
       kernel: h.kernel,
       configService: {
         globalConfigPath: "/tmp/mira-sec-test/config.yml",
@@ -2911,6 +2914,8 @@ describe("Secretary driver delivery", () => {
     });
     const miraHomeDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-ap-sec-"));
     secretary = new SecretaryService({
+      listCommands: () => [],
+      dispatchCommand: async () => ({}),
       kernel: h.kernel,
       sessions: sessions as never,
       inbox,
@@ -3011,7 +3016,7 @@ describe("Secretary driver delivery", () => {
     const answer = buildSecretaryDrivingTools({
       autopilot: () => h.service,
       asks: () => asks,
-      isEnglish: () => true,
+      getTranslator: () => createCoreTranslator("en"),
       assertEnabled: () => {},
       sessions: {} as never,
       unattended: {} as never,

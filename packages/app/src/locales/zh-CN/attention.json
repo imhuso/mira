@@ -1,0 +1,49 @@
+{
+  "agent": {
+    "failedCapability": {
+      "title": "队员执行失败 · {{who}}",
+      "summary": "当前角色权限或工具不足，无法完成这项任务。"
+    },
+    "failed": {
+      "title": "队员执行失败 · {{who}}",
+      "summary": "队员执行失败，主控已停下，需要你决定下一步。"
+    },
+    "conflict": {
+      "title": "合并冲突 · {{who}}",
+      "summary": "改动合并时发生冲突，主控已停下。"
+    },
+    "unmerged": {
+      "title": "改动未合并 · {{who}}",
+      "summary": "主控已停下，还有改动尚未合并。"
+    },
+    "stalled": {
+      "title": "队员已停滞 · {{who}}",
+      "summary": "队员长时间无进展，主控已停下。"
+    },
+    "hardCap": {
+      "title": "达到请求上限 · {{who}}",
+      "summary": "队员已达请求上限，主控已停下且无人接手。"
+    }
+  },
+  "stalled": {
+    "title": "会话已停滞 · {{who}}",
+    "summary": "已 {{minutes}} 分钟无进展",
+    "summaryWithTool": "已 {{minutes}} 分钟无进展，当时正在运行 {{tool}}",
+    "summaryFallback": "长时间未收到新进展"
+  },
+  "actions": {
+    "tellLead": "交给主控处理",
+    "dismiss": "忽略",
+    "redispatch": "重新派发",
+    "discardChanges": "放弃改动",
+    "mergeChanges": "合并改动",
+    "stopSubagent": "停止子代理",
+    "stopTurn": "停止当前回合",
+    "continue": "继续",
+    "archive": "归档"
+  },
+  "outcome": {
+    "blocked": "受阻",
+    "needsUser": "需要你处理"
+  }
+}

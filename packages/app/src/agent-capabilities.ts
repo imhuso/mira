@@ -1,5 +1,13 @@
 import type { AgentFailureReason } from "@mira/store-api";
+import { createScopedTranslator } from "./i18n/index.ts";
+import agentEnCatalog from "./locales/en/agent.json";
+import agentZhCnCatalog from "./locales/zh-CN/agent.json";
 import type { RoleDescriptor } from "./role-registry.ts";
+
+const AGENT_LOCALE_CATALOGS = {
+  en: agentEnCatalog,
+  "zh-CN": agentZhCnCatalog,
+} as const;
 import {
   isToolExcludedForSubagentRole,
   READ_ONLY_TOOL_NAMES,
@@ -166,10 +174,9 @@ export function findCapableRoles(
 
 export function formatCapableRoleCandidates(
   candidates: readonly CapableRoleCandidate[],
-  isEn: boolean,
 ): string {
   if (candidates.length === 0) {
-    return isEn ? "(none)" : "（无）";
+    return "(none)";
   }
   return candidates
     .map((c) => `${c.role.name} [${c.capabilities.join(", ")}]`)
@@ -190,18 +197,54 @@ export function formatLocalHHMM(ts: number): string {
 
 export function formatFailureReasonLabel(
   reason: AgentFailureReason,
-  isEn: boolean,
+  language?: unknown,
 ): string {
+  const t = createScopedTranslator(AGENT_LOCALE_CATALOGS, language);
   switch (reason) {
     case "capability":
-      return isEn ? "insufficient role capability" : "角色能力不足";
+      return t("failureReason.capability");
     case "permission":
-      return isEn ? "permission denied" : "权限拒绝";
+      return t("failureReason.permission");
     case "quota_model":
-      return isEn ? "quota or model error (transient)" : "额度或模型故障（临时）";
+      return t("failureReason.quota_model");
     case "timeout":
-      return isEn ? "timeout (transient)" : "执行超时（临时）";
+      return t("failureReason.timeout");
     case "task_failed":
-      return isEn ? "task itself failed" : "任务本身失败";
+      return t("failureReason.task_failed");
   }
+}
+
+const VIRTUAL_URI_RE = /\b(?:agent|team|contract|proc|memory):\/\/[^\s`'")\]>]+/gi;
+
+const IMPERATIVE_WRITE_EN_RE =
+  /\b(?:write|save|output|generate|create|export|dump)\b[^\n.?!;]{0,60}(?:(?:temp|tmp)\/[\w./-]+|[\w.-]+\/[\w./-]+\.(?:md|txt|json|patch|diff|log|csv|ya?ml)|\b(?:facts|report)\.md\b|[\w.-]+\.patch\b)/i;
+
+const IMPERATIVE_WRITE_ZH_RE =
+  /(?:写入|写出|输出到|保存到|生成|产出|落盘)[^\n。！？；]{0,40}(?:(?:temp|tmp)\/[\w./-]+|[\w.-]+\/[\w./-]+\.(?:md|txt|json|patch|diff|log|csv|ya?ml)|(?:facts|report)\.md|[\w.-]+\.(?:md|patch|diff|json|txt))/i;
+
+const IMPERATIVE_EXEC_EN_RE =
+  /\b(?:run|execute|invoke)\s+`?(?:git\s+(?:diff|show|status|log|apply|checkout|commit|push|diff-tree)|gh\s+(?:issue|pr|api)|bash|sh|bun|npm|mvn|pytest|python3?|curl)\b/i;
+
+const IMPERATIVE_EXEC_ZH_RE =
+  /(?:运行|执行|调用)\s*`?(?:git\s+(?:diff|show|status|log|apply|checkout|commit|push|diff-tree)|gh\s+(?:issue|pr|api)|bash|sh|bun|npm|mvn|pytest|python3?|curl)\b/i;
+
+/**
+ * Detects imperative workspace-write or shell-execution demands in a task brief
+ * assigned to a read-only role. Ignores virtual resource URIs (`agent://`,
+ * `team://`, etc.) and passive inspection wording (e.g. "check facts.md writing
+ * logic") so legitimate read-only reviews do not trigger false warnings.
+ */
+export function detectReadOnlyBriefDemands(
+  brief: string,
+): readonly ("write" | "exec")[] {
+  if (!brief || !brief.trim()) return [];
+  const cleaned = brief.replace(VIRTUAL_URI_RE, " ");
+  const demanded: ("write" | "exec")[] = [];
+  if (IMPERATIVE_WRITE_EN_RE.test(cleaned) || IMPERATIVE_WRITE_ZH_RE.test(cleaned)) {
+    demanded.push("write");
+  }
+  if (IMPERATIVE_EXEC_EN_RE.test(cleaned) || IMPERATIVE_EXEC_ZH_RE.test(cleaned)) {
+    demanded.push("exec");
+  }
+  return demanded;
 }

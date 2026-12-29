@@ -17,6 +17,7 @@ import {
   SECRETARY_CHANGED_TOPIC,
   SECRETARY_CONTRIBUTION_POINT,
   type AttentionItem,
+  type CommandMetadata,
   type SecretaryAuditEntry,
   type SecretaryBoardSnapshot,
   type SecretaryConfigView,
@@ -35,11 +36,11 @@ import {
 import { AppError } from "../errors.ts";
 import type { GitService } from "../git-service.ts";
 import type { MemoryService } from "../memory-service.ts";
+import { createCoreTranslator } from "../i18n/index.ts";
 import {
   inferMiraHomeDir,
   isValidThinkingLevel,
   resolveMiraHomeDir,
-  isEnglishUiLanguage,
 } from "../mira-config.ts";
 import { parseModelRefString } from "../model-service.ts";
 import type { NotificationService } from "../notification-service.ts";
@@ -50,6 +51,10 @@ import {
   type OutboundRedactionResult,
 } from "./sanitize.ts";
 import type { SessionInboxService } from "../session-inbox.ts";
+import {
+  parseSessionLaunchOptions,
+  SESSION_LAUNCH_SCHEMA_PROPERTIES,
+} from "../session-launch-options.ts";
 import {
   SESSION_UPDATED_TOPIC,
   SESSION_USER_PROMPT_TOPIC,
@@ -70,6 +75,11 @@ import {
   SECRETARY_DRIVING_ACTION_TOOL_NAMES,
   SECRETARY_DRIVING_TOOL_NAMES,
 } from "./driving-tools.ts";
+import {
+  buildSecretaryProductTools,
+  SECRETARY_PRODUCT_TOOL_NAMES,
+  type SettingRestore,
+} from "./product-tools.ts";
 import { ReportBridge } from "./report-bridge.ts";
 import { SecretaryNotes } from "./secretary-notes.ts";
 import {
@@ -107,6 +117,7 @@ export const SECRETARY_ALLOWED_TOOL_NAMES: readonly string[] = [
   "autopilot_resume",
   "autopilot_clear_scope",
   ...SECRETARY_DRIVING_TOOL_NAMES,
+  ...SECRETARY_PRODUCT_TOOL_NAMES,
   "schedule_add",
   "schedule_list",
   "schedule_remove",
@@ -144,6 +155,9 @@ const SECRETARY_SIDE_EFFECT_TOOLS: Readonly<Record<string, true>> = {
   note_remove: true,
   secretary_profile_propose: true,
   session_clean: true,
+  mira_setting_set: true,
+  mira_notification_channel_set: true,
+  mira_run: true,
   ...Object.fromEntries(
     SECRETARY_DRIVING_ACTION_TOOL_NAMES.map((name) => [name, true] as const),
   ),
@@ -181,6 +195,8 @@ export interface SecretaryServiceDeps {
   readonly memory: MemoryService;
   readonly git: GitService;
   readonly listWorkspaces: () => Promise<readonly WorkspaceLookupEntry[]>;
+  readonly listCommands: () => readonly CommandMetadata[];
+  readonly dispatchCommand: (id: string, args: Record<string, unknown>) => Promise<unknown>;
   readonly miraHomeDir?: string;
   readonly stallThresholdMs?: () => number;
   readonly stallPollIntervalMs?: number;
@@ -287,6 +303,8 @@ export class SecretaryService {
   private pendingSwitch:
     | { readonly fromId: string; readonly resumeId?: string }
     | undefined;
+  /** Archived secretary session currently being resumed while handoff is built. */
+  private resumingSessionId: string | undefined;
   /**
    * Secretary sessions whose current turn came from an untrusted source (non-owner IM sender,
    * forwarded / quoted text). Side-effect tools refuse while set.
@@ -301,7 +319,8 @@ export class SecretaryService {
    * Secretary sessions whose current turn originated directly from the user
    * (non-programmatic, source === "user" or omitted, not untrusted).
    */
-  private readonly userTurnSessions = new Set<string>();
+  /** Message that started the current turn, for sessions whose turn the user started. */
+  private readonly userTurnSessions = new Map<string, string>();
   /** Model a session used before a driver turn switched it to `secretary.driverModel`. */
   private readonly beforeDriverModel = new Map<
     string,
@@ -426,18 +445,25 @@ export class SecretaryService {
         if (!payload?.sessionId) return;
         const secSession = deps.sessions.getSession(payload.sessionId);
         if (secSession?.metadata?.role !== "secretary") return;
-        const isUserPrompt =
-          (payload.source ?? "user") === "user" &&
-          payload.programmatic !== true &&
-          !this.untrustedTurnSessions.has(payload.sessionId);
-        if (isUserPrompt) {
-          this.userTurnSessions.add(payload.sessionId);
-        } else {
-          this.userTurnSessions.delete(payload.sessionId);
+        const isAddedToTurn = payload.addedToTurn === true;
+        if (!isAddedToTurn) {
+          const isUserPrompt =
+            (payload.source ?? "user") === "user" &&
+            payload.programmatic !== true &&
+            !this.untrustedTurnSessions.has(payload.sessionId);
+          if (isUserPrompt) {
+            this.userTurnSessions.set(payload.sessionId, payload.text ?? "");
+          } else {
+            this.userTurnSessions.delete(payload.sessionId);
+          }
         }
         if (!payload.text) return;
         // A new turn starts clean; web results taint only the turn that read them.
-        if (!this.untrustedTurnSessions.has(payload.sessionId)) {
+        // Mid-turn additions stay in the active turn and must not clear taint.
+        if (
+          !isAddedToTurn &&
+          !this.untrustedTurnSessions.has(payload.sessionId)
+        ) {
           this.taintedTurnSessions.delete(payload.sessionId);
         }
         if ((payload.source ?? "user") !== "user") return;
@@ -1150,20 +1176,29 @@ export class SecretaryService {
     const busy = others.find((s) => this.isSessionBusy(s.id));
     if (busy && !options?.interrupt) return this.deferSwitch(busy, target.id);
     this.pendingSwitch = undefined;
-    const handoff = others[0] ? await this.buildHandoff(others[0].id) : undefined;
-    const now = this.now();
-    const metadata = {
-      ...(target.metadata ?? {}),
-      ...(handoff ? { handoff } : {}),
-    };
-    await Promise.resolve(
-      this.deps.sessions.updateSession(target.id, {
-        archived: false,
-        lastActiveAt: now,
-        metadata,
-      }),
-    );
-    await this.retireSessions(others, target.id);
+    this.resumingSessionId = target.id;
+    let now: number;
+    let metadata: Record<string, unknown>;
+    try {
+      const handoff = others[0] ? await this.buildHandoff(others[0].id) : undefined;
+      now = this.now();
+      metadata = {
+        ...(target.metadata ?? {}),
+        ...(handoff ? { handoff } : {}),
+      };
+      await Promise.resolve(
+        this.deps.sessions.updateSession(target.id, {
+          archived: false,
+          lastActiveAt: now,
+          metadata,
+        }),
+      );
+      await this.retireSessions(others, target.id);
+    } finally {
+      if (this.resumingSessionId === target.id) {
+        this.resumingSessionId = undefined;
+      }
+    }
 
     const refreshed = this.deps.sessions.getSession(target.id) ?? {
       ...target,
@@ -1359,6 +1394,45 @@ export class SecretaryService {
       runningDispatches,
       pendingProposals: pendingProposals.length,
     };
+  }
+
+  /**
+   * The restore is fixed while the user is asking and Core runs it as a plain command, so it needs
+   * neither the model nor permission to change settings from a scheduled turn.
+   */
+  private async scheduleSettingRestore(
+    restore: SettingRestore,
+    afterMinutes: number | undefined,
+  ): Promise<number | undefined> {
+    const targetName = String(restore.args[restore.target]);
+    let args = restore.args;
+    for (const auto of this.deps.automations.list()) {
+      const { action } = auto;
+      if (
+        !(auto.description ?? "").startsWith(SECRETARY_AUTOMATION_TAG) ||
+        action.kind !== "command" ||
+        action.command !== restore.command ||
+        action.args?.[restore.target] !== targetName
+      ) {
+        continue;
+      }
+      // Still pending: the value in place is the temporary one, so keep the original.
+      if (auto.enabled && auto.state.completedAt === undefined) args = action.args;
+      await this.deps.automations.remove(auto.id);
+    }
+    if (afterMinutes === undefined) return undefined;
+    const at = this.now() + afterMinutes * 60_000;
+    await this.deps.automations.create({
+      name: `Restore ${targetName}`,
+      description: `${SECRETARY_AUTOMATION_TAG} ${restore.command} ${JSON.stringify(args)}`,
+      scope: { kind: "global" },
+      trigger: { kind: "once", at },
+      action: { kind: "command", command: restore.command, args: { ...args } },
+      policy: { catchUp: "once", jitterSeconds: 0 },
+      metadata: { alwaysRun: true },
+    });
+    this.deps.kernel.events.emit(SECRETARY_CHANGED_TOPIC, { timestamp: this.now() });
+    return at;
   }
 
   listSecretarySchedules(): readonly SecretaryScheduleView[] {
@@ -1783,7 +1857,7 @@ export class SecretaryService {
         name: "session_create",
         label: "Create Project Session",
         description:
-          "Dispatch a new user-visible session in a target project. While the user is present, untrusted projects create a confirmation proposal instead; while away, it dispatches directly. Team mode is decided automatically.",
+          "Dispatch a new user-visible session in a target project. While the user is present, untrusted projects create a confirmation proposal instead; while away, it dispatches directly. Team mode follows the project default; set teamMode, rigor or shape only when the user asks for it.",
         readOnlyHint: true,
         toolClass: "read-only",
         inputSchema: {
@@ -1815,6 +1889,7 @@ export class SecretaryService {
               type: "boolean",
               description: "Optional isolated git worktree flag",
             },
+            ...SESSION_LAUNCH_SCHEMA_PROPERTIES,
           },
           additionalProperties: false,
         },
@@ -1834,6 +1909,7 @@ export class SecretaryService {
                 ? { model: call.arguments.model }
                 : {}),
               ...(call.arguments.worktree === true ? { worktree: true } : {}),
+              launch: parseSessionLaunchOptions(call.arguments),
               ...(this.isTurnTainted(ctx?.sessionId) ? { untrustedOrigin: true } : {}),
             });
             if (res.mode === "proposed") {
@@ -1923,7 +1999,7 @@ export class SecretaryService {
         name: "attention_list",
         label: "List Attention Inbox",
         description:
-          "List pending items in the unified Attention Inbox (approvals, questions, blockers, failed sessions, automation errors).",
+          "List pending items in the unified Attention Inbox (approvals, questions, blockers, failed or stalled sessions, automation errors).",
         readOnlyHint: true,
         toolClass: "read-only",
         inputSchema: {
@@ -3030,12 +3106,71 @@ export class SecretaryService {
         autopilot: () => this.deps.autopilot,
         asks: () => this.deps.kernel.services.tryGet<AskManager>("asks"),
         assertEnabled: () => this.assertEnabled(),
-        isEnglish: () =>
-          isEnglishUiLanguage(
+        getTranslator: () =>
+          createCoreTranslator(
             this.deps.kernel.services
               .tryGet<{ read(): { readonly language?: unknown } }>("mira.config.store")
               ?.read().language,
           ),
+      }),
+    );
+
+    secretaryTools.push(
+      ...buildSecretaryProductTools({
+        listCommands: this.deps.listCommands,
+        dispatchCommand: this.deps.dispatchCommand,
+        assertUserRequest: (sessionId, quote) => {
+          this.assertEnabled();
+          const message = sessionId ? this.userTurnSessions.get(sessionId) : undefined;
+          if (message !== undefined && !this.isTurnTainted(sessionId)) {
+            const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
+            const words = typeof quote === "string" ? normalize(quote) : "";
+            if (words && normalize(message).includes(words)) return;
+            throw new AppError(
+              "SECRETARY_SETTING_USER_ONLY",
+              -32010,
+              "`userRequest` must quote the user's current message. If the user did not ask for this change, do not make it; offer it instead.",
+            );
+          }
+          throw new AppError(
+            "SECRETARY_SETTING_USER_ONLY",
+            -32010,
+            "Settings change only on a direct user request, in a turn that has not read web content.",
+          );
+        },
+        recordChange: (originSessionId, targetId, detail) =>
+          this.dispatch.recordAudit({
+            originSessionId,
+            action: "mira_setting_set",
+            targetId,
+            status: "executed",
+            detail,
+          }),
+        assertSessionVisible: async (sessionId) => {
+          const session = this.deps.sessions.getSession(sessionId);
+          const visible = await this.dispatch.listVisibleWorkspaces();
+          if (
+            session &&
+            !session.parentSessionId &&
+            session.metadata?.role !== "secretary" &&
+            this.dispatch.isSessionInVisibleProjects(session, visible)
+          ) {
+            return;
+          }
+          throw new Error(`Session "${sessionId}" not found.`);
+        },
+        resolveProjectPath: async (ref) =>
+          (await this.dispatch.resolveVisibleWorkspace(ref)).path,
+        recordRun: (originSessionId, command, args) =>
+          this.dispatch.recordAudit({
+            originSessionId,
+            action: "mira_run",
+            targetId: command,
+            status: "executed",
+            detail: { args },
+          }),
+        scheduleRestore: (restore, afterMinutes) =>
+          this.scheduleSettingRestore(restore, afterMinutes),
       }),
     );
 
@@ -3070,8 +3205,18 @@ export class SecretaryService {
       );
   }
 
+  /** True when `sessionId` is referenced by a deferred or in-flight secretary switch. */
+  hasPendingSwitchTarget(sessionId: string): boolean {
+    return (
+      this.pendingSwitch?.resumeId === sessionId ||
+      this.pendingSwitch?.fromId === sessionId ||
+      this.resumingSessionId === sessionId
+    );
+  }
+
   dispose(): void {
     this.pendingSwitch = undefined;
+    this.resumingSessionId = undefined;
     this.reportBridge.dispose();
     for (const unsub of this.unsubs) {
       unsub();

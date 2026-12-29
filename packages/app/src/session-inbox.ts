@@ -32,6 +32,7 @@ import {
   type SessionUserPromptPayload,
 } from "./session-service.ts";
 import { SESSION_ASK_RESOLVED_TOPIC } from "./session-activity.ts";
+import { trimBodyStructurally } from "./yield-delivery.ts";
 
 export const SESSION_INBOX_UPDATED_TOPIC = "session.inbox.updated";
 
@@ -235,6 +236,7 @@ function itemBody(item: InboxRecord): string {
   if (typeof item.payload.body === "string") return item.payload.body;
   if (typeof item.payload.text === "string") return item.payload.text;
   if (typeof item.payload.summary === "string") return item.payload.summary;
+  if (typeof item.payload.message === "string") return item.payload.message;
   if (typeof item.payload.error === "string") return `Error: ${item.payload.error}`;
   return JSON.stringify(item.payload, null, 2);
 }
@@ -265,6 +267,11 @@ function extractSummaryLine(body: string): string {
     .map((l) => l.trim())
     .find((l) => l.length > 0 && !l.startsWith("```"));
   return (firstLine ?? "").slice(0, 160);
+}
+
+/** Whether a text was written by {@link formatInboxDelivery} rather than by the user. */
+export function isInboxDelivery(text: string): boolean {
+  return /^#{2,3} [^\n]+\n\n- Kind: \S+\n- Source: |^## CC Summary \(\d+\)\n/m.test(text);
 }
 
 /**
@@ -312,6 +319,7 @@ export function formatInboxDelivery(
       typeof item.payload.continuable === "boolean"
         ? item.payload.continuable
         : undefined;
+    const inPlaceRecoverable = item.payload.inPlaceRecoverable === true;
     const reportedEarly = item.payload.reportedEarly === true;
     const completed =
       typeof item.payload.completed === "boolean"
@@ -351,12 +359,15 @@ export function formatInboxDelivery(
 
     let body = itemBody(item).trim();
     let truncated = false;
+    let originalChars: number | undefined;
     if (body.length > limit) {
-      truncated = true;
+      const trimmedResult = trimBodyStructurally(body, limit);
+      truncated = trimmedResult.truncated;
+      originalChars = trimmedResult.originalChars;
       const suffix = refUrl
         ? `\n\n_(Truncated to ${limit} chars. Read full output via \`read ${refUrl}\`.)_`
         : `\n\n_(Truncated to ${limit} chars.)_`;
-      body = `${body.slice(0, limit).trimEnd()}${suffix}`;
+      body = `${trimmedResult.text}${suffix}`;
     }
 
     if (isNonWakingInboxItem(item)) {
@@ -376,7 +387,7 @@ export function formatInboxDelivery(
         metaLines.push(`- Duration: ${sec}s`);
       }
       if (refUrl) metaLines.push(`- Reference: \`${refUrl}\``);
-      if (continuable === true && refUrl) {
+      if ((continuable === true || inPlaceRecoverable) && refUrl) {
         metaLines.push(`- Follow-up: Use \`write ${refUrl}\` to continue or ask follow-up questions.`);
       }
 
@@ -399,6 +410,7 @@ export function formatInboxDelivery(
       ...(childSessionId ? { childSessionId } : {}),
       ...(refUrl ? { refUrl } : {}),
       ...(truncated ? { truncated: true } : {}),
+      ...(truncated && originalChars !== undefined ? { originalChars } : {}),
       ...(reportedEarly ? { reportedEarly: true } : {}),
       ...(completed !== undefined ? { completed } : {}),
       ...(reasonText ? { reasonText } : {}),

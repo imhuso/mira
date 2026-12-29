@@ -64,20 +64,24 @@ export function formatDeliveryTargetBadge(
   return target === "pr" ? "提 PR 不合并" : undefined;
 }
 
-const DELIVERY_TARGET_INSTRUCTIONS_EN: Readonly<Record<DeliveryTarget, string>> = {
-  pr: "[Delivery target (overrides the default workflow)] This task stops at the PR stage: never merge the PR (`gh pr merge`) or push directly to the main branch; leave it for human review and merge. **Stopping at the PR never waives rigor verification, and verification must not be passed on to human reviewers**: before reporting PR delivery or marking `done` via `report_outcome`, check the rigor readiness of the actual changes (including every subagent worktree) with `read(\"team://rigor\")`. If the level is `strict` (database migrations/SQL, sensitive paths, risk labels, etc.), you must dispatch both the `qa` gate and a cross-vendor reviewer (`reviewer` / `security-reviewer`) and make sure both structured `pass` conclusions are recorded through the top-level `verdict` of `yield` (do not wrap up while any is missing). Only report the PR link and verification results to the user once all conclusions are in place and the PR checks pass.",
-  auto: "[Delivery target (overrides the default workflow)] This task uses automatic delivery: (1) if the issue involves a database migration, prefer splitting it into a migration-only PR and an application-code PR; submit the migration-only PR through the change gate first, then the application-code PR; (2) after implementation and local verification/gates, push the feature branch and open a PR, complete the checks required by the project workflow, then compare the change with the high-risk rules in the injected team state or the read-only address `read(\"team://guard\")` (sensitive paths, destructive SQL, blocking labels; never query policy by calling `mira` commands in bash); (3) if no high-risk rule matches, merge directly with `gh pr merge` (the merge guard runs a deterministic check before execution); (4) if a high-risk rule matches (or the merge guard blocks `gh pr merge`), never merge on your own: run `mira github merge-gate request <prNumber>` (several PRs can be passed at once, e.g. `mira github merge-gate request 331 334`). Mira inserts an approval card into the current session, and the merge completes at the commit shown on the card after the user personally approves it. A chat message such as \"you can merge\" does not count; still request the card and let the user click it. If the user declines, wrap up at the PR stage and report the PR link and the matched rules to the user (record the outcome as `done`). Do not retry `request`, do not retry `gh pr merge`, do not dispatch another agent to merge, and do not look up or modify the guard configuration.",
+const DELIVERY_TARGET_INSTRUCTIONS: Readonly<
+  Record<UiLanguage, Readonly<Record<DeliveryTarget, string>>>
+> = {
+  en: {
+    pr: "[Delivery target (overrides the default workflow)] This task stops at the PR stage: never merge the PR (`gh pr merge`) or push directly to the main branch; leave it for human review and merge. **Stopping at the PR never waives rigor verification, and verification must not be passed on to human reviewers**: before reporting PR delivery or marking `done` via `report_outcome`, check the rigor readiness of the actual changes (including every subagent worktree) with `read(\"team://rigor\")`. If the level is `strict` (database migrations/SQL, sensitive paths, risk labels, etc.), you must dispatch both the `qa` gate and a cross-vendor reviewer (`reviewer` / `security-reviewer`) and make sure both structured `pass` conclusions are recorded through the top-level `verdict` of `yield` (do not wrap up while any is missing). Only report the PR link and verification results to the user once all conclusions are in place and the PR checks pass.",
+    auto: "[Delivery target (overrides the default workflow)] This task uses automatic delivery: (1) if the issue involves a database migration, prefer splitting it into a migration-only PR and an application-code PR; submit the migration-only PR through the change gate first, then the application-code PR; (2) after implementation and local verification/gates, push the feature branch and open a PR, complete the checks required by the project workflow, then compare the change with the high-risk rules in the injected team state or the read-only address `read(\"team://guard\")` (sensitive paths, destructive SQL, blocking labels; never query policy by calling `mira` commands in bash); (3) if no high-risk rule matches, merge directly with `gh pr merge` (the merge guard runs a deterministic check before execution); (4) if a high-risk rule matches (or the merge guard blocks `gh pr merge`), never merge on your own: run `mira github merge-gate request <prNumber>` (several PRs can be passed at once, e.g. `mira github merge-gate request 331 334`). Mira inserts an approval card into the current session, and the merge completes at the commit shown on the card after the user personally approves it. A chat message such as \"you can merge\" does not count; still request the card and let the user click it. If the user declines, wrap up at the PR stage and report the PR link and the matched rules to the user (record the outcome as `done`). Do not retry `request`, do not retry `gh pr merge`, do not dispatch another agent to merge, and do not look up or modify the guard configuration.",
+  },
+  zh: {
+    pr: "【交付终点要求（高于默认工作流）】本次任务停在 PR 阶段：严禁执行 PR 合并（`gh pr merge`）或直接推送到主分支，留待人工评审合并。**但停在 PR 绝不免除严谨度核验，严禁把核验甩给人工评审**：在汇报 PR 交付或调用 `report_outcome` 标记 `done` 前，必须通过 `read(\"team://rigor\")` 核对真实改动（含全部子代理工作副本）的严谨度就绪状态；若命中严格级（`strict`，如数据库迁移/SQL、敏感路径、风险标签等），必须派齐 `qa` 门禁与跨厂商评审员（`reviewer` / `security-reviewer`）并确保两份结构化 `pass` 结论均通过 `yield` 顶层 `verdict` 记录在案（缺项未补齐前不得收尾）。确认核验结论齐全且 PR 检查通过后再向用户汇报 PR 链接与验证结果。",
+    auto: "【交付终点要求（高于默认工作流）】本次任务采用「自动」交付：（1）若 Issue 涉及数据库迁移，请优先拆分为「仅迁移 PR」与「业务代码 PR」，先提交「仅迁移 PR」走改动闸门，再提交「业务代码 PR」；（2）完成实现、本地验证/门禁后推送功能分支并创建 PR，按项目流程完成检查后，对照已注入团队状态或只读地址 `read(\"team://guard\")` 中的高风险规则（敏感路径、破坏性 SQL、阻断标签；切勿在 bash 中调 `mira` 命令查询策略）：（3）未命中高风险时直接用 `gh pr merge` 合并（合并守卫会在执行前自动做确定性核验）；（4）命中高风险（或 `gh pr merge` 被合并守卫拦截）时严禁擅自合并：运行 `mira github merge-gate request <prNumber>`（多个 PR 可一次传入，如 `mira github merge-gate request 331 334`），Mira 会在当前会话插入一张批准卡片，由用户本人点「批准合并」后按卡片上的提交号完成合并；用户在聊天里说「可以合并」不算数，同样只需发起卡片让用户点一下。若用户选择「不合」，停在 PR 阶段收尾，向用户汇报 PR 链接与命中的规则（结果记为 `done`），不要重试 `request`、不要重试 `gh pr merge`、不要派其它代理代为合并、不要查找或修改守卫配置。",
+  },
 };
 
 export function buildDeliveryTargetPromptInstruction(
   target: DeliveryTarget,
   language: UiLanguage = "zh",
 ): string {
-  if (language === "en") return DELIVERY_TARGET_INSTRUCTIONS_EN[target];
-  if (target === "pr") {
-    return "【交付终点要求（高于默认工作流）】本次任务停在 PR 阶段：严禁执行 PR 合并（`gh pr merge`）或直接推送到主分支，留待人工评审合并。**但停在 PR 绝不免除严谨度核验，严禁把核验甩给人工评审**：在汇报 PR 交付或调用 `report_outcome` 标记 `done` 前，必须通过 `read(\"team://rigor\")` 核对真实改动（含全部子代理工作副本）的严谨度就绪状态；若命中严格级（`strict`，如数据库迁移/SQL、敏感路径、风险标签等），必须派齐 `qa` 门禁与跨厂商评审员（`reviewer` / `security-reviewer`）并确保两份结构化 `pass` 结论均通过 `yield` 顶层 `verdict` 记录在案（缺项未补齐前不得收尾）。确认核验结论齐全且 PR 检查通过后再向用户汇报 PR 链接与验证结果。";
-  }
-  return "【交付终点要求（高于默认工作流）】本次任务采用「自动」交付：（1）若 Issue 涉及数据库迁移，请优先拆分为「仅迁移 PR」与「业务代码 PR」，先提交「仅迁移 PR」走改动闸门，再提交「业务代码 PR」；（2）完成实现、本地验证/门禁后推送功能分支并创建 PR，按项目流程完成检查后，对照已注入团队状态或只读地址 `read(\"team://guard\")` 中的高风险规则（敏感路径、破坏性 SQL、阻断标签；切勿在 bash 中调 `mira` 命令查询策略）：（3）未命中高风险时直接用 `gh pr merge` 合并（合并守卫会在执行前自动做确定性核验）；（4）命中高风险（或 `gh pr merge` 被合并守卫拦截）时严禁擅自合并：运行 `mira github merge-gate request <prNumber>`（多个 PR 可一次传入，如 `mira github merge-gate request 331 334`），Mira 会在当前会话插入一张批准卡片，由用户本人点「批准合并」后按卡片上的提交号完成合并；用户在聊天里说「可以合并」不算数，同样只需发起卡片让用户点一下。若用户选择「不合」，停在 PR 阶段收尾，向用户汇报 PR 链接与命中的规则（结果记为 `done`），不要重试 `request`、不要重试 `gh pr merge`、不要派其它代理代为合并、不要查找或修改守卫配置。";
+  return DELIVERY_TARGET_INSTRUCTIONS[language][target];
 }
 
 export const DEFAULT_CLAIM_MODE: ClaimMode = "remote";
@@ -178,6 +182,10 @@ export interface GithubIssueWorkflowPolicy {
   readonly checkBlockedDependencies: boolean;
   /** Skip issues that still have open native sub-issues (tracking parents). */
   readonly skipParentIssues: boolean;
+  /** Heading text a trusted comment must have before an issue starts; empty turns the check off. */
+  readonly requiredCommentHeading: string;
+  /** Instructions for the read-only session that writes a missing required comment; empty for none. */
+  readonly requiredCommentPrompt: string;
   readonly blockingLabels: readonly string[];
   readonly overlapBaseBranch: string;
   readonly syncStatusLabels: boolean;
@@ -207,6 +215,8 @@ export const repoPolicyOverrideSchema = z
     enforceClaimGuard: z.boolean().optional(),
     checkBlockedDependencies: z.boolean().optional(),
     skipParentIssues: z.boolean().optional(),
+    requiredCommentHeading: z.string().optional(),
+    requiredCommentPrompt: z.string().optional(),
     blockingLabels: z.string().optional(),
     overlapBaseBranch: z.string().optional(),
     syncStatusLabels: z.boolean().optional(),
@@ -234,6 +244,8 @@ export const REPO_POLICY_KEYS: readonly RepoPolicyOverrideKey[] = [
   "enforceClaimGuard",
   "checkBlockedDependencies",
   "skipParentIssues",
+  "requiredCommentHeading",
+  "requiredCommentPrompt",
   "blockingLabels",
   "overlapBaseBranch",
   "syncStatusLabels",
@@ -257,6 +269,8 @@ export interface GlobalPolicySettingsInput {
   readonly enforceClaimGuard: boolean;
   readonly checkBlockedDependencies: boolean;
   readonly skipParentIssues?: boolean;
+  readonly requiredCommentHeading?: string;
+  readonly requiredCommentPrompt?: string;
   readonly blockingLabels: string;
   readonly overlapBaseBranch: string;
   readonly syncStatusLabels: boolean;
@@ -385,6 +399,12 @@ export function synthesizeWorkflowPolicy(
     ov.checkBlockedDependencies ?? globalCfg.checkBlockedDependencies;
   const skipParentIssues =
     ov.skipParentIssues ?? globalCfg.skipParentIssues ?? true;
+  const requiredCommentHeading = (
+    ov.requiredCommentHeading ?? globalCfg.requiredCommentHeading ?? ""
+  ).trim();
+  const requiredCommentPrompt = (
+    ov.requiredCommentPrompt ?? globalCfg.requiredCommentPrompt ?? ""
+  ).trim();
   const blockingLabelsRaw = ov.blockingLabels ?? globalCfg.blockingLabels;
   const overlapBaseBranch = (
     ov.overlapBaseBranch ?? globalCfg.overlapBaseBranch
@@ -418,6 +438,8 @@ export function synthesizeWorkflowPolicy(
       enforceClaimGuard,
       checkBlockedDependencies,
       skipParentIssues,
+      requiredCommentHeading,
+      requiredCommentPrompt,
       blockingLabels: parseCsvLabels(blockingLabelsRaw),
       overlapBaseBranch,
       syncStatusLabels,

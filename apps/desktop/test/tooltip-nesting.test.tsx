@@ -60,11 +60,18 @@ describe("Tooltip nesting prevention", () => {
           assignedTiers={[]}
           redirectMatch={{
             rule: { from: "magpie/native-agy/*", to: "antigravity/*" },
-            target: "antigravity/gemini-4-neon",
-            targetProviderId: "antigravity",
-            targetProviderLabel: "Antigravity",
-            targetDisplayLabel: "Gemini 4 Neon",
-            targetEntry,
+            source: { channel: { id: "magpie" }, ref: model.ref, name: model.name, state: "available", inUse: false },
+            targets: [
+              {
+                ref: "antigravity/gemini-4-neon",
+                name: "Gemini 4 Neon",
+                providerLabel: "Antigravity",
+                channel: { id: "antigravity" },
+                entry: targetEntry,
+                state: "available",
+                inUse: true,
+              },
+            ],
           }}
           onUse={vi.fn()}
           onToggleTier={vi.fn()}
@@ -116,11 +123,18 @@ describe("Tooltip nesting prevention", () => {
           assignedTiers={[]}
           redirectMatch={{
             rule: { from: "magpie/native-agy/*", to: "antigravity/*" },
-            target: "antigravity/gemini-4-neon",
-            targetProviderId: "antigravity",
-            targetProviderLabel: "Antigravity",
-            targetDisplayLabel: "Gemini 4 Neon",
-            targetEntry,
+            source: { channel: { id: "magpie" }, ref: model.ref, name: model.name, state: "available", inUse: false },
+            targets: [
+              {
+                ref: "antigravity/gemini-4-neon",
+                name: "Gemini 4 Neon",
+                providerLabel: "Antigravity",
+                channel: { id: "antigravity" },
+                entry: targetEntry,
+                state: "available",
+                inUse: true,
+              },
+            ],
           }}
           onUse={vi.fn()}
           onToggleTier={vi.fn()}

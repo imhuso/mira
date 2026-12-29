@@ -94,7 +94,7 @@ export function resolveModelIdentityDetail(
   };
 }
 
-function CopyRefButton({ text }: { readonly text: string }) {
+export function CopyRefButton({ text }: { readonly text: string }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   return (
@@ -239,6 +239,7 @@ export function ModelIdentityCard({ detail, brand, title, via, footer }: ModelId
 export function ConnectedModelIdentityCard({
   entry,
   model,
+  channelModel,
   name,
   brand,
   title,
@@ -247,6 +248,8 @@ export function ConnectedModelIdentityCard({
 }: {
   readonly entry?: EnrichedModelEntry | null;
   readonly model?: string;
+  /** Configured model (`provider/id`) whose provider is the channel the answer came through. */
+  readonly channelModel?: string;
   readonly name?: string;
   readonly brand?: ProviderBrandIconKey | null;
   readonly title?: string;
@@ -255,8 +258,23 @@ export function ConnectedModelIdentityCard({
 }) {
   const entries = useSessionStore((s) => s.modelEntries);
   const providers = useSessionStore((s) => s.providers);
-  const detail = resolveModelIdentityDetail({ entry, model }, entries, providers);
-  if (!detail) return null;
+  const channelId = channelModel?.includes("/")
+    ? channelModel.slice(0, channelModel.indexOf("/"))
+    : undefined;
+  const lookupModel =
+    model && channelId && !model.startsWith(`${channelId}/`)
+      ? `${channelId}/${model}`
+      : model;
+  const rawDetail = resolveModelIdentityDetail(
+    { entry, model: lookupModel },
+    entries,
+    providers,
+  );
+  if (!rawDetail) return null;
+  const detail =
+    channelModel && model && lookupModel !== model
+      ? { ...rawDetail, ref: model }
+      : rawDetail;
   // A caller's override label is only for uncatalogued served ids; a catalogue
   // match carries the display name (e.g. `DeepSeek V4.1 Flash 1214`, not its id).
   return (

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -7,6 +6,7 @@ import type { ModelInfo, ModelTier, ModelTierMap } from "@mira/model-api";
 import type { PermissionMode, ThinkingLevel } from "@mira/runtime-api";
 import {
   normalizeModelRedirectRule,
+  parseModelRedirectTo,
   type StoredModelRedirectRule,
 } from "./model-redirects.ts";
 import type { CustomHardGateRule } from "./tool-permissions.ts";
@@ -29,8 +29,13 @@ import {
   type UiFontPresetId,
 } from "@mira/ui-api";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { UNIFIED_NAMESPACE_ROOTS, type PrivacyConfig } from "./config/config-schema.ts";
+import {
+  UNIFIED_NAMESPACE_ROOTS,
+  type PrivacyConfig,
+  type StorageConfig,
+} from "./config/config-schema.ts";
 import { isSecretRef } from "./secret-store.ts";
+import { trimDashes } from "./trim-dashes.ts";
 
 export const VALID_THEME_MODES: readonly ThemeMode[] = [
   "system",
@@ -594,11 +599,8 @@ export function computeProjectStorageId(cwd: string): string {
   const canonical = resolveCanonicalProjectRoot(cwd);
   const rawBase = path.basename(canonical) || "project";
   const slug =
-    rawBase
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 32) || "project";
+    trimDashes(rawBase.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")).slice(0, 32) ||
+    "project";
   const digest = crypto
     .createHash("sha256")
     .update(canonical)
@@ -784,6 +786,42 @@ export interface StoredProjectConfig {
   readonly defaultUseWorktree?: boolean;
   /** Last worktree choice made for a new chat in this project; new chats start from it. */
   readonly newSessionWorktree?: boolean;
+}
+
+/**
+ * User-arranged top bar. Both lists are ordered opaque control ids owned by the UI;
+ * a control in neither list keeps the UI's default place.
+ */
+export interface StoredTopbarConfig {
+  readonly bar: readonly string[];
+  readonly menu: readonly string[];
+}
+
+/**
+ * Strict form for writes: `undefined` when the value is not `{ bar?, menu? }` with string
+ * lists. Ids are trimmed and kept once, the bar winning over the menu.
+ */
+export function normalizeTopbarConfig(raw: unknown): StoredTopbarConfig | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  if (Object.keys(value).some((k) => k !== "bar" && k !== "menu")) return undefined;
+  const seen = new Set<string>();
+  const list = (entries: unknown): string[] | undefined => {
+    if (entries === undefined) return [];
+    if (!Array.isArray(entries)) return undefined;
+    const out: string[] = [];
+    for (const entry of entries) {
+      if (typeof entry !== "string" || !entry.trim()) return undefined;
+      const id = entry.trim();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  };
+  const bar = list(value.bar);
+  const menu = list(value.menu);
+  return bar && menu ? { bar, menu } : undefined;
 }
 
 export interface StoredStatusLineConfig {
@@ -1136,6 +1174,7 @@ export const DEFAULT_NOTIFICATIONS_MERGE_WINDOW_SEC = 30;
 
 export interface StoredNotificationsConfig {
   readonly enabled?: boolean;
+  readonly desktop?: boolean;
   readonly events?: Readonly<Partial<Record<NotificationEventType, boolean>>>;
   readonly suppressWhenFocused?: boolean;
   readonly mergeWindowSec?: number;
@@ -1195,6 +1234,7 @@ export function resolveNotificationsConfig(
       : [...DEFAULT_NOTIFICATION_LEVELS];
   return {
     enabled: typeof raw?.enabled === "boolean" ? raw.enabled : true,
+    desktop: typeof raw?.desktop === "boolean" ? raw.desktop : true,
     events: {
       needsInput:
         typeof rawEvents?.needsInput === "boolean" ? rawEvents.needsInput : true,
@@ -1226,6 +1266,7 @@ export const VALID_KEYBINDING_ACTIONS: readonly KeybindingActionId[] = [
   "commandPalette",
   "shortcutsHelp",
   "sessionSwitcher",
+  "recentSession",
   "historySearch",
   "toggleSidebar",
   "toggleInspector",
@@ -1234,6 +1275,7 @@ export const VALID_KEYBINDING_ACTIONS: readonly KeybindingActionId[] = [
   "openGithubIssues",
   "modelPicker",
   "cycleEffort",
+  "cyclePermission",
   "openSettings",
   "quickStartWork",
   "archiveSession",
@@ -1247,6 +1289,7 @@ export const DEFAULT_KEYBINDINGS: Readonly<Record<KeybindingActionId, string>> =
   commandPalette: "Mod+K",
   shortcutsHelp: "Mod+Shift+/",
   sessionSwitcher: "Mod+P",
+  recentSession: "Ctrl+Tab",
   historySearch: "Mod+Shift+H",
   toggleSidebar: "Mod+S",
   toggleInspector: "Mod+\\",
@@ -1255,6 +1298,7 @@ export const DEFAULT_KEYBINDINGS: Readonly<Record<KeybindingActionId, string>> =
   openGithubIssues: "Mod+Shift+G",
   modelPicker: "Mod+/",
   cycleEffort: "Shift+Tab",
+  cyclePermission: "Mod+Shift+P",
   openSettings: "Mod+,",
   quickStartWork: "Mod+Enter",
   archiveSession: "Mod+Shift+D",
@@ -1399,42 +1443,6 @@ export const VALID_PROJECT_SORT_ORDERS: readonly ProjectSortOrder[] = [
 
 export function isValidLanguagePreference(v: unknown): v is LanguagePreference {
   return typeof v === "string" && (VALID_LANGUAGES as readonly string[]).includes(v);
-}
-
-let macPrimaryLanguage: string | undefined;
-
-/** Apps launched from Finder get no locale variables, so ask macOS for its first language (cached). */
-function readMacPrimaryLanguage(): string {
-  if (macPrimaryLanguage === undefined) {
-    try {
-      const out = execFileSync("/usr/bin/defaults", ["read", "-g", "AppleLanguages"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        timeout: 2000,
-      });
-      macPrimaryLanguage = /[A-Za-z][\w-]*/.exec(out)?.[0] ?? "";
-    } catch {
-      macPrimaryLanguage = "";
-    }
-  }
-  return macPrimaryLanguage;
-}
-
-function systemLanguage(): string {
-  for (const value of [process.env.LC_ALL, process.env.LC_MESSAGES, process.env.LANG]) {
-    if (value && !/^(c|posix)(\.|$)/i.test(value)) return value;
-  }
-  return process.platform === "darwin" ? readMacPrimaryLanguage() : "";
-}
-
-/**
- * Whether user-facing Core text should be English. Only an explicit `system` follows the OS
- * locale; an unset or invalid language uses `DEFAULT_LANGUAGE`.
- */
-export function isEnglishUiLanguage(language: unknown): boolean {
-  const pref = isValidLanguagePreference(language) ? language : DEFAULT_LANGUAGE;
-  if (pref !== "system") return pref === "en";
-  return !systemLanguage().toLowerCase().startsWith("zh");
 }
 
 export function isValidFontSizeScale(v: unknown): v is FontSizeScale {
@@ -1592,6 +1600,7 @@ export interface MiraConfig {
   readonly rules?: StoredRulesConfig;
   readonly memory?: StoredMemoryConfig;
   readonly statusLine?: StoredStatusLineConfig;
+  readonly topbar?: StoredTopbarConfig;
   readonly power?: StoredPowerConfig;
   readonly autostart?: StoredAutostartConfig;
   readonly perf?: StoredPerfConfig;
@@ -1615,6 +1624,8 @@ export interface MiraConfig {
   readonly inbox?: Readonly<Record<string, unknown>>;
   /** Outbound privacy masking. Global-only: repo config must not weaken it. */
   readonly privacy?: Partial<PrivacyConfig>;
+  /** Automatic storage cleanup retention policy. Global-only: repo/child config must not loosen it. */
+  readonly storage?: Partial<StorageConfig>;
   readonly agents?: Readonly<Record<string, unknown>>;
   readonly modelRoles?: Readonly<Record<string, unknown>>;
   readonly retry?: Readonly<Record<string, unknown>>;
@@ -2190,16 +2201,17 @@ export function parseMiraConfig(raw: string): MiraConfig {
           for (const item of models.redirects) {
             if (!item || typeof item !== "object" || Array.isArray(item)) continue;
             const rec = item as Record<string, unknown>;
-            if (typeof rec.from !== "string" || typeof rec.to !== "string") continue;
+            const to = parseModelRedirectTo(rec.to);
+            if (typeof rec.from !== "string" || to === undefined) continue;
             const normalized = normalizeModelRedirectRule({
               from: rec.from,
-              to: rec.to,
+              to,
               ...(typeof rec.enabled === "boolean" ? { enabled: rec.enabled } : {}),
               ...(typeof rec.fallbackOnUnavailable === "boolean"
                 ? { fallbackOnUnavailable: rec.fallbackOnUnavailable }
                 : {}),
             });
-            if (!normalized.from || !normalized.to) continue;
+            if (!normalized.from || normalized.to.length === 0) continue;
             if (seenFrom.has(normalized.from)) continue;
             seenFrom.add(normalized.from);
             cleanedRedirects.push(normalized);
@@ -2410,6 +2422,23 @@ export function parseMiraConfig(raw: string): MiraConfig {
       }
     } else {
       delete config.runtimePaths;
+    }
+  }
+
+  if (config.topbar !== undefined) {
+    const raw: unknown = config.topbar;
+    delete config.topbar;
+    if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+      const { bar, menu } = raw as Record<string, unknown>;
+      const cleaned = normalizeTopbarConfig({
+        bar: parseStringListField(bar, "topbar.bar"),
+        menu: parseStringListField(menu, "topbar.menu"),
+      });
+      if (cleaned && cleaned.bar.length + cleaned.menu.length > 0) {
+        config.topbar = cleaned;
+      }
+    } else {
+      console.warn("[mira-config] topbar must be a mapping; ignoring");
     }
   }
 
@@ -3113,6 +3142,7 @@ export function parseMiraConfig(raw: string): MiraConfig {
       const rawNotif = config.notifications as Record<string, unknown>;
       const cleaned: {
         enabled?: boolean;
+        desktop?: boolean;
         events?: Partial<Record<NotificationEventType, boolean>>;
         suppressWhenFocused?: boolean;
         mergeWindowSec?: number;
@@ -3122,6 +3152,9 @@ export function parseMiraConfig(raw: string): MiraConfig {
       } = {};
       if (typeof rawNotif.enabled === "boolean") {
         cleaned.enabled = rawNotif.enabled;
+      }
+      if (typeof rawNotif.desktop === "boolean") {
+        cleaned.desktop = rawNotif.desktop;
       }
       if (
         typeof rawNotif.events === "object" &&
@@ -3697,6 +3730,10 @@ export function serializeMiraConfig(
     }
   }
 
+  if (config.topbar && config.topbar.bar.length + config.topbar.menu.length > 0) {
+    out.topbar = { bar: [...config.topbar.bar], menu: [...config.topbar.menu] };
+  }
+
   if (config.statusLine) {
     const slOut: Record<string, unknown> = {};
     if (
@@ -4068,6 +4105,9 @@ export function serializeMiraConfig(
     const notifOut: Record<string, unknown> = {};
     if (typeof config.notifications.enabled === "boolean") {
       notifOut.enabled = config.notifications.enabled;
+    }
+    if (typeof config.notifications.desktop === "boolean") {
+      notifOut.desktop = config.notifications.desktop;
     }
     if (config.notifications.events) {
       const eventsOut: Record<string, boolean> = {};

@@ -394,7 +394,7 @@ export const ThinkingBlock = memo(function ThinkingBlock({
       : null;
 
   return (
-    <div>
+    <div data-find-unit={blockId}>
       <button
         type="button"
         onClick={toggle}

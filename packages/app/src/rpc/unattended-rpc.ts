@@ -143,6 +143,7 @@ export function registerUnattendedRpcCommands(ctx: RpcContext): void {
     domain: "unattended",
     action: "on",
     kind: "command",
+    destructive: true,
     description:
       "Turn unattended mode on globally (or --solo for a single session)",
     inputSchema: {

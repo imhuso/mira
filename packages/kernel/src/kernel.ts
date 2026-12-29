@@ -439,7 +439,7 @@ export class Kernel {
     if (override?.enabled !== undefined) {
       return override.enabled;
     }
-    if (manifest.builtin !== true) {
+    if (manifest.builtin !== true || manifest.defaultEnabled === false) {
       return false;
     }
     if (this.preset === "essentials") {

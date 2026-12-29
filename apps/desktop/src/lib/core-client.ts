@@ -9,6 +9,12 @@ export class RpcError extends Error {
   }
 }
 
+/** Core reports a session that no longer exists with the `SESSION_NOT_FOUND` business code. */
+export function isSessionNotFoundError(err: unknown): boolean {
+  if (!(err instanceof RpcError)) return false;
+  return (err.data as { readonly code?: unknown } | null | undefined)?.code === "SESSION_NOT_FOUND";
+}
+
 import type {
   CommandMetadata,
   UiClient,
@@ -670,16 +676,23 @@ export class CoreWsClient implements UiClient {
     }
     const id = this.nextId++;
     const effectiveTimeoutMs =
-      (method === "model.provider.login" ||
-        // Git clone / fetch may take minutes.
-        method === "plugin.add" ||
-        method === "plugin.update") &&
+      // Runtime packages can be hundreds of MB.
+      method === "runtime.install" &&
       this.requestTimeoutMs >= DEFAULT_REQUEST_TIMEOUT_MS
+        ? Math.max(this.requestTimeoutMs, 1_800_000)
+        : (method === "model.provider.login" ||
+              // Git clone / fetch may take minutes.
+              method === "plugin.add" ||
+              method === "plugin.update") &&
+            this.requestTimeoutMs >= DEFAULT_REQUEST_TIMEOUT_MS
         ? Math.max(this.requestTimeoutMs, 630_000)
         : method === "mcp.login" &&
             this.requestTimeoutMs >= DEFAULT_REQUEST_TIMEOUT_MS
           ? Math.max(this.requestTimeoutMs, 330_000)
-          : (method === "model.provider.refresh" || method === "model.health.probe") &&
+          : (method === "model.provider.refresh" ||
+                method === "model.health.probe" ||
+                // Measures every candidate on disk.
+                method === "storage.preview") &&
               this.requestTimeoutMs >= DEFAULT_REQUEST_TIMEOUT_MS
             ? Math.max(this.requestTimeoutMs, 120_000)
             : this.requestTimeoutMs;

@@ -1,4 +1,14 @@
 export {
+  createCoreTranslator,
+  createScopedTranslator,
+  resolveCoreLocale,
+  tCore,
+  type CoreLocale,
+  type CoreTranslationKey,
+  type CoreTranslationParams,
+  type CoreTranslator,
+} from "./i18n/index.ts";
+export {
   applyAgentIsolation,
   captureWorktreeDiff,
   cleanupWorktreeAndBranch,
@@ -177,6 +187,7 @@ export {
   DEFAULT_MIRA_CORE_VERSION,
   DaemonError,
   DaemonService,
+  selfCheckDirPrefix,
   resolveDefaultCoreCommit,
   resolveDefaultCoreVersion,
   type DaemonClock,
@@ -199,6 +210,10 @@ export {
   coreVersionsDir,
   evaluateEarlyBootPendingUpgrade,
   pendingUpgradeFilePath,
+  selectPrunableVersions,
+  type StagingPruneEntry,
+  type VersionPruneEntry,
+  type VersionPruneSelection,
   performAtomicRollbackFromPending,
   pruneVersionDirectories,
   readPendingUpgrade,
@@ -576,11 +591,13 @@ export {
   detectModelRedirectCycles,
   findBestModelRedirectMatch,
   MAX_MODEL_REDIRECT_HOPS,
+  modelRedirectTargets,
   normalizeModelRedirectRule,
   resolveRedirectChain,
   validateModelRedirectRule,
   type ModelExecutionPlan,
   type ModelRedirectChainResult,
+  type ModelRedirectTarget,
   type ModelRedirectValidationResult,
   type StoredModelRedirectRule,
 } from "./model-redirects.ts";
@@ -728,6 +745,7 @@ export {
 } from "./parity-config.ts";
 export {
   formatInboxDelivery,
+  isInboxDelivery,
   SESSION_INBOX_UPDATED_TOPIC,
   SessionInboxService,
   type FormattedInboxDelivery,
@@ -751,6 +769,7 @@ export {
   SESSION_USER_PROMPT_TOPIC,
   SessionService,
   type SessionServiceOptions,
+  type AddToTurnResult,
   type AppErrorCode,
   type CreateSessionOptions,
   type EditSessionOptions,
@@ -1365,6 +1384,7 @@ export {
   type RunUserShellResult,
   type StoredUserShellRun,
 } from "./user-shell-service.ts";
+export { installProcessGuard } from "./process-guard.ts";
 export {
   laneForAttentionKind,
   REMOTE_CONTROL_SERVICE_NAME,
@@ -1509,4 +1529,33 @@ export {
   type ReplaySessionInput,
   type ReplayUsageSample,
 } from "./session/context-shake-replay.ts";
+export {
+  DEFAULT_PREVIEW_OLDER_THAN_DAYS,
+  MAX_PREVIEW_ITEMS,
+  MAX_RUN_ISSUES,
+  MAX_STORAGE_HISTORY_RUNS,
+  STORAGE_AREA_EXTENSION_POINT,
+  STORAGE_FIXED_RETENTION_RULES,
+  STORAGE_HISTORY_KV_KEY,
+  STORAGE_SERVICE_NAME,
+  StorageService,
+  createCoreStorageAreas,
+  createStorageFs,
+  isActiveLogFile,
+  isProtectedStorageRelPath,
+  measurePathSize,
+  type CoreAreasDeps,
+  type CoreAreasResult,
+  type CreateStorageFsOptions,
+  type MeasurePathSizeOptions,
+  type StorageArea,
+  type StoragePolicyPatch,
+  type StorageServiceOptions,
+} from "./storage/index.ts";
+export {
+  DEFAULT_USAGE_BACKFILL_BATCH_SIZE,
+  USAGE_SERVICE_NAME,
+  UsageService,
+  type UsageServiceOptions,
+} from "./usage/index.ts";
 

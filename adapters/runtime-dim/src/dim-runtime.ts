@@ -11,6 +11,8 @@ import type {
   ModelInfo,
   ModelRef,
   PermissionMode,
+  RuntimeAddToTurnOptions,
+  RuntimeAddToTurnResult,
   RuntimeCapabilities,
   RuntimeContextFile,
   RuntimeDescriptor,
@@ -34,6 +36,7 @@ import type {
   TurnContextValue,
   UserInput,
 } from "@mira/runtime-api";
+import type { StorageArea } from "@mira/storage-api";
 import { AsyncEventQueue } from "./async-queue.ts";
 import {
   buildDimModelBinding,
@@ -48,6 +51,7 @@ import {
   isDimVersionCompatible,
   parseDimVersion,
 } from "./version.ts";
+import { createDimStorageArea } from "./storage-area.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -126,6 +130,8 @@ export const DIM_CAPABILITIES: RuntimeCapabilities = {
   steer: true,
   listModels: true,
   modelSwitchInTurn: true,
+  addToTurn: true,
+  addToTurnAttachments: false,
   permissionModes: ["review", "default", "auto", "turbo"],
   inProcessTools: false,
   builtinToolsOverridable: false,
@@ -436,6 +442,7 @@ class DimRuntimeSession implements RuntimeSession {
   private readonly pendingApprovals = new Map<string, string>();
   private readonly pendingQuestions = new Map<string, PendingQuestion>();
   private readonly sessionAllowedTools = new Set<string>();
+  private addToTurnSeq = 0;
   private disposed = false;
 
   constructor(
@@ -1069,6 +1076,36 @@ class DimRuntimeSession implements RuntimeSession {
     }
   }
 
+  async addToTurn(
+    input: UserInput,
+    options?: RuntimeAddToTurnOptions,
+  ): Promise<RuntimeAddToTurnResult> {
+    if (this.disposed) {
+      throw new Error(`Dim session "${this.sessionId}" is disposed`);
+    }
+    if (input.attachments && input.attachments.length > 0) {
+      throw new Error(
+        "Dim runtime does not support attachments when adding a message to a running turn",
+      );
+    }
+    if (!this.activeTurn || this.activeTurn.settled) {
+      return { status: "not_running" };
+    }
+    const turnContext = this.runtime.client.features.has(DIM_TURN_CONTEXT_FEATURE)
+      ? normalizeDimTurnContext(input.turnContext)
+      : undefined;
+    await this.runtime.client.request("session.submit", {
+      sessionId: this.sessionId,
+      branchId: this.branchId,
+      text: input.text,
+      mode: "steer",
+      ...(turnContext ? { turnContext } : {}),
+    });
+    const messageId =
+      options?.messageId ?? `dim-add-${++this.addToTurnSeq}-${Date.now()}`;
+    return { status: "queued", messageId, emitsConsumedEvent: false };
+  }
+
   private async clearPendingInteractions(): Promise<void> {
     const approvals = [...this.pendingApprovals.keys()];
     const questions = [...this.pendingQuestions.values()];
@@ -1453,6 +1490,10 @@ export class DimRuntime implements AgentRuntime {
       platforms: this.platforms,
       homeDir: this.homeDir,
     };
+  }
+
+  storageArea(): StorageArea {
+    return createDimStorageArea({ homeDir: this.homeDir });
   }
 
   private describeCache:

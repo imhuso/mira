@@ -1260,6 +1260,7 @@ const scenarios: { name: string; run(ctx: Ctx): Promise<void> }[] = [
           ["historySearch", "Mod+Shift+H"],
           ["agentHub", "Alt+A"],
           ["cycleEffort", "Shift+Tab"],
+          ["cyclePermission", "Mod+Shift+P"],
         ] as const) {
           assert(
             scList.shortcuts.some(

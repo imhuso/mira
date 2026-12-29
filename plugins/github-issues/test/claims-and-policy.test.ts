@@ -2243,6 +2243,108 @@ describe("shared claim leases, start gating, and collision pause", () => {
     await vi.waitFor(() => expect(env.abortedSessions).toEqual([workerId]));
   });
 
+  describe("requiredCommentHeading", () => {
+    async function commentEnv(
+      comments:
+        | { body: string; author_association: string; user?: { login: string } }[]
+        | "unreadable",
+      requiredCommentHeading = "Design notes",
+    ) {
+      const gh = makeGithubMock({ issues: [issueJson(51)] });
+      const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/issues/51/comments")) {
+          const end = Number(url.searchParams.get("page") ?? 1) * 100;
+          return comments === "unreadable"
+            ? new Response("error", { status: 500 })
+            : Response.json(
+                comments
+                  .map((c, id) => ({
+                    id,
+                    user: { login: "alice" },
+                    created_at: "2026-12-05T03:00:00Z",
+                    ...c,
+                  }))
+                  .slice(end - 100, end),
+              );
+        }
+        return gh.fetchImpl(input, init);
+      }) as typeof fetch;
+      const env = setupMockPluginEnv({ fetchImpl, pluginConfig: { requiredCommentHeading } });
+      env.kernel.services.register("github.app", {
+        async token() {
+          return "ghs_app_token";
+        },
+        async botLogin() {
+          return "demo-bot[bot]";
+        },
+      });
+      await env.kernel.reconcile();
+      await env.getCmd("github.sync").handler({});
+      return env;
+    }
+
+    it.each([
+      ["no comments", []],
+      ["a mention outside a heading", [{ body: "See design notes", author_association: "OWNER" }]],
+      ["an untrusted author", [{ body: "## Design notes", author_association: "NONE" }]],
+    ])("refuses every start path with %s", async (_name, comments) => {
+      const env = await commentEnv(comments);
+      for (const [command, args] of [
+        ["github.start", { number: 51 }],
+        ["github.start-batch", {}],
+        ["github.start-batch", { numbers: [51], mode: "team-session" }],
+      ] as const) {
+        const res = (await env.getCmd(command).handler(args)) as Record<string, unknown>;
+        expect(res).toMatchObject({ ok: false, skipped: true, skipReason: "missing_required_comment" });
+      }
+      expect(env.startedSessions).toHaveLength(0);
+    });
+
+    it.each(["## 🔬 Design notes\n\nDone", "Intro\n### No design notes needed"])(
+      "starts once a trusted author wrote %j",
+      async (body) => {
+        const env = await commentEnv([{ body, author_association: "OWNER" }]);
+        const res = (await env.getCmd("github.start").handler({ number: 51 })) as { ok: boolean };
+        expect(res.ok).toBe(true);
+        expect(env.startedSessions).toHaveLength(1);
+      },
+    );
+
+    it.each([
+      ["demo-bot[bot]", true],
+      ["other-bot[bot]", false],
+    ])("counts comments by the project's own bot only (%s)", async (login, starts) => {
+      const env = await commentEnv([
+        { body: "## Design notes", author_association: "NONE", user: { login } },
+      ]);
+      await env.getCmd("github.start").handler({ number: 51 });
+      expect(env.startedSessions).toHaveLength(starts ? 1 : 0);
+    });
+
+    it("finds the comment after the first 100", async () => {
+      const env = await commentEnv([
+        ...Array.from({ length: 100 }, () => ({ body: "Noted", author_association: "OWNER" })),
+        { body: "## Design notes", author_association: "OWNER" },
+      ]);
+      await env.getCmd("github.start").handler({ number: 51 });
+      expect(env.startedSessions).toHaveLength(1);
+    });
+
+    it("does not start, nor report the comment as missing, when comments cannot be read", async () => {
+      const env = await commentEnv("unreadable");
+      const res = await env.getCmd("github.start").handler({ number: 51 });
+      expect(res).toMatchObject({ ok: false, skipped: true, skipReason: "not_ready" });
+      expect(env.startedSessions).toHaveLength(0);
+    });
+
+    it("does not check comments unless a heading is set", async () => {
+      const env = await commentEnv([], "");
+      const res = (await env.getCmd("github.start").handler({ number: 51 })) as { ok: boolean };
+      expect(res.ok).toBe(true);
+    });
+  });
+
   describe("parent issues with open native sub-issues", () => {
     async function parentEnv(
       subIssues: Record<number, { total: number; completed: number }>,

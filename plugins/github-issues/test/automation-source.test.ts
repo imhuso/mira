@@ -6,19 +6,41 @@ import {
   AUTOMATION_SOURCE_CONTRIBUTION_POINT,
   type AutomationSourceContribution,
 } from "@mira/ui-api";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createGithubIssuesPlugin,
   parseIssueBodyCandidatePaths,
 } from "../src/index.ts";
 
-describe("github.issues.new automation source", () => {
-  it("syncs first and filters startable unbound issues by default label/author allowlist", async () => {
-    const kv = new Map<string, unknown>();
-    let fetchCalls = 0;
+const ISSUES_URL =
+  "https://api.github.com/repos/acme/demo/issues?state=open&per_page=100&page=1&sort=updated&direction=desc";
+const USER_URL = "https://api.github.com/user";
 
-    const mockFetch = (async () => {
-      fetchCalls++;
+describe("github.issues.new automation source", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    { name: "without a token", token: "", accountLookup: [] },
+    // With a personal token the plugin also looks up its account, whose comments it trusts.
+    { name: "with a personal token", token: "test-token", accountLookup: [USER_URL] },
+  ])("syncs first and filters startable unbound issues by default label/author allowlist ($name)", async ({ token, accountLookup }) => {
+    const kv = new Map<string, unknown>();
+    // Never depend on the token of whoever runs the tests.
+    vi.stubEnv("GITHUB_TOKEN", token);
+    vi.stubEnv("GH_TOKEN", "");
+    const requests: string[] = [];
+
+    const mockFetch = (async (input: unknown) => {
+      const url = String(input);
+      requests.push(url);
+      if (url === USER_URL) {
+        return new Response(JSON.stringify({ login: "token-owner" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       return new Response(
         JSON.stringify([
           {
@@ -151,7 +173,7 @@ describe("github.issues.new automation source", () => {
       cwd: "/tmp/demo",
       signal: new AbortController().signal,
     });
-    expect(fetchCalls).toBe(1);
+    expect(requests).toEqual([ISSUES_URL, ...accountLookup]);
     expect(resDefault.items.map((it) => it.key)).toEqual([
       "acme/demo#1",
       "acme/demo#2",
@@ -174,7 +196,8 @@ describe("github.issues.new automation source", () => {
       cwd: "/tmp/demo",
       signal: new AbortController().signal,
     });
-    expect(fetchCalls).toBe(3);
+    // The account lookup is cached: later polls only list the issues again.
+    expect(requests).toEqual([ISSUES_URL, ...accountLookup, ISSUES_URL, ISSUES_URL]);
     expect(resFiltered.items.map((it) => it.key)).toEqual(["acme/demo#1"]);
 
     // 3. A bound issue is skipped while its session is alive, but a binding to a session

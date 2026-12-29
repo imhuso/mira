@@ -1,14 +1,60 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatUserError } from "../../lib/humanize-error.ts";
+import { selectScopeAgents, collectScopeSessionIds } from "../../store/agent-hub-scope.ts";
+import { type AgentRecordView, isAgentEffectivelyActive } from "../../store/agent-hub-store.ts";
 import { isDraftSessionId } from "../../store/session/stream-reducers.ts";
 import type { ChatMessage } from "../../store/session/types.ts";
-import { useSessionStore } from "../../store/session-store.ts";
+import { getCoreClient, useSessionStore } from "../../store/session-store.ts";
 import { formatElapsedClock } from "../composer/RunningStatusBar.tsx";
+import { type BashJobSnapshot, isActiveJob } from "../status-line/background-jobs.ts";
 import { Button } from "../ui/button.tsx";
+import { ConfirmDialog } from "../ui/confirm-dialog.tsx";
 import { StatusDot } from "../ui/status-dot.tsx";
 
 export const NO_RESPONSE_TIMEOUT_MS = 15_000;
+/** The model already hangs: a slow count must not hold up stopping as well. */
+const STOP_IMPACT_TIMEOUT_MS = 2_000;
+
+interface StopImpact {
+  readonly agents: number;
+  readonly jobs: number;
+}
+
+/** What "stop all" ends besides the turn itself, or `null` when Core does not tell in time. */
+async function loadStopImpact(sessionId: string): Promise<StopImpact | null> {
+  const client = getCoreClient();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.all([
+        client.query<{ all: boolean }, readonly AgentRecordView[]>({
+          name: "agents.list",
+          params: { all: true },
+        }),
+        client.query<{ sessionId: string }, { readonly jobs: readonly BashJobSnapshot[] }>({
+          name: "session.jobs",
+          params: { sessionId: "all" },
+        }),
+      ]).then(([agents, { jobs }]) => {
+        const tree = collectScopeSessionIds(sessionId, agents);
+        return {
+          agents: selectScopeAgents(agents, sessionId).filter(isAgentEffectivelyActive).length,
+          // Services survive "stop all".
+          jobs: jobs.filter((j) => j.kind === "job" && isActiveJob(j) && tree.has(j.sessionId))
+            .length,
+        };
+      }),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), STOP_IMPACT_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** Status, model, usage and checkpoint events are not output; blank deltas are not either. */
 export function hasModelOutput(message: ChatMessage): boolean {
@@ -55,11 +101,14 @@ export function ModelWaitIndicator({
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [impact, setImpact] = useState<StopImpact | null>(null);
   const slow = now - since >= NO_RESPONSE_TIMEOUT_MS;
 
   useEffect(() => {
     setNow(Date.now());
     setError(null);
+    setConfirmOpen(false);
   }, [since]);
 
   useEffect(() => {
@@ -88,6 +137,26 @@ export function ModelWaitIndicator({
       .finally(() => setBusy(false));
   };
 
+  const stopAll = async () => {
+    try {
+      await abortSession(sessionId, { cascade: true, jobs: true, throwOnError: true });
+    } finally {
+      setConfirmOpen(false);
+    }
+  };
+
+  const requestStopAll = async () => {
+    const next = isDraftSessionId(sessionId)
+      ? { agents: 0, jobs: 0 }
+      : await loadStopImpact(sessionId);
+    if (next && next.agents === 0 && next.jobs === 0) {
+      await stopAll();
+      return;
+    }
+    setImpact(next);
+    setConfirmOpen(true);
+  };
+
   return (
     <div className="ui-fade-up flex flex-col gap-1 text-[12.5px] text-[var(--fg-subtle)]">
       <div className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1">
@@ -100,7 +169,7 @@ export function ModelWaitIndicator({
         </span>
         <span className="inline-flex items-center gap-1">
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
             // A not-yet-created session has no turn to abort and resend.
             disabled={busy || isDraftSessionId(sessionId)}
@@ -108,15 +177,13 @@ export function ModelWaitIndicator({
           >
             {t("stream.retry")}
           </Button>
+          <span aria-hidden="true" className="mx-1.5 h-3.5 w-px bg-[var(--border)]" />
           <Button
             variant="ghost"
             size="sm"
+            className="text-[var(--danger)] hover:text-[var(--danger)]"
             disabled={busy}
-            onClick={() =>
-              run(() =>
-                abortSession(sessionId, { cascade: true, jobs: true, throwOnError: true }),
-              )
-            }
+            onClick={() => run(requestStopAll)}
           >
             {t("stream.stopAll")}
           </Button>
@@ -127,6 +194,23 @@ export function ModelWaitIndicator({
           {error}
         </div>
       )}
+      <ConfirmDialog
+        open={confirmOpen}
+        title={t("stream.stopAllConfirmTitle")}
+        description={t(impact ? "stream.stopAllConfirmDesc" : "stream.stopAllConfirmUnknown")}
+        confirmLabel={t("stream.stopAll")}
+        cancelLabel={t("common.cancel")}
+        busy={busy}
+        onConfirm={() => run(stopAll)}
+        onCancel={() => setConfirmOpen(false)}
+      >
+        {impact && (
+          <ul className="mt-2 list-disc space-y-0.5 pl-5 text-[12.5px] leading-[19px] text-[var(--fg)]">
+            {impact.agents > 0 && <li>{t("stream.stopAllAgents", { count: impact.agents })}</li>}
+            {impact.jobs > 0 && <li>{t("stream.stopAllJobs", { count: impact.jobs })}</li>}
+          </ul>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }

@@ -74,16 +74,57 @@ describe("Team Mode v2.1 Zero-LLM Sizing Suggestion & Dynamic Tail Injection", (
     expect(singleModuleRes.hintLine).not.toContain("\n");
     expect(singleModuleRes.hintLine).toContain("boost");
 
-    // 3. >= 2 non-overlapping top-level directories (`server/**` + `web/**`) -> `slices`
-    const crossDirRes = computeTeamSizingSuggestion({
+    // 3a. Small 2-file cross-layer change (no migration, no multi-module refactor) -> `solo+verify` (`boost`)
+    const smallCrossDirRes = computeTeamSizingSuggestion({
       cwd: repoDir,
       title: "feat: 订单详情新增开票状态展示",
       body: "修改 `server/order/invoice.ts` 接口与 `web/checkout/InvoiceBadge.tsx` 组件。",
     });
-    expect(crossDirRes.recommendation).toBe("slices");
-    expect(crossDirRes.signals.topLevelDirs).toEqual(
+    expect(smallCrossDirRes.recommendation).toBe("solo+verify");
+    expect(smallCrossDirRes.shape).toBe("boost");
+    expect(smallCrossDirRes.authors).toBe(1);
+    expect(smallCrossDirRes.signals.topLevelDirs).toEqual(
       expect.arrayContaining(["server", "web"]),
     );
+
+    // 3b. Text-only "前后端" small validation change without migration -> `solo+verify` (`boost`)
+    const smallFeBeTextRes = computeTeamSizingSuggestion({
+      cwd: repoDir,
+      title: "#3674 客户自助修改订单收货地址时，前后端按订单国家校验邮编格式",
+      body: "前后端各只加一处调用，复用已有校验器与文案，无新接口契约。",
+    });
+    expect(smallFeBeTextRes.recommendation).toBe("solo+verify");
+    expect(smallFeBeTextRes.shape).toBe("boost");
+    expect(smallFeBeTextRes.signals.hasFrontendBackendPair).toBe(true);
+
+    // 3c. Frontend code + backend i18n/config only -> `solo+verify` (`boost`)
+    const fePlusBackendConfigRes = computeTeamSizingSuggestion({
+      cwd: repoDir,
+      title: "chore: 商城付款页面与后端 i18n 文案补充",
+      body: "修改 `web/checkout/Pay.tsx`、`web/checkout/Retry.tsx` 与 `server/i18n/messages.properties`。",
+    });
+    expect(fePlusBackendConfigRes.recommendation).toBe("solo+verify");
+    expect(fePlusBackendConfigRes.shape).toBe("boost");
+
+    // 3d. Substantial >= 2 non-overlapping top-level directories (directory-level scope or >= 4 code files) -> `slices` (`swarm`)
+    const crossDirScopeRes = computeTeamSizingSuggestion({
+      cwd: repoDir,
+      title: "feat: 反馈列表多条件筛选改造",
+      body: "同时改动 `server/order/` 接口与 `web/checkout/` 列表筛选组件。",
+    });
+    expect(crossDirScopeRes.recommendation).toBe("slices");
+    expect(crossDirScopeRes.shape).toBe("swarm");
+    expect(crossDirScopeRes.signals.topLevelDirs).toEqual(
+      expect.arrayContaining(["server", "web"]),
+    );
+
+    const crossDirMultiFileRes = computeTeamSizingSuggestion({
+      cwd: repoDir,
+      title: "feat: 订单开票全流程改造",
+      body: "修改 `server/order/invoice.ts`、`server/order/tax.ts` 与 `web/checkout/InvoiceBadge.tsx`、`web/checkout/InvoiceModal.tsx`。",
+    });
+    expect(crossDirMultiFileRes.recommendation).toBe("slices");
+    expect(crossDirMultiFileRes.shape).toBe("swarm");
 
     // 4. Single directory WITH migration -> `slices`
     const migrationRes = computeTeamSizingSuggestion({
@@ -118,7 +159,7 @@ describe("Team Mode v2.1 Zero-LLM Sizing Suggestion & Dynamic Tail Injection", (
     expect(escalated.recommendation).toBe("solo+verify");
     expect(escalated.signals.escalationReason).toContain("src/auth/**");
     expect(escalated.reason).toContain("team.rigor.strict");
-    expect(escalated.hintLine).toContain("严谨度预判：strict");
+    expect(escalated.hintLine).toContain("rigor preview: strict");
     expect(escalated.hintLine).not.toContain("\n");
 
     const unrelated = computeTeamSizingSuggestion({

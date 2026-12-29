@@ -186,6 +186,30 @@ export function AutomationActionSection({
               onCheckedChange={(worktree) => patchForm({ worktree })}
             />
           </label>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <span className="text-[12.5px] text-[var(--fg)]">
+              {t("automations.editor.teamModeLabel")}
+            </span>
+            <SegmentedControl
+              size="sm"
+              ariaLabel={t("automations.editor.teamModeLabel")}
+              value={
+                form.launch.teamMode === undefined ? "default" : form.launch.teamMode ? "on" : "off"
+              }
+              onValueChange={(next) => {
+                const { teamMode: _previous, ...rest } = form.launch;
+                patchForm({
+                  launch: next === "default" ? rest : { ...rest, teamMode: next === "on" },
+                });
+              }}
+              options={[
+                { value: "default", label: t("automations.editor.teamModeDefault") },
+                { value: "on", label: t("automations.editor.teamModeOn") },
+                { value: "off", label: t("automations.editor.teamModeOff") },
+              ]}
+            />
+          </div>
         </>
       )}
     </section>

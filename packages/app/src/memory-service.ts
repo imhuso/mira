@@ -28,11 +28,11 @@ import { AppError } from "./errors.ts";
 import {
   externalProjectConfigPath,
   inferMiraHomeDir,
-  isEnglishUiLanguage,
   legacyProjectLocalConfigPath,
   memoryProviderOptions,
   MiraConfigStore,
   projectConfigPath,
+  resolveSessionProjectRoot,
   type MemoryScoping,
   type MiraConfig,
   type StoredMemoryConfig,
@@ -627,9 +627,10 @@ export class MemoryService {
     if (forceGlobal || cfg.scoping === "global" || !cwd || cwd.trim().length === 0) {
       return { kind: "global" };
     }
-    const resolved = path.resolve(cwd);
-    const key = path.basename(resolved) || "project";
-    return { kind: "project", key, rootPath: resolved };
+    // Linked worktrees share the main repository's memory.
+    const root = resolveSessionProjectRoot(cwd);
+    const key = path.basename(root) || "project";
+    return { kind: "project", key, rootPath: root };
   }
 
   listProviders(cwd?: string): readonly MemoryProviderView[] {
@@ -1373,9 +1374,6 @@ export class MemoryService {
       },
 
       callTool: async (call: ToolCall, ctx?: ToolContext): Promise<ToolResult> => {
-        const isEn = isEnglishUiLanguage(
-          this.kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-        );
         const cwd = ctx?.cwd;
         const args = call.arguments ?? {};
         const provider = this.getActiveProvider(cwd);
@@ -1384,7 +1382,7 @@ export class MemoryService {
             content: [
               {
                 type: "text",
-                text: isEn ? "No memory provider is active." : "当前没有启用的记忆提供方。",
+                text: "No memory provider is active.",
               },
             ],
             isError: true,
@@ -1442,9 +1440,7 @@ export class MemoryService {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? `Retained ${items.length} memory item(s).`
-                    : `已保存 ${items.length} 条记忆。`,
+                  text: `Retained ${items.length} memory item(s).`,
                 },
               ],
             };
@@ -1489,9 +1485,7 @@ export class MemoryService {
                 content: [
                   {
                     type: "text",
-                    text: isEn
-                      ? `Active memory provider "${provider.id}" does not support reflect.`
-                      : `当前记忆提供方 "${provider.id}" 不支持 reflect。`,
+                    text: `Active memory provider "${provider.id}" does not support reflect.`,
                   },
                 ],
                 isError: true,
@@ -1524,9 +1518,7 @@ export class MemoryService {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Unknown memory tool "${call.name}"`
-                  : `未知的记忆工具 "${call.name}"`,
+                text: `Unknown memory tool "${call.name}"`,
               },
             ],
             isError: true,
@@ -1537,9 +1529,7 @@ export class MemoryService {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Memory tool error: ${formatErrorMessage(err)}`
-                  : `记忆工具错误：${formatErrorMessage(err)}`,
+                text: `Memory tool error: ${formatErrorMessage(err)}`,
               },
             ],
             isError: true,

@@ -35,19 +35,14 @@ import { Switch } from "../ui/switch.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
 import {
   getModelDescription,
-  getModelDisplayName,
-  getModelVendorLabel,
   type EnrichedModelEntry,
 } from "./model-display.ts";
 import { ModelCapabilityBadges } from "./ModelCapabilityBadges.tsx";
+import { ModelDisplay } from "./ModelDisplay.tsx";
 import { ModelHealthBadge } from "./ModelHealthBadge.tsx";
-import { ModelIcon } from "./ModelIcon.tsx";
-import { ConnectedModelIdentityCard } from "./ModelIdentityCard.tsx";
-import { ModelIdentityLabel } from "./ModelIdentityLabel.tsx";
 import type { DirectRedirectMatch } from "./model-redirect-match.ts";
-import { ModelVendorBadge } from "./ModelVendorBadge.tsx";
-import { resolveModelBrandIcon } from "./ProviderIcon.tsx";
 import { formatContext } from "./presets.ts";
+import { RedirectChain } from "./RedirectChain.tsx";
 
 export type TierKey = "fast" | "default" | "strong";
 
@@ -101,24 +96,9 @@ export function ProviderModelRow({
 }: ProviderModelRowProps) {
   const { t, i18n } = useTranslation();
   const ctx = formatContext(model.contextWindow, i18n.language);
-  const displayName = getModelDisplayName(model);
-  const vendor = getModelVendorLabel(model, {
-    // Provider-scoped page: never repeat the page's own provider name on every row.
-    includeProviderFallback: false,
-    ...(sectionLabel ? { sectionLabel } : {}),
-  });
   const disabled = Boolean(model.disabled);
   const usable = model.available && !disabled;
   const description = getModelDescription(model);
-  const modelBrand = resolveModelBrandIcon({
-    modelId: model.id,
-    modelName: model.name,
-    displayName,
-    owner: model.owner,
-    providerId: model.provider,
-    providerLabel: model.providerLabel,
-    providerApi: model.api,
-  });
 
   return (
     <ContextMenu>
@@ -130,77 +110,32 @@ export function ProviderModelRow({
           )}
         >
         <div className="flex min-w-0 flex-1 flex-col justify-center">
-          <div className="flex min-w-0 items-center gap-2">
-            <Tooltip
-              content={
-                disabled
-                  ? t("models.modelDisabledTooltip")
-                  : (model.unavailableReason ?? model.ref)
-              }
-              side="top"
-            >
-              <span className="inline-flex min-w-0 items-center gap-2">
-                <span className={cn("inline-flex shrink-0", disabled && "opacity-40")}>
-                  <ModelIcon brand={modelBrand} size={14} />
-                </span>
-                <span
-                  className={cn(
-                    "truncate",
-                    disabled ? "text-[var(--fg-subtle)]" : "text-[var(--fg)]",
-                  )}
-                >
-                  {displayName}
-                </span>
-                {disabled && (
-                  <span className="shrink-0 rounded bg-[var(--hover)] px-1.5 py-px text-[10.5px] font-medium text-[var(--fg-muted)]">
-                    {t("models.modelDisabled")}
-                  </span>
-                )}
-              </span>
-            </Tooltip>
-            {health && <ModelHealthBadge entry={health} now={healthNow} />}
-            {redirectMatch && !disabled && (
-              <Tooltip
-                rich
-                touchPopover
-                side="top"
-                contentClassName="px-2.5 py-2"
-                content={
-                  <ConnectedModelIdentityCard
-                    entry={redirectMatch.targetEntry}
-                    model={redirectMatch.target}
-                    title={t("models.identity.redirectedTo")}
-                  />
+          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <ModelDisplay
+                mode="row"
+                entry={model}
+                iconSize={14}
+                disabled={disabled}
+                qualifier="vendor"
+                sectionLabel={sectionLabel}
+                qualifierClassName="text-[11px]"
+                tooltip={
+                  disabled
+                    ? t("models.modelDisabledTooltip")
+                    : (model.unavailableReason ?? model.ref)
                 }
-              >
-                <span className="inline-flex h-[18px] max-w-[168px] shrink-0 items-center gap-1 rounded-[5px] border border-[var(--border)] bg-[var(--surface-raised)] px-1.5 text-[10.5px] font-medium leading-none text-[var(--fg-muted)]">
-                  <ArrowRight
-                    className="size-2.5 shrink-0 text-[var(--fg-subtle)]"
-                    strokeWidth={1.75}
-                  />
-                  <ModelIdentityLabel
-                    entry={redirectMatch.targetEntry}
-                    model={redirectMatch.target}
-                    iconSize={11}
-                    hideVendor
-                    className="min-w-0 text-[10.5px] text-[var(--fg)]"
-                  />
-                </span>
-              </Tooltip>
-            )}
-            {vendor && (
-              <ModelVendorBadge
-                vendor={vendor}
-                owner={model.owner}
-                ownerIcon={model.ownerIcon}
-                providerId={model.provider}
-                providerLabel={model.providerLabel}
-                providerApi={model.api}
-                modelBrand={modelBrand}
-                size={13}
-                textClassName="text-[11px]"
+                className="min-w-0"
+                nameClassName={disabled ? "text-[var(--fg-subtle)]" : "text-[var(--fg)]"}
               />
-            )}
+              {disabled && (
+                <span className="shrink-0 rounded bg-[var(--hover)] px-1.5 py-px text-[10.5px] font-medium text-[var(--fg-muted)]">
+                  {t("models.modelDisabled")}
+                </span>
+              )}
+            </span>
+            {health && <ModelHealthBadge entry={health} now={healthNow} />}
+            {redirectMatch && !disabled && <RedirectChain match={redirectMatch} now={healthNow} />}
             {isActive && (
               <span className="shrink-0 rounded bg-[var(--selected)] px-1.5 py-px text-[10.5px] font-medium text-[var(--fg)]">
                 {t("models.inUse")}

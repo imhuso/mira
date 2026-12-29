@@ -29,7 +29,6 @@ import {
   type SanitizedAgentDiffInspection,
 } from "../agent-isolation.ts";
 import { isAgentCompleted, type AgentService } from "../agent-service.ts";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import type { SessionInboxService } from "../session-inbox.ts";
 import type { SessionService, SessionSummary } from "../session-service.ts";
 import { isSecretFilePath } from "../tool-permissions.ts";
@@ -412,9 +411,6 @@ export async function readInternalUrl(
   if (!parsed) return undefined;
 
   const { scheme, rest } = parsed;
-  const isEn = isEnglishUiLanguage(
-    kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-  );
 
   // Check plugin-contributed handlers (`tool.url.scheme` and `internal.url.handler`) first
   if (kernel) {
@@ -451,9 +447,7 @@ export async function readInternalUrl(
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? "Usage: git://show/<ref>:<path>"
-                  : "用法：git://show/<ref>:<path>",
+                text: "Usage: git://show/<ref>:<path>",
               },
             ],
             isError: true,
@@ -483,9 +477,7 @@ export async function readInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Unsupported git:// endpoint "${head}". Supported: status, branches, diff, log, show/<ref>:<path>.`
-                : `不支持的 git:// 端点 "${head}"。支持：status, branches, diff, log, show/<ref>:<path>。`,
+              text: `Unsupported git:// endpoint "${head}". Supported: status, branches, diff, log, show/<ref>:<path>.`,
             },
           ],
           isError: true,
@@ -543,9 +535,7 @@ export async function readInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Unsupported team:// endpoint "${rawTrimmed}". Supported: team://plan, team://roles (or team://roles/<name>), team://sizing (optional ?issue=<n>), team://guard, team://rigor, team://timeline.`
-              : `不支持的 team:// 端点 "${rawTrimmed}"。支持：team://plan、team://roles（或 team://roles/<角色名>）、team://sizing（可选 ?issue=<编号>）、team://guard、team://rigor、team://timeline。`,
+            text: `Unsupported team:// endpoint "${rawTrimmed}". Supported: team://plan, team://roles (or team://roles/<name>), team://sizing (optional ?issue=<n>), team://guard, team://rigor, team://timeline.`,
           },
         ],
         isError: true,
@@ -560,9 +550,7 @@ export async function readInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? "TeamModeService is not active."
-              : "团队模式服务（TeamModeService）未启用。",
+            text: "TeamModeService is not active.",
           },
         ],
         isError: true,
@@ -584,9 +572,7 @@ export async function readInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Session context is required to read team://${endpoint}.`
-              : `读取 team://${endpoint} 需要有效的会话上下文。`,
+            text: `Session context is required to read team://${endpoint}.`,
           },
         ],
         isError: true,
@@ -620,9 +606,7 @@ export async function readInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Role "${roleName}" was not found. Read "team://roles" to list available roles.`
-                : `未找到角色「${roleName}」。请先通过 read("team://roles") 查看可用角色列表。`,
+              text: `Role "${roleName}" was not found. Read "team://roles" to list available roles.`,
             },
           ],
           isError: true,
@@ -654,9 +638,7 @@ export async function readInternalUrl(
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Invalid issue number "${rawIssue}" for team://sizing. Expected a positive integer (e.g. team://sizing?issue=571).`
-                  : `team://sizing 的 Issue 编号「${rawIssue}」无效，需为正整数（例如 team://sizing?issue=571）。`,
+                text: `Invalid issue number "${rawIssue}" for team://sizing. Expected a positive integer (e.g. team://sizing?issue=571).`,
               },
             ],
             isError: true,
@@ -753,9 +735,7 @@ export async function readInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Invalid contract:// address "${raw}". Usage: contract://<id> or contract://<id>@<version>.`
-              : `无效的 contract:// 地址 "${raw}"。用法：contract://<id> 或 contract://<id>@<version>。`,
+            text: `Invalid contract:// address "${raw}". Usage: contract://<id> or contract://<id>@<version>.`,
           },
         ],
         isError: true,
@@ -771,9 +751,7 @@ export async function readInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? "TeamModeService is not active."
-              : "团队模式服务（TeamModeService）未启用。",
+            text: "TeamModeService is not active.",
           },
         ],
         isError: true,
@@ -788,9 +766,7 @@ export async function readInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? "Session context is required to read contract://."
-              : "读取 contract:// 需要有效的会话上下文。",
+            text: "Session context is required to read contract://.",
           },
         ],
         isError: true,
@@ -811,9 +787,7 @@ export async function readInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Contract "${lookup.id}" version v${version} not found. Available versions: ${versionsList} (latest: v${lookup.latestVersion}).`
-                : `未找到契约 "${lookup.id}" 的版本 v${version}。可用版本：${versionsList}（最新：v${lookup.latestVersion}）。`,
+              text: `Contract "${lookup.id}" version v${version} not found. Available versions: ${versionsList} (latest: v${lookup.latestVersion}).`,
             },
           ],
           isError: true,
@@ -823,9 +797,7 @@ export async function readInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Contract "${contractId}" not found in team://plan for this session.`
-              : `当前会话的 team://plan 中未找到契约 "${contractId}"。`,
+            text: `Contract "${contractId}" not found in team://plan for this session.`,
           },
         ],
         isError: true,
@@ -878,7 +850,7 @@ export async function readInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn ? "No spilled command outputs." : "没有溢出的命令输出。",
+              text: "No spilled command outputs.",
             },
           ],
         };
@@ -898,9 +870,7 @@ export async function readInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Spilled output "${spillId}" not found.`
-                : `未找到溢出输出 "${spillId}"。`,
+              text: `Spilled output "${spillId}" not found.`,
             },
           ],
           isError: true,
@@ -956,9 +926,7 @@ export async function readInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? "No active agents or background jobs."
-                : "没有活动的智能体或后台任务。",
+              text: "No active agents or background jobs.",
             },
           ],
         };
@@ -989,9 +957,7 @@ export async function readInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Access denied: process "${baseTarget}" belongs to a different session tree.`
-                : `拒绝访问：进程 "${baseTarget}" 属于不同的会话树。`,
+              text: `Access denied: process "${baseTarget}" belongs to a different session tree.`,
             },
           ],
           isError: true,
@@ -1007,9 +973,7 @@ export async function readInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Access denied: background job "${baseTarget}" belongs to a different session tree.`
-              : `拒绝访问：后台任务 "${baseTarget}" 属于不同的会话树。`,
+            text: `Access denied: background job "${baseTarget}" belongs to a different session tree.`,
           },
         ],
         isError: true,
@@ -1021,9 +985,7 @@ export async function readInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Process "${baseTarget}" not found.`
-              : `未找到进程 "${baseTarget}"。`,
+            text: `Process "${baseTarget}" not found.`,
           },
         ],
         isError: true,
@@ -1060,9 +1022,7 @@ export async function readInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? "AgentService is not active."
-              : "智能体服务（AgentService）未启用。",
+            text: "AgentService is not active.",
           },
         ],
         isError: true,
@@ -1074,9 +1034,7 @@ export async function readInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? "Usage: history://<agent-id-or-name>"
-              : "用法：history://<agent-id-or-name>",
+            text: "Usage: history://<agent-id-or-name>",
           },
         ],
         isError: true,
@@ -1099,9 +1057,7 @@ export async function readInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Access denied: agent "${target}" belongs to a different session tree.`
-              : `拒绝访问：智能体 "${target}" 属于不同的会话树。`,
+            text: `Access denied: agent "${target}" belongs to a different session tree.`,
           },
         ],
         isError: true,
@@ -1112,7 +1068,7 @@ export async function readInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn ? `Agent "${target}" not found.` : `未找到智能体 "${target}"。`,
+            text: `Agent "${target}" not found.`,
           },
         ],
         isError: true,
@@ -1161,7 +1117,7 @@ export async function readInternalUrl(
             content: [
               {
                 type: "text",
-                text: isEn ? "No agents in this session." : "此会话中没有智能体。",
+                text: "No agents in this session.",
               },
             ],
           };
@@ -1197,9 +1153,7 @@ export async function readInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Access denied: agent "${agentKey}" belongs to a different session tree.`
-                : `拒绝访问：智能体 "${agentKey}" 属于不同的会话树。`,
+              text: `Access denied: agent "${agentKey}" belongs to a different session tree.`,
             },
           ],
           isError: true,
@@ -1211,7 +1165,7 @@ export async function readInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn ? `Agent "${agentKey}" not found.` : `未找到智能体 "${agentKey}"。`,
+              text: `Agent "${agentKey}" not found.`,
             },
           ],
           isError: true,
@@ -1245,9 +1199,7 @@ export async function readInternalUrl(
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Agent "${agent.name}" (${agent.id}) did not run in an isolated worktree; use git://diff for workspace changes or agent://${agent.name}/yield for its delivery.`
-                  : `智能体 "${agent.name}" (${agent.id}) 未启用独立工作副本；请使用 git://diff 查看工作区改动，或读取 agent://${agent.name}/yield 查看交付结果。`,
+                text: `Agent "${agent.name}" (${agent.id}) did not run in an isolated worktree; use git://diff for workspace changes or agent://${agent.name}/yield for its delivery.`,
               },
             ],
           };
@@ -1255,7 +1207,6 @@ export async function readInternalUrl(
         const blocks = splitAndSanitizeUnifiedDiff(
           snap.patch,
           snap.isolation.repoRoot,
-          isEn,
         );
         const offLimits = extractOffLimitsPatterns(agent);
 
@@ -1271,16 +1222,12 @@ export async function readInternalUrl(
             const available =
               snap.changedFiles.length > 0
                 ? snap.changedFiles.join(", ")
-                : isEn
-                  ? "(none)"
-                  : "（无）";
+                : "(none)";
             return {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? `No diff found for "${fileFilter}" in agent "${agent.name}". Changed files: ${available}`
-                    : `在智能体 "${agent.name}" 的改动中未找到 "${fileFilter}"。实际改动文件：${available}`,
+                  text: `No diff found for "${fileFilter}" in agent "${agent.name}". Changed files: ${available}`,
                 },
               ],
               isError: true,
@@ -1306,9 +1253,7 @@ export async function readInternalUrl(
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `[agent://${agent.name}/diff] isolation=${snap.isolation.status} (no file changes)`
-                  : `[agent://${agent.name}/diff] isolation=${snap.isolation.status}（无文件改动）`,
+                text: `[agent://${agent.name}/diff] isolation=${snap.isolation.status} (no file changes)`,
               },
             ],
           };
@@ -1319,17 +1264,15 @@ export async function readInternalUrl(
           const fileRows = blocks.map((b) => {
             const flags: string[] = [];
             if (b.secret) {
-              flags.push(isEn ? "content hidden" : "内容已隐藏");
+              flags.push("content hidden");
             }
             if (matchesOffLimitsPattern(b.filePath, offLimits)) {
-              flags.push(isEn ? "OUT_OF_SCOPE" : "越界警告");
+              flags.push("OUT_OF_SCOPE");
             }
             const suffix = flags.length > 0 ? ` [${flags.join(", ")}]` : "";
             return `- ${b.filePath} (${b.lineCount} lines)${suffix}`;
           });
-          const summaryMsg = isEn
-            ? `[agent://${agent.name}/diff] Patch exceeds ${AGENT_DIFF_MAX_TOTAL_LINES} lines (${totalLines} lines across ${blocks.length} files, +${snap.linesAdded}/-${snap.linesRemoved}). Read per file via "agent://${agent.name}/diff/<path>":\n${fileRows.join("\n")}`
-            : `[agent://${agent.name}/diff] 改动补丁超过 ${AGENT_DIFF_MAX_TOTAL_LINES} 行上限（共 ${totalLines} 行、${blocks.length} 个文件，+${snap.linesAdded}/-${snap.linesRemoved}）。请按文件读取 "agent://${agent.name}/diff/<文件路径>"：\n${fileRows.join("\n")}`;
+          const summaryMsg = `[agent://${agent.name}/diff] Patch exceeds ${AGENT_DIFF_MAX_TOTAL_LINES} lines (${totalLines} lines across ${blocks.length} files, +${snap.linesAdded}/-${snap.linesRemoved}). Read per file via "agent://${agent.name}/diff/<path>":\n${fileRows.join("\n")}`;
           return {
             content: [{ type: "text", text: summaryMsg }],
           };
@@ -1359,9 +1302,7 @@ export async function readInternalUrl(
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Agent "${agent.name}" (${agent.id}) did not run in an isolated worktree (no isolated file list); use git://status or git://diff for workspace changes, or agent://${agent.name}/yield for its delivery.`
-                  : `智能体 "${agent.name}" (${agent.id}) 未启用独立工作副本（无隔离改动文件清单）；请使用 git://status 或 git://diff 查看工作区改动，或读取 agent://${agent.name}/yield 查看交付结果。`,
+                text: `Agent "${agent.name}" (${agent.id}) did not run in an isolated worktree (no isolated file list); use git://status or git://diff for workspace changes, or agent://${agent.name}/yield for its delivery.`,
               },
             ],
           };
@@ -1377,7 +1318,7 @@ export async function readInternalUrl(
             content: [
               {
                 type: "text",
-                text: `${header}\n${isEn ? "(no changed files)" : "（无改动文件）"}`,
+                text: `${header}\n(no changed files)`,
               },
             ],
           };
@@ -1385,12 +1326,10 @@ export async function readInternalUrl(
         const rows = snap.changedFiles.map((f) => {
           const tags: string[] = [];
           if (isSecretFilePath(f, snap.isolation.repoRoot)) {
-            tags.push(isEn ? "content hidden" : "内容已隐藏");
+            tags.push("content hidden");
           }
           if (matchesOffLimitsPattern(f, offLimits)) {
-            tags.push(
-              isEn ? "OUT_OF_SCOPE: off-limits path" : "越界警告：命中禁碰路径",
-            );
+            tags.push("OUT_OF_SCOPE: off-limits path");
           }
           return tags.length > 0 ? `- ${f} [${tags.join("; ")}]` : `- ${f}`;
         });
@@ -1421,9 +1360,7 @@ export async function readInternalUrl(
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Agent "${agent.name}" (${agent.id}) has no yield data yet (status=${agent.status}).`
-                  : `智能体 "${agent.name}" (${agent.id}) 尚无产出数据（status=${agent.status}）。`,
+                text: `Agent "${agent.name}" (${agent.id}) has no yield data yet (status=${agent.status}).`,
               },
             ],
             isError: true,
@@ -1455,9 +1392,7 @@ export async function readInternalUrl(
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Field path "${effectiveFieldPath || fieldPath}" not found in yield data for agent "${agent.name}".`
-                  : `在智能体 "${agent.name}" 的产出数据中未找到字段路径 "${effectiveFieldPath || fieldPath}"。`,
+                text: `Field path "${effectiveFieldPath || fieldPath}" not found in yield data for agent "${agent.name}".`,
               },
             ],
             isError: true,
@@ -1510,40 +1445,24 @@ export async function readInternalUrl(
           : "(default)";
         const toText = ms.toResolved ? `${ms.to} -> ${ms.toResolved}` : ms.to;
         const conflictsText = ms.conflicts
-          .map((c) => `${c.vendor}: ${c.authors.join("、")}`)
-          .join("；");
+          .map((c) => `${c.vendor}: ${c.authors.join(", ")}`)
+          .join("; ");
         metaLines.push(
-          isEn
-            ? `Model switched (${ms.reason}): ${fromText} -> ${toText}${ms.toVendor ? ` [${ms.toVendor}]` : ""}${conflictsText ? ` (conflicts: ${conflictsText})` : ""}`
-            : `模型已自动更换（跨厂商规则）：${fromText} → ${toText}${ms.toVendor ? ` [${ms.toVendor}]` : ""}${conflictsText ? `（冲突作者与厂商：${conflictsText}）` : ""}`,
+          `Model switched (${ms.reason}): ${fromText} -> ${toText}${ms.toVendor ? ` [${ms.toVendor}]` : ""}${conflictsText ? ` (conflicts: ${conflictsText})` : ""}`,
         );
       }
       if (agent.termination) {
         const t = agent.termination;
         const actor =
           t.by === "user"
-            ? isEn
-              ? "user"
-              : "用户"
+            ? "user"
             : t.by === "lead"
-              ? isEn
-                ? "lead"
-                : "主控"
-              : isEn
-                ? "system"
-                : "系统";
+              ? "lead"
+              : "system";
         const reasonPart = t.reason?.trim()
-          ? isEn
-            ? `reason: ${t.reason.trim()}`
-            : `原因：${t.reason.trim()}`
-          : isEn
-            ? "no reason provided"
-            : "未填写原因";
-        metaLines.push(
-          isEn
-            ? `Terminated by ${actor} (${reasonPart})`
-            : `终止记录：由${actor}终止（${reasonPart}）`,
-        );
+          ? `reason: ${t.reason.trim()}`
+          : "no reason provided";
+        metaLines.push(`Terminated by ${actor} (${reasonPart})`);
       }
       const metaSection = metaLines.length > 0 ? `\n${metaLines.join("\n")}` : "";
       const fullOverview = `[agent://${agent.id}] name=${agent.name} status=${agent.status} role=${agent.role} completed=${isAgentCompleted(agent)}${agent.model ? ` model=${agent.model}` : ""} requests=${agent.requestCount} continuations=${agent.continuationCount}${metaSection}\n\n${body}${briefSection}`;
@@ -1564,7 +1483,7 @@ export async function readInternalUrl(
       content: [
         {
           type: "text",
-          text: isEn ? "No agent service active." : "智能体服务未启用。",
+          text: "No agent service active.",
         },
       ],
     };
@@ -1578,9 +1497,7 @@ export async function readInternalUrl(
     content: [
       {
         type: "text",
-        text: isEn
-          ? `Unsupported internal URL scheme "${scheme}://". Built-in: local://, git://, proc://, agent://, history://, session:// (or install a plugin contributing internal.url.handler).`
-          : `不支持的内部 URL 协议 "${scheme}://"。内置支持：local://、git://、proc://、agent://、history://、session://（或安装提供 internal.url.handler 的插件）。`,
+        text: `Unsupported internal URL scheme "${scheme}://". Built-in: local://, git://, proc://, agent://, history://, session:// (or install a plugin contributing internal.url.handler).`,
       },
     ],
     isError: true,
@@ -1680,10 +1597,31 @@ function extractStructuredSessionTurns(
         | {
             text?: unknown;
             source?: unknown;
+            addedToTurn?: unknown;
             checkpoint?: { turnIndex?: unknown };
           }
         | undefined;
       if (payload?.source === "inbox" || payload?.source === "system") {
+        continue;
+      }
+      const rawText = typeof payload?.text === "string" ? payload.text : "";
+      const cleanedText = cleanUserPromptReferences(rawText);
+      if (payload?.addedToTurn === true) {
+        if (current) {
+          if (cleanedText) {
+            current.user = current.user
+              ? `${current.user}\n\n${cleanedText}`
+              : cleanedText;
+          }
+        } else {
+          current = {
+            turnIndex: turns.length,
+            user: cleanedText,
+            tools: [],
+            extraToolCount: 0,
+            assistant: "",
+          };
+        }
         continue;
       }
       if (current) {
@@ -1695,10 +1633,9 @@ function extractStructuredSessionTurns(
         payload.checkpoint.turnIndex >= 0
           ? payload.checkpoint.turnIndex
           : turns.length;
-      const rawText = typeof payload?.text === "string" ? payload.text : "";
       current = {
         turnIndex: explicitIdx,
-        user: cleanUserPromptReferences(rawText),
+        user: cleanedText,
         tools: [],
         extraToolCount: 0,
         assistant: "",
@@ -1826,18 +1763,13 @@ async function readSessionInternalUrl(
   kernel?: Kernel,
   opts?: { full?: boolean },
 ): Promise<ToolResult> {
-  const isEn = isEnglishUiLanguage(
-    kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-  );
   const sessionSvc = kernel?.services.tryGet<SessionService>("sessions");
   if (!sessionSvc) {
     return {
       content: [
         {
           type: "text",
-          text: isEn
-            ? "SessionService is not active."
-            : "会话服务（SessionService）未启用。",
+          text: "SessionService is not active.",
         },
       ],
       isError: true,
@@ -1858,9 +1790,7 @@ async function readSessionInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Unsupported mira:// read target "mira://${rest}". To read a session transcript, use session://<sessionId> or mira://session/<sessionId>.`
-              : `不支持的 mira:// 读取目标 "mira://${rest}"。要读取会话记录，请使用 session://<sessionId> 或 mira://session/<sessionId>。`,
+            text: `Unsupported mira:// read target "mira://${rest}". To read a session transcript, use session://<sessionId> or mira://session/<sessionId>.`,
           },
         ],
         isError: true,
@@ -1869,7 +1799,7 @@ async function readSessionInternalUrl(
     const targetId = safeDecodeUriComponent(
       rawPathPart.slice("session/".length).trim(),
     );
-    return readSingleSessionTranscript(sessionSvc, targetId, params, false, isEn);
+    return readSingleSessionTranscript(sessionSvc, targetId, params, false);
   }
 
   const callerSessionId =
@@ -1934,9 +1864,7 @@ async function readSessionInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? "Usage: session://search/<query> (optional ?archived=true|false|only&cwd=current|all&limit=20) or session://list"
-              : "用法：session://search/<query>（可选 ?archived=true|false|only&cwd=current|all&limit=20）或 session://list",
+            text: "Usage: session://search/<query> (optional ?archived=true|false|only&cwd=current|all&limit=20) or session://list",
           },
         ],
         isError: true,
@@ -1997,9 +1925,7 @@ async function readSessionInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `No sessions found matching "${query}" (${onlyArchived ? "archived only" : includeArchived ? "active + archived" : "active only"}).`
-              : `未找到匹配 "${query}" 的会话（${onlyArchived ? "仅已归档" : includeArchived ? "活动 + 已归档" : "仅活动"}）。`,
+            text: `No sessions found matching "${query}" (${onlyArchived ? "archived only" : includeArchived ? "active + archived" : "active only"}).`,
           },
         ],
       };
@@ -2051,9 +1977,7 @@ async function readSessionInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? "No matching other sessions found."
-              : "未找到匹配的其他会话。",
+            text: "No matching other sessions found.",
           },
         ],
       };
@@ -2070,7 +1994,7 @@ async function readSessionInternalUrl(
 
   // 3. Single session transcript mode: `session://<sessionId>[?turn=<n>|?turns=<a>-<b>]`
   const targetId = safeDecodeUriComponent(rawPathPart);
-  return readSingleSessionTranscript(sessionSvc, targetId, params, opts?.full === true, isEn);
+  return readSingleSessionTranscript(sessionSvc, targetId, params, opts?.full === true);
 }
 
 async function readSingleSessionTranscript(
@@ -2078,7 +2002,6 @@ async function readSingleSessionTranscript(
   targetIdRaw: string,
   params: URLSearchParams,
   fullMode = false,
-  isEn = false,
 ): Promise<ToolResult> {
   const targetId = targetIdRaw.trim();
   if (!targetId) {
@@ -2086,9 +2009,7 @@ async function readSingleSessionTranscript(
       content: [
         {
           type: "text",
-          text: isEn
-            ? "Usage: session://<sessionId> (optional ?turn=<n> or ?turns=<start>-<end>), session://search/<query>, or session://list"
-            : "用法：session://<sessionId>（可选 ?turn=<n> 或 ?turns=<start>-<end>）、session://search/<query> 或 session://list",
+          text: "Usage: session://<sessionId> (optional ?turn=<n> or ?turns=<start>-<end>), session://search/<query>, or session://list",
         },
       ],
       isError: true,
@@ -2118,9 +2039,7 @@ async function readSingleSessionTranscript(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Ambiguous session ID prefix "${targetId}". Matching sessions:\n${candidates}`
-              : `会话 ID 前缀 "${targetId}" 存在歧义。匹配的会话：\n${candidates}`,
+            text: `Ambiguous session ID prefix "${targetId}". Matching sessions:\n${candidates}`,
           },
         ],
         isError: true,
@@ -2133,9 +2052,7 @@ async function readSingleSessionTranscript(
       content: [
         {
           type: "text",
-          text: isEn
-            ? `Session "${targetId}" not found. Use session://search/<query> or session://list to find valid session IDs.`
-            : `未找到会话 "${targetId}"。请使用 session://search/<query> 或 session://list 查找有效的会话 ID。`,
+          text: `Session "${targetId}" not found. Use session://search/<query> or session://list to find valid session IDs.`,
         },
       ],
       isError: true,
@@ -2190,9 +2107,7 @@ async function readSingleSessionTranscript(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Invalid turn index "${singleTurnRaw}". Expected 0-based integer in 0..${turns.length - 1}.`
-              : `无效的轮次索引 "${singleTurnRaw}"。期望 0..${turns.length - 1} 范围内的从 0 开始的整数。`,
+            text: `Invalid turn index "${singleTurnRaw}". Expected 0-based integer in 0..${turns.length - 1}.`,
           },
         ],
         isError: true,
@@ -2205,9 +2120,7 @@ async function readSingleSessionTranscript(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Turn ${turnIdx} out of range (session has ${turns.length} turn(s), indexed 0..${turns.length - 1}).`
-              : `轮次 ${turnIdx} 超出范围（会话共有 ${turns.length} 轮，索引为 0..${turns.length - 1}）。`,
+            text: `Turn ${turnIdx} out of range (session has ${turns.length} turn(s), indexed 0..${turns.length - 1}).`,
           },
         ],
         isError: true,
@@ -2234,9 +2147,7 @@ async function readSingleSessionTranscript(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Invalid turns range "${rangeRaw}". Expected format: ?turns=0-4`
-              : `无效的轮次范围 "${rangeRaw}"。期望格式：?turns=0-4`,
+            text: `Invalid turns range "${rangeRaw}". Expected format: ?turns=0-4`,
           },
         ],
         isError: true,
@@ -2254,9 +2165,7 @@ async function readSingleSessionTranscript(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `No turns matched range ${startIdx}-${endIdx} (valid: 0..${turns.length - 1}).`
-              : `范围 ${startIdx}-${endIdx} 内没有匹配的轮次（有效范围：0..${turns.length - 1}）。`,
+            text: `No turns matched range ${startIdx}-${endIdx} (valid: 0..${turns.length - 1}).`,
           },
         ],
         isError: true,
@@ -2348,13 +2257,10 @@ const DIRECT_FIX_FORMAT_EXAMPLE = `{
 
 function parseDirectFixPayload(
   rawContent: string,
-  isEn: boolean,
 ):
   | { readonly ok: true; readonly value: ParsedDirectFixPayload }
   | { readonly ok: false; readonly error: string } {
-  const formatHint = isEn
-    ? `Expected strict JSON matching:\n${DIRECT_FIX_FORMAT_EXAMPLE}`
-    : `必须传入符合以下结构的严格 JSON（verdict="changes_requested"，items 含 1..20 条，每条包含非空 file/problem/expected 与 severity="P0"|"P1"|"P2"，可选正整数 line 与字符串 verify）：\n${DIRECT_FIX_FORMAT_EXAMPLE}`;
+  const formatHint = `Expected strict JSON matching:\n${DIRECT_FIX_FORMAT_EXAMPLE}`;
 
   let parsed: unknown;
   try {
@@ -2363,18 +2269,14 @@ function parseDirectFixPayload(
     const detail = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
-      error: isEn
-        ? `Invalid JSON for agent://<author>/fix: ${detail}\n\n${formatHint}`
-        : `agent://<原作者>/fix 的 JSON 解析失败：${detail}\n\n${formatHint}`,
+      error: `Invalid JSON for agent://<author>/fix: ${detail}\n\n${formatHint}`,
     };
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return {
       ok: false,
-      error: isEn
-        ? `Invalid direct-fix payload: body must be a JSON object.\n\n${formatHint}`
-        : `无效的直返请求体：必须为 JSON 对象。\n\n${formatHint}`,
+      error: `Invalid direct-fix payload: body must be a JSON object.\n\n${formatHint}`,
     };
   }
 
@@ -2382,27 +2284,21 @@ function parseDirectFixPayload(
   if (obj.verdict !== "changes_requested") {
     return {
       ok: false,
-      error: isEn
-        ? `Invalid direct-fix "verdict": expected "changes_requested", received ${JSON.stringify(obj.verdict)}.\n\n${formatHint}`
-        : `直返字段 "verdict" 无效：必须为 "changes_requested"，实际收到 ${JSON.stringify(obj.verdict)}。\n\n${formatHint}`,
+      error: `Invalid direct-fix "verdict": expected "changes_requested", received ${JSON.stringify(obj.verdict)}.\n\n${formatHint}`,
     };
   }
 
   if (!Array.isArray(obj.items) || obj.items.length < 1 || obj.items.length > 20) {
     return {
       ok: false,
-      error: isEn
-        ? `Invalid direct-fix "items": must be an array of 1..20 defect items.\n\n${formatHint}`
-        : `直返字段 "items" 无效：必须为包含 1..20 条缺陷项的数组。\n\n${formatHint}`,
+      error: `Invalid direct-fix "items": must be an array of 1..20 defect items.\n\n${formatHint}`,
     };
   }
 
   if (obj.verify !== undefined && typeof obj.verify !== "string") {
     return {
       ok: false,
-      error: isEn
-        ? `Invalid direct-fix "verify": expected string when provided.\n\n${formatHint}`
-        : `直返字段 "verify" 无效：提供时必须为字符串。\n\n${formatHint}`,
+      error: `Invalid direct-fix "verify": expected string when provided.\n\n${formatHint}`,
     };
   }
 
@@ -2412,9 +2308,7 @@ function parseDirectFixPayload(
     if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) {
       return {
         ok: false,
-        error: isEn
-          ? `Invalid direct-fix items[${i}]: expected an object.\n\n${formatHint}`
-          : `直返 items[${i}] 无效：必须为对象。\n\n${formatHint}`,
+        error: `Invalid direct-fix items[${i}]: expected an object.\n\n${formatHint}`,
       };
     }
     const rec = rawItem as Record<string, unknown>;
@@ -2425,17 +2319,13 @@ function parseDirectFixPayload(
     if (!file || !problem || !expected) {
       return {
         ok: false,
-        error: isEn
-          ? `Invalid direct-fix items[${i}]: "file", "problem", and "expected" must all be non-empty strings.\n\n${formatHint}`
-          : `直返 items[${i}] 无效："file"、"problem"、"expected" 均须为非空字符串。\n\n${formatHint}`,
+        error: `Invalid direct-fix items[${i}]: "file", "problem", and "expected" must all be non-empty strings.\n\n${formatHint}`,
       };
     }
     if (severity !== "P0" && severity !== "P1" && severity !== "P2") {
       return {
         ok: false,
-        error: isEn
-          ? `Invalid direct-fix items[${i}].severity: expected "P0" | "P1" | "P2", received ${JSON.stringify(severity)}.\n\n${formatHint}`
-          : `直返 items[${i}].severity 无效：必须为 "P0" | "P1" | "P2"，实际收到 ${JSON.stringify(severity)}。\n\n${formatHint}`,
+        error: `Invalid direct-fix items[${i}].severity: expected "P0" | "P1" | "P2", received ${JSON.stringify(severity)}.\n\n${formatHint}`,
       };
     }
     let line: number | undefined;
@@ -2447,9 +2337,7 @@ function parseDirectFixPayload(
       ) {
         return {
           ok: false,
-          error: isEn
-            ? `Invalid direct-fix items[${i}].line: expected a positive integer when provided.\n\n${formatHint}`
-            : `直返 items[${i}].line 无效：提供时必须为正整数。\n\n${formatHint}`,
+          error: `Invalid direct-fix items[${i}].line: expected a positive integer when provided.\n\n${formatHint}`,
         };
       }
       line = rec.line;
@@ -2481,19 +2369,13 @@ function parseDirectFixPayload(
 function formatDirectFixItemsMarkdown(
   items: readonly AgentDirectFixItem[],
   verify: string | undefined,
-  isEn: boolean,
 ): string {
   const lines = items.map((it, idx) => {
     const loc = it.line ? `${it.file}:${it.line}` : it.file;
-    return isEn
-      ? `${idx + 1}. **[${it.severity}] \`${loc}\`**\n   - Problem: ${it.problem}\n   - Expected: ${it.expected}`
-      : `${idx + 1}. **[${it.severity}] \`${loc}\`**\n   - 问题：${it.problem}\n   - 期望：${it.expected}`;
+    return `${idx + 1}. **[${it.severity}] \`${loc}\`**\n   - Problem: ${it.problem}\n   - Expected: ${it.expected}`;
   });
   if (verify) {
-    lines.push(
-      "",
-      isEn ? `**Verify command**: \`${verify}\`` : `**验证命令**：\`${verify}\``,
-    );
+    lines.push("", `**Verify command**: \`${verify}\``);
   }
   return lines.join("\n");
 }
@@ -2505,30 +2387,15 @@ function formatDirectFixRepairOrder(options: {
   readonly maxRounds: number;
   readonly items: readonly AgentDirectFixItem[];
   readonly verify?: string;
-  readonly isEn: boolean;
 }): string {
-  const itemsMd = formatDirectFixItemsMarkdown(
-    options.items,
-    options.verify,
-    options.isEn,
-  );
-  if (options.isEn) {
-    return [
-      `## Peer Direct-Fix Request (Round ${options.round}/${options.maxRounds})`,
-      `- Reviewer: \`${options.reviewerName}\` (${options.reviewerRole})`,
-      "",
-      itemsMd,
-      "",
-      `Please fix the defect(s) above directly in your current working directory, run verification, and call \`yield\` when done (\`${options.reviewerName}\` will be woken automatically to recheck your updated diff).`,
-    ].join("\n");
-  }
+  const itemsMd = formatDirectFixItemsMarkdown(options.items, options.verify);
   return [
-    `## 同级直返返修单（第 ${options.round}/${options.maxRounds} 轮）`,
-    `- 评审人：\`${options.reviewerName}\`（${options.reviewerRole}）`,
+    `## Peer Direct-Fix Request (Round ${options.round}/${options.maxRounds})`,
+    `- Reviewer: \`${options.reviewerName}\` (${options.reviewerRole})`,
     "",
     itemsMd,
     "",
-    `请在当前工作目录直接完成上述修复并验证，完成后调用 \`yield\` 交付（系统将自动唤醒 \`${options.reviewerName}\` 复核你的最新改动）。`,
+    `Please fix the defect(s) above directly in your current working directory, run verification, and call \`yield\` when done (\`${options.reviewerName}\` will be woken automatically to recheck your updated diff).`,
   ].join("\n");
 }
 
@@ -2539,30 +2406,19 @@ function formatDirectFixEscalationMarkdown(options: {
   readonly currentRound: number;
   readonly currentItems: readonly AgentDirectFixItem[];
   readonly currentVerify?: string;
-  readonly isEn: boolean;
 }): string {
   const sections: string[] = [
-    options.isEn
-      ? `Peer direct-fix between **${options.reviewer.name}** (${options.reviewer.role}) and **${options.author.name}** (\`agent://${options.author.id}\`) exceeded the 2-round cap (attempting round ${options.currentRound}). Escalated to lead for adjudication.`
-      : `评审人 **${options.reviewer.name}**（${options.reviewer.role}）对 **${options.author.name}**（\`agent://${options.author.id}\`）的同级直返已超过 2 轮上限（当前为第 ${options.currentRound} 轮），已停止自动唤醒原作者并上交主控裁决。`,
+    `Peer direct-fix between **${options.reviewer.name}** (${options.reviewer.role}) and **${options.author.name}** (\`agent://${options.author.id}\`) exceeded the 2-round cap (attempting round ${options.currentRound}). Escalated to lead for adjudication.`,
   ];
   for (const hist of options.previousRounds) {
     sections.push(
-      options.isEn
-        ? `### Round ${hist.round} (previous)`
-        : `### 第 ${hist.round} 轮（前序返修）`,
-      formatDirectFixItemsMarkdown(hist.items, hist.verify, options.isEn),
+      `### Round ${hist.round} (previous)`,
+      formatDirectFixItemsMarkdown(hist.items, hist.verify),
     );
   }
   sections.push(
-    options.isEn
-      ? `### Round ${options.currentRound} (remaining defects)`
-      : `### 第 ${options.currentRound} 轮（仍存问题）`,
-    formatDirectFixItemsMarkdown(
-      options.currentItems,
-      options.currentVerify,
-      options.isEn,
-    ),
+    `### Round ${options.currentRound} (remaining defects)`,
+    formatDirectFixItemsMarkdown(options.currentItems, options.currentVerify),
   );
   return sections.join("\n\n");
 }
@@ -2577,9 +2433,6 @@ export async function writeInternalUrl(
   if (!parsed) return undefined;
 
   const { scheme, rest } = parsed;
-  const isEn = isEnglishUiLanguage(
-    kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-  );
 
   if (kernel) {
     const handlers = getAllSchemeHandlers(kernel);
@@ -2603,9 +2456,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? "AgentService is not active."
-              : "智能体服务（AgentService）未启用。",
+            text: "AgentService is not active.",
           },
         ],
         isError: true,
@@ -2617,9 +2468,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? "Usage: write agent://<id-or-name> or write agent://<id-or-name>/fix"
-              : "用法：write agent://<id-or-name> 或 write agent://<id-or-name>/fix",
+            text: "Usage: write agent://<id-or-name> or write agent://<id-or-name>/fix",
           },
         ],
         isError: true,
@@ -2639,9 +2488,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Unsupported agent:// write target "${raw}". Supported: agent://<id-or-name>, agent://lead, or agent://<id-or-name>/fix.`
-              : `不支持的 agent:// 写入目标 "${raw}"。支持：agent://<id-or-name>、agent://lead 或 agent://<id-or-name>/fix。`,
+            text: `Unsupported agent:// write target "${raw}". Supported: agent://<id-or-name>, agent://lead, or agent://<id-or-name>/fix.`,
           },
         ],
         isError: true,
@@ -2658,9 +2505,7 @@ export async function writeInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? '`agent://<author>/fix` can only be called by a peer-review subagent (`reviewsPeers: true`); the lead session can message teammates directly via `write("agent://<author>", ...)`.'
-                : '`agent://<原作者>/fix` 仅供具备同级评审权限的子代理调用；主控会话请直接通过 `write("agent://<原作者>", ...)` 发送返修指令。',
+              text: '`agent://<author>/fix` can only be called by a peer-review subagent (`reviewsPeers: true`); the lead session can message teammates directly via `write("agent://<author>", ...)`.',
             },
           ],
           isError: true,
@@ -2672,9 +2517,7 @@ export async function writeInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Role "${callerAgent.role}" is not permitted to send peer direct-fix requests (requires reviewsPeers: true); report findings via write("agent://lead", ...) or yield instead.`
-                : `角色 "${callerAgent.role}" 无权发起同级直返（需角色声明 reviewsPeers: true）；请改用 write("agent://lead", ...) 或 yield 上报主控。`,
+              text: `Role "${callerAgent.role}" is not permitted to send peer direct-fix requests (requires reviewsPeers: true); report findings via write("agent://lead", ...) or yield instead.`,
             },
           ],
           isError: true,
@@ -2693,9 +2536,7 @@ export async function writeInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Access denied: agent "${target}" belongs to a different session tree.`
-                : `拒绝访问：智能体 "${target}" 属于不同的会话树。`,
+              text: `Access denied: agent "${target}" belongs to a different session tree.`,
             },
           ],
           isError: true,
@@ -2707,9 +2548,7 @@ export async function writeInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Agent "${target}" not found.`
-                : `未找到智能体 "${target}"。`,
+              text: `Agent "${target}" not found.`,
             },
           ],
           isError: true,
@@ -2720,9 +2559,7 @@ export async function writeInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? "Cannot send a direct-fix request to yourself."
-                : "不能向自身发送同级直返请求。",
+              text: "Cannot send a direct-fix request to yourself.",
             },
           ],
           isError: true,
@@ -2733,16 +2570,14 @@ export async function writeInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Direct-fix target "${found.name}" must belong to the same parent session.`
-                : `同级直返目标 "${found.name}" 必须属于同一父会话。`,
+              text: `Direct-fix target "${found.name}" must belong to the same parent session.`,
             },
           ],
           isError: true,
         };
       }
 
-      const parsedRes = parseDirectFixPayload(content, isEn);
+      const parsedRes = parseDirectFixPayload(content);
       if (!parsedRes.ok) {
         return {
           content: [{ type: "text", text: parsedRes.error }],
@@ -2759,7 +2594,6 @@ export async function writeInternalUrl(
         const formattedItems = formatDirectFixItemsMarkdown(
           parsedPayload.items,
           parsedPayload.verify,
-          isEn,
         );
         if (inbox) {
           await inbox.enqueue({
@@ -2788,12 +2622,8 @@ export async function writeInternalUrl(
           from: callerAgent.name,
           to: found.name,
           summary: !directFixEnabled
-            ? isEn
-              ? `${callerAgent.name} -> ${found.name} direct-fix disabled; routed to lead`
-              : `${callerAgent.name} → ${found.name} 直返已关闭，转交主控统筹`
-            : isEn
-              ? `${callerAgent.name} -> ${found.name} unreviewed target; routed to lead`
-              : `${callerAgent.name} → ${found.name} 未建立评审关联，转交主控统筹`,
+            ? `${callerAgent.name} -> ${found.name} direct-fix disabled; routed to lead`
+            : `${callerAgent.name} -> ${found.name} unreviewed target; routed to lead`,
           ref: `agent://${callerAgent.name}`,
         });
         return {
@@ -2801,12 +2631,8 @@ export async function writeInternalUrl(
             {
               type: "text",
               text: !directFixEnabled
-                ? isEn
-                  ? `Peer direct-fix is disabled (team.directFix.enabled=false); your fix request for "${found.name}" was routed to the lead session inbox.`
-                  : `同级直返已关闭（team.directFix.enabled=false）；你发往 "${found.name}" 的返修单已转交主控收件箱统筹裁决。`
-                : isEn
-                  ? `Direct-fix requires an assigned review relationship (tasks[].reviews) or prior inspection of agent://${found.name}/diff (or /files); your fix request for "${found.name}" was routed to the lead session inbox.`
-                  : `发起同级直返需先绑定 tasks[].reviews 或读取过 agent://${found.name}/diff（或 /files）；你发往 "${found.name}" 的返修单已转交主控收件箱统筹裁决。`,
+                ? `Peer direct-fix is disabled (team.directFix.enabled=false); your fix request for "${found.name}" was routed to the lead session inbox.`
+                : `Direct-fix requires an assigned review relationship (tasks[].reviews) or prior inspection of agent://${found.name}/diff (or /files); your fix request for "${found.name}" was routed to the lead session inbox.`,
             },
           ],
         };
@@ -2816,7 +2642,6 @@ export async function writeInternalUrl(
         const formattedItems = formatDirectFixItemsMarkdown(
           parsedPayload.items,
           parsedPayload.verify,
-          isEn,
         );
         if (inbox) {
           await inbox.enqueue({
@@ -2824,9 +2649,7 @@ export async function writeInternalUrl(
             kind: "agent.message",
             sourceId: callerAgent.id,
             payload: {
-              title: isEn
-                ? `Author reclaimed — re-dispatch needed: ${callerAgent.name} -> ${found.name}`
-                : `作者已回收，需主控重派：${callerAgent.name} → ${found.name}`,
+              title: `Author reclaimed — re-dispatch needed: ${callerAgent.name} -> ${found.name}`,
               name: callerAgent.name,
               agentId: callerAgent.id,
               childSessionId: callerAgent.childSessionId,
@@ -2837,9 +2660,7 @@ export async function writeInternalUrl(
               authorReclaimed: true,
               items: parsedPayload.items,
               ...(parsedPayload.verify ? { verify: parsedPayload.verify } : {}),
-              body: isEn
-                ? `Author "${found.name}" (${found.id}, status=${found.status}) working copy or session was already reclaimed; please re-dispatch a teammate to apply these fixes:\n\n${formattedItems}`
-                : `原作者 "${found.name}"（${found.id}，status=${found.status}）的工作副本或会话已回收；请主控重新派发队员完成以下返修项：\n\n${formattedItems}`,
+              body: `Author "${found.name}" (${found.id}, status=${found.status}) working copy or session was already reclaimed; please re-dispatch a teammate to apply these fixes:\n\n${formattedItems}`,
               refUrl: `agent://${found.id}`,
             },
           });
@@ -2849,18 +2670,14 @@ export async function writeInternalUrl(
           kind: "peer_routed",
           from: callerAgent.name,
           to: found.name,
-          summary: isEn
-            ? `${found.name} working copy reclaimed; ${callerAgent.name} fix routed to lead`
-            : `${found.name} 作者已回收，${callerAgent.name} 返修单已转主控重派`,
+          summary: `${found.name} working copy reclaimed; ${callerAgent.name} fix routed to lead`,
           ref: `agent://${found.name}`,
         });
         return {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Author working copy was reclaimed; routed to the lead session for re-dispatch (target "${found.name}" is no longer continuable — 作者已回收，已转主控重派).`
-                : `作者已回收，已转主控重派（目标 "${found.name}" 当前不可唤醒）。`,
+              text: `Author working copy was reclaimed; routed to the lead session for re-dispatch (target "${found.name}" is no longer continuable).`,
             },
           ],
         };
@@ -2884,7 +2701,6 @@ export async function writeInternalUrl(
           currentRound: prevRounds + 1,
           currentItems: parsedPayload.items,
           ...(parsedPayload.verify ? { currentVerify: parsedPayload.verify } : {}),
-          isEn,
         });
         if (inbox) {
           await inbox.enqueue({
@@ -2913,18 +2729,14 @@ export async function writeInternalUrl(
           kind: "escalate",
           from: callerAgent.name,
           to: found.name,
-          summary: isEn
-            ? `${callerAgent.name} -> ${found.name} exceeded 2 direct-fix rounds; escalated to lead`
-            : `${callerAgent.name} → ${found.name} 直返超过 2 轮，上交主控裁决`,
+          summary: `${callerAgent.name} -> ${found.name} exceeded 2 direct-fix rounds; escalated to lead`,
           ref: `agent://${found.name}`,
         });
         return {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Direct-fix limit (2 rounds) reached for "${found.name}"; round ${prevRounds + 1} with prior round history has been escalated to the lead session for adjudication.`
-                : `对 "${found.name}" 的同级直返已达上限（2 轮）；第 ${prevRounds + 1} 轮问题清单连同前序历史已自动上交主控会话裁决。`,
+              text: `Direct-fix limit (2 rounds) reached for "${found.name}"; round ${prevRounds + 1} with prior round history has been escalated to the lead session for adjudication.`,
             },
           ],
         };
@@ -2943,11 +2755,8 @@ export async function writeInternalUrl(
         maxRounds: 2,
         items: parsedPayload.items,
         ...(parsedPayload.verify ? { verify: parsedPayload.verify } : {}),
-        isEn,
       });
-      const ccLine = isEn
-        ? `${callerAgent.name} → ${found.name} direct-fix ${parsedPayload.items.length} item(s) (round ${round}/2)`
-        : `${callerAgent.name} → ${found.name} 直返 ${parsedPayload.items.length} 项（第 ${round}/2 轮）`;
+      const ccLine = `${callerAgent.name} → ${found.name} direct-fix ${parsedPayload.items.length} item(s) (round ${round}/2)`;
       const fixAt = Date.now();
       await appendTeamStoredEvent(kernel, rootId, {
         at: fixAt,
@@ -3039,9 +2848,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Delivered message to lead session (${callerAgent.parentSessionId}).`
-              : `已向主控会话（${callerAgent.parentSessionId}）投递消息。`,
+            text: `Delivered message to lead session (${callerAgent.parentSessionId}).`,
           },
         ],
       };
@@ -3059,9 +2866,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Access denied: agent "${target}" belongs to a different session tree.`
-              : `拒绝访问：智能体 "${target}" 属于不同的会话树。`,
+            text: `Access denied: agent "${target}" belongs to a different session tree.`,
           },
         ],
         isError: true,
@@ -3073,7 +2878,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn ? `Agent "${target}" not found.` : `未找到智能体 "${target}"。`,
+            text: `Agent "${target}" not found.`,
           },
         ],
         isError: true,
@@ -3089,9 +2894,7 @@ export async function writeInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Cannot message agent "${found.name}" from another parent session.`
-                : `无法从另一个父会话向智能体 "${found.name}" 发送消息。`,
+              text: `Cannot message agent "${found.name}" from another parent session.`,
             },
           ],
           isError: true,
@@ -3126,9 +2929,7 @@ export async function writeInternalUrl(
           kind: "peer_routed",
           from: callerAgent.name,
           to: found.name,
-          summary: isEn
-            ? `${callerAgent.name} -> ${found.name} peer message routed to lead`
-            : `${callerAgent.name} → ${found.name} 同级消息已转主控`,
+          summary: `${callerAgent.name} -> ${found.name} peer message routed to lead`,
           ref: `agent://${callerAgent.name}`,
         },
       );
@@ -3136,9 +2937,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Peer subagents cannot wake each other directly; your message for "${found.name}" was routed to the lead session inbox for coordination.`
-              : `同级队员不能直接互相唤醒；你发往 "${found.name}" 的消息已转交主控收件箱统筹裁决。`,
+            text: `Peer subagents cannot wake each other directly; your message for "${found.name}" was routed to the lead session inbox for coordination.`,
           },
         ],
       };
@@ -3182,9 +2981,7 @@ export async function writeInternalUrl(
       content: [
         {
           type: "text",
-          text: isEn
-            ? 'contract:// is read-only. Declare or update contracts via write("team://plan", json) under the "contracts" field.'
-            : 'contract:// 为只读虚拟地址。请通过 write("team://plan", json) 在 "contracts" 字段中声明或更新契约。',
+          text: 'contract:// is read-only. Declare or update contracts via write("team://plan", json) under the "contracts" field.',
         },
       ],
       isError: true,
@@ -3208,9 +3005,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `team://${targetEndpoint} is read-only and cannot be modified via write. Only team://plan is writable by the lead session (raise rigor with \`team_mode\` action \`raise_rigor\`; lowering it needs user approval via \`lower_rigor\`; lead guard and locked team-mode switches are user-only controls in the UI or user terminal).`
-              : `team://${targetEndpoint} 为只读虚拟地址，不可通过 write 修改。仅 team://plan 支持由主控写入（上调严谨度用 \`team_mode\` 的 \`raise_rigor\`，下调需经 \`lower_rigor\` 由用户批准；主控护栏与锁定的团队模式开关仅限用户在界面或终端操作）。`,
+            text: `team://${targetEndpoint} is read-only and cannot be modified via write. Only team://plan is writable by the lead session (raise rigor with \`team_mode\` action \`raise_rigor\`; lowering it needs user approval via \`lower_rigor\`; lead guard and locked team-mode switches are user-only controls in the UI or user terminal).`,
           },
         ],
         isError: true,
@@ -3221,9 +3016,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Unsupported team:// write target "${raw}". Supported writable target: team://plan (read-only: team://roles, team://sizing, team://guard, team://rigor, team://timeline).`
-              : `不支持的 team:// 写入目标 "${raw}"。支持写入的目标：team://plan（只读地址：team://roles、team://sizing、team://guard、team://rigor、team://timeline）。`,
+            text: `Unsupported team:// write target "${raw}". Supported writable target: team://plan (read-only: team://roles, team://sizing, team://guard, team://rigor, team://timeline).`,
           },
         ],
         isError: true,
@@ -3237,9 +3030,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? "TeamModeService is not active."
-              : "团队模式服务（TeamModeService）未启用。",
+            text: "TeamModeService is not active.",
           },
         ],
         isError: true,
@@ -3250,9 +3041,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? "Session context is required to write team://plan."
-              : "写入 team://plan 需要有效的会话上下文。",
+            text: "Session context is required to write team://plan.",
           },
         ],
         isError: true,
@@ -3264,9 +3053,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? "Only the root lead session may write team://plan; subagents have read-only access."
-              : "仅主控根会话可写入 team://plan；子代理仅拥有只读权限。",
+            text: "Only the root lead session may write team://plan; subagents have read-only access.",
           },
         ],
         isError: true,
@@ -3287,9 +3074,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Invalid JSON for team://plan: ${err instanceof Error ? err.message : String(err)}`
-              : `team://plan 的 JSON 格式无效：${err instanceof Error ? err.message : String(err)}`,
+            text: `Invalid JSON for team://plan: ${err instanceof Error ? err.message : String(err)}`,
           },
         ],
         isError: true,
@@ -3300,9 +3085,7 @@ export async function writeInternalUrl(
       const threadIds = view.threads.map((t) => t.id);
       const bindingHint =
         threadIds.length > 0
-          ? isEn
-            ? `Bind dispatched teammates to these outcome threads via task.tasks[].thread (${threadIds.join(", ")}) or matching task.tasks[].name.`
-            : `派发队员时可通过 task.tasks[].thread（${threadIds.join(", ")}）或一致的 task.tasks[].name 绑定对应成果主线。`
+          ? `Bind dispatched teammates to these outcome threads via task.tasks[].thread (${threadIds.join(", ")}) or matching task.tasks[].name.`
           : undefined;
       const contractsList = view.plan?.contracts ?? [];
       const contractRefs = contractsList.map(
@@ -3347,9 +3130,7 @@ export async function writeInternalUrl(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Unsupported proc:// write target "${raw}". Supported: proc://<id>/kill.`
-              : `不支持的 proc:// 写入目标 "${raw}"。支持：proc://<id>/kill。`,
+            text: `Unsupported proc:// write target "${raw}". Supported: proc://<id>/kill.`,
           },
         ],
         isError: true,
@@ -3368,9 +3149,7 @@ export async function writeInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Access denied: you may only terminate your own descendant agents (cannot kill sibling, ancestor, or foreign agent "${targetId}").`
-                : `拒绝访问：你只能终止自己的下级智能体（不能终止同级、上级或其他会话的智能体 "${targetId}"）。`,
+              text: `Access denied: you may only terminate your own descendant agents (cannot kill sibling, ancestor, or foreign agent "${targetId}").`,
             },
           ],
           isError: true,
@@ -3383,15 +3162,12 @@ export async function writeInternalUrl(
           trigger: "proc_kill",
           ...(reason ? { reason } : {}),
         });
-        const reasonDesc = reason ? `原因：${reason}` : "未填写原因";
-        const reasonDescEn = reason ? `reason: ${reason}` : "no reason provided";
+        const reasonDesc = reason ? `reason: ${reason}` : "no reason provided";
         return {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Killed agent ${killed.name} (${killed.id}) by lead (${reasonDescEn}).`
-                : `已由主控终止智能体 ${killed.name}（${killed.id}；${reasonDesc}）。`,
+              text: `Killed agent ${killed.name} (${killed.id}) by lead (${reasonDesc}).`,
             },
           ],
         };
@@ -3405,9 +3181,7 @@ export async function writeInternalUrl(
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Access denied: you may only terminate your own jobs or your descendants' jobs (cannot kill sibling, ancestor, or foreign job "${targetId}").`
-                : `拒绝访问：你只能终止自己或下级智能体的后台任务（不能终止同级、上级或其他会话的任务 "${targetId}"）。`,
+              text: `Access denied: you may only terminate your own jobs or your descendants' jobs (cannot kill sibling, ancestor, or foreign job "${targetId}").`,
             },
           ],
           isError: true,
@@ -3420,9 +3194,7 @@ export async function writeInternalUrl(
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Killed background job ${jobLookup.job.id}.`
-                  : `已终止后台任务 ${jobLookup.job.id}。`,
+                text: `Killed background job ${jobLookup.job.id}.`,
               },
             ],
           };
@@ -3433,9 +3205,7 @@ export async function writeInternalUrl(
       content: [
         {
           type: "text",
-          text: isEn
-            ? `Process "${targetId}" not found.`
-            : `未找到进程 "${targetId}"。`,
+          text: `Process "${targetId}" not found.`,
         },
       ],
       isError: true,
@@ -3446,9 +3216,7 @@ export async function writeInternalUrl(
     content: [
       {
         type: "text",
-        text: isEn
-          ? `Internal URL scheme "${scheme}://" does not support write.`
-          : `内部 URL 协议 "${scheme}://" 不支持写入。`,
+        text: `Internal URL scheme "${scheme}://" does not support write.`,
       },
     ],
     isError: true,

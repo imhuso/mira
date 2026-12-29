@@ -10,6 +10,7 @@
       "@mira/runtime-api": ["./packages/runtime-api/src/index.ts"],
       "@mira/tool-api": ["./packages/tool-api/src/index.ts"],
       "@mira/ui-api": ["./packages/ui-api/src/index.ts"],
+      "@mira/storage-api": ["./packages/storage-api/src/index.ts"],
       "@mira/store-api": ["./packages/store-api/src/index.ts"],
       "@mira/supervisor-api": ["./packages/supervisor-api/src/index.ts"],
       "@mira/kernel": ["./packages/kernel/src/index.ts"],
@@ -27,6 +28,7 @@
       "@mira/plugin-models-pi": ["./plugins/models-pi/src/index.ts"],
       "@mira/plugin-ecosystem-discovery": ["./plugins/ecosystem-discovery/src/index.ts"],
       "@mira/plugin-web-search": ["./plugins/web-search/src/index.ts"],
+      "@mira/plugin-word-completion": ["./plugins/word-completion/src/index.ts"],
       "@mira/plugins-all": ["./plugins/all/src/index.ts"],
       "@mira/cli": ["./apps/cli/src/index.ts"]
     }

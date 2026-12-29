@@ -20,9 +20,11 @@ export {
   type AgyClientLike,
   type AgyCommandProbeResult,
   type AgyCommandRunner,
+  type AgyLoginRunner,
   type AgyRuntimeOptions,
 } from "./agy-runtime.ts";
 export { AcpRpcError, AcpStdioClient, type AcpClientOptions } from "./acp-client.ts";
+export { AGY_LOCKED_VERSION, AGY_MANAGED_PLATFORMS } from "./managed-install.ts";
 export {
   BackgroundExecLeaseWatcher,
   findMatchingDescendant,
@@ -32,3 +34,8 @@ export {
   type ProcessEntry,
   type ProcessListProvider,
 } from "./process-monitor.ts";
+export {
+  AGY_STORAGE_AREA_ID,
+  createAgyStorageArea,
+  type AgyStorageAreaOptions,
+} from "./storage-area.ts";

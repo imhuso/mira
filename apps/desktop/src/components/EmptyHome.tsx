@@ -9,6 +9,7 @@ import {
 import { memo, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../lib/cn.ts";
+import { formatUserError } from "../lib/humanize-error.ts";
 import { formatKeybindingDisplay } from "../lib/keybindings.ts";
 import { useIsCoarsePointer } from "../lib/layout-mode.ts";
 import { openProjectFolder } from "../lib/project-actions.ts";
@@ -17,6 +18,7 @@ import { useKeybindingsStore } from "../store/keybindings-store.ts";
 import { useProjectsStore } from "../store/projects-store.ts";
 import { getCoreClient, useSessionStore } from "../store/session-store.ts";
 import { useSettingsStore } from "../store/settings-store.ts";
+import { toast } from "../store/toast-store.ts";
 import { Button } from "./ui/button.tsx";
 import { MiraLogo } from "./ui/mira-logo.tsx";
 import { Kbd } from "./ui/tooltip.tsx";
@@ -118,8 +120,8 @@ export const EmptyHome = memo(function EmptyHome({
       if (res?.sessionId) {
         void selectSession(res.sessionId);
       }
-    } catch {
-      // Errors are surfaced via Core events
+    } catch (err: unknown) {
+      toast.error(formatUserError(err, t));
     } finally {
       setStartingWork(false);
     }

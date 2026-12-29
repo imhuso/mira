@@ -1,0 +1,66 @@
+{
+  "failureReason": {
+    "capability": "insufficient role capability",
+    "permission": "permission denied",
+    "quota_model": "quota or model error (transient)",
+    "timeout": "timeout (transient)",
+    "task_failed": "task itself failed"
+  },
+  "delivery": {
+    "failureReason": "Failure reason: {{reason}} ({{label}})\n{{error}}"
+  },
+  "event": {
+    "autoMerged": "Auto-merged isolated changes (+{{added}}/-{{removed}})",
+    "merged": "Merged isolated changes (+{{added}}/-{{removed}})",
+    "submittedFixRecheck": "{{author}} submitted fix -> {{reviewer}} recheck",
+    "resumed": "Resumed {{name}}: {{snippet}}",
+    "continued": "Continued {{name}}: {{snippet}}",
+    "resumedInPlaceOnModel": "Resumed {{name}} in-place on {{model}}",
+    "resumedInPlace": "Resumed {{name}} in-place"
+  },
+  "error": {
+    "mergingInProgress": "Changes are currently being merged in; please retry shortly.",
+    "reclaimingWorktree": "Separate working copy is being reclaimed; please dispatch a new teammate.",
+    "reclaimingWorktreeRetry": "Separate working copy is being reclaimed; please retry shortly.",
+    "worktreeDiscarded": "Separate working copy changes were discarded; please dispatch a new teammate.",
+    "worktreeCleanedUp": "Separate working copy has been cleaned up; please dispatch a new teammate.",
+    "notIsolated": "Agent \"{{name}}\" ({{id}}) does not use an isolated worktree.",
+    "activeCannotMerge": "Agent \"{{name}}\" is currently active ({{status}}); wait for delivery before merging changes.",
+    "cannotContinueMissingRestrictions": "Agent \"{{name}}\" ({{id}}) cannot be continued in-place because its child session is missing role and permission restrictions (history remains readable via history://{{id}}). Check for partial changes, then run `mira agents redispatch {{id}}` to start fresh.",
+    "cannotContinueMissingSession": "Agent \"{{name}}\" ({{id}}) cannot be continued in-place because its child session is missing or disposed (history remains readable via history://{{id}}). Run `mira agents redispatch {{id}}` or spawn a new agent to start fresh.",
+    "cannotContinueFailedMissingSession": "Agent \"{{name}}\" ({{id}}) is in terminal state \"failed\" and cannot be continued in-place because its child session is missing or disposed (history remains readable via history://{{id}}). Run `mira agents redispatch {{id}}` or spawn a new agent to start fresh.",
+    "cannotContinueFailedRuntime": "Agent \"{{name}}\" ({{id}}) is in terminal state \"failed\" and cannot be continued in-place on its runtime (history remains readable via history://{{id}}). Run `mira agents redispatch {{id}}` or spawn a new agent to start fresh.",
+    "noActiveChildSession": "Agent \"{{name}}\" has no active child session; use redispatch instead.",
+    "cannotSwitchModelMissingRestrictions": "Agent \"{{name}}\" ({{id}}) cannot resume or switch models in-place because its child session is missing role and permission restrictions. Check for partial changes, then run `mira agents redispatch {{id}} --model {{model}}` to start fresh.",
+    "runtimeNoInTurnModelSwitch": "Runtime for agent \"{{name}}\" does not support switching models during an active turn.",
+    "cannotSwitchModelInPlace": "Agent \"{{name}}\" ({{status}}) cannot switch model and resume in-place on its runtime; use `mira agents redispatch {{id}} --model {{model}}` to start fresh.",
+    "cannotRecoverInPlaceRoleChange": "Cannot recover in-place when changing roles; dispatch a fresh agent instead.",
+    "nonTransientInPlaceBlocked": "Teammate \"{{name}}\" ({{id}}, role \"{{role}}\") failed with non-transient failureReason=\"{{reason}}\". Re-dispatching the same role and brief in-place is blocked; change the role or adjust the task prompt.",
+    "cannotRecoverInPlaceRuntime": "Agent \"{{name}}\" cannot be recovered in-place on its runtime; omit --in-place to start fresh."
+  },
+  "userAction": {
+    "listSeparator": ", ",
+    "moreTargets": " +{{more}} more",
+    "modelSuffix": " (model {{model}})",
+    "continuedSuffix": " (and continued)",
+    "unknownModel": "unknown",
+    "redispatchInPlace": "{{time}} User redispatched teammate \"{{name}}\" ({{role}}) in-place{{modelPart}}",
+    "redispatchToResult": "{{time}} User redispatched teammate \"{{name}}\" ({{role}}) -> {{resultRole}} ({{resultName}}, {{resultId}})",
+    "redispatch": "{{time}} User redispatched teammate \"{{name}}\" ({{role}})",
+    "stop": "{{time}} User stopped teammate \"{{name}}\" ({{role}})",
+    "stopAll": "{{time}} User stopped {{count}} teammate(s): {{targets}}",
+    "switchModel": "{{time}} User switched model for teammate \"{{name}}\" ({{role}}) -> {{model}}{{continuedPart}}",
+    "kill": "{{time}} User killed teammate \"{{name}}\" ({{role}})",
+    "killAll": "{{time}} User killed {{count}} teammate(s): {{targets}}"
+  },
+  "notifyLead": {
+    "takenOverByLead": ", already taken over by lead",
+    "takenOverByAgent": ", already taken over by {{taker}}",
+    "failureReasonPart": ", failureReason={{reason}}",
+    "title": "User asked lead to handle \"{{name}}\" ({{role}})",
+    "body": "The user asked you to handle or confirm the work of teammate \"{{name}}\" (role: {{role}}, status: {{status}}{{reasonLabel}}{{takeoverLabel}}). Do not duplicate work that is already in progress.",
+    "bodyWithNote": "The user asked you to handle or confirm the work of teammate \"{{name}}\" (role: {{role}}, status: {{status}}{{reasonLabel}}{{takeoverLabel}}). Do not duplicate work that is already in progress.\n\nUser note: {{note}}",
+    "eventSummary": "{{time}} User notified lead about teammate \"{{name}}\" ({{role}})",
+    "eventSummaryWithNote": "{{time}} User notified lead about teammate \"{{name}}\" ({{role}}): {{note}}"
+  }
+}

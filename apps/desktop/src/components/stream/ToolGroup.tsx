@@ -198,7 +198,7 @@ const ToolRow = memo(function ToolRow({
   );
 
   return (
-    <li>
+    <li data-find-unit={tool.id}>
       <div
         className={cn(
           "group/tool flex h-6.5 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-[12.5px] text-[var(--fg-muted)] transition-colors duration-[120ms] hover:bg-[var(--hover)]",

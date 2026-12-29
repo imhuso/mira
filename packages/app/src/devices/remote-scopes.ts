@@ -77,6 +77,7 @@ export const REMOTE_PREFERENCE_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "autoScroll",
   "projectSortOrder",
   "secretaryWidth",
+  "topbar",
   "defaultCwd",
   "systemPrompt",
   "thinkingLevel",
@@ -156,6 +157,7 @@ const OPERATE_ALLOWED_EXACT: ReadonlySet<string> = new Set([
   // `"operate"` device may read and update them.
   "status.get",
   "status.configure",
+  "usage.overview",
   "git.status",
   "git.diff",
   "git.log",
@@ -243,6 +245,7 @@ const OPERATE_ALLOWED_PREFIXES: readonly string[] = [
   "agents.",
   "unattended.",
   "secretary.",
+  "storage.",
 ];
 
 export const RPC_REMOTE_SCOPE_DENIED = -32043;

@@ -34,7 +34,8 @@ import {
   BROWSER_TABS_UPDATED_TOPIC,
 } from "@mira/ui-api";
 import type { LayeredConfigService } from "../config/index.ts";
-import { isEnglishUiLanguage, resolveMiraHomeDir, type MiraConfigStore } from "../mira-config.ts";
+import { createCoreTranslator } from "../i18n/index.ts";
+import { resolveMiraHomeDir, type MiraConfigStore } from "../mira-config.ts";
 import { SESSION_ACTIVITY_CHANGED_TOPIC, SESSION_UPDATED_TOPIC } from "../session/session-helpers.ts";
 import type { SessionService } from "../session-service.ts";
 import type { BashJobManager } from "../tools/bash-tool.ts";
@@ -314,12 +315,12 @@ export class BrowserService {
           return true;
         }
         try {
+          const t = this.translator();
           const decision = await sessions.requestInteractiveApproval(rootSid, {
-            action: this.isEn()
-              ? `Allow browser access to ${req.origin}`
-              : `允许浏览器访问 ${req.origin}`,
+            action: t("browser.allowAccessAction", { origin: req.origin }),
             detail: {
               tool: "browser",
+              approvalGrant: "site",
               origin: req.origin,
               url: scrubSensitiveUrl(req.url),
               summary: req.origin,
@@ -439,26 +440,22 @@ export class BrowserService {
     );
   }
 
-  private isEn(): boolean {
-    return isEnglishUiLanguage(this.options.configStore?.read().language);
+  private translator() {
+    return createCoreTranslator(this.options.configStore?.read().language);
   }
 
   private buildAttentionItems(): readonly AttentionItem[] {
-    const isEn = this.isEn();
+    const t = this.translator();
     const items: AttentionItem[] = [];
     for (const tab of this.tabs.values()) {
       if (tab.controlState !== "paused_auth" || !tab.pauseWaiter) continue;
       items.push({
         id: tab.pauseWaiter.attentionId,
         kind: "agent-attention",
-        title: isEn
-          ? `Browser waiting for sign-in (${tab.acquired.profileName})`
-          : `浏览器等待人工登录或验证（${tab.acquired.profileName}）`,
-        summary:
-          tab.pauseReason ??
-          (isEn
-            ? "Complete sign-in or verification in the right-side browser panel, then resume."
-            : "请在右侧浏览器面板完成登录或验证后点击继续执行。"),
+        title: t("browser.waitingSignInTitle", {
+          profile: tab.acquired.profileName,
+        }),
+        summary: tab.pauseReason ?? t("browser.waitingSignInSummary"),
         ...(tab.rootSessionId ? { sessionId: tab.rootSessionId } : {}),
         ...(tab.projectCwd ? { cwd: tab.projectCwd } : {}),
         riskLevel: "medium",
@@ -466,14 +463,14 @@ export class BrowserService {
         actions: [
           {
             id: "resume",
-            label: isEn ? "Signed in, Resume" : "已完成，继续执行",
+            label: t("browser.resumeLabel"),
             command: "browser.resume",
             params: { tabId: tab.id },
             primary: true,
           },
           {
             id: "takeover",
-            label: isEn ? "Stop & Take Over" : "停止并手动接管",
+            label: t("browser.takeoverLabel"),
             command: "browser.takeover",
             params: { tabId: tab.id },
             destructive: true,
@@ -954,9 +951,7 @@ export class BrowserService {
     }
     // Taken over or stopped during the grace period: do not turn that back into a pause.
     if (tab.controlState !== "agent") await this.waitForHumanYield(tab);
-    const reason = this.isEn()
-      ? "This site asks for verification. Complete it in the browser and the task continues automatically."
-      : "该网站要求验证，请在浏览器中完成，通过后任务会自动继续。";
+    const reason = this.translator()("browser.challengeReason");
     return { snapshot: await this.pauseTabForHuman(tab, reason, true), byHuman: true };
   }
 
@@ -1513,7 +1508,7 @@ export class BrowserService {
     tab.updatedAt = Date.now();
 
     const attentionId = `browser-auth:${tab.id}:${Date.now()}`;
-    const inbox = this.inboxForLeadSession(tab.ownerSessionId);
+    const inbox = this.inboxForSession(tab.ownerSessionId);
     const waitPromise = new Promise<boolean>((resolve) => {
       tab.pauseWaiter = {
         attentionId,
@@ -1535,18 +1530,25 @@ export class BrowserService {
     if (inbox && tab.ownerSessionId) {
       const sessionId = tab.ownerSessionId;
       void waitPromise.then((resumed) => {
+        const closed = !this.tabs.has(tab.id);
         // Released because the run was stopped or the session archived: nothing to continue.
-        if (!resumed && tab.controlState !== "manual") return;
+        if (this.disposing || (!resumed && !closed && tab.controlState !== "manual")) return;
         return inbox
           .enqueue({
             sessionId,
             kind: "system.notice",
             sourceId: `browser:${tab.id}`,
             payload: {
-              title: resumed ? "Browser ready to continue" : "Browser taken over by the user",
+              title: resumed
+                ? "Browser ready to continue"
+                : closed
+                  ? "Browser tab closed"
+                  : "Browser taken over by the user",
               body: resumed
                 ? `The user finished in browser tab "${tab.id}". Take a new snapshot and continue the browser task.`
-                : `The user took manual control of browser tab "${tab.id}". Do not act on that tab.`,
+                : closed
+                  ? `Browser tab "${tab.id}" was closed while waiting for the user (${reason}). That step was not completed: continue without it, or report it as not done.`
+                  : `The user took manual control of browser tab "${tab.id}" while it was waiting for them (${reason}). Do not act on that tab.`,
             },
           })
           .catch((err: unknown) => {
@@ -1567,11 +1569,9 @@ export class BrowserService {
     return tab.controller.snapshotAfterLoad();
   }
 
-  /** Subagents keep waiting in their call; only a lead session would block the user's chat. */
-  private inboxForLeadSession(sessionId: string | undefined): BrowserInboxSink | undefined {
-    if (!sessionId) return undefined;
-    const session = this.options.sessions?.()?.getSession(sessionId);
-    if (!session || session.parentSessionId) return undefined;
+  /** Inbox that can wake the session later; without one the tool call itself has to wait. */
+  private inboxForSession(sessionId: string | undefined): BrowserInboxSink | undefined {
+    if (!sessionId || !this.options.sessions?.()?.getSession(sessionId)) return undefined;
     return this.options.kernel.services.tryGet<BrowserInboxSink>("inbox");
   }
 
@@ -1585,7 +1585,7 @@ export class BrowserService {
     const leadId = this.resolveRootSessionId(ownerId) ?? ownerId;
     const lead = this.options.sessions?.()?.getSession(leadId);
     if (!lead || lead.archived) return;
-    void this.inboxForLeadSession(leadId)
+    void this.inboxForSession(leadId)
       ?.enqueue({
         sessionId: leadId,
         kind: "system.notice",

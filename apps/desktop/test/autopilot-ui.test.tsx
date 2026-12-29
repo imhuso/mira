@@ -253,6 +253,8 @@ describe("autopilot UI", () => {
     fireEvent.click(screen.getByTestId("topbar-hosting-control"));
     await screen.findByTestId("hosting-panel");
 
+    expect(screen.getByTestId("autopilot-run-settings").textContent).toContain("仅指定任务");
+    openRunSettings();
     expect(screen.getByTestId("autopilot-scope-bar").textContent).toContain(
       "范围外还有 12 个可开工",
     );
@@ -279,8 +281,9 @@ describe("autopilot UI", () => {
     fireEvent.click(chip);
     await screen.findByTestId("hosting-panel");
 
+    openRunSettings();
     const intake = screen.getByRole("switch", { name: "接新任务" });
-    const settings = () => screen.queryByTestId("autopilot-run-settings");
+    const settings = () => screen.queryByTestId("autopilot-batch-size-bar");
     expect(settings()).not.toBeNull();
     expect(intake.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(intake);
@@ -435,12 +438,12 @@ describe("autopilot UI", () => {
     render(<HostingControl />);
     fireEvent.click(screen.getByTestId("topbar-hosting-control"));
     const panel = await screen.findByTestId("hosting-panel");
-    expect(panel.textContent).toContain("claude-opus-5-6");
+    expect(panel.textContent).toContain("Claude Opus 5.6");
 
     act(() => {
       useAutopilotStore.getState().apply(withModel("antigravity/gemini-4-neon:max"));
     });
-    expect(panel.textContent).toContain("gemini-4-neon");
+    expect(panel.textContent).toContain("Gemini 4 Neon");
     expect(panel.textContent).toContain("· 最大");
     expect(panel.textContent).not.toContain("claude-opus");
   });
@@ -1517,6 +1520,8 @@ describe("autopilot UI", () => {
       render(<HostingControl />);
       fireEvent.click(screen.getByTestId("topbar-hosting-control"));
       await screen.findByTestId("hosting-panel");
+      // Only the item with a known start has something to expand.
+      fireEvent.click(screen.getByRole("button", { name: "详情" }));
       const started = screen.getAllByTestId("autopilot-item-started");
       expect(started).toHaveLength(1);
       expect(started[0]?.textContent).toMatch(/1\/2.*09:05 开始/);

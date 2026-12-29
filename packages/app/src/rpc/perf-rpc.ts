@@ -1,4 +1,3 @@
-import type { Store } from "@mira/store-api";
 import {
   MAX_PERF_INTERVAL_MS,
   MIN_PERF_INTERVAL_MS,
@@ -212,6 +211,7 @@ export function registerPerfRpcCommands(ctx: RpcContext): void {
     domain: "db",
     action: "compact",
     kind: "command",
+    destructive: true,
     description:
       "Prune stale SQLite rows, reclaim free pages (or run full VACUUM), and truncate the WAL",
     inputSchema: {
@@ -243,21 +243,7 @@ export function registerPerfRpcCommands(ctx: RpcContext): void {
     },
     handler: (p) => {
       const vacuum = parseOptionalBooleanParam(p.vacuum, "vacuum") ?? false;
-      const store = ctx.kernel.services.tryGet<Store>("store");
-      if (!store?.compactStorage) {
-        return {
-          beforeBytes: 0,
-          afterBytes: 0,
-          reclaimedBytes: 0,
-          vacuumed: false,
-          pruned: {
-            inboxDeleted: 0,
-            agentsDeleted: 0,
-            orphanEventsDeleted: 0,
-          },
-        };
-      }
-      return store.compactStorage({ vacuum });
+      return ctx.storage.runDbCompact({ vacuum });
     },
   });
 }

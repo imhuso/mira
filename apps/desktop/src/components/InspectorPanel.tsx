@@ -60,16 +60,18 @@ import {
 import { useDelayedLoading } from "../lib/use-ui-motion.ts";
 import { usePluginAppsStore } from "../store/plugin-apps-store.ts";
 import { useProjectsStore } from "../store/projects-store.ts";
+import { draftScopeFor, useDraftList } from "../lib/composer-drafts.ts";
 import {
   getCoreClient,
+  isDraftSessionId,
   useSessionStore,
   type ChatMessage,
 } from "../store/session-store.ts";
 import { useSettingsStore } from "../store/settings-store.ts";
 import {
   splitFileDisplay,
-  type LineReviewComment,
 } from "./DiffViewer.tsx";
+import type { LineReviewComment } from "../lib/draft-items.ts";
 import {
   VirtualizedDiffStream,
   type VirtualizedDiffStreamHandle,
@@ -684,9 +686,13 @@ export const InspectorPanel = memo(function InspectorPanel({
     Readonly<Record<string, boolean>>
   >({});
   const [highlightedFile, setHighlightedFile] = useState<string | null>(null);
-  const [reviewComments, setReviewComments] = useState<
-    readonly LineReviewComment[]
-  >([]);
+  const [reviewComments, setReviewComments] = useDraftList(
+    draftScopeFor(
+      activeSessionId && !isDraftSessionId(activeSessionId) ? activeSessionId : null,
+      effectiveCwd,
+    ),
+    "comments",
+  );
   const [busyFilePath, setBusyFilePath] = useState<string | null>(null);
   const [discardTargetPath, setDiscardTargetPath] = useState<string | null>(
     null,
@@ -720,7 +726,6 @@ export const InspectorPanel = memo(function InspectorPanel({
     pendingJumpRef.current = null;
     setCollapseOverrides({});
     setHighlightedFile(null);
-    setReviewComments([]);
     setReviewView("changes");
     setOpenFiles([]);
     setOpenSkills([]);
@@ -824,22 +829,21 @@ export const InspectorPanel = memo(function InspectorPanel({
     [openSkills, tab],
   );
 
+  const inlineOpenSeqRef = useRef(0);
   const openFileInline = useCallback(
-    (req: {
-      readonly path: string;
-      readonly startLine?: number;
-      readonly endLine?: number;
-    }) => {
+    (req: OpenFileRequest) => {
       const normKey = toWorkspaceRelativePath(req.path, effectiveCwd);
+      // Negative so it never equals a nonce from `requestOpenFile`; a repeated click lands again.
+      inlineOpenSeqRef.current -= 1;
+      const entry: OpenFileRequest = {
+        ...req,
+        path: normKey,
+        nonce: inlineOpenSeqRef.current,
+      };
       setOpenFiles((prev) => {
         const idx = prev.findIndex(
           (f) => toWorkspaceRelativePath(f.path, effectiveCwd) === normKey,
         );
-        const entry: OpenFileRequest = {
-          path: normKey,
-          ...(req.startLine !== undefined ? { startLine: req.startLine } : {}),
-          ...(req.endLine !== undefined ? { endLine: req.endLine } : {}),
-        };
         if (idx !== -1) {
           const copy = [...prev];
           copy[idx] = entry;
@@ -1357,7 +1361,7 @@ export const InspectorPanel = memo(function InspectorPanel({
   const handleAddComment = useCallback((item: Omit<LineReviewComment, "id">) => {
     const id = `rc-${Date.now()}-${++commentSeqRef.current}`;
     setReviewComments((prev) => [...prev, { ...item, id }]);
-  }, []);
+  }, [setReviewComments]);
 
   const handleSendImmediateComment = useCallback(
     (item: Omit<LineReviewComment, "id">) => {
@@ -1372,7 +1376,7 @@ export const InspectorPanel = memo(function InspectorPanel({
 
   const handleDeleteComment = useCallback((commentId: string) => {
     setReviewComments((prev) => prev.filter((c) => c.id !== commentId));
-  }, []);
+  }, [setReviewComments]);
 
   const submitAllComments = () => {
     if (reviewComments.length === 0) return;

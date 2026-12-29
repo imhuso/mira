@@ -169,6 +169,8 @@ describe("@mira/runtime-dim (native App Server)", () => {
     });
     expect(DIM_CAPABILITIES.rewind).toBe("fork");
     expect(DIM_CAPABILITIES.steer).toBe(true);
+    expect(DIM_CAPABILITIES.addToTurn).toBe(true);
+    expect(DIM_CAPABILITIES.addToTurnAttachments).toBe(false);
 
     const baselinePath = path.join(
       import.meta.dirname,
@@ -746,5 +748,155 @@ describe("@mira/runtime-dim declared output budget clamping", () => {
     expect(entry?.maxOutputTokens).toBe(65_536);
     expect(entry?.config.maxTokens).toBe(65_536);
     binding.cleanup();
+  });
+});
+
+describe("@mira/runtime-dim addToTurn", () => {
+  it("submits mid-turn with mode: steer without stopping, rejects attachments, and returns not_running when idle", async () => {
+    // macOS Unix socket paths are limited to 104 bytes; use /tmp if os.tmpdir() is deep.
+    const baseTmp = os.tmpdir().length > 40 ? "/tmp" : os.tmpdir();
+    const dir = fs.mkdtempSync(path.join(baseTmp, "mira-dim-add-"));
+    tempDirs.push(dir);
+    const homeDir = path.join(dir, "home");
+    const sockPath = path.join(dir, "dim.sock");
+    const logPath = path.join(dir, "rpc.json");
+    const fakeServer = path.join(dir, "fake-dim-add.mjs");
+    fs.writeFileSync(
+      fakeServer,
+      `
+import fs from "node:fs";
+import net from "node:net";
+if (process.argv.includes("--version")) {
+  console.log("dimcode 0.1.0-alpha.31");
+  process.exit(0);
+}
+const sockPath = process.argv[process.argv.indexOf("--unix") + 1];
+const logPath = ${JSON.stringify(logPath)};
+const recorded = [];
+let seq = 1;
+const flush = () => fs.writeFileSync(logPath, JSON.stringify(recorded));
+const server = net.createServer((socket) => {
+  let buf = "";
+  const send = (obj) => socket.write(JSON.stringify(obj) + "\\n");
+  socket.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    let nl;
+    while ((nl = buf.indexOf("\\n")) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      const { id, method, params = {} } = msg;
+      recorded.push({ method, params });
+      flush();
+      if (method === "hello") {
+        send({ jsonrpc: "2.0", id, result: { protocolVersion: 4, serverVersion: "0.1.0-alpha.31", features: ["session.create","session.submit","session.stop","session.history","session.model.update","session.permission.get","session.permission.update"] } });
+      } else if (method === "session.create") {
+        send({ jsonrpc: "2.0", id, result: { sessionId: "s-add", sequence: seq, model: { providerId: "demo", modelId: "m1" } } });
+      } else if (method === "session.attach") {
+        send({ jsonrpc: "2.0", id, result: { sessionId: params.sessionId, cwd: ${JSON.stringify(dir)}, sequence: seq, defaultBranch: { branchId: "main", sequence: seq } } });
+      } else if (method === "session.history") {
+        send({ jsonrpc: "2.0", id, result: { events: [], through: seq, nextAfter: seq, done: true } });
+      } else if (method === "session.permission.get") {
+        send({ jsonrpc: "2.0", id, result: { version: 1, policy: { preset: "workspace-write", allowedTools: [], disallowedTools: [] } } });
+      } else if (method === "session.permission.update") {
+        send({ jsonrpc: "2.0", id, result: { version: 2, policy: params.policy } });
+      } else if (method === "session.submit") {
+        if (params.text === "fail-me") {
+          send({ jsonrpc: "2.0", id, error: { code: -32000, message: "submit failed" } });
+          return;
+        }
+        seq += 1;
+        send({ jsonrpc: "2.0", id, result: { event: { id: "e-" + seq, sequence: seq, type: "input", name: "message" } } });
+        if (params.mode === "steer" && params.text === "finish-now") {
+          seq += 1;
+          send({ jsonrpc: "2.0", method: "session.event", params: { sessionId: params.sessionId, branchId: "main", event: { sequence: seq, type: "turn", name: "end", data: { status: "completed" } } } });
+        }
+      } else if (method === "session.detach" || method === "session.stop" || method === "daemon.shutdown") {
+        send({ jsonrpc: "2.0", id, result: {} });
+        if (method === "daemon.shutdown") server.close(() => process.exit(0));
+      }
+    }
+  });
+});
+server.listen(sockPath, () => console.log(JSON.stringify({ unixPath: sockPath })));
+`,
+    );
+
+    const dim = createDimRuntime({
+      command: process.execPath,
+      commandArgs: [fakeServer],
+      homeDir,
+      socketPath: sockPath,
+    });
+    dim.registerModelProvider({
+      id: "demo",
+      label: "Demo",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      apiKey: async () => "sk-demo",
+      models: [{ id: "m1", name: "M1", provider: "demo" }],
+    });
+
+    try {
+      const session = await dim.createSession({
+        cwd: dir,
+        model: { provider: "demo", id: "m1" },
+      });
+
+      // Idle session does not call session.submit.
+      expect(await session.addToTurn?.({ text: "idle-note" })).toEqual({
+        status: "not_running",
+      });
+
+      const drain = (async () => {
+        for await (const _ev of session.prompt({ text: "long-turn" })) {
+          // drain
+        }
+      })();
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Attachments are rejected loudly instead of dropped.
+      await expect(
+        session.addToTurn?.({
+          text: "with file",
+          attachments: [{ type: "image", name: "a.png", path: "/tmp/a.png" }],
+        }),
+      ).rejects.toThrow(/attachments/i);
+
+      // Failed submit rejects without calling session.stop.
+      await expect(
+        session.addToTurn?.({ text: "fail-me" }, { messageId: "m-fail" }),
+      ).rejects.toThrow("submit failed");
+
+      // Valid mid-turn addition sends mode: "steer" and reports emitsConsumedEvent: false.
+      const res = await session.addToTurn?.(
+        { text: "finish-now" },
+        { messageId: "m-dim-1" },
+      );
+      expect(res).toEqual({
+        status: "queued",
+        messageId: "m-dim-1",
+        emitsConsumedEvent: false,
+      });
+
+      await drain;
+
+      const recorded = JSON.parse(fs.readFileSync(logPath, "utf8")) as Array<{
+        method: string;
+        params: Record<string, unknown>;
+      }>;
+      expect(recorded.some((r) => r.method === "session.stop")).toBe(false);
+      expect(
+        recorded.some(
+          (r) =>
+            r.method === "session.submit" &&
+            r.params.mode === "steer" &&
+            r.params.text === "finish-now",
+        ),
+      ).toBe(true);
+    } finally {
+      await dim.dispose();
+    }
   });
 });

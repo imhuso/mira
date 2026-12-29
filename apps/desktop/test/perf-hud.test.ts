@@ -264,16 +264,16 @@ describe("Performance HUD formatting & default-off store", () => {
       expect.arrayContaining(["cpu", "stalls", "stream", "workload"]),
     );
 
-    // Completed historical turn with 10.5s thinking TTFT + 95 MB resident SQLite DB does NOT trigger false alerts
+    // Completed historical turn with 10.5s thinking TTFT + 326 MB of session history does NOT trigger false alerts
     const completedTurnHealth = evaluatePerfHealth({
       ui: { ...ui, jankFrames: 0, maxStallMs: 0 },
       snapshot: {
         ...snap,
         core: { ...snap.core, eventLoopLagP95Ms: 2 },
         storage: {
-          stateDbBytes: 92 * 1024 * 1024,
-          stateWalBytes: 2.5 * 1024 * 1024,
-          totalDbBytes: 94.5 * 1024 * 1024,
+          stateDbBytes: 322 * 1024 * 1024,
+          stateWalBytes: 4 * 1024 * 1024,
+          totalDbBytes: 326 * 1024 * 1024,
         },
         workload: { ...snap.workload, waitingApprovals: 0 },
       },

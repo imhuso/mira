@@ -15,6 +15,7 @@ import {
   Pin,
   PinOff,
   Square,
+  SquarePen,
   StickyNote,
   Trash2,
   Users,
@@ -38,7 +39,10 @@ import { isRemoteShell } from "../../lib/core-client.ts";
 import { formatKeybindingDisplay } from "../../lib/keybindings.ts";
 import { copySessionDeepLink } from "../../lib/app-navigator.ts";
 import { useLayoutMode } from "../../lib/layout-mode.ts";
-import { openExternalUrl } from "../../lib/project-actions.ts";
+import {
+  openExternalUrl,
+  startThreadWithSameSettings,
+} from "../../lib/project-actions.ts";
 import {
   getSessionPullRequestLinks,
   getSessionSourceBindings,
@@ -73,6 +77,7 @@ import {
 } from "../ui/dropdown-menu.tsx";
 import { Kbd, Tooltip } from "../ui/tooltip.tsx";
 import { AutopilotWheelIcon } from "../autopilot/AutopilotWheelIcon.tsx";
+import { SessionWaitLine } from "./SessionWaitLine.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { SessionRunningBackdrop, StatusDot, type StatusTone } from "../ui/status-dot.tsx";
 import { OpenInControl } from "../OpenInControl.tsx";
@@ -117,6 +122,8 @@ export interface SessionRowProps {
   active: boolean;
   revealed?: boolean;
   showReasons?: boolean;
+  /** One line saying what the thread is waiting on the user for; takes over the subtitle. */
+  waitReason?: string;
   needsApproval: boolean;
   teamAttentionCount?: number;
   isTeamMode?: boolean;
@@ -149,6 +156,7 @@ export const SessionRow = memo(function SessionRow({
   active,
   revealed = false,
   showReasons = false,
+  waitReason,
   needsApproval,
   teamAttentionCount: teamAttentionCountProp,
   isTeamMode = false,
@@ -519,7 +527,9 @@ export const SessionRow = memo(function SessionRow({
           style={compact ? { touchAction: "pan-y" } : undefined}
           className={cn(
             "group relative flex items-center rounded-[7px] text-[12.5px] tracking-[-0.005em] ui-row transition-opacity duration-[120ms]",
-            showReasons ? "min-h-[44px] py-1 pointer-coarse:min-h-[48px]" : "h-8 pointer-coarse:h-11",
+            showReasons || waitReason
+              ? "min-h-[44px] py-1 pointer-coarse:min-h-[48px]"
+              : "h-8 pointer-coarse:h-11",
             compact && "overflow-hidden",
             isDragged && "opacity-40",
             active
@@ -627,7 +637,7 @@ export const SessionRow = memo(function SessionRow({
             <span
               className={cn(
                 "min-w-0 flex-1 transition-[mask-image] duration-[120ms] [@media(hover:none)]:[mask-image:linear-gradient(to_right,black_calc(100%-36px),transparent_calc(100%-28px))]",
-                showReasons ? "flex flex-col gap-0.5" : "truncate",
+                showReasons || waitReason ? "flex flex-col gap-0.5" : "truncate",
                 anyMenuOpen
                   ? "[mask-image:linear-gradient(to_right,black_calc(100%-52px),transparent_calc(100%-44px))]"
                   : cn(
@@ -643,6 +653,7 @@ export const SessionRow = memo(function SessionRow({
                   content={
                     <div className="max-w-[280px] space-y-0.5">
                       <div className="font-medium break-words">{title}</div>
+                      {waitReason && <div className="break-words">{waitReason}</div>}
                       <div className="text-[var(--fg-muted)] tabular-nums">
                         {t("sidebar.sessionStartedAt", {
                           time: formatFullTimestamp(session.createdAt, i18n.language),
@@ -667,7 +678,8 @@ export const SessionRow = memo(function SessionRow({
               ) : (
                 titleLine
               )}
-              {showReasons && (() => {
+              {waitReason && <SessionWaitLine text={waitReason} />}
+              {!waitReason && showReasons && (() => {
                 const subtitleText = session.note
                   ? noteSingleLinePreview(session.note)
                   : session.delivery
@@ -804,6 +816,10 @@ export const SessionRow = memo(function SessionRow({
                 sideOffset={4}
                 className="w-48"
               >
+                <DropdownMenuItem onSelect={() => startThreadWithSameSettings(session)}>
+                  <SquarePen className="size-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
+                  <span className="flex-1">{t("sidebar.newThreadSameSettings")}</span>
+                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => setRenaming(true)}>
                   <Pencil className="size-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
                   <span className="flex-1">{t("sidebar.renameThread")}</span>
@@ -974,6 +990,10 @@ export const SessionRow = memo(function SessionRow({
         </li>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-48">
+        <ContextMenuItem onSelect={() => startThreadWithSameSettings(session)}>
+          <SquarePen strokeWidth={1.5} />
+          <span className="flex-1">{t("sidebar.newThreadSameSettings")}</span>
+        </ContextMenuItem>
         <ContextMenuItem onSelect={() => setRenaming(true)}>
           <Pencil strokeWidth={1.5} />
           <span className="flex-1">{t("sidebar.renameThread")}</span>
@@ -1099,6 +1119,7 @@ export const SessionRow = memo(function SessionRow({
   prev.revealed === next.revealed &&
   prev.showReasons === next.showReasons &&
   prev.needsApproval === next.needsApproval &&
+  prev.waitReason === next.waitReason &&
   prev.teamAttentionCount === next.teamAttentionCount &&
   prev.isTeamMode === next.isTeamMode &&
   prev.subagentCount === next.subagentCount &&

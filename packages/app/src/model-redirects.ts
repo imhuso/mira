@@ -6,14 +6,16 @@ export const MAX_MODEL_REDIRECT_HOPS = 4;
  * Declarative cross-provider model route redirect rule.
  *
  * - `from`: exact `provider/model` or trailing prefix wildcard `provider/prefix*` / `provider/*`
- * - `to`: exact `targetProvider/model` or trailing prefix wildcard `targetProvider/*`
+ * - `to`: exact `targetProvider/model` or trailing prefix wildcard `targetProvider/*`, or a
+ *   non-empty list of them tried in order
  * - `enabled`: defaults to `true`
- * - `fallbackOnUnavailable`: defaults to `true`; when `true`, if the redirected target is
- *   unavailable or in health cooldown, Core falls back to the next candidate or original model.
+ * - `fallbackOnUnavailable`: defaults to `true`; when `true`, Core falls back to the original
+ *   model if every target is unavailable or in health cooldown. The listed targets are tried
+ *   in order either way.
  */
 export interface StoredModelRedirectRule {
   readonly from: string;
-  readonly to: string;
+  readonly to: string | readonly string[];
   readonly enabled?: boolean;
   readonly fallbackOnUnavailable?: boolean;
 }
@@ -23,16 +25,25 @@ export interface ModelRedirectValidationResult {
   readonly error?: string;
 }
 
+export interface ModelRedirectTarget {
+  /** Resolved target reference (`provider/id`). */
+  readonly target: string;
+  /** Rules matched in hop order on the way to this target. */
+  readonly matchedRules: readonly StoredModelRedirectRule[];
+}
+
 export interface ModelRedirectChainResult {
   /** Input model reference (`provider/id`). */
   readonly input: string;
-  /** Final resolved target reference (`provider/id`). */
+  /** Preferred resolved target (`targets[0]`), or the input when nothing matched. */
   readonly target: string;
+  /** All resolved targets in the order they are tried, without duplicates. */
+  readonly targets: readonly ModelRedirectTarget[];
   /** Whether at least one rule matched and changed the target. */
   readonly matched: boolean;
-  /** Rules matched in hop order. */
+  /** Rules matched in hop order for `target`, or along the cyclic branch. */
   readonly matchedRules: readonly StoredModelRedirectRule[];
-  /** True if multi-hop resolution hit a cycle or exceeded MAX_MODEL_REDIRECT_HOPS. */
+  /** True if any branch hit a cycle or exceeded MAX_MODEL_REDIRECT_HOPS. */
   readonly cycleDetected: boolean;
   /** Effective `fallbackOnUnavailable` across matched rules (false if any matched rule disables fallback). */
   readonly fallbackOnUnavailable: boolean;
@@ -50,9 +61,9 @@ export interface ModelExecutionPlan {
   /** Matched redirect rule(s) along the chosen path. */
   readonly matchedRules: readonly StoredModelRedirectRule[];
   /**
-   * Ordered usable fallback targets derived from provider candidate expansion (when a
-   * redirect matched inside an `order` group) or from the original unredirected model
-   * (when `fallbackOnUnavailable !== false`).
+   * Ordered usable fallback targets: remaining targets of the same redirect rule, then later
+   * candidates of an expanded `order` group, then the original unredirected model (when
+   * `fallbackOnUnavailable !== false`).
    */
   readonly expandedFallbacks: readonly ModelRef[];
   /** Strategy used while resolving this model. */
@@ -61,12 +72,31 @@ export interface ModelExecutionPlan {
   readonly trace: readonly string[];
 }
 
+/** Reads a raw `to` value; `undefined` unless it is a string or a list of strings. */
+export function parseModelRedirectTo(
+  value: unknown,
+): StoredModelRedirectRule["to"] | undefined {
+  if (typeof value === "string") return value;
+  return Array.isArray(value) && value.every((v): v is string => typeof v === "string")
+    ? value
+    : undefined;
+}
+
+/** Non-blank target patterns of a rule in the order they are tried. */
+export function modelRedirectTargets(rule: StoredModelRedirectRule): readonly string[] {
+  return (typeof rule.to === "string" ? [rule.to] : rule.to)
+    .map((to) => to.trim())
+    .filter((to) => to.length > 0);
+}
+
 export function normalizeModelRedirectRule(
   rule: StoredModelRedirectRule,
 ): StoredModelRedirectRule {
+  const to = typeof rule.to === "string" ? rule.to.trim() : rule.to.map((t) => t.trim());
   return {
     from: rule.from.trim(),
-    to: rule.to.trim(),
+    // A single-item list is stored in the plain string form.
+    to: typeof to !== "string" && to.length === 1 ? to[0]! : to,
     ...(rule.enabled === false ? { enabled: false } : {}),
     ...(rule.fallbackOnUnavailable === false ? { fallbackOnUnavailable: false } : {}),
   };
@@ -103,79 +133,92 @@ export function validateModelRedirectRule(
   rule: StoredModelRedirectRule,
 ): ModelRedirectValidationResult {
   const from = rule.from.trim();
-  const to = rule.to.trim();
   const fromErr = validatePatternEndpoint(from, "from");
   if (fromErr) return { ok: false, error: fromErr };
-  const toErr = validatePatternEndpoint(to, "to");
-  if (toErr) return { ok: false, error: toErr };
-
-  if (from === to) {
-    return {
-      ok: false,
-      error: `Redirect rule "${from}" → "${to}" cannot point to itself`,
-    };
+  const targets = typeof rule.to === "string" ? [rule.to] : rule.to;
+  if (targets.length === 0) {
+    return { ok: false, error: `Redirect rule "${from}" needs at least one target` };
   }
-  if (to.endsWith("*") && !from.endsWith("*")) {
-    return {
-      ok: false,
-      error: `Redirect target "${to}" uses a "*" wildcard, so source "${from}" must also end with "*"`,
-    };
+  const seen = new Set<string>();
+  for (const rawTo of targets) {
+    const to = rawTo.trim();
+    const toErr = validatePatternEndpoint(to, "to");
+    if (toErr) return { ok: false, error: toErr };
+    if (from === to) {
+      return {
+        ok: false,
+        error: `Redirect rule "${from}" → "${to}" cannot point to itself`,
+      };
+    }
+    if (to.endsWith("*") && !from.endsWith("*")) {
+      return {
+        ok: false,
+        error: `Redirect target "${to}" uses a "*" wildcard, so source "${from}" must also end with "*"`,
+      };
+    }
+    if (seen.has(to)) {
+      return { ok: false, error: `Redirect rule "${from}" lists target "${to}" twice` };
+    }
+    seen.add(to);
   }
   return { ok: true };
 }
 
 /**
- * Finds the best single matching enabled rule for `modelRefStr`.
+ * Finds the best single matching enabled rule for `modelRefStr` and expands its targets.
  * Precedence: exact match > longest prefix wildcard > declaration order.
  */
 export function findBestModelRedirectMatch(
   modelRefStr: string,
   rules: readonly StoredModelRedirectRule[],
-): { readonly rule: StoredModelRedirectRule; readonly target: string } | undefined {
+):
+  | {
+      readonly rule: StoredModelRedirectRule;
+      /** First (preferred) target. */
+      readonly target: string;
+      /** All targets in the order they are tried. */
+      readonly targets: readonly string[];
+    }
+  | undefined {
   const normalizedInput = modelRefStr.trim();
   if (!normalizedInput) return undefined;
 
-  let bestWildcard:
-    | {
-        readonly rule: StoredModelRedirectRule;
-        readonly prefixLen: number;
-        readonly target: string;
-      }
+  let best:
+    | { readonly rule: StoredModelRedirectRule; readonly prefixLen: number }
     | undefined;
 
-  for (const rawRule of rules) {
-    if (rawRule.enabled === false) continue;
-    const from = rawRule.from.trim();
-    const to = rawRule.to.trim();
-    if (!from || !to) continue;
+  for (const rule of rules) {
+    if (rule.enabled === false) continue;
+    const from = rule.from.trim();
+    if (!from || modelRedirectTargets(rule).length === 0) continue;
 
     if (!from.endsWith("*")) {
       if (from === normalizedInput) {
-        return { rule: rawRule, target: to };
+        best = { rule, prefixLen: from.length };
+        break;
       }
       continue;
     }
 
-    const prefix = from.slice(0, -1);
-    if (!normalizedInput.startsWith(prefix)) continue;
-    const captured = normalizedInput.slice(prefix.length);
+    const prefixLen = from.length - 1;
+    if (!normalizedInput.startsWith(from.slice(0, -1))) continue;
     // Require wildcard capture to be non-empty when pattern ends with "/*"
-    if (prefix.endsWith("/") && captured.length === 0) continue;
-
-    const target = to.endsWith("*") ? `${to.slice(0, -1)}${captured}` : to;
-    if (!bestWildcard || prefix.length > bestWildcard.prefixLen) {
-      bestWildcard = { rule: rawRule, prefixLen: prefix.length, target };
-    }
+    if (from.endsWith("/*") && normalizedInput.length === prefixLen) continue;
+    if (!best || prefixLen > best.prefixLen) best = { rule, prefixLen };
   }
 
-  return bestWildcard
-    ? { rule: bestWildcard.rule, target: bestWildcard.target }
-    : undefined;
+  if (!best) return undefined;
+  const captured = normalizedInput.slice(best.prefixLen);
+  const targets = modelRedirectTargets(best.rule).map((to) =>
+    to.endsWith("*") ? `${to.slice(0, -1)}${captured}` : to,
+  );
+  return { rule: best.rule, target: targets[0]!, targets };
 }
 
 /**
- * Resolves multi-hop redirects for a concrete `provider/id` reference with cycle protection
- * (at most `MAX_MODEL_REDIRECT_HOPS` hops and a visited set).
+ * Resolves multi-hop redirects for a concrete `provider/id` reference. Every target of a
+ * matched rule is followed depth-first, so the result keeps the declared order. Each branch
+ * is limited to `MAX_MODEL_REDIRECT_HOPS` hops and may not revisit a reference.
  */
 export function resolveRedirectChain(
   modelRefStr: string,
@@ -183,50 +226,47 @@ export function resolveRedirectChain(
   maxHops = MAX_MODEL_REDIRECT_HOPS,
 ): ModelRedirectChainResult {
   const input = modelRefStr.trim();
-  if (!input || rules.length === 0) {
-    return {
-      input,
-      target: input,
-      matched: false,
-      matchedRules: [],
-      cycleDetected: false,
-      fallbackOnUnavailable: true,
-    };
-  }
-
-  let current = input;
-  const visited = new Set<string>([current]);
-  const matchedRules: StoredModelRedirectRule[] = [];
+  const targets = new Map<string, ModelRedirectTarget>();
+  let cyclePath: readonly StoredModelRedirectRule[] | undefined;
   let fallbackOnUnavailable = true;
-  let cycleDetected = false;
 
-  for (let hop = 0; hop < maxHops; hop++) {
+  const walk = (
+    current: string,
+    visited: readonly string[],
+    path: readonly StoredModelRedirectRule[],
+  ): void => {
     const hit = findBestModelRedirectMatch(current, rules);
-    if (!hit) break;
-    if (hit.target === current || visited.has(hit.target)) {
-      cycleDetected = true;
-      matchedRules.push(hit.rule);
-      break;
+    if (!hit) {
+      if (path.length > 0 && !targets.has(current)) {
+        targets.set(current, { target: current, matchedRules: path });
+      }
+      return;
     }
-    matchedRules.push(hit.rule);
-    if (hit.rule.fallbackOnUnavailable === false) {
-      fallbackOnUnavailable = false;
+    // Another rule still matches at the hop limit: treat as cycle / overflow.
+    if (path.length >= maxHops) {
+      cyclePath ??= path;
+      return;
     }
-    visited.add(hit.target);
-    current = hit.target;
+    if (hit.rule.fallbackOnUnavailable === false) fallbackOnUnavailable = false;
+    const nextPath = [...path, hit.rule];
+    for (const target of hit.targets) {
+      if (visited.includes(target)) {
+        cyclePath ??= nextPath;
+      } else {
+        walk(target, [...visited, target], nextPath);
+      }
+    }
+  };
+  walk(input, [input], []);
 
-    // If another rule still matches at the hop limit, treat as cycle / overflow.
-    if (hop === maxHops - 1 && findBestModelRedirectMatch(current, rules)) {
-      cycleDetected = true;
-    }
-  }
-
+  const resolved = cyclePath ? [] : [...targets.values()];
   return {
     input,
-    target: cycleDetected ? input : current,
-    matched: !cycleDetected && matchedRules.length > 0 && current !== input,
-    matchedRules,
-    cycleDetected,
+    target: resolved[0]?.target ?? input,
+    targets: resolved,
+    matched: resolved.length > 0,
+    matchedRules: cyclePath ?? resolved[0]?.matchedRules ?? [],
+    cycleDetected: cyclePath !== undefined,
     fallbackOnUnavailable,
   };
 }
@@ -252,7 +292,7 @@ export function detectModelRedirectCycles(
     const res = resolveRedirectChain(probe, enabledRules);
     if (res.cycleDetected) {
       const chainDesc = res.matchedRules
-        .map((r) => `${r.from} → ${r.to}`)
+        .map((r) => `${r.from} → ${modelRedirectTargets(r).join(" | ")}`)
         .join(", ");
       const msg = `Redirect cycle or hop limit exceeded starting from "${from}" (${chainDesc})`;
       if (!seen.has(msg)) {

@@ -1,0 +1,32 @@
+{
+  "replyLanguage": "en",
+  "dateLocale": "en-US",
+  "continuePrompt": "Continue from where you left off. Check the current state and complete the remaining steps.",
+  "error": {
+    "relogin": "{{base}} (Sign-in expired or credential refresh failed; please sign in again{{providerSuffix}} under Settings -> Models, or run mira model provider login{{providerSuffix}})",
+    "quotaExhausted": "{{error}} (Model quota exhausted; please switch to another model or role model and retry)"
+  },
+  "notification": {
+    "modelReloginTitle": "Model provider sign-in expired: {{target}}",
+    "modelUnavailableTitle": "Model provider unavailable: {{target}}",
+    "modelQuotaTitle": "Model quota exhausted: {{target}}",
+    "modelReloginMessage": "{{target}} sign-in expired or credential refresh failed; please sign in again under Settings -> Models or run {{loginCmd}}. New tasks will skip it and use backup models instead.",
+    "modelReloginMessageUntil": "{{target}} sign-in expired or credential refresh failed; please sign in again under Settings -> Models or run {{loginCmd}}. New tasks will skip it until {{until}} and use backup models instead.",
+    "modelUnavailableMessage": "{{target}} hit an auth or region error. New tasks will skip it and use backup models instead.",
+    "modelUnavailableMessageUntil": "{{target}} hit an auth or region error. New tasks will skip it until {{until}} and use backup models instead.",
+    "modelQuotaMessage": "New tasks skip {{target}} and use backup models instead.",
+    "modelQuotaMessageUntil": "New tasks skip {{target}} until {{until}} and use backup models instead.",
+    "autoResumeTurnFailedTitle": "Auto-resumed session failed",
+    "autoResumeTurnFailedMessage": "Session {{id}} failed after restart resume: {{error}}",
+    "autoResumeFailedTitle": "Failed to auto-resume session",
+    "autoResumeFailedMessage": "Failed to auto-resume session {{id}}: {{error}}",
+    "autoResumedTitle": "Auto-resumed interrupted sessions",
+    "autoResumedMessage": "Resumed {{count}} session(s) interrupted by restart",
+    "contextDegradedTitle": "Context restored as summary",
+    "contextDegradedMessage": "Original session transcript could not be restored; continuing with a summary.",
+    "stalledTitle": "Session may be stalled",
+    "stalledDetail": "No progress for {{minutes}} min",
+    "stalledDetailWithTool": "No progress for {{minutes}} min while running {{tool}}",
+    "stalledMessage": "Session \"{{session}}\": {{detail}}"
+  }
+}

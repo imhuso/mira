@@ -8,6 +8,7 @@ import type {
   SecretaryGrantRecord,
   SecretaryProposalRecord,
   SecretaryStore,
+  SessionLaunchOptions,
   Store,
   StoredSecretaryProposalStatus,
 } from "@mira/store-api";
@@ -24,6 +25,7 @@ import { expandHomePath } from "../mira-config.ts";
 import { parseModelRefString } from "../model-service.ts";
 import type { NotificationService } from "../notification-service.ts";
 import type { SessionInboxService } from "../session-inbox.ts";
+import { parseSessionLaunchOptions } from "../session-launch-options.ts";
 import type { SessionService, SessionSummary } from "../session-service.ts";
 import type { PendingAskView } from "../tools/ask-tool.ts";
 import { InMemorySecretaryStore } from "./memory-store-fallback.ts";
@@ -71,6 +73,7 @@ export interface ProposeSessionCreateInput {
   readonly goal?: string;
   readonly model?: string;
   readonly worktree?: boolean;
+  readonly launch?: SessionLaunchOptions;
   /**
    * The originating secretary turn consumed external text (web / IM data). The dispatched session
    * runs as `auto` + hard gates instead of `turbo` while the user is away.
@@ -270,6 +273,10 @@ export class DispatchService {
           : typeof p.prompt === "string"
             ? p.prompt.trim().slice(0, 140)
             : "");
+      const launch = p.launch && typeof p.launch === "object" ? Object.entries(p.launch) : [];
+      if (launch.length > 0) {
+        summary += ` (${launch.map(([key, value]) => `${key}: ${value}`).join(", ")})`;
+      }
     } else if (rec.kind === "automation_run") {
       const autoName =
         typeof p.automationName === "string"
@@ -429,6 +436,9 @@ export class DispatchService {
           ...(input.goal?.trim() ? { goal: input.goal.trim() } : {}),
           ...(input.model?.trim() ? { model: input.model.trim() } : {}),
           ...(input.worktree === true ? { worktree: true } : {}),
+          ...(input.launch && Object.keys(input.launch).length > 0
+            ? { launch: input.launch }
+            : {}),
         },
         status: "pending",
         ...(input.originSessionId ? { originSessionId: input.originSessionId } : {}),
@@ -458,6 +468,7 @@ export class DispatchService {
       goal: input.goal,
       model: input.model,
       worktree: input.worktree,
+      launch: input.launch,
       untrustedOrigin: input.untrustedOrigin === true,
       // Away: no start pings (only done/failed/digest reach the user).
       notifyStart: !away,
@@ -477,6 +488,7 @@ export class DispatchService {
     readonly goal?: string;
     readonly model?: string;
     readonly worktree?: boolean;
+    readonly launch?: SessionLaunchOptions;
     readonly untrustedOrigin?: boolean;
     readonly notifyStart: boolean;
   }): Promise<SecretaryDispatchView> {
@@ -499,6 +511,7 @@ export class DispatchService {
       cwd: params.ws.path,
       ...(parsedModel ? { model: parsedModel } : {}),
       ...(params.worktree === true ? { worktree: true } : {}),
+      ...params.launch,
       metadata: {
         dispatchedBySecretary: DEFAULT_SECRETARY_ID,
         ...(params.originSessionId
@@ -776,6 +789,9 @@ export class DispatchService {
               ? existing.payload.model
               : undefined,
           worktree: existing.payload.worktree === true,
+          ...(existing.payload.launch && typeof existing.payload.launch === "object"
+            ? { launch: parseSessionLaunchOptions({ ...existing.payload.launch }) }
+            : {}),
           notifyStart: false,
         });
         createdSessionId = dispatch.sessionId;
@@ -1220,7 +1236,10 @@ export class DispatchService {
       };
     }
 
-    await this.deps.sessions.abort(targetId, { cascade: true });
+    await this.deps.sessions.abort(targetId, {
+      cascade: true,
+      interruptedBy: { kind: "secretary" },
+    });
     const existingDispatch = await this.getStore().getDispatch(targetId);
     if (existingDispatch) {
       await this.getStore().upsertDispatch({

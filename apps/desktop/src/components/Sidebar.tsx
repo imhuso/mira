@@ -37,6 +37,7 @@ import { cn } from "../lib/cn.ts";
 import { useIsCoarsePointer, useLayoutMode } from "../lib/layout-mode.ts";
 import { useCommandAllowed, useCommandAvailable } from "../lib/use-command-allowed.ts";
 import { DISCLOSURE_MS } from "../lib/use-ui-motion.ts";
+import { groupAttentionBySession } from "../lib/session-wait-reason.ts";
 import { useAttentionItems, useAttentionStore } from "../store/attention-store.ts";
 import { OtherDecisionsBar } from "./decision/PendingDecisions.tsx";
 import { continueSessionDelivery } from "../lib/delivery-actions.ts";
@@ -61,7 +62,7 @@ import {
   readPinnedSectionCollapsed,
   writePinnedSectionCollapsed,
 } from "../lib/pinned-section-pref.ts";
-import { clearComposerDraft } from "../lib/session-drafts.ts";
+import { discardSessionDrafts } from "../lib/composer-drafts.ts";
 import {
   isPinnedSectionSession,
   PIN_DROPZONE_HEIGHT,
@@ -107,6 +108,7 @@ import {
   type ProjectRevealRequest,
 } from "./sidebar/ProjectSection.tsx";
 import { SidebarStatusLegend } from "./sidebar/SidebarStatusLegend.tsx";
+import { UpdateIndicator } from "./sidebar/UpdateIndicator.tsx";
 import { ConfirmDialog } from "./ui/confirm-dialog.tsx";
 import { useHostingEntryStore } from "./hosting/entry/hosting-entry-store.ts";
 import { autopilotKey, useAutopilotStore } from "../store/autopilot-store.ts";
@@ -177,6 +179,10 @@ type SidebarPendingConfirm =
       readonly sessionId: string;
       readonly title: string;
       readonly delivery: SessionDelivery;
+    }
+  | {
+      readonly kind: "stop-autopilot";
+      readonly project: Project;
     };
 
 function CleanupOptionRow({
@@ -410,15 +416,14 @@ export const Sidebar = memo(function Sidebar({
     };
   }, []);
 
-  const waitingSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const item of attentionItems) {
-      if (item.sessionId) {
-        ids.add(item.sessionId);
-      }
-    }
-    return ids;
-  }, [attentionItems]);
+  const attentionBySession = useMemo(
+    () => groupAttentionBySession(attentionItems),
+    [attentionItems],
+  );
+  const waitingSessionIds = useMemo(
+    () => new Set(attentionBySession.keys()),
+    [attentionBySession],
+  );
 
   const allVisibleSessions = useMemo(
     () =>
@@ -649,14 +654,9 @@ export const Sidebar = memo(function Sidebar({
         useHostingEntryStore.getState().open({ mode: "full", projectPath: project.path });
         return;
       }
-      useAutopilotStore
-        .getState()
-        .stop(project.path)
-        .catch((err: unknown) => {
-          toast.error(`${t("autopilot.start.stopFailed")}: ${formatUserError(err, t)}`);
-        });
+      setPendingConfirm({ kind: "stop-autopilot", project });
     },
-    [autopilotByCwd, t],
+    [autopilotByCwd],
   );
 
   const toggleAutopilotDraining = useCallback(
@@ -804,19 +804,23 @@ export const Sidebar = memo(function Sidebar({
             waitingSessionIds.has(sessionId)),
       );
       if (!isActive) {
-        void archiveSession(sessionId).then((res) => {
-          if (res?.undelivered) {
-            setPendingConfirm({
-              kind: "archive-undelivered",
-              sessionId,
-              title:
-                sessionTitles[sessionId] ??
-                target?.title ??
-                t("sidebar.untitledThread"),
-              delivery: res.undelivered,
-            });
-          }
-        });
+        void archiveSession(sessionId)
+          .then((res) => {
+            if (res?.undelivered) {
+              setPendingConfirm({
+                kind: "archive-undelivered",
+                sessionId,
+                title:
+                  sessionTitles[sessionId] ??
+                  target?.title ??
+                  t("sidebar.untitledThread"),
+                delivery: res.undelivered,
+              });
+            }
+          })
+          .catch((err: unknown) => {
+            toast.error(formatUserError(err, t));
+          });
         return;
       }
       setPendingConfirm({
@@ -899,9 +903,7 @@ export const Sidebar = memo(function Sidebar({
           removeWorktrees: pendingConfirm.removeWorktrees,
           removeSchedules: pendingConfirm.removeSchedules,
         });
-        for (const sid of projectSessionIds) {
-          clearComposerDraft(sid);
-        }
+        discardSessionDrafts(projectSessionIds);
         if (activeBelongsToRemoved) {
           const { projects: nextProjects, activeProjectId: nextActiveProjId } =
             useProjectsStore.getState();
@@ -940,8 +942,20 @@ export const Sidebar = memo(function Sidebar({
         }
       } else if (pendingConfirm.kind === "archive-undelivered") {
         await archiveSession(pendingConfirm.sessionId, { force: true });
+      } else if (pendingConfirm.kind === "stop-autopilot") {
+        const { project } = pendingConfirm;
+        try {
+          await useAutopilotStore.getState().stop(project.path);
+        } catch (err: unknown) {
+          toast.error(formatUserError(err, t), { title: t("autopilot.start.stopFailed") });
+          return;
+        }
+        toast.success(t("hosting.entry.stoppedToast", { name: project.name }));
       }
       setPendingConfirm(null);
+    } catch (err: unknown) {
+      // The dialog stays open so the action can be retried or cancelled.
+      toast.error(formatUserError(err, t));
     } finally {
       setConfirmBusy(false);
     }
@@ -990,6 +1004,13 @@ export const Sidebar = memo(function Sidebar({
               title: pendingConfirm.title,
             }),
         confirmLabel: t("sidebar.deleteThread"),
+      };
+    }
+    if (pendingConfirm.kind === "stop-autopilot") {
+      return {
+        title: t("hosting.entry.stopConfirmTitle", { name: pendingConfirm.project.name }),
+        description: t("hosting.entry.stopConfirmDesc"),
+        confirmLabel: t("hosting.entry.stopConfirmAction"),
       };
     }
     if (pendingConfirm.kind === "archive-undelivered") {
@@ -1796,6 +1817,7 @@ export const Sidebar = memo(function Sidebar({
               onMove={movePinnedSession}
               list={{
                 waitingSessionIds,
+                attentionBySession,
                 activeSessionId,
                 revealedSessionId,
                 showReasons: statusFilter === "problem",
@@ -1853,6 +1875,7 @@ export const Sidebar = memo(function Sidebar({
                   disambiguator={disambiguators.get(project.id)}
                   sessions={projectSessions}
                   waitingSessionIds={waitingSessionIds}
+                  attentionBySession={attentionBySession}
                   isActiveProject={isActive}
                   activeSessionId={activeSessionId}
                   revealedSessionId={revealedSessionId}
@@ -1984,6 +2007,8 @@ export const Sidebar = memo(function Sidebar({
             </div>
           )}
         </div>
+
+        <UpdateIndicator className="mx-2.5 mt-1.5" />
 
         {/* Bottom utility row: Settings + Archived threads modal button */}
         <div

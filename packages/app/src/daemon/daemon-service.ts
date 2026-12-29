@@ -85,6 +85,35 @@ export const DEFAULT_MIRA_CORE_VERSION = "0.0.1";
 
 const BUNDLED_CORE_PATTERN = /\.app\/Contents\/MacOS\/mira-core$/i;
 
+const LOG_TRIM_INTERVAL_MS = 60_000;
+const LOG_MAX_BYTES = 50 * 1024 * 1024;
+const LOG_KEEP_BYTES = 1024 * 1024;
+
+/**
+ * Cuts a log over `maxBytes` down to its last `keepBytes`. The file is truncated in place
+ * because the service manager keeps it open for appending; replacing it would lose later output.
+ */
+export function trimLogFile(
+  logPath: string,
+  maxBytes = LOG_MAX_BYTES,
+  keepBytes = LOG_KEEP_BYTES,
+): boolean {
+  const { size } = fs.statSync(logPath);
+  if (size <= maxBytes) return false;
+  const tail = Buffer.alloc(Math.min(size, keepBytes));
+  const fd = fs.openSync(logPath, "r");
+  let read = 0;
+  try {
+    read = fs.readSync(fd, tail, 0, tail.length, size - tail.length);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const firstLineEnd = tail.subarray(0, read).indexOf(0x0a);
+  fs.truncateSync(logPath, 0);
+  fs.appendFileSync(logPath, tail.subarray(firstLineEnd + 1, read));
+  return true;
+}
+
 /** Source runs (dev/CLI/tests) read the release version from the desktop package. */
 const DESKTOP_PACKAGE_SOURCE_URL = new URL(
   "../../../../apps/desktop/package.json",
@@ -136,6 +165,7 @@ export interface DaemonSelfCheckOutput {
   readonly version: string;
   readonly commit?: string;
   readonly error?: string;
+  readonly timedOut?: boolean;
 }
 
 export type DaemonSelfCheckRunner = (
@@ -193,18 +223,60 @@ export interface DaemonServiceOptions {
 
 export class DaemonError extends Error {}
 
-function defaultRunSelfCheck(
+/** The candidate version did not start correctly; nothing was switched. */
+export class DaemonSelfCheckError extends DaemonError {
+  readonly timedOut: boolean;
+
+  constructor(result: DaemonSelfCheckOutput) {
+    super(`Upgrade self-check failed: ${result.error ?? "candidate binary exited with an error"}`);
+    this.timedOut = result.timedOut === true;
+  }
+}
+
+/** Cold start of a large production instance measured up to ~30s; leave generous headroom. */
+const SELF_CHECK_TIMEOUT_MS = 120_000;
+
+/** Names the scratch directory of a `serve --self-check` process. */
+export function selfCheckDirPrefix(pid: number): string {
+  return `mira-selfcheck-${pid}-`;
+}
+
+/** A killed check leaves its copy of the user's data behind. */
+function removeSelfCheckDirs(pid: number | undefined): void {
+  if (pid === undefined) return;
+  const root = os.tmpdir();
+  try {
+    for (const name of fs.readdirSync(root)) {
+      if (name.startsWith(selfCheckDirPrefix(pid))) {
+        fs.rmSync(path.join(root, name), { recursive: true, force: true });
+      }
+    }
+  } catch (err) {
+    console.warn("[daemon] Could not remove self-check data:", err);
+  }
+}
+
+export function runSelfCheck(
   stagedBinaryPath: string,
   env: NodeJS.ProcessEnv,
+  timeoutMs = SELF_CHECK_TIMEOUT_MS,
 ): Promise<DaemonSelfCheckOutput> {
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       stagedBinaryPath,
       ["serve", "--self-check"],
-      // Cold start of a large production instance (config, plugins, SQLite dry-run,
-      // search index) measured up to ~30s; leave generous headroom.
-      { env, encoding: "utf8", timeout: 120_000 },
+      { env, encoding: "utf8", timeout: timeoutMs },
       (err, stdout, stderr) => {
+        removeSelfCheckDirs(child.pid);
+        if (err?.killed) {
+          resolve({
+            ok: false,
+            version: DEFAULT_MIRA_CORE_VERSION,
+            timedOut: true,
+            error: `did not finish within ${Math.round(timeoutMs / 1000)} seconds`,
+          });
+          return;
+        }
         const combined = `${stdout ?? ""}\n${stderr ?? ""}`;
         for (const rawLine of combined.split(/\r?\n/).reverse()) {
           const line = rawLine.trim();
@@ -281,8 +353,11 @@ export class DaemonService {
   private pendingRestart = false;
   /** Set by `cutoverNow`: the running upgrade stops waiting for in-flight turns. */
   private skipDrainWait = false;
+  /** Version ID staged into `core/versions/<id>` while waiting to cut over. */
+  private inFlightUpgradeVersionId: string | null = null;
   private pendingHandoffUnsub?: () => void;
   private confirmTimer: ReturnType<typeof setTimeout> | null = null;
+  private logTrimTimer: ReturnType<typeof setInterval> | null = null;
   private lifecycleStarted = false;
   private disposed = false;
 
@@ -315,7 +390,7 @@ export class DaemonService {
         ? Number(process.env.MIRA_UPGRADE_CONFIRM_SECONDS)
         : DEFAULT_DAEMON_CONFIRM_SECONDS);
     this.supervisorEnv = options.supervisorEnv;
-    this.selfCheckRunner = options.selfCheckRunner ?? defaultRunSelfCheck;
+    this.selfCheckRunner = options.selfCheckRunner ?? runSelfCheck;
     this.clock = options.clock ?? {
       now: () => Date.now(),
       setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -356,6 +431,17 @@ export class DaemonService {
       }
     } catch {
       // Non-fatal on read-only or virtual test filesystems.
+    }
+    this.trimLogs();
+  }
+
+  private trimLogs(): void {
+    for (const logPath of [this.stdoutLogPath, this.stderrLogPath]) {
+      try {
+        trimLogFile(logPath);
+      } catch {
+        // The log may not exist yet.
+      }
     }
   }
 
@@ -432,6 +518,8 @@ export class DaemonService {
       return;
     }
     this.lifecycleStarted = true;
+    this.logTrimTimer = setInterval(() => this.trimLogs(), LOG_TRIM_INTERVAL_MS);
+    this.logTrimTimer.unref?.();
 
     const rollbackNotice = consumeRollbackNotice(this.miraHome);
     if (rollbackNotice) {
@@ -984,6 +1072,11 @@ export class DaemonService {
     return this.selfCheckRunner(binaryPath, checkEnv);
   }
 
+  /** Version directory staged by an in-flight upgrade waiting to cut over. */
+  getInFlightUpgradeVersionId(): string | null {
+    return this.inFlightUpgradeVersionId;
+  }
+
   /** Makes a running `upgrade` switch without waiting for in-flight turns, as it does at its deadline. */
   cutoverNow(): void {
     this.skipDrainWait = true;
@@ -1023,6 +1116,8 @@ export class DaemonService {
     readonly confirmSeconds?: number;
     /** Do not notify once the upgrade is confirmed: the caller reports the outcome itself. */
     readonly quiet?: boolean;
+    /** The new version passed its self-check; only running turns still hold up the switch. */
+    readonly onSelfCheckPassed?: () => void;
   }): Promise<DaemonUpgradeResult> {
     const supervisor = this.getSupervisor();
     if (!supervisor?.supported || !this.isDefaultMiraHome()) {
@@ -1058,9 +1153,7 @@ export class DaemonService {
       // 2. Run `<staged>/mira-core serve --self-check` (config, plugins, SQLite dry-run).
       const checkRes = await this.selfCheck(stagedBin);
       if (!checkRes.ok) {
-        throw new DaemonError(
-          `Upgrade self-check failed: ${checkRes.error ?? "candidate binary exited with an error"}`,
-        );
+        throw new DaemonSelfCheckError(checkRes);
       }
 
       targetVersion = checkRes.version;
@@ -1085,65 +1178,76 @@ export class DaemonService {
       writeJsonAtomic(path.join(stagingDir, "version.json"), manifest);
 
       const finalDir = path.join(versionsRoot, targetVersionId);
+      this.inFlightUpgradeVersionId = targetVersionId;
       fs.rmSync(finalDir, { recursive: true, force: true });
       fs.renameSync(stagingDir, finalDir);
     } catch (err) {
+      if (this.inFlightUpgradeVersionId === targetVersionId) {
+        this.inFlightUpgradeVersionId = null;
+      }
       fs.rmSync(stagingDir, { recursive: true, force: true });
       throw err instanceof DaemonError
         ? err
         : new DaemonError(err instanceof Error ? err.message : String(err));
     }
 
-    // 3. Drain (unless `--no-wait-idle`): start no new turns, let in-flight turns
-    //    finish. Prompts/automations/teammates/inbox wait in persistent queues for the
-    //    new Core. At the deadline cut over anyway; interrupted turns auto-resume.
-    let waitedForIdle = false;
-    const sessions = this.getSessions();
-    if (!this.headless && options.waitIdle !== false && sessions) {
-      sessions.setDraining(true);
-      const mustWait = () => !this.skipDrainWait && sessions.hasRunningTurns();
-      if (mustWait()) {
-        waitedForIdle = true;
-        this.pendingRestart = true;
-        await this.emitChanged();
-        try {
-          await this.waitForIdle({
-            timeoutMs: options.timeoutMs ?? DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
-            isBusy: mustWait,
-          });
-        } catch (err) {
-          if (this.disposed) {
-            sessions.setDraining(false);
-            throw err;
-          }
-          if (!options.quiet) void this.getNotifications()
-            ?.notify({
-              source: "daemon",
-              tone: "warning",
-              title: "后台升级：部分会话被中断",
-              message: `等待当前回合结束超时，已切换至 v${targetVersion}；被中断的会话会自动继续。`,
-              code: "daemon.upgrade.drain_timeout",
-              params: { toVersion: targetVersion },
-            })
-            .catch(() => {});
-        }
-        this.pendingRestart = false;
-      }
-    }
-
-    // 4. Atomic cutover: `previous <- current`, `current <- new`, write `pending-upgrade.json`.
-    //    A failure from here on must lift the drain, or Core would hold all new work forever.
     try {
-      return await this.cutoverUpgrade(supervisor, {
-        targetVersionId,
-        targetVersion,
-        waitedForIdle,
-        confirmSeconds: options.confirmSeconds,
-        quiet: options.quiet === true,
-      });
-    } catch (err) {
-      sessions?.setDraining(false);
-      throw err;
+      options.onSelfCheckPassed?.();
+      // 3. Drain (unless `--no-wait-idle`): start no new turns, let in-flight turns
+      //    finish. Prompts/automations/teammates/inbox wait in persistent queues for the
+      //    new Core. At the deadline cut over anyway; interrupted turns auto-resume.
+      let waitedForIdle = false;
+      const sessions = this.getSessions();
+      if (!this.headless && options.waitIdle !== false && sessions) {
+        sessions.setDraining(true);
+        const mustWait = () => !this.skipDrainWait && sessions.hasRunningTurns();
+        if (mustWait()) {
+          waitedForIdle = true;
+          this.pendingRestart = true;
+          await this.emitChanged();
+          try {
+            await this.waitForIdle({
+              timeoutMs: options.timeoutMs ?? DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
+              isBusy: mustWait,
+            });
+          } catch (err) {
+            if (this.disposed) {
+              sessions.setDraining(false);
+              throw err;
+            }
+            if (!options.quiet) void this.getNotifications()
+              ?.notify({
+                source: "daemon",
+                tone: "warning",
+                title: "后台升级：部分会话被中断",
+                message: `等待当前回合结束超时，已切换至 v${targetVersion}；被中断的会话会自动继续。`,
+                code: "daemon.upgrade.drain_timeout",
+                params: { toVersion: targetVersion },
+              })
+              .catch(() => {});
+          }
+          this.pendingRestart = false;
+        }
+      }
+
+      // 4. Atomic cutover: `previous <- current`, `current <- new`, write `pending-upgrade.json`.
+      //    A failure from here on must lift the drain, or Core would hold all new work forever.
+      try {
+        return await this.cutoverUpgrade(supervisor, {
+          targetVersionId,
+          targetVersion,
+          waitedForIdle,
+          confirmSeconds: options.confirmSeconds,
+          quiet: options.quiet === true,
+        });
+      } catch (err) {
+        sessions?.setDraining(false);
+        throw err;
+      }
+    } finally {
+      if (this.inFlightUpgradeVersionId === targetVersionId) {
+        this.inFlightUpgradeVersionId = null;
+      }
     }
   }
 
@@ -1383,6 +1487,10 @@ export class DaemonService {
 
   dispose(): void {
     this.disposed = true;
+    if (this.logTrimTimer !== null) {
+      clearInterval(this.logTrimTimer);
+      this.logTrimTimer = null;
+    }
     if (this.confirmTimer !== null) {
       this.clock.clearTimeout(this.confirmTimer);
       this.confirmTimer = null;
@@ -1392,5 +1500,6 @@ export class DaemonService {
       this.pendingHandoffUnsub = undefined;
     }
     this.pendingRestart = false;
+    this.inFlightUpgradeVersionId = null;
   }
 }

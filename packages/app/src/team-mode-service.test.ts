@@ -1203,6 +1203,71 @@ describe("T10 TeamModeService & Lead Guard", () => {
     expect(view.threads[0]?.completedTasks).toBe(1);
   });
 
+  it("completes verify threads when planned review tasks are split, unbound review roles auto-bind, and superseded or cancelled extra attempts are absorbed", () => {
+    // 1. Planned verify thread has 1 placeholder review task, split at dispatch into 2 reviewers on threadId="verify"
+    const splitPlan = validateTeamPlanInput(
+      {
+        goal: { title: "#3664 权限复核" },
+        threads: [
+          { id: "backend", title: "后端", tasks: ["编码-复核后端-2"] },
+          { id: "verify", title: "静态门禁与评审", tasks: ["测试-静态门禁", "评审-权限复核"] },
+        ],
+      },
+      "sess_split_verify",
+    );
+    const splitView = synthesizeTeamPlan(splitPlan, [
+      { id: "ag_be", name: "编码-复核后端-2", role: "coder-pro", threadId: "backend", status: "expired", yieldData: { ok: true }, startedAt: 100 },
+      { id: "ag_qa", name: "测试-静态门禁", role: "qa", threadId: "verify", status: "expired", yieldData: { ok: true }, startedAt: 200 },
+      { id: "ag_r1", name: "评审-后端与规则", role: "reviewer-claude", threadId: "verify", status: "expired", yieldData: { ok: true }, startedAt: 201 },
+      { id: "ag_r2", name: "评审-后台页面", role: "reviewer", threadId: "verify", status: "expired", yieldData: { ok: true }, startedAt: 202 },
+    ]);
+    expect(splitView.threads[1]?.id).toBe("verify");
+    expect(splitView.threads[1]?.state).toBe("done");
+    expect(splitView.threads[1]?.completedTasks).toBe(3);
+    expect(splitView.threads[1]?.totalTasks).toBe(3);
+    expect(splitView.unassignedAgentIds).toEqual([]);
+
+    // 2. Unassigned qa / reviewer-claude (omitting threadId) auto-bind to the verify thread
+    const unboundView = synthesizeTeamPlan(splitPlan, [
+      { id: "ag_be", name: "编码-复核后端-2", role: "coder-pro", threadId: "backend", status: "expired", yieldData: { ok: true }, startedAt: 100 },
+      { id: "ag_qa", name: "质检-门禁复核", role: "qa", status: "expired", yieldData: { ok: true }, startedAt: 200 },
+      { id: "ag_rev", name: "评审-跨厂商审查", role: "reviewer-claude", status: "expired", yieldData: { ok: true }, startedAt: 201 },
+    ]);
+    expect(unboundView.threads[1]?.state).toBe("done");
+    expect(unboundView.threads[1]?.matchedAgentIds).toEqual(["ag_qa", "ag_rev"]);
+    expect(unboundView.unassignedAgentIds).toEqual([]);
+
+    // 3. Superseded failed/aborted same-role attempts with different names + cancelled extra aborted ops do not stall threads in queued
+    const supersededPlan = validateTeamPlanInput(
+      {
+        goal: { title: "#44 存储清理" },
+        threads: [
+          { id: "core", title: "核心服务", tasks: ["编码-存储核心"] },
+          { id: "ui", title: "设置存储页", tasks: ["编码-存储界面"] },
+          { id: "verify", title: "终验与评审", tasks: ["测试-门禁", "评审-安全"] },
+        ],
+      },
+      "sess_superseded",
+    );
+    const supersededView = synthesizeTeamPlan(supersededPlan, [
+      { id: "ag_core", name: "编码-存储核心", role: "coder-pro", threadId: "core", status: "expired", yieldData: { ok: true }, startedAt: 100 },
+      { id: "ag_core_qa1", name: "质检-终版门禁", role: "qa", threadId: "core", status: "aborted", startedAt: 150 },
+      { id: "ag_core_qa2", name: "质检-交付门禁", role: "qa", threadId: "core", status: "expired", yieldData: { ok: true }, startedAt: 200 },
+      { id: "ag_core_ops", name: "运维-推送开PR", role: "ops", threadId: "core", status: "aborted", startedAt: 250 },
+      { id: "ag_ui", name: "编码-存储界面", role: "coder-ui-pro", threadId: "ui", status: "expired", yieldData: { ok: true }, startedAt: 101 },
+      { id: "ag_ui_qa1", name: "质检-存储页面", role: "qa", threadId: "ui", status: "aborted", yieldData: { partial: true }, startedAt: 160 },
+      { id: "ag_ui_qa2", name: "质检-终版页面", role: "qa", threadId: "ui", status: "expired", yieldData: { ok: true }, startedAt: 210 },
+      { id: "ag_v_qa1", name: "测试-门禁", role: "qa", threadId: "verify", status: "aborted", startedAt: 170 },
+      { id: "ag_v_qa2", name: "测试-终验失败", role: "qa-pin-abc", threadId: "verify", status: "failed", error: "ENOTDIR", startedAt: 180 },
+      { id: "ag_v_qa3", name: "测试-只读终审", role: "qa", threadId: "verify", status: "expired", yieldData: { ok: true }, startedAt: 220 },
+      { id: "ag_v_rev", name: "评审-安全后端", role: "reviewer-claude", threadId: "verify", status: "expired", yieldData: { ok: true }, startedAt: 225 },
+    ]);
+    expect(supersededView.threads.find((t) => t.id === "core")?.state).toBe("done");
+    expect(supersededView.threads.find((t) => t.id === "ui")?.state).toBe("done");
+    expect(supersededView.threads.find((t) => t.id === "verify")?.state).toBe("done");
+    expect(supersededView.unassignedAgentIds).toEqual([]);
+  });
+
   it("allows lead mkdir -p on external worktree parent directories while still blocking mkdir inside repo", () => {
     const repoCwd = "/Users/alice/Workspace/demo";
     const wtDir = "/Users/alice/.mira/worktrees/demo";
@@ -1212,7 +1277,6 @@ describe("T10 TeamModeService & Lead Guard", () => {
         `mkdir -p ${wtDir} && git -C ${repoCwd} worktree add -b fix/42-store ${wtDir}/issue-42 origin/dev`,
         repoCwd,
         [],
-        false,
         undefined,
         wtDir,
       ),
@@ -1233,7 +1297,6 @@ describe("T10 TeamModeService & Lead Guard", () => {
         `mkdir -p ${repoCwd}/src/new-feature`,
         repoCwd,
         [],
-        false,
         undefined,
         wtDir,
       ),

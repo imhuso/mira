@@ -14,7 +14,7 @@ import {
   resolvePreferredBrowserBinary,
   scrubSensitiveUrl,
 } from "../browser/index.ts";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
+import type { MiraConfigStore } from "../mira-config.ts";
 import { htmlToReadableText } from "./read-tool.ts";
 
 export const CORE_BROWSER_TOOL_PROVIDER_ID = "mira.core.browser";
@@ -78,7 +78,7 @@ export const WEB_FETCH_TOOL_DEFINITION: ToolDefinition = {
 export const BROWSER_TOOL_DEFINITION: ToolDefinition = {
   name: "browser",
   description:
-    "Drive a real, visible Chromium tab via native CDP (`open`, `snapshot` -> `@e1` refs, `click`, `dblclick`, `hover`, `fill`, `type`, `press`, `select`, `scroll`, `scroll_until`, `wait`, `resize`, `upload`, `screenshot`, `diagnostics`, `dialog`, `pause_for_human`). Only for real page interaction: front-end UI verification, click/form flows, signed-in pages, screenshot evidence, console/network debugging, or when the user asks to use the browser. Do NOT use it for research or reading articles/docs — use `web_search` + `web_fetch` instead.",
+    "Drive a real, visible Chromium tab via native CDP (`open`, `snapshot` -> `@e1` refs, `click`, `dblclick`, `hover`, `fill`, `type`, `press`, `select`, `scroll`, `scroll_until`, `wait`, `resize`, `upload`, `screenshot`, `diagnostics`, `dialog`, `pause_for_human`). Only for real page interaction: front-end UI verification, click/form flows, signed-in pages, screenshot evidence, console/network debugging, or when the user asks to use the browser. Do NOT use it for research or reading articles/docs — use `web_search` + `web_fetch` instead. For E2E or acceptance tests, run the project's own E2E setup when it has one (scripts, fixtures, test accounts) instead of clicking through the flow here.",
   inputSchema: {
     type: "object",
     properties: {
@@ -222,11 +222,8 @@ export class WebFetchToolManager {
   async execute(
     args: Readonly<Record<string, unknown>>,
     ctx?: ToolContext,
-    kernel?: Kernel,
+    _kernel?: Kernel,
   ): Promise<ToolResult> {
-    const isEn = isEnglishUiLanguage(
-      kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-    );
     const sessionId =
       (typeof ctx?.metadata?.sessionId === "string" && ctx.metadata.sessionId) ||
       "default";
@@ -250,7 +247,7 @@ export class WebFetchToolManager {
           content: [
             {
               type: "text",
-              text: isEn ? "Web fetch history is empty." : "网页抓取历史记录为空。",
+              text: "Web fetch history is empty.",
             },
           ],
         };
@@ -268,9 +265,7 @@ export class WebFetchToolManager {
           content: [
             {
               type: "text",
-              text: isEn
-                ? "No previous page in web fetch history."
-                : "网页抓取历史记录中没有上一页。",
+              text: "No previous page in web fetch history.",
             },
           ],
           isError: true,
@@ -295,9 +290,7 @@ export class WebFetchToolManager {
           content: [
             {
               type: "text",
-              text: isEn
-                ? "No active page. Call web_fetch(action='open', url=...) first."
-                : "没有活动页面。请先调用 web_fetch(action='open', url=...)。",
+              text: "No active page. Call web_fetch(action='open', url=...) first.",
             },
           ],
           isError: true,
@@ -308,9 +301,7 @@ export class WebFetchToolManager {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `No links found on ${page.url}.`
-                : `在 ${page.url} 上未找到链接。`,
+              text: `No links found on ${page.url}.`,
             },
           ],
         };
@@ -387,9 +378,7 @@ export class WebFetchToolManager {
       content: [
         {
           type: "text",
-          text: isEn
-            ? `Unknown web_fetch action "${action}".`
-            : `未知的 web_fetch 操作 "${action}"。`,
+          text: `Unknown web_fetch action "${action}".`,
         },
       ],
       isError: true,
@@ -653,7 +642,7 @@ export class BrowserToolManager {
           content: [
             {
               type: "text",
-              text: `[tab: ${err.tabId}] Waiting for the user in the browser panel: ${err.reason}\nDo not retry or poll. Continue with other work, or tell the user what is needed and end your turn; a notice arrives when they are done.`,
+              text: `[tab: ${err.tabId}] Waiting for the user in the browser panel: ${err.reason}\nDo not retry or poll. Continue with other work. If none is left, say what the user needs to do and end your turn (subagents: \`yield\` it as not done); a notice arrives when they are done.`,
             },
           ],
         };

@@ -45,6 +45,8 @@ export interface DialogProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly ariaLabel: string;
+  /** Id of the element inside the dialog that describes it. */
+  readonly ariaDescribedBy?: string;
   readonly size?: DialogSize;
   /** Use `"nested"` when opening above another overlay such as ProjectSettingsModal. */
   readonly layer?: "default" | "nested";
@@ -58,6 +60,8 @@ export interface DialogProps {
   /** Optional Escape interceptor; return `true` to handle Escape (e.g. step back) without closing. */
   readonly onEscape?: () => boolean;
   readonly onOpenAutoFocus?: (event: Event) => void;
+  /** Radix only returns focus to its own trigger, which this shell has none of. */
+  readonly onCloseAutoFocus?: (event: Event) => void;
   readonly testId?: string;
   readonly className?: string;
   readonly children: ReactNode;
@@ -76,6 +80,7 @@ export function Dialog({
   open,
   onClose,
   ariaLabel,
+  ariaDescribedBy,
   size = "md",
   layer = "default",
   align = "center",
@@ -84,6 +89,7 @@ export function Dialog({
   busyMessage,
   onEscape,
   onOpenAutoFocus,
+  onCloseAutoFocus,
   testId,
   className,
   children,
@@ -209,11 +215,12 @@ export function Dialog({
         {compact ? (
           <DialogPrimitive.Content
             ref={sheetRef}
-            aria-describedby={undefined}
+            aria-describedby={ariaDescribedBy}
             data-testid={testId}
             data-ui-dialog={layer}
             data-layout-mode="compact"
             onOpenAutoFocus={onOpenAutoFocus}
+            onCloseAutoFocus={onCloseAutoFocus}
             onEscapeKeyDown={handleEscape}
             onInteractOutside={(e) => {
               e.preventDefault();
@@ -256,10 +263,11 @@ export function Dialog({
           </DialogPrimitive.Content>
         ) : (
           <DialogPrimitive.Content
-            aria-describedby={undefined}
+            aria-describedby={ariaDescribedBy}
             data-testid={testId}
             data-ui-dialog={layer}
             onOpenAutoFocus={onOpenAutoFocus}
+            onCloseAutoFocus={onCloseAutoFocus}
             onEscapeKeyDown={handleEscape}
             onPointerDownOutside={(e) => {
               if (busy) {

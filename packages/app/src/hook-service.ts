@@ -15,7 +15,6 @@ import {
 } from "./config/index.ts";
 import { createEncodingGuardHook } from "./encoding-guard.ts";
 import { prepareShellInput, shellAnalysis } from "./powershell-analysis.ts";
-import { isEnglishUiLanguage, type MiraConfigStore } from "./mira-config.ts";
 import { resolveMainRepoRoot } from "./unattended-service.ts";
 
 export {
@@ -161,7 +160,7 @@ export class HookService {
 
   constructor(kernel: Kernel) {
     this.kernel = kernel;
-    this.encodingGuardHook = createEncodingGuardHook({ isEnglish: () => this.isEnglish() });
+    this.encodingGuardHook = createEncodingGuardHook();
   }
 
   private getConfigService(): LayeredConfigService | undefined {
@@ -345,13 +344,10 @@ export class HookService {
         for (const rule of rules) {
           if (skipped.has(rule.id)) continue;
           if (rule.re.test(cmd)) {
-            const isEn = this.isEnglish();
             return {
               allow: false,
               ruleId: rule.id,
-              reason: isEn
-                ? `Blocked by danger-floor guard [${rule.id}]: ${rule.label}`
-                : `危险操作护栏已拦截 [${rule.id}]：${rule.label}`,
+              reason: `Blocked by danger-floor guard [${rule.id}]: ${rule.label}`,
             };
           }
         }
@@ -432,16 +428,11 @@ export class HookService {
 
         if (!verdict.allow) {
           m.blocks += 1;
-          const isEn = this.isEnglish();
           return {
             allow: false,
             blockedBy: handler.id,
             ...(verdict.ruleId ? { ruleId: verdict.ruleId } : {}),
-            reason:
-              verdict.reason ??
-              (isEn
-                ? `Blocked by hook "${handler.id}"`
-                : `已被钩子「${handler.id}」拦截`),
+            reason: verdict.reason ?? `Blocked by hook "${handler.id}"`,
           };
         }
       } catch (err) {
@@ -451,33 +442,23 @@ export class HookService {
         m.lastError = msg;
         if (failMode === "closed") {
           m.blocks += 1;
-          const isEn = this.isEnglish();
           const hookDisplayName = handler.label ?? handler.id;
           if (err instanceof HookTimeoutError) {
             const seconds = formatHookTimeoutSeconds(err.timeoutMs);
             return {
               allow: false,
               blockedBy: handler.id,
-              reason: isEn
-                ? `Safety guard "${hookDisplayName}" timed out after ${seconds}s and blocked this call by fail-closed policy. Try again later, narrow the Issue/PR numbers referenced in this task description, or run \`mira hook list\` to inspect hook status.`
-                : `安全守卫「${hookDisplayName}」执行超时（耗时 ${seconds} 秒），已按安全策略拦截本次操作。可稍后重试，或缩小本次任务说明中引用的 Issue/PR 编号范围；也可运行 \`mira hook list\` 查看钩子状态。`,
+              reason: `Safety guard "${hookDisplayName}" timed out after ${seconds}s and blocked this call by fail-closed policy. Try again later, narrow the Issue/PR numbers referenced in this task description, or run \`mira hook list\` to inspect hook status.`,
             };
           }
           return {
             allow: false,
             blockedBy: handler.id,
-            reason: isEn
-              ? `Fail-closed hook "${hookDisplayName}" failed: ${msg}`
-              : `强拦截钩子「${hookDisplayName}」执行失败：${msg}`,
+            reason: `Fail-closed hook "${hookDisplayName}" failed: ${msg}`,
           };
         }
       }
     }
     return { allow: true };
-  }
-
-  private isEnglish(): boolean {
-    const store = this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
-    return isEnglishUiLanguage(store?.read().language);
   }
 }

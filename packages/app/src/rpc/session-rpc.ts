@@ -12,7 +12,11 @@ import {
   TOOL_EXTENSION_POINT,
   type ToolProvider,
 } from "@mira/tool-api";
-import type { UserPromptDisplay } from "@mira/ui-api";
+import type {
+  CallerContext,
+  SessionInterruptedBy,
+  UserPromptDisplay,
+} from "@mira/ui-api";
 import type { AskManager } from "../tools/ask-tool.ts";
 import {
   MAX_BACKGROUND_JOB_MS,
@@ -34,7 +38,13 @@ import {
   type PromptTurnOptions,
   type PromptTurnOrigin,
 } from "../session-service.ts";
+import {
+  parseSessionLaunchOptions,
+  SESSION_LAUNCH_SCHEMA_PROPERTIES,
+} from "../session-launch-options.ts";
 import { isCliSurfaceCaller } from "../autopilot/autopilot-service.ts";
+import { normalizeInterruptNote } from "../session-interrupt.ts";
+import { attributeDecision } from "../unattended-attribution.ts";
 import { isUserOnlyRequest } from "../user-only-guard.ts";
 import {
   DRIVER_EPOCH_SCHEMA,
@@ -49,6 +59,57 @@ import {
   requireString,
 } from "./params.ts";
 import { RpcParamError, type RpcContext } from "./types.ts";
+
+function rootSessionIdOf(ctx: RpcContext, sessionId: string): string {
+  const seen = new Set<string>();
+  let current = sessionId;
+  while (!seen.has(current)) {
+    seen.add(current);
+    const parent = ctx.sessions.getSession(current)?.parentSessionId;
+    if (!parent) break;
+    current = parent;
+  }
+  return current;
+}
+
+/** Identifies who issued `session.abort`, with the same rules as delegated decisions. */
+function resolveAbortSource(
+  ctx: RpcContext,
+  sessionId: string,
+  p: Record<string, unknown>,
+  caller?: CallerContext,
+): SessionInterruptedBy {
+  const reason = normalizeInterruptNote(p.reason);
+  const invokerSessionId = optionalString(p, "invokerSessionId");
+  const driverEpoch = parseOptionalDriverEpoch(p.driverEpoch);
+  const attribution = attributeDecision({
+    targetSessionId: sessionId,
+    ...(caller ? { caller } : {}),
+    ...(invokerSessionId ? { invokerSessionId } : {}),
+    ...(driverEpoch !== undefined ? { driverEpoch } : {}),
+    ...(p.cliInteractive === true ? { cliInteractive: true } : {}),
+    getSession: (id) => ctx.sessions.getSession(id),
+    getRootSessionId: (id) => rootSessionIdOf(ctx, id),
+  });
+  if (!attribution.record) return { kind: "user", ...(reason ? { reason } : {}) };
+  const { kind, id } = attribution.decider;
+  // Only real names are stored; clients localize the generic ones by `kind`.
+  const driver = ctx.autopilot?.getSessionDriverContext?.(sessionId)?.driver;
+  const label =
+    kind !== "external"
+      ? undefined
+      : driver?.id === "external" && driver.label
+        ? driver.label
+        : invokerSessionId
+          ? ctx.sessions.getSession(invokerSessionId)?.title
+          : undefined;
+  return {
+    kind,
+    ...(id ? { id } : {}),
+    ...(label ? { label } : {}),
+    ...(reason ? { reason } : {}),
+  };
+}
 
 function normalizeRetryPromptText(text: string): string {
   return stripSubagentAssignmentBoilerplate(text).trim();
@@ -403,21 +464,7 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
           description:
             "Branch name to eagerly create or reuse in the project worktree directory when worktree is true",
         },
-        teamMode: {
-          type: "boolean",
-          description:
-            "Explicitly enable or disable team coordination mode for this session before the first turn",
-        },
-        rigor: {
-          type: "string",
-          enum: ["strict"],
-          description: "Optional upward-only rigor raise (strict) for this session",
-        },
-        shape: {
-          type: "string",
-          enum: ["solo", "delegate", "boost", "swarm", "milestone"],
-          description: "Optional explicit team shape (solo | delegate | boost | swarm | milestone)",
-        },
+        ...SESSION_LAUNCH_SCHEMA_PROPERTIES,
         leadGoverned: {
           type: "boolean",
           description:
@@ -462,36 +509,12 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
       if (p.worktreeBranch !== undefined && typeof p.worktreeBranch !== "string") {
         throw new RpcParamError('Parameter "worktreeBranch" must be a string');
       }
-      if (p.teamMode !== undefined && typeof p.teamMode !== "boolean") {
-        throw new RpcParamError('Parameter "teamMode" must be a boolean');
-      }
+      const launch = parseSessionLaunchOptions(p);
       if (p.leadGoverned !== undefined && typeof p.leadGoverned !== "boolean") {
         throw new RpcParamError('Parameter "leadGoverned" must be a boolean');
       }
       if (p.operatorInitiated !== undefined && typeof p.operatorInitiated !== "boolean") {
         throw new RpcParamError('Parameter "operatorInitiated" must be a boolean');
-      }
-      let rigor: "strict" | undefined;
-      if (p.rigor !== undefined) {
-        if (p.rigor !== "strict") {
-          throw new RpcParamError('Invalid "rigor": expected "strict" (rigor can only be raised)');
-        }
-        rigor = p.rigor;
-      }
-      let shape: "solo" | "delegate" | "boost" | "swarm" | "milestone" | undefined;
-      if (p.shape !== undefined) {
-        if (
-          p.shape !== "solo" &&
-          p.shape !== "delegate" &&
-          p.shape !== "boost" &&
-          p.shape !== "swarm" &&
-          p.shape !== "milestone"
-        ) {
-          throw new RpcParamError(
-            'Invalid "shape": expected "solo" | "delegate" | "boost" | "swarm" | "milestone"',
-          );
-        }
-        shape = p.shape;
       }
       const opts: CreateSessionOptions = {
         cwd,
@@ -516,15 +539,13 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
         ...(typeof p.worktreeBranch === "string" && p.worktreeBranch.trim()
           ? { worktreeBranch: p.worktreeBranch.trim() }
           : {}),
-        ...(typeof p.teamMode === "boolean" ? { teamMode: p.teamMode } : {}),
+        ...launch,
         ...(typeof p.leadGoverned === "boolean"
           ? { leadGoverned: p.leadGoverned }
           : {}),
         // Note: `operatorInitiated` is intentionally omitted from `inputSchema.properties`
         // so CLI flags cannot pass it; only desktop UI RPC payloads supply it.
         ...(p.operatorInitiated === true ? { operatorInitiated: true } : {}),
-        ...(rigor ? { rigor } : {}),
-        ...(shape ? { shape } : {}),
       };
       const created = await ctx.sessions.createSession(opts);
       return ctx.deeplinks.enrichSession(created);
@@ -984,6 +1005,96 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
         sessionId,
         queue: ctx.sessions.getQueue(sessionId),
       };
+    },
+  });
+
+  ctx.commands.register({
+    id: "session.addToTurn",
+    domain: "session",
+    action: "addToTurn",
+    kind: "command",
+    description:
+      "Add a message to a running turn without aborting it or its current action",
+    positionalArgs: ["sessionId", "text"],
+    inputSchema: {
+      type: "object",
+      required: ["sessionId"],
+      properties: {
+        sessionId: { type: "string", description: "Target session ID" },
+        text: {
+          type: "string",
+          description: "Message text to add to the running turn",
+        },
+        image: {
+          type: "string",
+          description: "Optional local image path to attach",
+        },
+        attachments: { type: "array", description: "Optional attachments" },
+        requestId: {
+          type: "string",
+          description: "Optional idempotency key to prevent duplicate delivery",
+        },
+        driverEpoch: DRIVER_EPOCH_SCHEMA,
+      },
+    },
+    handler: async (p, caller) => {
+      const sessionId = requireString(p, "sessionId");
+      assertSessionsDriverEpoch(ctx, [sessionId], p.driverEpoch, caller);
+      if (p.text !== undefined && typeof p.text !== "string") {
+        throw new RpcParamError('Missing or invalid string parameter "text"');
+      }
+      const rawText = typeof p.text === "string" ? p.text : "";
+      const parsedAttachments = parseAttachments(p.attachments);
+      const mergedAttachments: UserAttachment[] = parsedAttachments
+        ? [...parsedAttachments]
+        : [];
+      if (p.image !== undefined) {
+        if (typeof p.image !== "string" || p.image.trim().length === 0) {
+          throw new RpcParamError(
+            'Parameter "image" must be a non-empty file path string',
+          );
+        }
+        const sessionCwd = ctx.sessions.getSession(sessionId)?.cwd;
+        const [resolved] = ctx.attachments.resolvePaths([p.image], sessionCwd);
+        if (!resolved?.exists || resolved.kind !== "image") {
+          throw new RpcParamError(
+            `Image file not found or unsupported format: "${p.image}"`,
+          );
+        }
+        mergedAttachments.push({
+          type: "image",
+          path: resolved.path,
+          name: resolved.name,
+          ...(resolved.mimeType ? { mimeType: resolved.mimeType } : {}),
+          ...(resolved.size !== undefined ? { size: resolved.size } : {}),
+        });
+      }
+      if (rawText.length === 0 && mergedAttachments.length === 0) {
+        throw new RpcParamError(
+          'Provide "text" or attachments to add to the running turn',
+        );
+      }
+      const requestId = optionalString(p, "requestId");
+      const input: UserInput = {
+        text: rawText,
+        ...(mergedAttachments.length > 0
+          ? { attachments: mergedAttachments }
+          : {}),
+      };
+      const { turn, ...result } = await ctx.sessions.addToTurn(sessionId, {
+        input,
+        ...(requestId ? { requestId } : {}),
+      });
+      if (turn) {
+        if (ctx.sessions.getSession(sessionId)?.parentSessionId) {
+          ctx.agents.trackExternalTurn(sessionId, turn, {
+            reason: "User follow-up",
+            allowFailed: true,
+          });
+        }
+        void turn.catch(() => {});
+      }
+      return result;
     },
   });
 
@@ -1455,6 +1566,18 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
             "Also kill running non-service background jobs in the session tree (default: false)",
           default: false,
         },
+        reason: {
+          type: "string",
+          description: "Why the session is being stopped; shown to the user",
+        },
+        invokerSessionId: {
+          type: "string",
+          description: "Internal caller session ID injected automatically by CLI inside agent shells",
+        },
+        cliInteractive: {
+          type: "boolean",
+          description: "Internal interactive TTY signal injected by CLI for attribution only (never relaxes permission checks)",
+        },
         driverEpoch: DRIVER_EPOCH_SCHEMA,
       },
     },
@@ -1470,7 +1593,11 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
         p.jobs === true ||
         p.jobs === "true" ||
         p.jobs === "1";
-      const res = await ctx.sessions.abort(sessionId, { cascade, jobs });
+      const res = await ctx.sessions.abort(sessionId, {
+        cascade,
+        jobs,
+        interruptedBy: resolveAbortSource(ctx, sessionId, p, caller),
+      });
       return {
         ok: true,
         ...(res && res.stoppedAgentsCount > 0
@@ -2267,6 +2394,7 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
     domain: "session",
     action: "clean",
     kind: "command",
+    destructive: true,
     description:
       "Batch archive or permanently delete idle completed sessions (optionally scoped to a project and preserving recent/pinned sessions)",
     positionalArgs: ["projectCwd"],

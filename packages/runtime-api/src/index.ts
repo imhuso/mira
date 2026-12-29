@@ -18,6 +18,8 @@ export interface RuntimeCapabilities {
   readonly sessionResume: boolean;
   readonly thinkingStream: boolean;
   readonly approvalCallback: boolean;
+  /** Whether the reason given with a deny decision reaches the model. */
+  readonly approvalDenyReason?: boolean;
   readonly mcp: boolean;
   readonly modelSwitching: boolean;
   readonly modelProviders: boolean;
@@ -26,6 +28,18 @@ export interface RuntimeCapabilities {
   readonly steer: boolean;
   readonly listModels: boolean;
   readonly modelSwitchInTurn: boolean;
+  /**
+   * Whether the runtime can add a message to an already running turn without
+   * aborting the turn or its current action, reading it next.
+   * Distinct from `steer`, which existing callers treat as interrupting the
+   * active turn or falling back to a follow-up.
+   */
+  readonly addToTurn?: boolean;
+  /**
+   * Whether `addToTurn` delivers `UserInput.attachments`. When omitted or
+   * `false`, callers must reject attachments instead of silently dropping them.
+   */
+  readonly addToTurnAttachments?: boolean;
   readonly permissionModes: readonly PermissionMode[];
   /**
    * Whether the runtime natively executes in-process `SessionOptions.tools`.
@@ -302,6 +316,13 @@ export interface RuntimeMcpProbeResult {
   readonly hasStoredAuth?: boolean;
   readonly error?: string;
 }
+
+/**
+ * Tool Core injects so the agent can ask the user to sign in to an MCP server.
+ * Runtimes point the model at it (only when it is among the session tools)
+ * wherever a server needs sign-in.
+ */
+export const MCP_SIGN_IN_TOOL_NAME = "mcp_sign_in";
 
 export interface RuntimeMcpLoginOptions {
   readonly cwd?: string;
@@ -786,6 +807,8 @@ export type RuntimeEvent =
       readonly cost?: number;
       /** Effort sent with this request (a gateway may map it to the served model's nearest level); omitted when unknown or unsupported by the model. */
       readonly thinkingLevel?: ThinkingLevel;
+      /** True when emitted by runtime-managed background work (e.g. prompt-cache keep-alive) outside a conversation turn. */
+      readonly background?: boolean;
     }
   | {
       readonly type: "model.resolved";
@@ -836,6 +859,15 @@ export type RuntimeEvent =
       readonly reason: string;
       /** Direction of the switch; defaults to `"fallback"` when omitted. */
       readonly direction?: "fallback" | "revert";
+    }
+  | {
+      /**
+       * Emitted when a message submitted via `addToTurn()` is taken into the
+       * active turn's transcript (after the current action finishes, before
+       * the next model request reads it).
+       */
+      readonly type: "input.consumed";
+      readonly messageId: string;
     }
   | {
       readonly type: "turn.end";
@@ -897,9 +929,47 @@ export interface UserShellExecutionRecord {
   readonly excludeFromContext?: boolean;
 }
 
+export interface RuntimeAddToTurnOptions {
+  /** Caller-assigned correlation ID echoed in `{ type: "input.consumed", messageId }`. */
+  readonly messageId?: string;
+}
+
+export type RuntimeAddToTurnResult =
+  | {
+      /**
+       * Accepted into the active turn without aborting it or its current action.
+       * When `emitsConsumedEvent` is `true`, the runtime guarantees it will emit
+       * `{ type: "input.consumed", messageId }` when read into the turn and will
+       * remove any unconsumed message from its internal queue when the turn ends.
+       * When `false` or omitted, acceptance means delivery is already committed
+       * to the runtime and Core must persist it without re-sending on turn end.
+       */
+      readonly status: "queued";
+      readonly messageId: string;
+      readonly emitsConsumedEvent?: boolean;
+    }
+  | {
+      /** Consumed immediately without needing a transcript entry or retry. */
+      readonly status: "handled";
+    }
+  | {
+      /** No turn is active right now; nothing was delivered and Core should send it next. */
+      readonly status: "not_running";
+    };
+
 export interface RuntimeSession {
   readonly ref: SessionRef;
   prompt(input: UserInput): AsyncIterable<RuntimeEvent>;
+  /**
+   * Add a user message to the currently running turn without aborting it or
+   * its current action. Returns `{ status: "not_running" }` if no turn is
+   * active so callers can send it as the next message without losing or
+   * duplicating it.
+   */
+  addToTurn?(
+    input: UserInput,
+    options?: RuntimeAddToTurnOptions,
+  ): Promise<RuntimeAddToTurnResult>;
   abort(): Promise<void>;
   setModel(model: ModelRef): Promise<void>;
   setThinkingLevel?(level: ThinkingLevel): Promise<void>;
@@ -922,6 +992,12 @@ export interface RuntimeSession {
   updateMcpServers?(
     mcpServers: readonly RuntimeMcpServerSpec[],
   ): Promise<void> | void;
+  /**
+   * Reconnect one configured MCP server with the credentials stored now and
+   * resolve once its tools are offered to the next model request. Returns the
+   * tool names as the model sees them; empty when the server did not come up.
+   */
+  reconnectMcpServer?(name: string): Promise<readonly string[]>;
   /**
    * Optional live update of the session's prompt prefix context (`skills`, `contextFiles`,
    * `systemPrompt`) after an intentional prefix reset (e.g. compaction or model switch) so the
@@ -988,11 +1064,50 @@ export interface RuntimeBuiltinProviderInfo {
   readonly requiresApiKey?: boolean;
 }
 
+/**
+ * Why an account sign-in / sign-out could not finish:
+ * - `not-installed`: the runtime's executable is missing;
+ * - `outdated`: the installed version has no account commands;
+ * - `timeout`: the user did not finish authorization in time;
+ * - `failed`: anything else.
+ */
+export type RuntimeProviderAuthFailureReason =
+  | "not-installed"
+  | "outdated"
+  | "timeout"
+  | "failed";
+
+export interface RuntimeProviderAuthFailure {
+  readonly reason: RuntimeProviderAuthFailureReason;
+  /** Command the user can run on the Core machine to recover, quoted for `shell`. */
+  readonly command?: string;
+  readonly shell?: "powershell" | "terminal";
+  /** Raw output of the underlying tool, for collapsed details only. */
+  readonly detail?: string;
+}
+
+/** Account sign-in / sign-out failure that carries what the user can do about it. */
+export class RuntimeProviderAuthError extends Error {
+  readonly failure: RuntimeProviderAuthFailure;
+
+  constructor(message: string, failure: RuntimeProviderAuthFailure) {
+    super(message);
+    this.name = "RuntimeProviderAuthError";
+    this.failure = failure;
+  }
+}
+
 export interface RuntimeModelProviderLoginOptions {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
-  /** Called once the browser authorization URL is ready. */
-  readonly onAuthorizationUrl?: (url: string) => void;
+  /**
+   * Called once the browser authorization URL is ready. `browserOpened` means the
+   * runtime's own tool already opened it, so the host must not open it again.
+   */
+  readonly onAuthorizationUrl?: (
+    url: string,
+    info?: { readonly browserOpened?: boolean },
+  ) => void;
   /** Human-readable progress/status updates for the sign-in flow. */
   readonly onProgress?: (message: string) => void;
 }
@@ -1168,6 +1283,8 @@ export interface AgentRuntime {
   ): Promise<readonly RuntimeBuiltinProviderInfo[]>;
   /** Whether the runtime provider has a stored account credential or API key. */
   hasModelProviderAuth?(providerId: string): boolean;
+  /** Name of the signed-in account (e.g. its email) as last seen, when the runtime knows it. */
+  modelProviderAccountName?(providerId: string): string | undefined;
   /** Store or update an API key credential for a runtime-builtin model provider. */
   setModelProviderApiKey?(providerId: string, apiKey: string): Promise<void>;
   /** Sign in to a runtime model provider through its account (OAuth/subscription) flow. */

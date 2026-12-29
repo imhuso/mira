@@ -382,15 +382,18 @@ export function createIssueAutomationSource(
             const reason = normalizeStartCheckReason(checked.code);
             const rawCode = checked.code?.trim();
             const detail = rawCode && rawCode !== reason ? { rawCode } : undefined;
+            const item = buildExcluded(
+              issue,
+              resolvedProviderId,
+              reason,
+              checked.message || `无法启动需求 #${issue.ref.key}`,
+              detail,
+            );
             return {
               kind: "excluded",
-              item: buildExcluded(
-                issue,
-                resolvedProviderId,
-                reason,
-                checked.message || `无法启动需求 #${issue.ref.key}`,
-                detail,
-              ),
+              item: checked.preparePrompt
+                ? { ...item, data: { ...item.data, preparePrompt: checked.preparePrompt } }
+                : item,
             };
           }
           claimsDisabled = checked?.claimsDisabled === true;

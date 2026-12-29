@@ -1047,6 +1047,7 @@ export const composerConfigSchema = z.object({
 
 export const notificationsConfigSchema = z.object({
   enabled: z.boolean().default(true),
+  desktop: z.boolean().default(true),
   events: z
     .object({
       needsInput: z.boolean().default(true),
@@ -1551,6 +1552,7 @@ export const keybindingsConfigSchema = z.object({
   sessionSwitcher: z.string().min(1).default("Mod+P"),
   historySearch: z.string().min(1).default("Mod+Shift+H"),
   cycleEffort: z.string().min(1).default("Shift+Tab"),
+  cyclePermission: z.string().min(1).default("Mod+Shift+P"),
 });
 
 export const compatOmpPathsSchema = z.object({
@@ -1714,6 +1716,92 @@ export const privacyConfigSchema = z.object({
 });
 export type PrivacyConfig = z.infer<typeof privacyConfigSchema>;
 
+const storageRetentionRuleSchema = z.object({
+  enabled: z.boolean(),
+  days: z.number().int().min(1).max(3650),
+});
+
+export const storageRetentionConfigSchema = z.object({
+  subagentSessions: storageRetentionRuleSchema.default(() => ({
+    enabled: true,
+    days: 14,
+  })),
+  subagentTranscripts: storageRetentionRuleSchema.default(() => ({
+    enabled: true,
+    days: 2,
+  })),
+  archivedTranscripts: storageRetentionRuleSchema.default(() => ({
+    enabled: true,
+    days: 14,
+  })),
+});
+
+/** Global-only automatic storage cleanup retention policy. */
+export const storageConfigSchema = z.object({
+  retention: storageRetentionConfigSchema.default(() =>
+    storageRetentionConfigSchema.parse({}),
+  ),
+});
+export type StorageConfig = z.infer<typeof storageConfigSchema>;
+export type StorageRetentionConfig = z.infer<typeof storageRetentionConfigSchema>;
+
+/**
+ * Completes the stored `storage` mapping, falling back to safe defaults field by field.
+ */
+export function resolveStorageConfig(stored: unknown): StorageConfig {
+  const raw = isStoredMapping(stored) ? stored : {};
+  const rawRetention = isStoredMapping(raw.retention) ? raw.retention : {};
+  const defaults = storageRetentionConfigSchema.parse({});
+  const resolveRule = (
+    key: keyof StorageRetentionConfig,
+  ): { readonly enabled: boolean; readonly days: number } => {
+    const rawRule = isStoredMapping(rawRetention[key]) ? rawRetention[key] : {};
+    const def = defaults[key];
+    const enabled =
+      typeof rawRule.enabled === "boolean" ? rawRule.enabled : def.enabled;
+    const days =
+      typeof rawRule.days === "number" &&
+      Number.isInteger(rawRule.days) &&
+      rawRule.days >= 1 &&
+      rawRule.days <= 3650
+        ? rawRule.days
+        : def.days;
+    return { enabled, days };
+  };
+  return {
+    retention: {
+      subagentSessions: resolveRule("subagentSessions"),
+      subagentTranscripts: resolveRule("subagentTranscripts"),
+      archivedTranscripts: resolveRule("archivedTranscripts"),
+    },
+  };
+}
+
+/**
+ * True when moving from `current` to `next` would cause MORE session content to be deleted
+ * automatically (enabling a rule or shortening its retention days).
+ */
+export function isStorageRetentionPolicyLoosened(
+  current: StorageRetentionConfig,
+  next: StorageRetentionConfig,
+): boolean {
+  for (const key of [
+    "subagentSessions",
+    "subagentTranscripts",
+    "archivedTranscripts",
+  ] as const) {
+    const cur = current[key];
+    const nxt = next[key];
+    if (!cur.enabled && nxt.enabled) {
+      return true;
+    }
+    if (nxt.days < cur.days) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Completes the stored `privacy` mapping, which only holds the keys the user changed.
  * Missing or malformed entries take their defaults one by one, so a partial or hand-edited
@@ -1741,6 +1829,7 @@ function isStoredMapping(value: unknown): value is Record<string, unknown> {
 
 export const unifiedNamespacesSchema = z.object({
   privacy: privacyConfigSchema.default(() => privacyConfigSchema.parse({})),
+  storage: storageConfigSchema.default(() => storageConfigSchema.parse({})),
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),
   inbox: inboxConfigSchema.default(() => inboxConfigSchema.parse({})),
   agents: agentsConfigSchema.default(() => agentsConfigSchema.parse({})),
@@ -1822,6 +1911,7 @@ export const unifiedNamespacesSchema = z.object({
             "ask",
             "unattended-blocker",
             "failed",
+            "stalled",
             "automation-error",
             "agent-attention",
             "secretary-report",
@@ -1913,6 +2003,7 @@ export const UNIFIED_NAMESPACE_ROOTS = [
   "remoteControl",
   "plan",
   "privacy",
+  "storage",
 ] as const;
 
 export type UnifiedNamespaceRoot = (typeof UNIFIED_NAMESPACE_ROOTS)[number];
@@ -1999,7 +2090,7 @@ export const CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
 
     // models
     keyDoc("modelRoles", GPL, "模型角色到具体模型的映射（如 fast / default / strong）。", "Maps model roles (e.g. fast / default / strong) to concrete models.", { example: '{"fast":"provider/model"}' }),
-    keyDoc("models.redirects", G, "通用模型路由映射规则：将匹配的模型引用或前缀无感转发到目标服务商/运行时（支持精确匹配与末尾 * 通配）。", "Model route redirect rules: transparently redirect matching model refs or prefixes to a target provider/runtime (exact match or trailing * wildcard).", { example: '[{"from":"magpie/native-agy/*","to":"antigravity/*"}]' }),
+    keyDoc("models.redirects", G, "通用模型路由映射规则：将匹配的模型引用或前缀无感转发到目标服务商/运行时（支持精确匹配与末尾 * 通配；to 可写多个目标，按顺序回退）。", "Model route redirect rules: transparently redirect matching model refs or prefixes to a target provider/runtime (exact match or trailing * wildcard; `to` may list several targets tried in order).", { example: '[{"from":"magpie/native-agy/*","to":"antigravity/*"}]' }),
     keyDoc("retry.modelFallback", GPL, "模型失败或额度耗尽时是否按备用链切换模型（未设置视为开启）。", "Switch along the fallback chain when a model fails or runs out of quota (unset = on).", { values: BOOL_VALUES, example: "true" }),
     keyDoc("retry.fallbackChains", GPL, "备用模型链，键支持角色名、具体模型（provider/model）或渠道通配（provider/*），元素格式 provider/model[:强度] 或 targetProvider/*。", "Fallback model chains keyed by role, model (provider/model), or provider wildcard (provider/*); entries are provider/model[:effort] or targetProvider/*.", { example: '{"default":["provider/model:high"],"google-ultra/*":["magpie/*"]}' }),
     keyDoc("retry.fallbackOn", GPL, "哪类错误允许切换到备用模型（默认 any）。", "Which provider errors may trigger switching to a fallback model (default any).", { values: [val("any", "所有渠道错误（默认）", "Any provider error (default)"), val("usage-limit", "仅额度或用量耗尽时", "Usage/quota limits only"), val("except-usage-limit", "除额度耗尽外的其他错误", "All errors except usage limits")], example: "any" }),
@@ -2130,16 +2221,17 @@ export const CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
     keyDoc("composer.pythonPrefix", G, "输入框以 $ 开头时直接执行 Python 代码。", "A prompt starting with $ runs Python code.", { values: BOOL_VALUES, example: "true" }),
 
     // notifications
-    keyDoc("notifications.enabled", G, "任务完成、等待审批或异常时发送桌面通知。", "Send desktop notifications on completion, approvals and errors.", { values: BOOL_VALUES, example: "true" }),
-    keyDoc("notifications.events.needsInput", G, "需要确认、回答或审批时通知。", "Notify when input or approval is needed.", { values: BOOL_VALUES, example: "true" }),
-    keyDoc("notifications.events.done", G, "回合完成时通知。", "Notify when a turn completes.", { values: BOOL_VALUES, example: "true" }),
-    keyDoc("notifications.events.error", G, "运行出错时通知。", "Notify on errors.", { values: BOOL_VALUES, example: "true" }),
-    keyDoc("notifications.events.stalled", G, "会话停滞时通知。", "Notify when a session stalls.", { values: BOOL_VALUES, example: "true" }),
-    keyDoc("notifications.events.teamAlert", G, "队员告警时通知。", "Notify on team member alerts.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("notifications.enabled", G, "通知总开关；关闭后电脑弹窗和外部渠道（如 Telegram）都不再发送。只关电脑弹窗请改 notifications.desktop。", "Master switch; off stops both popups on the computer and external channels such as Telegram. To stop only the popups, use notifications.desktop.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("notifications.desktop", G, "电脑（Mac 等）上的系统通知弹窗；关闭后外部渠道和应用内消息照常。", "System notification popups on the computer (Mac and others); external channels and in-app messages keep working when off.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("notifications.events.needsInput", G, "需要确认、回答或审批时弹出电脑通知，不影响外部渠道。", "Desktop popup when input or approval is needed; external channels are unaffected.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("notifications.events.done", G, "回合完成时弹出电脑通知，不影响外部渠道。", "Desktop popup when a turn completes; external channels are unaffected.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("notifications.events.error", G, "运行出错时弹出电脑通知，不影响外部渠道。", "Desktop popup on errors; external channels are unaffected.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("notifications.events.stalled", G, "会话停滞时弹出电脑通知，不影响外部渠道。", "Desktop popup when a session stalls; external channels are unaffected.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("notifications.events.teamAlert", G, "队员告警时弹出电脑通知，不影响外部渠道。", "Desktop popup on team member alerts; external channels are unaffected.", { values: BOOL_VALUES, example: "true" }),
     keyDoc("notifications.suppressWhenFocused", G, "正在查看该会话时不弹通知。", "Skip notifications for the session you are viewing.", { values: BOOL_VALUES, example: "true" }),
     keyDoc("notifications.mergeWindowSec", G, "同一会话在该秒数内的通知合并（默认 30）。", "Merge notifications from one session within this many seconds (default 30).", { example: "30" }),
     keyDoc("notifications.sound", G, "通知时播放提示音。", "Play a sound with notifications.", { values: BOOL_VALUES, example: "false" }),
-    keyDoc("notifications.channels", G, "额外推送通知的渠道。", "Extra channels that receive notifications.", { example: '["im"]' }),
+    keyDoc("notifications.channels", G, "接收通知的外部渠道，如 Telegram、微信；单独开关某一个用 mira notification channel set。", "External channels that receive notifications; switch a single one with mira notification channel set.", { example: '["im"]' }),
     keyDoc("notifications.levels", G, "推送到渠道的通知级别。", "Notification levels forwarded to channels.", { values: [val("needs-user", "需要用户处理", "Needs the user"), val("error", "出错", "Errors"), val("stalled", "停滞", "Stalls"), val("budget", "预算告警", "Budget alerts"), val("info", "一般信息", "Informational")], example: '["needs-user","error"]' }),
 
     // commands
@@ -2154,7 +2246,7 @@ export const CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
     // updates
     keyDoc("updates.channel", G, "接收哪类版本更新（默认 stable）。", "Which releases to receive as updates (default stable).", { values: [val("stable", "仅正式版（默认）", "Stable releases only (default)"), val("beta", "测试版与正式版中较新的一个", "The newest of beta and stable releases")], example: "stable" }),
 
-    keyDoc("updates.autoCheck", G, "每天检查一次新版本，发现后只提醒、不自动安装（默认关闭）。", "Check for a new version once a day; notifies and never installs (off by default).", { values: BOOL_VALUES, example: "false" }),
+    keyDoc("updates.autoCheck", G, "自动检查新版本（正式版每天、测试版每小时），发现后只提醒、不自动安装（默认关闭）。", "Check for a new version automatically (daily on stable, hourly on beta); notifies and never installs (off by default).", { values: BOOL_VALUES, example: "false" }),
 
     // unattended
     keyDoc("unattended.autoContinueMax", GPL, "无人值守时单次最多自动续跑轮数（默认 50）。", "Maximum automatic continuations in unattended mode (default 50).", { example: "50" }),
@@ -2170,7 +2262,7 @@ export const CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
     keyDoc("autopilot.queueHoldAt", GPL, "全局队员排队人数达到该值时，自动驾驶暂缓开新 Issue（默认 4；设为 0 关闭）。", "Global queued teammate count at which autopilot holds off starting new issues (default 4; 0 disables).", { example: "4" }),
     keyDoc("autopilot.queueResumeAt", GPL, "因队员排队暂缓后，排队人数降到该值及以下时自动继续开工（默认 1，最高不超过 queueHoldAt - 1）。", "Queued teammate count at or below which a held autopilot resumes starting new issues (default 1; clamped to at most queueHoldAt - 1).", { example: "1" }),
     keyDoc("autopilot.userWaitReminderMs", GPL, "自动驾驶中等待用户本人处理（提问或审批）的首次再次提醒间隔（毫秒，默认 1800000 即 30 分钟，后续翻倍至最高 4 小时；设为 0 关闭）。", "Initial re-reminder interval in milliseconds while an autopilot item waits for you (default 1800000 = 30m, doubling up to 4h; 0 disables).", { example: "1800000" }),
-    keyDoc("autopilot.maxTotalRunning", G, "跨项目同时运行的托管任务总上限（0–1000，默认 0 表示不限制）。", "Global maximum number of running autopilot items across all enabled projects (0–1000, default 0 = unlimited).", { example: "0" }),
+    keyDoc("autopilot.maxTotalRunning", G, "自动驾驶（Autopilot）跨项目同时运行的托管任务总上限（0–1000，默认 0 表示不限制）。", "Global maximum number of running autopilot items across all enabled projects (0–1000, default 0 = unlimited).", { example: "0" }),
     keyDoc("autopilot.driverTakeover.enabled", GPL, "外部驾驶员长时间无响应且有事项待处理时，是否自动由秘书接手（默认开启）。", "Whether the secretary takes over when an external autopilot driver stops responding while items are pending (default true).", { example: "true" }),
     keyDoc("autopilot.driverTakeover.timeoutMinutes", GPL, "判定外部驾驶员无响应的时长（分钟，正整数，默认 10）。", "Minutes without a response before an external autopilot driver counts as unresponsive (positive integer, default 10).", { example: "10" }),
 
@@ -2183,6 +2275,7 @@ export const CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
     keyDoc("keybindings.sessionSwitcher", G, "打开会话切换器的快捷键（默认 Mod+P）。", "Shortcut for the session switcher (default Mod+P).", { example: "Mod+P" }),
     keyDoc("keybindings.historySearch", G, "打开历史搜索的快捷键（默认 Mod+Shift+H）。", "Shortcut for history search (default Mod+Shift+H).", { example: "Mod+Shift+H" }),
     keyDoc("keybindings.cycleEffort", G, "切换思考强度的快捷键（默认 Shift+Tab）。", "Shortcut that cycles reasoning effort (default Shift+Tab).", { example: "Shift+Tab" }),
+    keyDoc("keybindings.cyclePermission", G, "切换权限模式的快捷键（默认 Mod+Shift+P）。", "Shortcut that cycles the permission mode (default Mod+Shift+P).", { example: "Mod+Shift+P" }),
 
     // compat
     keyDoc("compat.omp.enabled", G, "读取兼容的外部代理配置作为最低优先级的一层。", "Read compatible external agent config as the lowest-priority layer.", { values: BOOL_VALUES, example: "false" }),
@@ -2228,13 +2321,26 @@ export const CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
     keyDoc("plan.default", GPL, "新任务是否先出计划。", "Whether new tasks start with a plan.", { values: [val("off", "不出计划", "No plan"), val("suggest", "复杂任务建议先出计划（默认值）", "Suggest a plan for complex tasks (default)"), val("always", "总是先出计划", "Always plan first")], example: "suggest" }),
 
     // privacy (global-only: untrusted repo config must not weaken masking)
-    keyDoc("privacy.enabled", G, "发给模型前，在本机把敏感内容换成占位符。", "Replace sensitive values with placeholders on this Mac before they reach a model.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("privacy.enabled", G, "隐私保护总开关：发给模型前，在本机把敏感内容换成占位符。", "Replace sensitive values with placeholders on this Mac before they reach a model.", { values: BOOL_VALUES, example: "true" }),
     keyDoc("privacy.secrets", G, "保护密钥、令牌和密码。", "Protect keys, tokens and passwords.", { values: BOOL_VALUES, example: "true" }),
     keyDoc("privacy.personal", G, "保护邮箱、手机号、身份证号和银行卡号。", "Protect emails, phone numbers, ID and bank card numbers.", { values: BOOL_VALUES, example: "false" }),
     keyDoc("privacy.model", G, "用本机模型识别姓名和地址（需同时保护个人信息）。", "Find names and addresses with an on-device model (needs personal protection on).", { values: BOOL_VALUES, example: "false" }),
     keyDoc("privacy.modelId", G, "识别姓名和地址用的本机模型。", "The on-device model that finds names and addresses.", { values: [val("astrlink-guard", "体积小，误判较少", "Small, fewer mistakes"), val("privacy-filter", "约 1.6 GB，用显卡运行", "About 1.6 GB, runs on the GPU")], example: "astrlink-guard" }),
     keyDoc("privacy.kinds", G, "按类型指定处理方式：mask 脱敏、warn 仅提醒、block 拦截、off 不处理。", "Handling per type: mask, warn, block or off.", { example: '{"EMAIL":"block"}' }),
     keyDoc("privacy.providers", G, "按模型服务商指定是否脱敏：auto 自动（跳过本机服务）、on 开、off 关。", "Masking per model provider: auto (skips local services), on or off.", { example: '{"magpie":"on"}' }),
+
+    // storage (global-only: untrusted repo or child session config must not loosen retention)
+    keyDoc("storage", G, "自动清理保留策略（只能全局配置）。", "Automatic storage cleanup retention policy (global only).", { example: '{"retention":{"subagentSessions":{"enabled":true,"days":14}}}' }),
+    keyDoc("storage.retention", G, "自动清理会话内容的保留规则（只能全局配置）。", "Retention rules for automatic session content cleanup (global only).", { example: '{"subagentSessions":{"enabled":true,"days":14}}' }),
+    keyDoc("storage.retention.subagentSessions", G, "已结束子代理会话的自动清理规则。", "Automatic cleanup rule for finished subagent sessions.", { example: '{"enabled":true,"days":14}' }),
+    keyDoc("storage.retention.subagentSessions.enabled", G, "是否自动删除过期的已结束子代理会话。", "Automatically delete expired finished subagent sessions.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("storage.retention.subagentSessions.days", G, "已结束子代理会话保留天数（1-3650，默认 14）。", "Days to keep finished subagent sessions (1-3650, default 14).", { example: "14" }),
+    keyDoc("storage.retention.subagentTranscripts", G, "已归档子代理对话记录的自动清理规则。", "Automatic cleanup rule for archived subagent transcripts.", { example: '{"enabled":true,"days":2}' }),
+    keyDoc("storage.retention.subagentTranscripts.enabled", G, "是否自动清理过期的已归档子代理对话记录。", "Automatically trim expired archived subagent transcripts.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("storage.retention.subagentTranscripts.days", G, "已归档子代理对话记录保留天数（1-3650，默认 2）。", "Days to keep archived subagent transcripts (1-3650, default 2).", { example: "2" }),
+    keyDoc("storage.retention.archivedTranscripts", G, "已归档主会话对话记录与工具输出的自动精简规则。", "Automatic trimming rule for archived root session transcripts and tool payloads.", { example: '{"enabled":true,"days":14}' }),
+    keyDoc("storage.retention.archivedTranscripts.enabled", G, "是否自动精简过期的已归档主会话对话记录与工具输出。", "Automatically trim expired archived root session transcripts and tool payloads.", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("storage.retention.archivedTranscripts.days", G, "已归档主会话对话记录完整保留天数（1-3650，默认 14）。", "Days to keep full archived root session transcripts (1-3650, default 14).", { example: "14" }),
 
     // remote (global-only: untrusted repo config must not widen remote access)
     keyDoc("remote.enabled", G, "允许其他设备远程连接本机 Mira。", "Allow other devices to connect to this Mira remotely.", { values: BOOL_VALUES, example: "false" }),
@@ -2252,7 +2358,7 @@ export const CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
 
     // remoteControl (global-only)
     keyDoc("remoteControl.approvalRemote", G, "是否允许在远程设备上处理审批。", "Allow approvals to be handled from remote devices.", { values: [val("on", "允许（默认值）", "Allowed (default)"), val("off", "只能在本机处理", "Only on this machine")], example: "on" }),
-    keyDoc("remoteControl.cardKinds", G, "推送到远程设备的卡片类型。", "Card kinds pushed to remote devices.", { values: [val("approval", "审批", "Approvals"), val("ask", "提问", "Questions"), val("unattended-blocker", "无人值守阻塞", "Unattended blockers"), val("failed", "失败", "Failures"), val("automation-error", "自动化出错", "Automation errors"), val("agent-attention", "队员需要关注", "Agent attention"), val("secretary-report", "秘书报告", "Secretary reports"), val("outcome", "结果摘要", "Outcomes"), val("alert", "系统告警", "System alerts")], example: '["approval","ask"]' }),
+    keyDoc("remoteControl.cardKinds", G, "推送到远程设备的卡片类型。", "Card kinds pushed to remote devices.", { values: [val("approval", "审批", "Approvals"), val("ask", "提问", "Questions"), val("unattended-blocker", "无人值守阻塞", "Unattended blockers"), val("failed", "失败", "Failures"), val("stalled", "已停滞", "Stalled sessions"), val("automation-error", "自动化出错", "Automation errors"), val("agent-attention", "队员需要关注", "Agent attention"), val("secretary-report", "秘书报告", "Secretary reports"), val("outcome", "结果摘要", "Outcomes"), val("alert", "系统告警", "System alerts")], example: '["approval","ask"]' }),
 
     // browser
     keyDoc("browser.rules", GPL, "浏览器操作规则：按网址模式设为 allow / ask / deny。", "Browser actuation rules: per URL pattern allow / ask / deny.", { example: '[{"pattern":"*.bank.com","policy":"deny"}]' }),
@@ -2329,6 +2435,46 @@ export function isMemoryConfigKey(key: string): boolean {
   return key.startsWith("memory.");
 }
 
+/**
+ * Global keys stored outside the unified schema (appearance, defaults, worktrees, models).
+ * `config.set` handles each one by name.
+ */
+export const GENERAL_CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
+  Object.fromEntries([
+    keyDoc("theme", G, "界面明暗模式（默认 system）。", "Light or dark appearance (default system).", { values: [val("system", "跟随系统", "Follow the system"), val("light", "浅色", "Light"), val("dark", "深色", "Dark")], example: "dark" }),
+    keyDoc("colorTheme", G, "配色主题（默认 graphite）；可选 graphite、mint、sage、paper、amber、nord、tokyo、catppuccin、sakura。", "Color theme (default graphite): graphite, mint, sage, paper, amber, nord, tokyo, catppuccin or sakura.", { example: "nord" }),
+    keyDoc("language", G, "界面语言。", "Interface language.", { values: [val("system", "跟随系统", "Follow the system"), val("zh-CN", "简体中文", "Simplified Chinese"), val("en", "英文", "English")], example: "zh-CN" }),
+    keyDoc("fontSize", G, "界面字号（默认 default）。", "Interface font size (default: default).", { values: [val("compact", "紧凑", "Compact"), val("default", "标准", "Default"), val("comfortable", "宽松", "Comfortable")], example: "comfortable" }),
+    keyDoc("fontFamily", G, "界面字体；可填预设 system、pingfang、inter、rounded、serif、mono 或字体名称。", "Interface font: a preset (system, pingfang, inter, rounded, serif, mono) or a font name.", { example: "pingfang" }),
+    keyDoc("codeFontFamily", G, "代码字体；可填预设 system、follow（跟随界面字体）、jetbrains-mono、fira-code、cascadia-code、menlo 或字体名称。", "Code font: a preset (system, follow, jetbrains-mono, fira-code, cascadia-code, menlo) or a font name.", { example: "jetbrains-mono" }),
+    keyDoc("autoScroll", G, "对话有新内容时自动滚动到底部（默认开启）。", "Scroll to the bottom as a conversation grows (default on).", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("showTurnMetrics", G, "显示每个回合的用量信息（默认开启）。", "Show usage details for each turn (default on).", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("compactStream", G, "对话内容使用紧凑显示（默认开启）。", "Use the compact conversation view (default on).", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("projectSortOrder", G, "项目列表的排序方式（默认 manual）。", "Project list order (default manual).", { values: [val("manual", "手动排序", "Manual"), val("name", "按名称", "By name"), val("recent", "按最近使用", "Most recent first")], example: "recent" }),
+    keyDoc("secretaryWidth", G, "秘书面板宽度，单位像素（380 到 920，默认 560）。", "Secretary panel width in pixels (380 to 920, default 560).", { example: "560" }),
+    keyDoc("topbar", G, "顶栏按钮与菜单项的布局；null 恢复默认。", "Layout of top bar buttons and menu items; null restores the default.", { example: '{"bar":[],"menu":[]}' }),
+    keyDoc("defaultCwd", G, "新会话默认使用的项目目录。", "Project directory new sessions use by default.", { example: "~/Projects/app" }),
+    keyDoc("systemPrompt", G, "附加给会话的自定义系统提示词。", "Custom system prompt for sessions.", { example: "Reply in Chinese" }),
+    keyDoc("permissionMode", G, "新会话的默认权限模式（默认 default）。", "Default permission mode for new sessions (default: default).", { values: [val("review", "审阅", "Review"), val("default", "标准", "Default"), val("auto", "自动", "Auto"), val("turbo", "全速，最少确认", "Turbo, fewest confirmations")], example: "default" }),
+    keyDoc("thinkingLevel", G, "默认思考强度（默认 medium）；可选 none、off、minimal、low、medium、high、xhigh、max。", "Default thinking level (default medium): none, off, minimal, low, medium, high, xhigh or max.", { example: "high" }),
+    keyDoc("runtime", G, "新会话使用的运行时。", "Runtime used by new sessions.", { example: "pi" }),
+    keyDoc("models.defaultModel", G, "默认模型，格式为 provider/model。", "Default model as provider/model.", { example: "provider/model" }),
+    keyDoc("models.stars", G, "收藏的模型。", "Starred models.", { example: '["provider/model"]' }),
+    keyDoc("models.reasoningLevels", G, "按模型设置的思考强度。", "Thinking level for each model.", { example: '{"provider/model":"high"}' }),
+    keyDoc("models.disabledProviders", G, "停用的模型服务。", "Disabled model providers.", { example: '["provider"]' }),
+    keyDoc("models.disabledModels", G, "停用的模型。", "Disabled models.", { example: '["provider/model"]' }),
+    keyDoc("openIn.defaultApp", G, "「打开方式」默认使用的应用。", "Default application for Open in.", { example: "vscode" }),
+    keyDoc("defaultUseWorktree", G, "新会话默认在独立工作树中运行（默认开启）。", "Run new sessions in their own worktree by default (default on).", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("worktreeDir", G, "存放工作树的目录。", "Directory that holds worktrees.", { example: "~/.mira/worktrees" }),
+    keyDoc("worktree.cleanup.onDispose", G, "删除会话时清理它的工作树（默认开启）。", "Clean up a session's worktree when the session is deleted (default on).", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("worktree.cleanup.onArchive", G, "归档会话时立即清理它的工作树（默认开启）。", "Clean up a session's worktree as soon as it is archived (default on).", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("worktree.cleanup.archivedDays", G, "每天定期清理归档满多少天、仍留着的工作树（0 到 3650，默认 7；0 表示不定期清理）。", "The daily cleanup removes worktrees still present this many days after archiving (0 to 3650, default 7; 0 turns it off).", { example: "7" }),
+    keyDoc("worktree.cleanup.deleteBranch", G, "清理工作树时一并删除分支（默认开启）。", "Also delete the branch when a worktree is cleaned up (default on).", { values: BOOL_VALUES, example: "true" }),
+    keyDoc("automations.maxTokensPerDay", G, "自动化每天的令牌上限；null 表示不限。", "Daily token limit for automations; null means no limit.", { example: "1000000" }),
+    keyDoc("automations.budgetWeights.cacheRead", G, "计算自动化预算时缓存读取的权重（默认 0.1）。", "Weight of cache reads in the automation budget (default 0.1).", { example: "0.1" }),
+    keyDoc("automations.budgetWeights.cacheWrite", G, "计算自动化预算时缓存写入的权重（默认 1.25）。", "Weight of cache writes in the automation budget (default 1.25).", { example: "1.25" }),
+  ]);
+
 /** Command a user runs to change `key` (placeholders in angle brackets). */
 export function configKeySetCommand(meta: ConfigKeyMetadata): string {
   if (isMemoryConfigKey(meta.key)) {
@@ -2340,11 +2486,12 @@ export function configKeySetCommand(meta: ConfigKeyMetadata): string {
   return `mira config set ${meta.key} <value> --cwd <repo>`;
 }
 
-/** Unified + memory key metadata, optionally filtered by key prefix, sorted by key. */
+/** Unified, general and memory key metadata, optionally filtered by key prefix, sorted by key. */
 export function listConfigKeyMetadata(prefix?: string): ConfigKeyMetadata[] {
   const trimmed = prefix?.trim() ?? "";
   return [
     ...Object.values(CONFIG_KEY_METADATA),
+    ...Object.values(GENERAL_CONFIG_KEY_METADATA),
     ...Object.values(MEMORY_CONFIG_KEY_METADATA),
   ]
     .filter((meta) => meta.key.startsWith(trimmed))

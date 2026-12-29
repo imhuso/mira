@@ -2,13 +2,13 @@
 
 **English** | [简体中文](plugins.zh-CN.md)
 
-Built-in plugins ship with Mira. External plugins are installed by you into `~/.mira/plugins/` and are off until you enable them. Optional plugins are in [imhuso/mira-plugins](https://github.com/imhuso/mira-plugins).
+Built-in plugins ship with Mira. External plugins are installed by you into `~/.mira/plugins/` and run only while enabled. Optional plugins are in [imhuso/mira-plugins](https://github.com/imhuso/mira-plugins).
 
 **Trust:** an external plugin runs inside Mira with your user permissions. There is no sandbox. Install only plugins you trust.
 
 ## Install, update and remove
 
-In the desktop app, open **Settings → Plugins → Install plugin**. Choose an official optional plugin, or enter a GitHub address, a git URL or a local folder (starting with `/` or `~`). Update or uninstall a plugin from its detail page.
+In the desktop app, open **Settings → Plugins → Install plugin**. Choose an official optional plugin, or enter a GitHub address, a git URL or a local folder (starting with `/` or `~`). The plugin is enabled right after installing unless you turn off **Enable right after installing**. Update or uninstall a plugin from its detail page.
 
 From the command line:
 
@@ -86,15 +86,18 @@ Everything you register is removed when the plugin stops or fails. Plugins do no
 | `memory.provider` | A long-term memory backend |
 | `issue.provider` | An issue source for the issue board |
 | `tool` | Tools for agents |
+| `command` | Commands for the `mira` CLI and the command palette. Set `destructive: true` when the effect is hard to undo, or when the command lowers protection or widens access, and the palette asks before running it |
 | `hook` | Checks around sessions and tool calls; hooks time out after 250 ms and fail open by default |
 | `role` | An agent role |
 | `skill.source`, `context.source`, `mcp.source` | Skills, project instructions and MCP servers |
 | `automation.source` | A source of items for automations |
 | `change.check` | An extra check in the change risk gate |
 | `privacy.detector` | A detector for outgoing sensitive data |
+| `storage.area` | A storage usage and safe cleanup area (reports size, preview items/kept reasons, and cleanup via guarded `StorageFs`) |
 | `channel` | A messaging channel |
 | `secretary` | Turns on the secretary |
 | `ui.page`, `ui.status`, `ui.composer.top`, `ui.content` | A declarative page, a status item, a banner above the session, and rendering of chat content |
+| `composer.completion` | Suggestions for the rest of what is being typed in the message box |
 | `deeplink.handler` | `mira://plugin/<id>/...` links |
 
 The types are in `packages/*-api`.

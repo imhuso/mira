@@ -13,6 +13,13 @@ import {
   type HistoryConfig,
 } from "./config/config-schema.ts";
 import type { LayeredConfigService } from "./config/layered-config-service.ts";
+import { isInboxDelivery } from "./session-inbox.ts";
+
+interface PromptRecordResult {
+  readonly recorded: boolean;
+  readonly reason?: "disabled" | "empty" | "shortcut" | "excluded";
+  readonly entry?: PromptHistoryRecord;
+}
 
 export interface PromptHistoryImportResult {
   readonly ok: boolean;
@@ -64,6 +71,7 @@ export class PromptHistoryService {
   private readonly configService?: LayeredConfigService;
   private readonly homeDir: string;
   private readonly memoryFallback: PromptHistoryRecord[] = [];
+  private readonly recordedListeners = new Set<(text: string) => void>();
 
   constructor(
     kernel: Kernel,
@@ -75,6 +83,14 @@ export class PromptHistoryService {
     this.kernel = kernel;
     this.configService = options?.configService;
     this.homeDir = options?.homeDir ?? os.homedir();
+  }
+
+  /** Called with each prompt the user sends that is kept in the history (not for imports). */
+  onRecorded(listener: (text: string) => void): () => void {
+    this.recordedListeners.add(listener);
+    return () => {
+      this.recordedListeners.delete(listener);
+    };
   }
 
   private getStore(): Store | undefined {
@@ -102,15 +118,19 @@ export class PromptHistoryService {
     return cfgSvc?.getEffectiveConfig(cwd).session.continueShortcut ?? ".";
   }
 
-  async recordPrompt(
+  async recordPrompt(text: string, cwd?: string): Promise<PromptRecordResult> {
+    const result = await this.store(text, cwd);
+    if (result.entry) {
+      for (const listener of this.recordedListeners) listener(result.entry.text);
+    }
+    return result;
+  }
+
+  private async store(
     text: string,
     cwd?: string,
     options?: { readonly timestamp?: number; readonly count?: number },
-  ): Promise<{
-    readonly recorded: boolean;
-    readonly reason?: "disabled" | "empty" | "shortcut" | "excluded";
-    readonly entry?: PromptHistoryRecord;
-  }> {
+  ): Promise<PromptRecordResult> {
     const trimmed = text.trim();
     if (!trimmed) {
       return { recorded: false, reason: "empty" };
@@ -123,7 +143,7 @@ export class PromptHistoryService {
     if (shortcut && trimmed === shortcut) {
       return { recorded: false, reason: "shortcut" };
     }
-    if (matchesHistoryExclude(trimmed, cfg.exclude)) {
+    if (isInboxDelivery(trimmed) || matchesHistoryExclude(trimmed, cfg.exclude)) {
       return { recorded: false, reason: "excluded" };
     }
 
@@ -260,7 +280,7 @@ export class PromptHistoryService {
         filtered++;
         continue;
       }
-      const res = await this.recordPrompt(trimmed, row.cwd, {
+      const res = await this.store(trimmed, row.cwd, {
         timestamp: row.timestamp,
         count: row.count,
       });

@@ -1,5 +1,4 @@
 import type { Kernel } from "@mira/kernel";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import type {
   AutomationAction,
   AutomationPermissionMode,
@@ -24,6 +23,10 @@ import {
   computeProjectStorageId,
   resolveCanonicalProjectRoot,
 } from "../mira-config.ts";
+import {
+  parseLaunchField,
+  SESSION_LAUNCH_SCHEMA_PROPERTIES,
+} from "../session-launch-options.ts";
 import type { SessionService } from "../session-service.ts";
 
 export const CORE_AUTOMATION_TOOL_PROVIDER_ID = "mira.core.automation";
@@ -62,6 +65,7 @@ export const AUTOMATION_TOOL_DEFINITION: ToolDefinition = {
       model: { type: "string", description: "provider/model[:effort]" },
       permissionMode: { type: "string", enum: ["review", "default", "auto", "turbo"] },
       worktree: { type: "boolean" },
+      ...SESSION_LAUNCH_SCHEMA_PROPERTIES,
       sourceId: { type: "string" },
       sourceConfig: { type: "object" },
       policy: { type: "object" },
@@ -105,6 +109,8 @@ function formatTriggerSummary(trigger: AutomationTrigger): string {
 function formatActionSummary(action: AutomationAction): {
   readonly summary: string;
   readonly permissionMode: string;
+  /** Launch options as approval detail entries. */
+  readonly launch?: Readonly<Record<string, string>>;
 } {
   if (action.kind === "prompt") {
     const preview =
@@ -114,6 +120,13 @@ function formatActionSummary(action: AutomationAction): {
     return {
       summary: `prompt: ${preview}`,
       permissionMode: action.permissionMode ?? "turbo",
+      launch: {
+        ...(action.launch?.teamMode !== undefined
+          ? { teamMode: action.launch.teamMode ? "on" : "off" }
+          : {}),
+        ...(action.launch?.rigor ? { rigor: action.launch.rigor } : {}),
+        ...(action.launch?.shape ? { shape: action.launch.shape } : {}),
+      },
     };
   }
   if (action.kind === "command") {
@@ -187,6 +200,7 @@ function buildActionFromArgs(
         : {}),
       ...(perm ? { permissionMode: perm } : {}),
       ...(typeof args.worktree === "boolean" ? { worktree: args.worktree } : {}),
+      ...parseLaunchField(args),
     };
   }
   if (typeof args.command === "string" && args.command.trim()) {
@@ -219,9 +233,6 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
       return [AUTOMATION_TOOL_DEFINITION];
     },
     async callTool(call: ToolCall, ctx?: ToolContext): Promise<ToolResult> {
-      const isEn = isEnglishUiLanguage(
-        kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-      );
       const automations =
         kernel.services.tryGet<AutomationService>("automations");
       if (!automations) {
@@ -230,9 +241,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? "AutomationService is not available"
-                : "自动化服务（AutomationService）不可用",
+              text: "AutomationService is not available",
             },
           ],
         };
@@ -248,9 +257,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? "The automation tool is only available in main sessions"
-                : "自动化工具仅在主会话中可用",
+              text: "The automation tool is only available in main sessions",
             },
           ],
         };
@@ -313,7 +320,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn ? `Automation "${id}" not found` : `未找到自动化任务 "${id}"`,
+                  text: `Automation "${id}" not found`,
                 },
               ],
             };
@@ -328,6 +335,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               trigger: formatTriggerSummary(target.trigger),
               action: actInfo.summary,
               permissionMode: actInfo.permissionMode,
+              ...actInfo.launch,
             },
           });
           if (decision.kind !== "allow") {
@@ -336,9 +344,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? `User denied enabling automation "${target.name}"`
-                    : `用户拒绝启用自动化任务 "${target.name}"`,
+                  text: `User denied enabling automation "${target.name}"`,
                 },
               ],
             };
@@ -401,6 +407,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               trigger: formatTriggerSummary(trigger),
               action: actInfo.summary,
               permissionMode: actInfo.permissionMode,
+              ...actInfo.launch,
             },
           });
           if (decision.kind !== "allow") {
@@ -409,9 +416,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? `User denied creating automation "${name}"`
-                    : `用户拒绝创建自动化任务 "${name}"`,
+                  text: `User denied creating automation "${name}"`,
                 },
               ],
             };
@@ -457,7 +462,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn ? `Automation "${id}" not found` : `未找到自动化任务 "${id}"`,
+                  text: `Automation "${id}" not found`,
                 },
               ],
             };
@@ -514,7 +519,17 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
                 }
               : undefined;
           const trigger = buildTriggerFromArgs(call.arguments);
-          const action = buildActionFromArgs(call.arguments);
+          let action = buildActionFromArgs(call.arguments);
+          if (
+            !action &&
+            existing.action.kind === "prompt" &&
+            parseLaunchField(call.arguments).launch
+          ) {
+            action = {
+              ...existing.action,
+              ...parseLaunchField(call.arguments, existing.action.launch),
+            };
+          }
           const effectiveTrigger = trigger ?? existing.trigger;
           const effectiveAction = action ?? existing.action;
           const actInfo = formatActionSummary(effectiveAction);
@@ -533,6 +548,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
                 : {}),
               action: actInfo.summary,
               permissionMode: actInfo.permissionMode,
+              ...actInfo.launch,
             },
           });
           if (decision.kind !== "allow") {
@@ -541,9 +557,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? `User denied updating automation "${existing.name}"`
-                    : `用户拒绝更新自动化任务 "${existing.name}"`,
+                  text: `User denied updating automation "${existing.name}"`,
                 },
               ],
             };
@@ -576,9 +590,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Unsupported action "${op}": expected list | create | update | enable | disable | run`
-              : `不支持的操作 "${op}"：期望 list | create | update | enable | disable | run`,
+            text: `Unsupported action "${op}": expected list | create | update | enable | disable | run`,
           },
         ],
       };

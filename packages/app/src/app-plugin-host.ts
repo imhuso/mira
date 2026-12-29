@@ -5,7 +5,7 @@ import type {
   PermissionMode,
   ThinkingLevel,
 } from "@mira/runtime-api";
-import type { Store } from "@mira/store-api";
+import type { SessionLaunchOptions, Store } from "@mira/store-api";
 import {
   PLUGIN_NOTIFICATION_TOPIC,
   PLUGIN_VIEW_UPDATED_TOPIC,
@@ -47,6 +47,7 @@ import {
   AUX_MODEL_SERVICE_NAME,
   AuxModelService,
 } from "./aux-model-service.ts";
+import { parseSessionLaunchOptions } from "./session-launch-options.ts";
 import {
   CHANGE_GATE_SERVICE_NAME,
   ChangeGateService,
@@ -88,16 +89,13 @@ export interface PluginScopedSecrets {
   delete(key: string): Promise<void>;
 }
 
-export interface StartPluginSessionOptions {
+export interface StartPluginSessionOptions extends SessionLaunchOptions {
   readonly cwd: string;
   readonly prompt: string;
   readonly title?: string;
   readonly model?: { readonly provider: string; readonly id: string };
   readonly thinkingLevel?: ThinkingLevel;
   readonly permissionMode?: PermissionMode;
-  readonly teamMode?: boolean;
-  readonly rigor?: "strict";
-  readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
   /** Optional deterministic opening rigor prediction inputs. */
   readonly rigorPredictionInput?: {
     readonly text?: string;
@@ -287,6 +285,15 @@ export class AppPluginHost {
     get(sessionId: string): SessionSummary | undefined;
     create(options: CreateSessionOptions): Promise<SessionSummary>;
     prompt(sessionId: string, text: string): Promise<void>;
+    /**
+     * Starts a turn in an existing session and resolves once it is accepted, without waiting
+     * for it to finish. Rejects when the session is busy or cannot take a prompt.
+     */
+    deliver(sessionId: string, text: string): Promise<void>;
+    /** Latest observed context occupancy; undefined when unknown. */
+    getContextUsage(
+      sessionId: string,
+    ): Promise<{ readonly usedTokens: number; readonly windowTokens: number } | undefined>;
     start(options: StartPluginSessionOptions): Promise<SessionSummary>;
     setModel(
       sessionId: string,
@@ -453,6 +460,18 @@ export class AppPluginHost {
         await this.sessionService.ensureSessionModel(sessionId);
         await this.sessionService.prompt(sessionId, { text });
       },
+      deliver: async (sessionId: string, text: string) => {
+        await this.sessionService.ensureSessionModel(sessionId);
+        const turn = this.sessionService.beginPrompt(
+          sessionId,
+          { text },
+          { programmatic: true },
+        );
+        void turn.catch(() => {
+          // Async runtime turn errors are already persisted and emitted on session.event.
+        });
+      },
+      getContextUsage: (sessionId: string) => this.sessionService.getContextUsage(sessionId),
       start: async (opts: StartPluginSessionOptions) => {
         const leadGoverned = opts.leadGoverned !== false;
         const shouldPreflightRoute = !opts.model && (leadGoverned || opts.teamMode !== false);
@@ -467,11 +486,11 @@ export class AppPluginHost {
           ...(opts.worktree && opts.worktreeBranch?.trim()
             ? { worktreeBranch: opts.worktreeBranch.trim() }
             : {}),
-          ...(typeof opts.teamMode === "boolean"
-            ? { teamMode: opts.teamMode }
-            : {}),
-          ...(opts.rigor ? { rigor: opts.rigor } : {}),
-          ...(opts.shape ? { shape: opts.shape } : {}),
+          ...parseSessionLaunchOptions({
+            teamMode: opts.teamMode,
+            rigor: opts.rigor,
+            shape: opts.shape,
+          }),
           rigorPredictionInput: opts.rigorPredictionInput ?? {
             text: [opts.title, opts.prompt].filter(Boolean).join("\n"),
             source: "opening",
@@ -560,11 +579,10 @@ export class AppPluginHost {
       reportWorktree: (sessionId, worktreePath) =>
         this.sessionService.reportSessionWorktree(sessionId, worktreePath),
       abort: async (sessionId, options) => {
-        if (options) {
-          await this.sessionService.abort(sessionId, options);
-        } else {
-          await this.sessionService.abort(sessionId);
-        }
+        await this.sessionService.abort(sessionId, {
+          ...options,
+          interruptedBy: { kind: "plugin" },
+        });
       },
       // Plugins archive only to roll back sessions they just started; the delivery
       // gate protects user-initiated archiving, not that cleanup.
@@ -885,7 +903,15 @@ export class AppPluginHost {
             .tryGet<MiraConfigStore>("mira.config.store")
             ?.read().language,
         ),
-      sessions: this.sessions,
+      sessions: {
+        ...this.sessions,
+        abort: async (sessionId, options) => {
+          await this.sessionService.abort(sessionId, {
+            ...options,
+            interruptedBy: { kind: "plugin", id: pluginId },
+          });
+        },
+      },
       workspaces: this.workspaces,
       channels: this.channels,
       views: this.views,

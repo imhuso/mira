@@ -85,6 +85,76 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     hintKey: "settings.privacy.lists.allowHint",
     keywords: ["allow", "whitelist", "放行", "白名单"],
   },
+  // ── Usage ─────────────────────────────────────────────────────────────────
+  {
+    id: "usage.overview",
+    tab: "usage",
+    sectionKey: "settings.tabs.usage",
+    labelKey: "settings.usage.overview.title",
+    hintKey: "settings.usage.overview.hint",
+    keywords: ["usage", "tokens", "cost", "spend", "price", "money", "用量", "费用", "花费", "消费", "统计", "价格"],
+  },
+  {
+    id: "usage.days",
+    tab: "usage",
+    sectionKey: "settings.tabs.usage",
+    labelKey: "settings.usage.daily.title",
+    keywords: ["daily", "day", "chart", "history", "按天", "每日", "趋势", "图表"],
+  },
+  {
+    id: "usage.projects",
+    tab: "usage",
+    sectionKey: "settings.tabs.usage",
+    labelKey: "settings.usage.projects.title",
+    keywords: ["project", "top", "rank", "项目", "排行"],
+  },
+  {
+    id: "usage.models",
+    tab: "usage",
+    sectionKey: "settings.tabs.usage",
+    labelKey: "settings.usage.models.title",
+    keywords: ["model", "provider", "source", "top", "模型", "来源", "排行"],
+  },
+  {
+    id: "usage.sessions",
+    tab: "usage",
+    sectionKey: "settings.tabs.usage",
+    labelKey: "settings.usage.sessions.title",
+    keywords: ["thread", "session", "top", "deleted", "会话", "对话", "排行"],
+  },
+  // ── Storage ───────────────────────────────────────────────────────────────
+  {
+    id: "storage.overview",
+    tab: "storage",
+    sectionKey: "settings.tabs.storage",
+    labelKey: "settings.storage.overview.title",
+    hintKey: "settings.storage.overview.hint",
+    keywords: ["disk", "space", "size", "usage", "磁盘", "空间", "占用", "容量"],
+  },
+  {
+    id: "storage.cleanup",
+    tab: "storage",
+    sectionKey: "settings.tabs.storage",
+    labelKey: "settings.storage.cleanup.title",
+    hintKey: "settings.storage.cleanup.hint",
+    keywords: ["clean", "delete", "free", "cache", "disk", "清理", "删除", "缓存", "释放空间"],
+  },
+  {
+    id: "storage.automatic",
+    tab: "storage",
+    sectionKey: "settings.tabs.storage",
+    labelKey: "settings.storage.automatic.title",
+    hintKey: "settings.storage.automatic.hint",
+    keywords: ["retention", "days", "prune", "subagent", "保留", "天数", "自动删除", "子代理"],
+  },
+  {
+    id: "storage.history",
+    tab: "storage",
+    sectionKey: "settings.tabs.storage",
+    labelKey: "settings.storage.history.title",
+    hintKey: "settings.storage.history.hint",
+    keywords: ["log", "removed", "记录", "已删除"],
+  },
   // ── Browser Testing & Multi-Profile ───────────────────────────────────────
   {
     id: "browser.profiles",
@@ -162,6 +232,14 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     labelKey: "settings.general.textDensity",
     hintKey: "settings.general.textDensityHint",
     keywords: ["fontSize", "scale", "compact", "comfortable", "字号", "紧凑", "舒适"],
+  },
+  {
+    id: "general.topbar",
+    tab: "general",
+    sectionKey: "settings.general.appearance",
+    labelKey: "topbarLayout.settingLabel",
+    hintKey: "topbarLayout.settingHint",
+    keywords: ["topbar", "toolbar", "buttons", "customize", "layout", "顶栏", "工具栏", "按钮", "布局", "自定义"],
   },
   {
     id: "general.conversationDisplay",
@@ -284,7 +362,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     sectionKey: "settings.general.updateSection",
     labelKey: "settings.general.updateAutoCheckLabel",
     hintKey: "settings.general.updateAutoCheckHint",
-    keywords: ["updates.autoCheck", "automatic", "daily", "自动检查", "更新提醒"],
+    keywords: ["updates.autoCheck", "automatic", "daily", "hourly", "自动检查", "更新提醒"],
   },
 
   // ── General: Background Service ───────────────────────────────────────────
@@ -930,6 +1008,14 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     labelKey: "settings.layered.notifications.fields.teamAlert.label",
     hintKey: "settings.layered.notifications.fields.teamAlert.hint",
     keywords: ["notifications.events.teamAlert", "team", "团队告警"],
+  },
+  {
+    id: "notifications.desktop",
+    tab: "notifications",
+    sectionKey: "settings.layered.notifications.groups.channels",
+    labelKey: "settings.layered.notifications.fields.desktop.label",
+    hintKey: "settings.layered.notifications.fields.desktop.hint",
+    keywords: ["notifications.desktop", "popup", "banner", "弹窗", "电脑通知", "系统通知"],
   },
   {
     id: "notifications.channels",

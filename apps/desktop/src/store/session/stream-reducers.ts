@@ -63,7 +63,7 @@ export function mergePromptDisplayIntoMessages(
 ): readonly ChatMessage[] {
   const fields = pickPromptDisplayFields(payload);
   if (!fields.display) return list;
-  const users = list.filter((m) => m.role === "user");
+  const users = list.filter((m) => m.role === "user" && !m.addedToTurn);
   const target =
     (turnIndex !== undefined
       ? (users.find((m) => m.checkpoint?.turnIndex === turnIndex) ?? users[turnIndex])
@@ -1186,6 +1186,7 @@ export function reconstructFromHistoryEvents(
   };
 
   const shellIndexByRunId = new Map<string, number>();
+  const seenAddedMessageIds = new Set<string>();
 
   for (let ei = 0; ei < events.length; ei++) {
     const row = events[ei]!;
@@ -1200,8 +1201,46 @@ export function reconstructFromHistoryEvents(
         inboxMeta?: import("./types.ts").InboxDeliveryMeta;
         display?: UserPromptDisplay;
         programmatic?: boolean;
+        addedToTurn?: boolean;
+        messageId?: string;
         model?: ModelRef;
       };
+      if (p?.addedToTurn === true) {
+        if (typeof p.messageId === "string" && p.messageId.length > 0) {
+          if (seenAddedMessageIds.has(p.messageId)) {
+            continue;
+          }
+          seenAddedMessageIds.add(p.messageId);
+        }
+        commitCurrentAssistant();
+        lastUserPromptTs = row.timestamp;
+        if (p.model) {
+          turnModel = p.model;
+        }
+        messages.push({
+          id: nextMessageId(),
+          role: "user",
+          addedToTurn: true,
+          ...(typeof p.messageId === "string" ? { messageId: p.messageId } : {}),
+          ...(p.source ? { source: p.source } : {}),
+          ...(p.noticeKind ? { noticeKind: p.noticeKind } : {}),
+          ...(p.inboxMeta ? { inboxMeta: p.inboxMeta } : {}),
+          ...pickPromptDisplayFields(p),
+          text:
+            typeof p.text === "string"
+              ? stripSubagentPromptBoilerplate(p.text)
+              : "",
+          ...(Array.isArray(p.attachments) && p.attachments.length > 0
+            ? { attachments: p.attachments }
+            : {}),
+          thinking: "",
+          toolCalls: [],
+          changedFiles: [],
+          status: "done",
+          timestamp: row.timestamp,
+        });
+        continue;
+      }
       const turnIndex =
         typeof p?.checkpoint?.turnIndex === "number"
           ? p.checkpoint.turnIndex
@@ -1558,6 +1597,31 @@ export function reconstructFromHistoryEvents(
       continue;
     }
 
+    if (ev.type === "usage") {
+      inputTokensTotal += ev.tokens.inputTokens ?? 0;
+      outputTokensTotal += ev.tokens.outputTokens ?? 0;
+      costTotal += ev.cost ?? 0;
+      if (ev.background) {
+        continue;
+      }
+      // Attach to an open assistant turn, or open one when a user prompt is awaiting
+      // a response. Standalone usage after a completed turn (e.g. legacy untagged
+      // prompt-cache keep-alive) must not synthesize a dangling turn that looks interrupted.
+      const b =
+        currentBuilder ??
+        (lastUserPromptTs !== undefined ? ensureAssistant(row.timestamp) : null);
+      if (b) {
+        b.turnMetrics = accumulateTurnUsage(
+          b.turnMetrics,
+          ev.tokens,
+          ev.cost,
+          undefined,
+          ev.thinkingLevel,
+        );
+      }
+      continue;
+    }
+
     const b = ensureAssistant(row.timestamp);
 
     switch (ev.type) {
@@ -1716,19 +1780,6 @@ export function reconstructFromHistoryEvents(
           b.changedFiles.push(ev.path);
         }
         break;
-      case "usage": {
-        inputTokensTotal += ev.tokens.inputTokens ?? 0;
-        outputTokensTotal += ev.tokens.outputTokens ?? 0;
-        costTotal += ev.cost ?? 0;
-        b.turnMetrics = accumulateTurnUsage(
-          b.turnMetrics,
-          ev.tokens,
-          ev.cost,
-          undefined,
-          ev.thinkingLevel,
-        );
-        break;
-      }
       case "turn.end": {
         const isInterrupted = ev.reason === "interrupted";
         if (b.hasSegments) {

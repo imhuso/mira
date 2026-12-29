@@ -1,4 +1,5 @@
 import type { Kernel } from "@mira/kernel";
+import { describeInterruptedBy, parseInterruptedBy } from "./session-interrupt.ts";
 import type {
   NotificationChannelDelivery,
   NotificationLevel,
@@ -7,6 +8,14 @@ import type {
   PluginTone,
   SessionOutcomeState,
 } from "@mira/ui-api";
+import { createScopedTranslator } from "./i18n/index.ts";
+import runtimeLogEn from "./locales/en/runtime-log.json";
+import runtimeLogZhCn from "./locales/zh-CN/runtime-log.json";
+
+const RUNTIME_LOG_CATALOGS = { en: runtimeLogEn, "zh-CN": runtimeLogZhCn };
+type RuntimeLogKey = Parameters<
+  ReturnType<typeof createScopedTranslator<typeof runtimeLogEn>>
+>[0];
 
 export interface RecordActivityEventInput {
   readonly source: string;
@@ -26,7 +35,7 @@ export interface RecordActivityEventInput {
 
 export interface RuntimeEventLoggerDeps {
   readonly kernel: Kernel;
-  readonly isEnglishLanguage: () => boolean;
+  readonly getLanguage: () => unknown;
   readonly recordEvent: (input: RecordActivityEventInput) => void;
 }
 
@@ -36,13 +45,24 @@ export function truncateLogText(raw: string, maxChars = 240): string {
   return `${singleLine.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
+const OUTCOME_TITLE_KEY: Record<SessionOutcomeState | "failed", RuntimeLogKey> = {
+  done: "session.outcome.done",
+  failed: "session.outcome.failed",
+  blocked: "session.outcome.blocked",
+  needs_user: "session.outcome.needs_user",
+  background: "session.outcome.background",
+  can_close: "session.outcome.can_close",
+};
+
 /**
  * Subscribes to high-signal Core lifecycle events so operational history is
  * automatically persisted into the unified runtime activity log for
  * troubleshooting without emitting desktop toasts or external pushes.
  */
 export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array<() => void> {
-  const { kernel, isEnglishLanguage, recordEvent } = deps;
+  const { kernel, getLanguage, recordEvent } = deps;
+  const translate = () =>
+    createScopedTranslator(RUNTIME_LOG_CATALOGS, getLanguage());
   const unsubs: Array<() => void> = [];
 
   const unattendedStateByScope = new Map<string, boolean>();
@@ -70,7 +90,7 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       const state = outcome.state;
       const summary = outcome.summary?.trim();
       if (!summary) return;
-      const isEn = isEnglishLanguage();
+      const t = translate();
       const level: NotificationLevel =
         state === "failed"
           ? "error"
@@ -85,24 +105,10 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
             : state === "done"
               ? "success"
               : "default";
-      const titleMapZh: Record<SessionOutcomeState | "failed", string> = {
-        done: "会话已完成",
-        failed: "会话执行失败",
-        blocked: "会话已阻塞",
-        needs_user: "会话等待你的确认",
-        background: "会话在后台继续运行",
-        can_close: "会话已收尾，可以关闭",
-      };
-      const titleMapEn: Record<SessionOutcomeState | "failed", string> = {
-        done: "Session completed",
-        failed: "Session failed",
-        blocked: "Session blocked",
-        needs_user: "Session needs your input",
-        background: "Session running in background",
-        can_close: "Session wrapped up",
-      };
-      const titleMap: Record<string, string> = isEn ? titleMapEn : titleMapZh;
-      const title = titleMap[state] ?? (isEn ? "Session status changed" : "会话状态已更新");
+      const titleKey =
+        OUTCOME_TITLE_KEY[state as SessionOutcomeState | "failed"] ??
+        "session.outcome.default";
+      const title = t(titleKey);
       recordEvent({
         source: "session",
         category: "session",
@@ -127,14 +133,14 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
     kernel.events.on<{ readonly key?: string }>("config.updated", (payload) => {
       const key = typeof payload?.key === "string" ? payload.key.trim() : "";
       if (!key) return;
-      const isEn = isEnglishLanguage();
+      const t = translate();
       recordEvent({
         source: "config",
         category: "runtime",
         level: "info",
         tone: "default",
-        title: isEn ? "Configuration updated" : "配置已更新",
-        message: isEn ? `Updated setting: ${key}` : `已更新配置项：${key}`,
+        title: t("config.updatedTitle"),
+        message: t("config.updatedMessage", { key }),
         details: { key },
         read: true,
       });
@@ -172,12 +178,13 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       ) {
         return;
       }
-      const isEn = isEnglishLanguage();
+      const t = translate();
       const itemLabel = ev.issueId
         ? ev.title && ev.title !== ev.issueId
           ? `${ev.issueId} (${truncateLogText(ev.title, 80)})`
           : ev.issueId
         : (ev.cwd ?? "autopilot");
+      const batch = ev.batch ?? "?";
       const payload = ev.payload ?? {};
       const baseDetails: Record<string, unknown> = {
         eventKind: kind,
@@ -201,15 +208,24 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
               : undefined,
           )
           .filter((id): id is string => Boolean(id));
+        const nextBatchLabel = nextBatch ?? "?";
         recordEvent({
           source: "autopilot",
           category: "autopilot",
           level: "needs-user",
           tone: "warning",
-          title: isEn ? "Autopilot waiting for batch approval" : "项目托管等待批间确认",
-          message: isEn
-            ? `Batch ${nextBatch ?? "?"} ready for approval (${candidateIds.length} candidates${candidateIds.length > 0 ? `: ${candidateIds.slice(0, 5).join(", ")}` : ""})`
-            : `第 ${nextBatch ?? "?"} 批待确认（${candidateIds.length} 个候选需求${candidateIds.length > 0 ? `：${candidateIds.slice(0, 5).join("、")}` : ""}）`,
+          title: t("autopilot.batchApprovalPendingTitle"),
+          message:
+            candidateIds.length > 0
+              ? t("autopilot.batchApprovalPendingMessageWithList", {
+                  batch: nextBatchLabel,
+                  count: candidateIds.length,
+                  list: candidateIds.slice(0, 5).join(t("common.listSeparator")),
+                })
+              : t("autopilot.batchApprovalPendingMessage", {
+                  batch: nextBatchLabel,
+                  count: candidateIds.length,
+                }),
           details: {
             ...baseDetails,
             nextBatch,
@@ -227,10 +243,8 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           category: "autopilot",
           level: "info",
           tone: "brand",
-          title: isEn ? "Autopilot issue started" : "项目托管已补位开工",
-          message: isEn
-            ? `Started ${itemLabel}`
-            : `已补位开工 ${itemLabel}`,
+          title: t("autopilot.itemStartedTitle"),
+          message: t("autopilot.itemStartedMessage", { item: itemLabel }),
           ...(sessionNav ? { navigate: sessionNav } : {}),
           details: baseDetails,
           read: true,
@@ -244,10 +258,8 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           category: "autopilot",
           level: "info",
           tone: "success",
-          title: isEn ? "Autopilot issue merged" : "项目托管需求已合并",
-          message: isEn
-            ? `Batch ${ev.batch ?? "?"} merged ${itemLabel}`
-            : `第 ${ev.batch ?? "?"} 批已合并 ${itemLabel}`,
+          title: t("autopilot.itemMergedTitle"),
+          message: t("autopilot.itemMergedMessage", { batch, item: itemLabel }),
           ...(sessionNav ? { navigate: sessionNav } : {}),
           details: baseDetails,
           read: true,
@@ -262,10 +274,12 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           category: "autopilot",
           level: "info",
           tone: "success",
-          title: isEn ? "Autopilot issue completed" : "项目托管需求已完成",
-          message: isEn
-            ? `Batch ${ev.batch ?? "?"} completed ${itemLabel} (${reason})`
-            : `第 ${ev.batch ?? "?"} 批已完成 ${itemLabel}（${reason}）`,
+          title: t("autopilot.itemCompletedTitle"),
+          message: t("autopilot.itemCompletedMessage", {
+            batch,
+            item: itemLabel,
+            reason,
+          }),
           ...(sessionNav ? { navigate: sessionNav } : {}),
           details: { ...baseDetails, reason },
           read: true,
@@ -281,15 +295,19 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
         const prNumber = typeof pr?.number === "number" ? pr.number : undefined;
         const prUrl = typeof pr?.url === "string" ? pr.url : undefined;
         const reason = typeof payload.reason === "string" ? payload.reason : "issue_still_open";
+        const prLabel = prNumber !== undefined ? `PR #${prNumber}` : "PR";
         recordEvent({
           source: "autopilot",
           category: "autopilot",
           level: "needs-user",
           tone: "brand",
-          title: isEn ? "Autopilot PR merged (task still active)" : "项目托管 PR 已合并（任务未完结）",
-          message: isEn
-            ? `Batch ${ev.batch ?? "?"} ${prNumber !== undefined ? `PR #${prNumber}` : "PR"} merged for ${itemLabel}, keeping session managed (${reason})`
-            : `第 ${ev.batch ?? "?"} 批 ${itemLabel} 的 ${prNumber !== undefined ? `PR #${prNumber}` : "PR"} 已合并，保持托管等待后续步骤（${reason}）`,
+          title: t("autopilot.itemPrMergedTitle"),
+          message: t("autopilot.itemPrMergedMessage", {
+            batch,
+            pr: prLabel,
+            item: itemLabel,
+            reason,
+          }),
           ...(sessionNav ? { navigate: sessionNav } : {}),
           details: {
             ...baseDetails,
@@ -309,15 +327,18 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
             : undefined;
         const prNumber = typeof pr?.number === "number" ? pr.number : undefined;
         const prUrl = typeof pr?.url === "string" ? pr.url : undefined;
+        const prLabel = prNumber !== undefined ? `PR #${prNumber}` : "PR";
         recordEvent({
           source: "autopilot",
           category: "autopilot",
           level: "info",
           tone: "brand",
-          title: isEn ? "Autopilot PR opened" : "项目托管已提交 PR",
-          message: isEn
-            ? `Batch ${ev.batch ?? "?"} opened ${prNumber !== undefined ? `PR #${prNumber}` : "PR"} for ${itemLabel}`
-            : `第 ${ev.batch ?? "?"} 批已为 ${itemLabel} 打开 ${prNumber !== undefined ? `PR #${prNumber}` : "PR"}`,
+          title: t("autopilot.prOpenTitle"),
+          message: t("autopilot.prOpenMessage", {
+            batch,
+            pr: prLabel,
+            item: itemLabel,
+          }),
           ...(prUrl
             ? { navigate: { kind: "url" as const, url: prUrl } }
             : sessionNav
@@ -339,10 +360,11 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           category: "autopilot",
           level: "info",
           tone: "default",
-          title: isEn ? "User interjected in autopilot session" : "用户在托管会话中插话",
-          message: isEn
-            ? `Batch ${ev.batch ?? "?"} user sent a message to ${itemLabel} (still managed)`
-            : `第 ${ev.batch ?? "?"} 批用户在 ${itemLabel} 中插话（保持托管）`,
+          title: t("autopilot.userInterjectedTitle"),
+          message: t("autopilot.userInterjectedMessage", {
+            batch,
+            item: itemLabel,
+          }),
           ...(sessionNav ? { navigate: sessionNav } : {}),
           details: baseDetails,
           read: true,
@@ -352,26 +374,23 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
 
       if (kind === "item_taken_over") {
         const reason = typeof payload.reason === "string" ? payload.reason : "user_command";
-        const reasonLabel = isEn
-          ? reason === "unattended_disabled"
-            ? "unattended mode disabled"
+        const reasonLabel =
+          reason === "unattended_disabled"
+            ? t("autopilot.takeoverReasonUnattendedDisabled")
             : reason === "user_command"
-              ? "manual takeover"
-              : "manual user message"
-          : reason === "unattended_disabled"
-            ? "无人值守已关闭"
-            : reason === "user_command"
-              ? "手动接管"
-              : "人工消息介入";
+              ? t("autopilot.takeoverReasonUserCommand")
+              : t("autopilot.takeoverReasonUserMessage");
         recordEvent({
           source: "autopilot",
           category: "autopilot",
           level: "info",
           tone: "warning",
-          title: isEn ? "Autopilot item taken over" : "项目托管需求已被接管",
-          message: isEn
-            ? `Batch ${ev.batch ?? "?"} handed off ${itemLabel} (${reasonLabel})`
-            : `第 ${ev.batch ?? "?"} 批 ${itemLabel} 已被接管（${reasonLabel}）`,
+          title: t("autopilot.itemTakenOverTitle"),
+          message: t("autopilot.itemTakenOverMessage", {
+            batch,
+            item: itemLabel,
+            reason: reasonLabel,
+          }),
           ...(sessionNav ? { navigate: sessionNav } : {}),
           details: { ...baseDetails, reason },
           read: true,
@@ -390,10 +409,14 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           category: "autopilot",
           level: "error",
           tone: "danger",
-          title: isEn ? "Autopilot item failed" : "项目托管需求执行失败",
-          message: isEn
-            ? `Batch ${ev.batch ?? "?"} failed ${itemLabel}${lastError ? `: ${lastError}` : ""}`
-            : `第 ${ev.batch ?? "?"} 批 ${itemLabel} 执行失败${lastError ? `：${lastError}` : ""}`,
+          title: t("autopilot.sessionFailedTitle"),
+          message: lastError
+            ? t("autopilot.sessionFailedMessageWithError", {
+                batch,
+                item: itemLabel,
+                error: lastError,
+              })
+            : t("autopilot.sessionFailedMessage", { batch, item: itemLabel }),
           ...(sessionNav ? { navigate: sessionNav } : {}),
           details: {
             ...baseDetails,
@@ -415,10 +438,14 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           category: "autopilot",
           level: "needs-user",
           tone: "warning",
-          title: isEn ? "Autopilot item blocked" : "项目托管需求已阻塞",
-          message: isEn
-            ? `Batch ${ev.batch ?? "?"} blocked on ${itemLabel}${summary ? `: ${summary}` : ""}`
-            : `第 ${ev.batch ?? "?"} 批 ${itemLabel} 已阻塞${summary ? `：${summary}` : ""}`,
+          title: t("autopilot.sessionBlockedTitle"),
+          message: summary
+            ? t("autopilot.sessionBlockedMessageWithSummary", {
+                batch,
+                item: itemLabel,
+                summary,
+              })
+            : t("autopilot.sessionBlockedMessage", { batch, item: itemLabel }),
           ...(sessionNav ? { navigate: sessionNav } : {}),
           details: {
             ...baseDetails,
@@ -436,10 +463,10 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           category: "autopilot",
           level: "needs-user",
           tone: "warning",
-          title: isEn ? "Autopilot paused a changed issue" : "需求有变，已暂停处理",
-          message: isEn
-            ? `${itemLabel} was ${closed ? "closed" : "marked as blocked"}; its thread is paused and changes are kept`
-            : `${itemLabel} 已被${closed ? "关闭" : "标为阻塞"}，对应会话已暂停，改动保留`,
+          title: t("autopilot.issueOnHoldTitle"),
+          message: closed
+            ? t("autopilot.issueOnHoldClosed", { item: itemLabel })
+            : t("autopilot.issueOnHoldBlocked", { item: itemLabel }),
           ...(sessionNav ? { navigate: sessionNav } : {}),
           details: { ...baseDetails, reason: payload.reason },
           read: false,
@@ -450,15 +477,27 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       if (kind === "session_stalled") {
         const idleMs = typeof payload.idleMs === "number" ? payload.idleMs : undefined;
         const idleSec = idleMs !== undefined ? Math.round(idleMs / 1000) : undefined;
+        const stoppedBy = parseInterruptedBy(payload.interruptedBy);
+        const stopped = stoppedBy
+          ? describeInterruptedBy(stoppedBy, getLanguage())
+          : undefined;
         recordEvent({
           source: "autopilot",
           category: "autopilot",
           level: "stalled",
           tone: "warning",
-          title: isEn ? "Autopilot session stalled" : "项目托管会话停滞",
-          message: isEn
-            ? `Batch ${ev.batch ?? "?"} ${itemLabel} idle without progress${idleSec !== undefined ? ` (${idleSec}s)` : ""}`
-            : `第 ${ev.batch ?? "?"} 批 ${itemLabel} 长时间无进展${idleSec !== undefined ? `（已空闲 ${idleSec} 秒）` : ""}`,
+          title: stopped
+            ? t("autopilot.sessionStoppedTitle")
+            : t("autopilot.sessionStalledTitle"),
+          message: stopped
+            ? `${itemLabel} · ${stopped}`
+            : idleSec !== undefined
+              ? t("autopilot.sessionStalledMessageWithIdle", {
+                  batch,
+                  item: itemLabel,
+                  seconds: idleSec,
+                })
+              : t("autopilot.sessionStalledMessage", { batch, item: itemLabel }),
           ...(sessionNav ? { navigate: sessionNav } : {}),
           details: {
             ...baseDetails,
@@ -476,16 +515,15 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           category: "autopilot",
           level: "needs-user",
           tone: "warning",
-          title: isEn
-            ? reason === "restart"
-              ? "Autopilot session interrupted by restart"
-              : "Autopilot session interrupted"
-            : reason === "restart"
-              ? "项目托管会话因重启中断"
-              : "项目托管会话已中断",
-          message: isEn
-            ? `Batch ${ev.batch ?? "?"} ${itemLabel} interrupted (${reason}), awaiting driver resume`
-            : `第 ${ev.batch ?? "?"} 批 ${itemLabel} 已中断（${reason}），等待驾驶员续推`,
+          title:
+            reason === "restart"
+              ? t("autopilot.sessionInterruptedRestartTitle")
+              : t("autopilot.sessionInterruptedTitle"),
+          message: t("autopilot.sessionInterruptedMessage", {
+            batch,
+            item: itemLabel,
+            reason,
+          }),
           ...(sessionNav ? { navigate: sessionNav } : {}),
           details: {
             ...baseDetails,
@@ -506,10 +544,17 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           category: "autopilot",
           level: "needs-user",
           tone: "warning",
-          title: isEn ? "Autopilot session waiting for answer" : "项目托管会话等待回复提问",
-          message: isEn
-            ? `Batch ${ev.batch ?? "?"} ${itemLabel} asked ${questionCount ?? 1} question(s)`
-            : `第 ${ev.batch ?? "?"} 批 ${itemLabel} 发起了提问${questionCount ? `（${questionCount} 项）` : ""}`,
+          title: t("autopilot.askPendingTitle"),
+          message: questionCount
+            ? t("autopilot.askPendingMessage", {
+                batch,
+                item: itemLabel,
+                count: questionCount,
+              })
+            : t("autopilot.askPendingMessageNoCount", {
+                batch,
+                item: itemLabel,
+              }),
           ...(sessionNav ? { navigate: sessionNav } : {}),
           details: {
             ...baseDetails,
@@ -531,15 +576,15 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           level: "needs-user",
           tone: "warning",
           title: userOnly
-            ? isEn
-              ? "Autopilot high-risk approval required"
-              : "项目托管等待高危人工审批"
-            : isEn
-              ? "Autopilot approval required"
-              : "项目托管等待操作审批",
-          message: isEn
-            ? `Batch ${ev.batch ?? "?"} ${itemLabel} requires approval${action ? ` (${action})` : ""}`
-            : `第 ${ev.batch ?? "?"} 批 ${itemLabel} 等待审批${action ? `（${action}）` : ""}`,
+            ? t("autopilot.approvalPendingHighRiskTitle")
+            : t("autopilot.approvalPendingTitle"),
+          message: action
+            ? t("autopilot.approvalPendingMessageWithAction", {
+                batch,
+                item: itemLabel,
+                action,
+              })
+            : t("autopilot.approvalPendingMessage", { batch, item: itemLabel }),
           ...(sessionNav ? { navigate: sessionNav } : {}),
           details: {
             ...baseDetails,
@@ -580,10 +625,12 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           category: "autopilot",
           level: "info",
           tone: "brand",
-          title: isEn ? "Autopilot driver changed" : "项目托管已更换驾驶员",
-          message: isEn
-            ? `Project ${itemLabel}: switched driver from "${fromLabel}" to "${toLabel}"`
-            : `项目 ${itemLabel}：驾驶员已从「${fromLabel}」切换为「${toLabel}」`,
+          title: t("autopilot.driverChangedTitle"),
+          message: t("autopilot.driverChangedMessage", {
+            item: itemLabel,
+            from: fromLabel,
+            to: toLabel,
+          }),
           details: {
             ...baseDetails,
             ...(from ? { from } : {}),
@@ -613,17 +660,18 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       readonly cwd?: string;
     }>("automation.run.started", (run) => {
       if (!run?.id || !run.automationId || run.trigger === "dryRun") return;
-      const isEn = isEnglishLanguage();
+      const t = translate();
       const name = resolveAutomationName(run.automationId);
       recordEvent({
         source: "automation",
         category: "automation",
         level: "info",
         tone: "default",
-        title: isEn ? "Automation started" : "自动化开始执行",
-        message: isEn
-          ? `${name} started (${run.trigger ?? "schedule"})`
-          : `「${name}」开始执行（触发方式：${run.trigger ?? "schedule"}）`,
+        title: t("automation.startedTitle"),
+        message: t("automation.startedMessage", {
+          name,
+          trigger: run.trigger ?? "schedule",
+        }),
         details: {
           automationId: run.automationId,
           runId: run.id,
@@ -652,7 +700,7 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
         return;
       }
       if (run.status === "skipped" && (run.skipCount ?? 1) > 1) return;
-      const isEn = isEnglishLanguage();
+      const t = translate();
       const name = resolveAutomationName(run.automationId);
       const durationMs =
         typeof run.startedAt === "number" && typeof run.finishedAt === "number"
@@ -665,33 +713,27 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       const isFailure = run.status === "error" || run.status === "timeout";
       const errText = run.error ? truncateLogText(run.error, 180) : undefined;
       const title = isFailure
-        ? isEn
-          ? run.status === "timeout"
-            ? "Automation timed out"
-            : "Automation failed"
-          : run.status === "timeout"
-            ? "自动化执行超时"
-            : "自动化执行失败"
+        ? run.status === "timeout"
+          ? t("automation.timedOutTitle")
+          : t("automation.failedTitle")
         : run.status === "cancelled"
-          ? isEn
-            ? "Automation cancelled"
-            : "自动化已取消"
+          ? t("automation.cancelledTitle")
           : run.status === "skipped"
-            ? isEn
-              ? "Automation skipped"
-              : "自动化本次已跳过"
-            : isEn
-              ? "Automation finished"
-              : "自动化执行完成";
+            ? t("automation.skippedTitle")
+            : t("automation.finishedTitle");
       recordEvent({
         source: "automation",
         category: "automation",
         level: isFailure ? "error" : "info",
         tone: isFailure ? "danger" : run.status === "ok" ? "success" : "warning",
         title,
-        message: isEn
-          ? `${name} ${run.status}${errText ? `: ${errText}` : ""}`
-          : `「${name}」状态：${run.status}${errText ? `（${errText}）` : ""}`,
+        message: errText
+          ? t("automation.finishedMessageWithError", {
+              name,
+              status: run.status,
+              error: errText,
+            })
+          : t("automation.finishedMessage", { name, status: run.status }),
         ...(firstSessionId
           ? { navigate: { kind: "session" as const, sessionId: firstSessionId } }
           : {}),
@@ -728,28 +770,23 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       const prev = unattendedStateByScope.get(scope);
       if (prev === payload.on) return;
       unattendedStateByScope.set(scope, payload.on);
-      const isEn = isEnglishLanguage();
+      const t = translate();
       const isGlobal = scope === "all";
-      const scopeLabel = isGlobal ? (isEn ? "global" : "全局") : scope;
+      const scopeLabel = isGlobal ? t("unattended.scopeGlobal") : scope;
+      const note = payload.state?.note ? truncateLogText(payload.state.note, 120) : undefined;
       recordEvent({
         source: "unattended",
         category: "runtime",
         level: "info",
         tone: payload.on ? "brand" : "default",
         title: payload.on
-          ? isEn
-            ? "Unattended mode enabled"
-            : "无人值守已开启"
-          : isEn
-            ? "Unattended mode disabled"
-            : "无人值守已关闭",
+          ? t("unattended.enabledTitle")
+          : t("unattended.disabledTitle"),
         message: payload.on
-          ? isEn
-            ? `Enabled unattended mode (${scopeLabel})${payload.state?.note ? `: ${truncateLogText(payload.state.note, 120)}` : ""}`
-            : `已开启无人值守（范围：${scopeLabel}）${payload.state?.note ? `：${truncateLogText(payload.state.note, 120)}` : ""}`
-          : isEn
-            ? `Disabled unattended mode (${scopeLabel})`
-            : `已关闭无人值守（范围：${scopeLabel}）`,
+          ? note
+            ? t("unattended.enabledMessageWithNote", { scope: scopeLabel, note })
+            : t("unattended.enabledMessage", { scope: scopeLabel })
+          : t("unattended.disabledMessage", { scope: scopeLabel }),
         ...(!isGlobal ? { navigate: { kind: "session" as const, sessionId: scope } } : {}),
         details: {
           scope,
@@ -787,7 +824,7 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       const sig = `${delivery.state}:${pr.state}:${pr.number ?? ""}`;
       if (lastDeliverySigBySession.get(sessionId) === sig) return;
       lastDeliverySigBySession.set(sessionId, sig);
-      const isEn = isEnglishLanguage();
+      const t = translate();
       const prLabel = pr.number !== undefined ? `PR #${pr.number}` : "PR";
       recordEvent({
         source: "session",
@@ -796,15 +833,15 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
         tone: pr.state === "merged" ? "success" : "brand",
         title:
           pr.state === "merged"
-            ? isEn
-              ? "Session PR merged"
-              : "会话 PR 已合并"
-            : isEn
-              ? "Session delivery updated"
-              : "会话交付状态已更新",
-        message: isEn
-          ? `${prLabel} is ${pr.state}${pr.title ? ` (${truncateLogText(pr.title, 100)})` : ""}`
-          : `${prLabel} 状态：${pr.state}${pr.title ? `（${truncateLogText(pr.title, 100)}）` : ""}`,
+            ? t("session.delivery.prMergedTitle")
+            : t("session.delivery.updatedTitle"),
+        message: pr.title
+          ? t("session.delivery.messageWithTitle", {
+              pr: prLabel,
+              state: pr.state,
+              title: truncateLogText(pr.title, 100),
+            })
+          : t("session.delivery.message", { pr: prLabel, state: pr.state }),
         navigate: pr.url ? { kind: "url", url: pr.url } : { kind: "session", sessionId },
         details: {
           sessionId,
@@ -845,7 +882,7 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       if (!sessionId || !ev?.type) return;
 
       if (ev.type === "model.fallback") {
-        const isEn = isEnglishLanguage();
+        const t = translate();
         const reason = typeof ev.reason === "string" ? truncateLogText(ev.reason, 180) : "";
         const isRevert = ev.direction === "revert" || /reverted to primary/i.test(reason);
         recordEvent({
@@ -854,15 +891,18 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           level: "info",
           tone: isRevert ? "success" : "warning",
           title: isRevert
-            ? isEn
-              ? "Reverted to primary model"
-              : "已自动切回主模型"
-            : isEn
-              ? "Model fallback switched"
-              : "已自动切换备用模型",
-          message: isEn
-            ? `${ev.from ?? "?"} → ${ev.to ?? "?"}${reason ? ` (${reason})` : ""}`
-            : `${ev.from ?? "?"} → ${ev.to ?? "?"}${reason ? `（${reason}）` : ""}`,
+            ? t("session.modelFallback.revertedTitle")
+            : t("session.modelFallback.switchedTitle"),
+          message: reason
+            ? t("session.modelFallback.messageWithReason", {
+                from: ev.from ?? "?",
+                to: ev.to ?? "?",
+                reason,
+              })
+            : t("session.modelFallback.message", {
+                from: ev.from ?? "?",
+                to: ev.to ?? "?",
+              }),
           navigate: { kind: "session", sessionId },
           details: {
             sessionId,
@@ -881,18 +921,24 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
         const attempt = typeof ev.attempt === "number" ? ev.attempt : 1;
         const delayMs = typeof ev.delayMs === "number" ? ev.delayMs : undefined;
         if (attempt > 1 && (delayMs === undefined || delayMs < 15_000)) return;
-        const isEn = isEnglishLanguage();
+        const t = translate();
         const reason = typeof ev.reason === "string" ? truncateLogText(ev.reason, 180) : "";
         const delaySec = delayMs !== undefined ? Math.round(delayMs / 1000) : undefined;
+        const attemptLabel = `${attempt}${ev.maxAttempts ? `/${ev.maxAttempts}` : ""}`;
+        const delaySuffix =
+          delaySec !== undefined ? t("session.retry.delaySuffix", { seconds: delaySec }) : "";
+        const reasonSuffix = reason ? t("session.retry.reasonSuffix", { reason }) : "";
         recordEvent({
           source: "session",
           category: "session",
           level: "info",
           tone: "warning",
-          title: isEn ? "Session retry scheduled" : "会话已安排自动重试",
-          message: isEn
-            ? `Attempt ${attempt}${ev.maxAttempts ? `/${ev.maxAttempts}` : ""}${delaySec !== undefined ? ` in ${delaySec}s` : ""}${reason ? `: ${reason}` : ""}`
-            : `第 ${attempt}${ev.maxAttempts ? `/${ev.maxAttempts}` : ""} 次重试${delaySec !== undefined ? `（等待 ${delaySec} 秒）` : ""}${reason ? `：${reason}` : ""}`,
+          title: t("session.retry.title"),
+          message: t("session.retry.message", {
+            attempt: attemptLabel,
+            delay: delaySuffix,
+            reason: reasonSuffix,
+          }),
           navigate: { kind: "session", sessionId },
           details: {
             sessionId,
@@ -907,7 +953,7 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       }
 
       if (ev.type === "approval_requested" || ev.type === "approval.request") {
-        const isEn = isEnglishLanguage();
+        const t = translate();
         const requestId =
           typeof ev.requestId === "string"
             ? ev.requestId
@@ -922,15 +968,11 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           level: "needs-user",
           tone: "warning",
           title: userOnly
-            ? isEn
-              ? "High-risk approval requested"
-              : "等待高危操作人工审批"
-            : isEn
-              ? "Approval requested"
-              : "会话请求操作审批",
-          message: isEn
-            ? `Action ${action ?? "operation"} requires approval`
-            : `操作 ${action ?? "未知操作"} 等待审批`,
+            ? t("session.approval.highRiskTitle")
+            : t("session.approval.title"),
+          message: t("session.approval.message", {
+            action: action ?? t("session.approval.defaultAction"),
+          }),
           navigate: { kind: "session", sessionId },
           details: {
             sessionId,
@@ -952,16 +994,27 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       readonly decision?: { readonly kind?: string };
     }>("session.approval.resolved", (payload) => {
       if (!payload?.sessionId || !payload.status) return;
-      const isEn = isEnglishLanguage();
+      const t = translate();
+      const statusLabel =
+        payload.status === "allowed"
+          ? t("session.approvalResolved.statusAllowed")
+          : payload.status === "denied"
+            ? t("session.approvalResolved.statusDenied")
+            : t("session.approvalResolved.statusExpired");
       recordEvent({
         source: "session",
         category: "session",
         level: "info",
         tone: payload.status === "allowed" ? "success" : "warning",
-        title: isEn ? "Approval resolved" : "审批已处理",
-        message: isEn
-          ? `Approval ${payload.requestId ?? ""} ${payload.status}`.trim()
-          : `审批 ${payload.requestId ?? ""} 已${payload.status === "allowed" ? "放行" : payload.status === "denied" ? "拒绝" : "过期"}`.trim(),
+        title: t("session.approvalResolved.title"),
+        message: payload.requestId
+          ? t("session.approvalResolved.message", {
+              requestId: payload.requestId,
+              status: statusLabel,
+            })
+          : t("session.approvalResolved.messageNoId", {
+              status: statusLabel,
+            }),
         navigate: { kind: "session", sessionId: payload.sessionId },
         details: {
           sessionId: payload.sessionId,
@@ -983,7 +1036,7 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       readonly findings?: readonly { readonly rule?: string; readonly message?: string }[];
     }>("change.gate.updated", (verdict) => {
       if (!verdict?.key || typeof verdict.allowed !== "boolean") return;
-      const isEn = isEnglishLanguage();
+      const t = translate();
       const findings = Array.isArray(verdict.findings) ? verdict.findings : [];
       const rules = findings
         .map((f) => f.rule)
@@ -995,19 +1048,20 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
         level: verdict.allowed ? "info" : "needs-user",
         tone: verdict.allowed ? "success" : "warning",
         title: verdict.allowed
-          ? isEn
-            ? "Change gate passed"
-            : "改动门禁已通过"
-          : isEn
-            ? "Change gate blocked"
-            : "改动门禁拦截高危变更",
+          ? t("changeGate.passedTitle")
+          : t("changeGate.blockedTitle"),
         message: verdict.allowed
-          ? isEn
-            ? `${verdict.key} passed change gate`
-            : `${verdict.key} 已通过改动门禁`
-          : isEn
-            ? `${verdict.key} matched ${findings.length} high-risk finding(s)${rules.length > 0 ? `: ${rules.join(", ")}` : ""}`
-            : `${verdict.key} 命中 ${findings.length} 项高危规则${rules.length > 0 ? `：${rules.join("、")}` : ""}`,
+          ? t("changeGate.passedMessage", { key: verdict.key })
+          : rules.length > 0
+            ? t("changeGate.blockedMessageWithRules", {
+                key: verdict.key,
+                count: findings.length,
+                rules: rules.join(t("common.listSeparator")),
+              })
+            : t("changeGate.blockedMessage", {
+                key: verdict.key,
+                count: findings.length,
+              }),
         details: {
           key: verdict.key,
           ...(verdict.revision ? { revision: verdict.revision } : {}),
@@ -1028,23 +1082,30 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       readonly reason?: string;
     }>("team.gate.updated", (payload) => {
       if (!payload?.runId || !payload.stepId || !payload.status) return;
-      const isEn = isEnglishLanguage();
+      const t = translate();
       const blocked = payload.status === "blocked";
+      const statusLabel = blocked
+        ? t("teamGate.statusBlocked")
+        : t("teamGate.statusPassed");
+      const reason = payload.reason ? truncateLogText(payload.reason, 160) : undefined;
       recordEvent({
         source: "team",
         category: "runtime",
         level: blocked ? "needs-user" : "info",
         tone: blocked ? "warning" : "success",
-        title: blocked
-          ? isEn
-            ? "Team gate blocked"
-            : "团队门禁已拦截"
-          : isEn
-            ? "Team gate passed"
-            : "团队门禁已通过",
-        message: isEn
-          ? `Run ${payload.runId} step ${payload.stepId} ${payload.status}${payload.reason ? `: ${truncateLogText(payload.reason, 160)}` : ""}`
-          : `团队任务 ${payload.runId} 步骤 ${payload.stepId} ${blocked ? "被拦截" : "已通过"}${payload.reason ? `：${truncateLogText(payload.reason, 160)}` : ""}`,
+        title: blocked ? t("teamGate.blockedTitle") : t("teamGate.passedTitle"),
+        message: reason
+          ? t("teamGate.messageWithReason", {
+              runId: payload.runId,
+              stepId: payload.stepId,
+              status: statusLabel,
+              reason,
+            })
+          : t("teamGate.message", {
+              runId: payload.runId,
+              stepId: payload.stepId,
+              status: statusLabel,
+            }),
         details: {
           runId: payload.runId,
           stepId: payload.stepId,
@@ -1065,17 +1126,22 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       readonly error?: string;
     }>("team.guard.audit", (entry) => {
       if (!entry?.hookId) return;
-      const isEn = isEnglishLanguage();
+      const t = translate();
       const err = entry.error ? truncateLogText(entry.error, 180) : undefined;
+      const tool = entry.toolName ?? t("teamGuard.defaultTool");
       recordEvent({
         source: "team",
         category: "runtime",
         level: "error",
         tone: "warning",
-        title: isEn ? "Team lead guard fail-open" : "团队主控护栏异常放行",
-        message: isEn
-          ? `Guard ${entry.hookId} failed open for ${entry.toolName ?? "tool"}${err ? `: ${err}` : ""}`
-          : `护栏 ${entry.hookId} 对 ${entry.toolName ?? "工具"} 异常放行${err ? `：${err}` : ""}`,
+        title: t("teamGuard.title"),
+        message: err
+          ? t("teamGuard.messageWithError", {
+              hookId: entry.hookId,
+              tool,
+              error: err,
+            })
+          : t("teamGuard.message", { hookId: entry.hookId, tool }),
         ...(entry.sessionId
           ? { navigate: { kind: "session" as const, sessionId: entry.sessionId } }
           : {}),
@@ -1104,7 +1170,7 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       }[];
     }>("model.health.updated", (payload) => {
       if (!Array.isArray(payload?.entries)) return;
-      const isEn = isEnglishLanguage();
+      const t = translate();
       const nextMap = new Map<string, string>();
       for (const entry of payload.entries) {
         const target =
@@ -1120,15 +1186,20 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           entry.kind !== "quota-exhausted" &&
           entry.kind !== "auth-or-region"
         ) {
+          const reason = entry.reason ? truncateLogText(entry.reason, 160) : undefined;
           recordEvent({
             source: "model",
             category: "runtime",
             level: "info",
             tone: "warning",
-            title: isEn ? "Model entered cooldown" : "模型已进入熔断冷却",
-            message: isEn
-              ? `${target} marked ${entry.kind}${entry.reason ? `: ${truncateLogText(entry.reason, 160)}` : ""}`
-              : `${target} 进入冷却（${entry.kind}）${entry.reason ? `：${truncateLogText(entry.reason, 160)}` : ""}`,
+            title: t("modelHealth.cooldownTitle"),
+            message: reason
+              ? t("modelHealth.cooldownMessageWithReason", {
+                  target,
+                  kind: entry.kind,
+                  reason,
+                })
+              : t("modelHealth.cooldownMessage", { target, kind: entry.kind }),
             details: {
               target,
               kind: entry.kind,
@@ -1146,10 +1217,11 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
             category: "runtime",
             level: "info",
             tone: "success",
-            title: isEn ? "Model health recovered" : "模型健康状态已恢复",
-            message: isEn
-              ? `${target} cleared from cooldown (${prevKind})`
-              : `${target} 已解除冷却（原原因：${prevKind}）`,
+            title: t("modelHealth.recoveredTitle"),
+            message: t("modelHealth.recoveredMessage", {
+              target,
+              kind: prevKind,
+            }),
             details: { target, previousKind: prevKind },
             read: true,
           });
@@ -1165,17 +1237,18 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
     kernel.events.on<{
       readonly changedPaths?: readonly string[];
     }>("plugin.reloaded", (state) => {
-      const isEn = isEnglishLanguage();
+      const t = translate();
       const paths = Array.isArray(state?.changedPaths) ? state.changedPaths : [];
       recordEvent({
         source: "plugin",
         category: "runtime",
         level: "info",
         tone: "success",
-        title: isEn ? "Plugins reloaded" : "插件已重新加载",
-        message: isEn
-          ? `Reloaded plugins${paths.length > 0 ? ` (${paths.length} changed paths)` : ""}`
-          : `插件重载完成${paths.length > 0 ? `（涉及 ${paths.length} 个变更路径）` : ""}`,
+        title: t("plugin.reloadedTitle"),
+        message:
+          paths.length > 0
+            ? t("plugin.reloadedMessageWithCount", { count: paths.length })
+            : t("plugin.reloadedMessage"),
         details: {
           changedCount: paths.length,
           ...(paths.length > 0 ? { changedPaths: paths.slice(0, 10) } : {}),
@@ -1208,7 +1281,7 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       } else {
         lastRemoteSig = sig;
       }
-      const isEn = isEnglishLanguage();
+      const t = translate();
       const addr = status.host && status.port ? `${status.host}:${status.port}` : undefined;
       recordEvent({
         source: "remote",
@@ -1216,25 +1289,17 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
         level: err ? "error" : "info",
         tone: err ? "danger" : status.listening ? "success" : "default",
         title: err
-          ? isEn
-            ? "Remote access error"
-            : "远程访问监听异常"
+          ? t("remote.errorTitle")
           : status.listening
-            ? isEn
-              ? "Remote access listening"
-              : "远程访问已开启监听"
-            : isEn
-              ? "Remote access stopped"
-              : "远程访问已停止",
+            ? t("remote.listeningTitle")
+            : t("remote.stoppedTitle"),
         message: err
           ? err
           : status.listening
-            ? isEn
-              ? `Listening on ${addr ?? "private network"}`
-              : `正在监听 ${addr ?? "私网地址"}`
-            : isEn
-              ? "Remote listener is not running"
-              : "远程监听未运行",
+            ? t("remote.listeningMessage", {
+                address: addr ?? t("remote.defaultAddress"),
+              })
+            : t("remote.stoppedMessage"),
         details: {
           enabled: status.enabled,
           listening: Boolean(status.listening),
@@ -1268,7 +1333,7 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
         knownDevices = next;
         return;
       }
-      const isEn = isEnglishLanguage();
+      const t = translate();
       for (const [id, info] of next) {
         const prev = knownDevices.get(id);
         if (!prev && !info.revoked) {
@@ -1277,8 +1342,8 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
             category: "runtime",
             level: "info",
             tone: "success",
-            title: isEn ? "Remote device paired" : "已配对新远程设备",
-            message: isEn ? `Paired device: ${info.name}` : `已配对设备：${info.name}`,
+            title: t("device.pairedTitle"),
+            message: t("device.pairedMessage", { name: info.name }),
             details: { deviceId: id, name: info.name, action: "paired" },
             read: true,
           });
@@ -1288,8 +1353,8 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
             category: "runtime",
             level: "info",
             tone: "warning",
-            title: isEn ? "Remote device revoked" : "已吊销远程设备",
-            message: isEn ? `Revoked device: ${info.name}` : `已吊销设备：${info.name}`,
+            title: t("device.revokedTitle"),
+            message: t("device.revokedMessage", { name: info.name }),
             details: { deviceId: id, name: info.name, action: "revoked" },
             read: true,
           });
@@ -1322,7 +1387,7 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       if (lastDaemonSig === sig) return;
       const prevParts = lastDaemonSig.split(":");
       lastDaemonSig = sig;
-      const isEn = isEnglishLanguage();
+      const t = translate();
       const prevInstalled = prevParts[0] === "true";
       const prevUpgradeTo = prevParts[2] ?? "";
       if (upgradeTo && upgradeTo !== prevUpgradeTo) {
@@ -1331,10 +1396,8 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           category: "runtime",
           level: "info",
           tone: "brand",
-          title: isEn ? "Daemon upgrade staged" : "后台服务已进入升级切换",
-          message: isEn
-            ? `Upgrading daemon to v${upgradeTo}`
-            : `后台服务正在升级至 v${upgradeTo}`,
+          title: t("daemon.upgradeStagedTitle"),
+          message: t("daemon.upgradeStagedMessage", { version: upgradeTo }),
           details: {
             fromVersion: status.pendingUpgrade?.fromVersion ?? status.version,
             toVersion: upgradeTo,
@@ -1351,19 +1414,14 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           level: "info",
           tone: status.installed ? "success" : "default",
           title: status.installed
-            ? isEn
-              ? "Background daemon installed"
-              : "已安装后台常驻服务"
-            : isEn
-              ? "Background daemon uninstalled"
-              : "已卸载后台常驻服务",
+            ? t("daemon.installedTitle")
+            : t("daemon.uninstalledTitle"),
           message: status.installed
-            ? isEn
-              ? `Daemon installed (${status.mode ?? "daemon"}, v${status.version ?? "?"})`
-              : `后台常驻服务已安装（${status.mode ?? "daemon"}，v${status.version ?? "?"}）`
-            : isEn
-              ? "Background daemon removed"
-              : "后台常驻服务已移除",
+            ? t("daemon.installedMessage", {
+                mode: status.mode ?? "daemon",
+                version: status.version ?? "?",
+              })
+            : t("daemon.uninstalledMessage"),
           details: {
             installed: status.installed,
             running: Boolean(status.running),
@@ -1380,10 +1438,8 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
           category: "runtime",
           level: "info",
           tone: "warning",
-          title: isEn ? "Daemon waiting to restart" : "后台服务等待回合结束后重启",
-          message: isEn
-            ? "Draining active turns before daemon restart"
-            : "正在等待进行中的回合收口后重启后台服务",
+          title: t("daemon.pendingRestartTitle"),
+          message: t("daemon.pendingRestartMessage"),
           details: {
             installed: status.installed,
             pendingRestart: true,
@@ -1402,16 +1458,14 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
     }>("secretary.dispatch.created", (payload) => {
       const sessionId = payload?.sessionId;
       if (!sessionId) return;
-      const isEn = isEnglishLanguage();
+      const t = translate();
       recordEvent({
         source: "secretary",
         category: "session",
         level: "info",
         tone: "default",
-        title: isEn ? "Secretary dispatched task" : "秘书已派发任务",
-        message: isEn
-          ? `Dispatched work to session ${sessionId}`
-          : `已向会话 ${sessionId} 派发任务`,
+        title: t("secretary.dispatchedTitle"),
+        message: t("secretary.dispatchedMessage", { sessionId }),
         navigate: { kind: "session", sessionId },
         details: { sessionId },
         read: true,

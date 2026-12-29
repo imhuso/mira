@@ -1,0 +1,13 @@
+{
+  "timeline": {
+    "contractPublished": "契约 {{id}} 已发布 (v{{version}})",
+    "contractUpdated": "契约 {{id}} 已更新到 v{{version}}"
+  },
+  "rigor": {
+    "lowerAction": "下调严谨度至 {{to}}",
+    "lowerSummary": "请求将当前提交 {{shortSha}} 的严谨度下调为「{{to}}」，理由：{{reason}}{{conflictPart}}（提交变更后自动失效）。",
+    "lowerConflictPart": "；涉及提交与作者模型：{{conflictSummary}}",
+    "lowerPendingMessage": "已发起严谨度下调审批卡片（{{shortSha}} → {{to}}），等待用户在会话中批准。",
+    "lowerDeniedMessage": "用户未批准下调严谨度。"
+  }
+}

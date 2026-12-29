@@ -5,9 +5,12 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   APPROVAL_BLOCKING_OVERLAY_SELECTOR,
+  approvalRequiresClick,
   type DecisionSurface,
+  hasUnsentDraft,
   intentKeyForKind,
   parseApprovalInfo,
+  parseMergeApprovalDetail,
   resolveApprovalShortcut,
 } from "../../lib/approval-display.ts";
 import { useLayoutMode } from "../../lib/layout-mode.ts";
@@ -21,11 +24,12 @@ import { usePendingAsksStore, usePendingDecisions } from "../../store/pending-de
 import { usePluginAppsStore } from "../../store/plugin-apps-store.ts";
 import { type ApprovalItem, useSessionStore } from "../../store/session-store.ts";
 import { useSettingsStore } from "../../store/settings-store.ts";
-import { ApprovalCard, parseMergeApprovalDetail } from "../stream/ApprovalCard.tsx";
+import { ApprovalCard } from "../stream/ApprovalCard.tsx";
 import { AskFormCard } from "../stream/AskFormCard.tsx";
 import { Dialog, DialogHeader } from "../ui/dialog.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { StatusDot } from "../ui/status-dot.tsx";
+import { McpSignInCard } from "./McpSignInCard.tsx";
 
 function describeDecision(decision: PendingDecision, t: TFunction): string {
   if (isPendingAsk(decision)) {
@@ -71,6 +75,17 @@ export function DecisionCard({
     [respondApproval],
   );
 
+  if (isPendingAsk(decision) && decision.mcpSignIn) {
+    return (
+      <McpSignInCard
+        key={decision.askId}
+        target={decision.mcpSignIn}
+        description={decision.description}
+        surface={surface}
+        onDismiss={() => reply(decision, { cancelled: true })}
+      />
+    );
+  }
   if (isPendingAsk(decision)) {
     return (
       <AskFormCard
@@ -233,22 +248,30 @@ export const DecisionDock = memo(function DecisionDock({
   const current = decisions[0];
   const source = useDecisionSource(current);
 
-  // ↩ allow once | ⇧↩ allow for session | Esc deny (plus ⌘↩ / ⇧⌘↩ / ⌘⌫ aliases).
-  // Off in `compact`, where only a summary is visible.
+  // ↩ allow once | ⇧↩ allow for session | Esc deny (plus ⌘↩ / ⇧⌘↩ / ⌘⌫ aliases); merges and
+  // high-risk operations cannot be allowed this way. Off in `compact`, where only a summary is
+  // visible.
   useEffect(() => {
     if (compact || settingsOpen || !current || isPendingAsk(current) || current.submitting) return;
+    const clickRequired = approvalRequiresClick(current);
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
+      const inComposer = Boolean(target?.closest("[data-composer-dropzone]"));
+      const hasDraft = hasUnsentDraft();
       const decision = resolveApprovalShortcut(e, {
         hasBlockingOverlay: document.querySelector(APPROVAL_BLOCKING_OVERLAY_SELECTOR) !== null,
         inEditable: Boolean(target?.closest("input, textarea, [contenteditable='true']")),
-        inComposer: Boolean(target?.closest("[data-composer-dropzone]")),
+        inComposer,
+        inEmptyComposer: inComposer && !hasDraft,
+        hasDraft,
+        clickRequired,
         inInteractive: Boolean(
           target?.closest("button, a, select, [role='button'], [role='menuitem']"),
         ),
       });
       if (!decision) return;
       e.preventDefault();
+      if (decision.kind === "click-required") return;
       void respondApproval(current.sessionId, current.id, decision);
     };
     window.addEventListener("keydown", onKeyDown);

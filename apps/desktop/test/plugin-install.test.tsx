@@ -59,7 +59,7 @@ async function openDetail(id: string) {
 }
 
 describe("online plugin install", () => {
-  it("installs from an address, disabled unless asked", async () => {
+  it("installs from an address and enables it by default", async () => {
     const input = await openDialog();
     fireEvent.change(input, { target: { value: " owner/repo/thing " } });
     await act(async () => {
@@ -67,12 +67,12 @@ describe("online plugin install", () => {
     });
     expect(dispatch).toHaveBeenCalledWith({
       name: "plugin.add",
-      payload: { source: "owner/repo/thing", enable: false },
+      payload: { source: "owner/repo/thing", enable: true },
     });
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Plugin source" })).toBeNull());
   });
 
-  it("one-click installs an official plugin and enables it when chosen", async () => {
+  it("one-click installs an official plugin and leaves it disabled when chosen", async () => {
     list = [...list, plugin("weixin", false)];
     await openDialog();
     await screen.findByRole("button", { name: "WeChat is installed" });
@@ -82,7 +82,7 @@ describe("online plugin install", () => {
     });
     expect(dispatch).toHaveBeenCalledWith({
       name: "plugin.add",
-      payload: { source: "imhuso/mira-plugins/telegram", enable: true },
+      payload: { source: "imhuso/mira-plugins/telegram", enable: false },
     });
   });
 

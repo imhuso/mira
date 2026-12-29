@@ -7,7 +7,6 @@ import type { AgentRecord } from "@mira/store-api";
 import type { GitService } from "./git-service.ts";
 import type { HookHandler, HookInvocation, HookVerdict } from "./hook-service.ts";
 import {
-  isEnglishUiLanguage,
   resolveDefaultWorktreeDir,
   resolveMiraHomeDir,
   type MiraConfigStore,
@@ -1420,7 +1419,6 @@ function resolveProjectWorktreeHintDir(
 }
 
 function formatMainCheckoutWriteBlock(options: {
-  readonly isEn: boolean;
   readonly mainRepoRoot: string;
   readonly expectedDir?: string;
   readonly fallbackWorktreeDir: string;
@@ -1431,7 +1429,6 @@ function formatMainCheckoutWriteBlock(options: {
   readonly hitCount: number;
 }): string {
   const {
-    isEn,
     mainRepoRoot,
     expectedDir,
     fallbackWorktreeDir,
@@ -1441,33 +1438,21 @@ function formatMainCheckoutWriteBlock(options: {
     snippet,
     hitCount,
   } = options;
-  const what = isEn
-    ? action === "write"
+  const what =
+    action === "write"
       ? "cannot write directly to the main checkout"
       : action === "bash"
         ? "cannot run mutating bash commands on the main checkout"
-        : "cannot mutate the main checkout via eval"
-    : action === "write"
-      ? "禁止直接写入仓库主检出"
-      : action === "bash"
-        ? "禁止在仓库主检出执行修改类 bash 命令"
-        : "禁止通过 eval 修改仓库主检出";
-  const strictPrefixEn = isStrict
+        : "cannot mutate the main checkout via eval";
+  const strictPrefix = isStrict
     ? `Repository "${mainRepoRoot}" has strict main-checkout protection enabled. `
     : "";
-  const targetAdviceEn = expectedDir
+  const targetAdvice = expectedDir
     ? `Write to "${expectedDir}" instead (or ask the lead session to re-dispatch with \`isolated: true\`).`
     : `Write to an isolated worktree under "${fallbackWorktreeDir}" instead (the lead session should re-dispatch this task with \`isolated: true\`; otherwise limit yourself to read-only operations).`;
-  const targetAdviceZh = expectedDir
-    ? `应写到「${expectedDir}」（或请主会话以 \`isolated: true\` 重新派发）。`
-    : `应写到独立工作副本目录「${fallbackWorktreeDir}」（请主会话以 \`isolated: true\` 重新派发此任务；否则只做只读操作）。`;
-  const base = isEn
-    ? `${strictPrefixEn}Subagent "${agentName}" ${what} "${mainRepoRoot}" (blocked: \`${snippet}\`). ${targetAdviceEn}`
-    : `队员「${agentName}」${what}「${mainRepoRoot}」（被拦截：\`${snippet}\`）；${targetAdviceZh}`;
+  const base = `${strictPrefix}Subagent "${agentName}" ${what} "${mainRepoRoot}" (blocked: \`${snippet}\`). ${targetAdvice}`;
   if (hitCount < 2) return base;
-  return isEn
-    ? `${base} Blocked repeatedly (${hitCount} times): stop all write attempts now and report back to the lead session.`
-    : `${base} 已重复拦截 ${hitCount} 次，请立即停止写操作并向主会话汇报。`;
+  return `${base} Blocked repeatedly (${hitCount} times): stop all write attempts now and report back to the lead session.`;
 }
 
 const WRITE_TOOL_NAMES = new Set(["write", "edit", "ast_edit"]);
@@ -2585,11 +2570,11 @@ function extractClauseWriteTargets(clauseWithoutRedirects: string): {
   return { targets, usedFallback };
 }
 
-function formatBlockedClauseSuffix(clause: string, isEn: boolean): string {
+function formatBlockedClauseSuffix(clause: string): string {
   const compact = clause.replace(/\s+/g, " ").trim();
   if (!compact) return "";
   const clipped = compact.length > 80 ? `${compact.slice(0, 77)}...` : compact;
-  return isEn ? ` [clause: ${clipped}]` : `（触发子句：「${clipped}」）`;
+  return ` [clause: ${clipped}]`;
 }
 
 function hasOutOfBoundsTarget(
@@ -2683,7 +2668,6 @@ export function createIsolationBoundaryHook(deps: {
 
       const toolName = input.toolName.toLowerCase();
       const cwd = deps.getSessionCwd(input.sessionId) ?? process.cwd();
-      const isEn = isEnglishUiLanguage(deps.configStore?.read().language);
 
       // 1. Isolated worktree boundary: reject out-of-bounds and main-checkout writes
       if (isAgentIsolationInfo(agent.isolation)) {
@@ -2714,9 +2698,7 @@ export function createIsolationBoundaryHook(deps: {
             if (targetCheckout?.kind === "main") {
               return {
                 allow: false,
-                reason: isEn
-                  ? `Isolated agent "${agent.name}" cannot write outside its worktree root "${root}" into main checkout "${targetCheckout.root}" (attempted: "${target}"); write to "${root}" instead.`
-                  : `隔离队员「${agent.name}」禁止写入仓库主检出「${targetCheckout.root}」（尝试写入：「${target}」）；应写到「${root}」。`,
+                reason: `Isolated agent "${agent.name}" cannot write outside its worktree root "${root}" into main checkout "${targetCheckout.root}" (attempted: "${target}"); write to "${root}" instead.`,
               };
             }
             if (!isPathInsideRoot(target, root)) {
@@ -2731,9 +2713,7 @@ export function createIsolationBoundaryHook(deps: {
               }
               return {
                 allow: false,
-                reason: isEn
-                  ? `Isolated agent "${agent.name}" cannot write outside its worktree root "${root}" (attempted: "${target}"); write to "${root}" instead.`
-                  : `隔离队员「${agent.name}」禁止写入工作副本根目录「${root}」之外的路径（尝试写入：「${target}」）；应写到「${root}」。`,
+                reason: `Isolated agent "${agent.name}" cannot write outside its worktree root "${root}" (attempted: "${target}"); write to "${root}" instead.`,
               };
             }
           }
@@ -2755,16 +2735,14 @@ export function createIsolationBoundaryHook(deps: {
                 continue;
               }
               // 1a. Validate explicit redirect targets against main checkout & worktree root
-              const clauseHint = formatBlockedClauseSuffix(clause, isEn);
+              const clauseHint = formatBlockedClauseSuffix(clause);
               for (const rawTarget of redirectTargets) {
                 const resolvedTarget = path.resolve(curCwd, expandUserPath(rawTarget));
                 const targetCheckout = findGitCheckoutInfo(resolvedTarget);
                 if (targetCheckout?.kind === "main") {
                   return {
                     allow: false,
-                    reason: isEn
-                      ? `Isolated agent "${agent.name}" cannot modify the main checkout "${targetCheckout.root}" from bash; write to "${root}" instead.${clauseHint}`
-                      : `隔离队员「${agent.name}」禁止通过 bash 修改仓库主检出「${targetCheckout.root}」；应写到「${root}」。${clauseHint}`,
+                    reason: `Isolated agent "${agent.name}" cannot modify the main checkout "${targetCheckout.root}" from bash; write to "${root}" instead.${clauseHint}`,
                   };
                 }
                 if (!isPathInsideRoot(resolvedTarget, root)) {
@@ -2779,9 +2757,7 @@ export function createIsolationBoundaryHook(deps: {
                   }
                   return {
                     allow: false,
-                    reason: isEn
-                      ? `Isolated agent "${agent.name}" cannot modify "${resolvedTarget}" outside its worktree root "${root}" from bash; write to "${root}" instead.${clauseHint}`
-                      : `隔离队员「${agent.name}」禁止通过 bash 修改工作副本根目录「${root}」之外的「${resolvedTarget}」；应写到「${root}」。${clauseHint}`,
+                    reason: `Isolated agent "${agent.name}" cannot modify "${resolvedTarget}" outside its worktree root "${root}" from bash; write to "${root}" instead.${clauseHint}`,
                   };
                 }
               }
@@ -2807,9 +2783,7 @@ export function createIsolationBoundaryHook(deps: {
                 const blockedRepo = mainHit ?? repoRoot;
                 return {
                   allow: false,
-                  reason: isEn
-                    ? `Isolated agent "${agent.name}" cannot modify the main checkout "${blockedRepo}" from bash; write to "${root}" instead.${clauseHint}`
-                    : `隔离队员「${agent.name}」禁止通过 bash 修改仓库主检出「${blockedRepo}」；应写到「${root}」。${clauseHint}`,
+                  reason: `Isolated agent "${agent.name}" cannot modify the main checkout "${blockedRepo}" from bash; write to "${root}" instead.${clauseHint}`,
                 };
               }
               if (
@@ -2833,9 +2807,7 @@ export function createIsolationBoundaryHook(deps: {
               ) {
                 return {
                   allow: false,
-                  reason: isEn
-                    ? `Isolated agent "${agent.name}" cannot modify "${clauseCwd}" outside its worktree root "${root}" from bash; write to "${root}" instead.${clauseHint}`
-                    : `隔离队员「${agent.name}」禁止通过 bash 修改工作副本根目录「${root}」之外的「${clauseCwd}」；应写到「${root}」。${clauseHint}`,
+                  reason: `Isolated agent "${agent.name}" cannot modify "${clauseCwd}" outside its worktree root "${root}" from bash; write to "${root}" instead.${clauseHint}`,
                 };
               }
               const oob = hasOutOfBoundsTarget(
@@ -2847,9 +2819,7 @@ export function createIsolationBoundaryHook(deps: {
               if (oob) {
                 return {
                   allow: false,
-                  reason: isEn
-                    ? `Isolated agent "${agent.name}" cannot modify "${oob}" outside its worktree root "${root}" from bash; write to "${root}" instead.${clauseHint}`
-                    : `隔离队员「${agent.name}」禁止通过 bash 修改工作副本根目录「${root}」之外的「${oob}」；应写到「${root}」。${clauseHint}`,
+                  reason: `Isolated agent "${agent.name}" cannot modify "${oob}" outside its worktree root "${root}" from bash; write to "${root}" instead.${clauseHint}`,
                 };
               }
             }
@@ -2872,9 +2842,7 @@ export function createIsolationBoundaryHook(deps: {
               ) {
                 return {
                   allow: false,
-                  reason: isEn
-                    ? `Isolated agent "${agent.name}" cannot modify the main checkout "${repoRoot}" via eval; write to "${root}" instead.`
-                    : `隔离队员「${agent.name}」禁止通过 eval 修改仓库主检出「${repoRoot}」；应写到「${root}」。`,
+                  reason: `Isolated agent "${agent.name}" cannot modify the main checkout "${repoRoot}" via eval; write to "${root}" instead.`,
                 };
               }
               if (hasShellCall) {
@@ -2887,9 +2855,7 @@ export function createIsolationBoundaryHook(deps: {
                     ) {
                       return {
                         allow: false,
-                        reason: isEn
-                          ? `Isolated agent "${agent.name}" cannot modify the main checkout "${repoRoot}" via eval sh(); write to "${root}" instead.`
-                          : `隔离队员「${agent.name}」禁止通过 eval sh() 修改仓库主检出「${repoRoot}」；应写到「${root}」。`,
+                        reason: `Isolated agent "${agent.name}" cannot modify the main checkout "${repoRoot}" via eval sh(); write to "${root}" instead.`,
                       };
                     }
                     const oob = hasOutOfBoundsTarget(
@@ -2900,9 +2866,7 @@ export function createIsolationBoundaryHook(deps: {
                     if (oob) {
                       return {
                         allow: false,
-                        reason: isEn
-                          ? `Isolated agent "${agent.name}" cannot modify "${oob}" outside its worktree root "${root}" via eval sh(); write to "${root}" instead.`
-                          : `隔离队员「${agent.name}」禁止通过 eval sh() 修改工作副本根目录「${root}」之外的「${oob}」；应写到「${root}」。`,
+                        reason: `Isolated agent "${agent.name}" cannot modify "${oob}" outside its worktree root "${root}" via eval sh(); write to "${root}" instead.`,
                       };
                     }
                   }
@@ -2913,9 +2877,7 @@ export function createIsolationBoundaryHook(deps: {
               if (oobLiteral) {
                 return {
                   allow: false,
-                  reason: isEn
-                    ? `Isolated agent "${agent.name}" cannot write outside its worktree root "${root}" via eval (attempted: "${oobLiteral}"); write to "${root}" instead.`
-                    : `隔离队员「${agent.name}」禁止通过 eval 写入工作副本根目录「${root}」之外的路径（尝试写入：「${oobLiteral}」）；应写到「${root}」。`,
+                  reason: `Isolated agent "${agent.name}" cannot write outside its worktree root "${root}" via eval (attempted: "${oobLiteral}"); write to "${root}" instead.`,
                 };
               }
             }
@@ -2950,7 +2912,6 @@ export function createIsolationBoundaryHook(deps: {
         return {
           allow: false,
           reason: formatMainCheckoutWriteBlock({
-            isEn,
             mainRepoRoot,
             ...(expectedDir ? { expectedDir } : {}),
             fallbackWorktreeDir: resolveProjectWorktreeHintDir(
@@ -3132,7 +3093,6 @@ export function extractFilesFromUnifiedDiff(rawPatch: string): string[] {
 export function splitAndSanitizeUnifiedDiff(
   rawPatch: string,
   repoRoot: string | undefined,
-  isEn: boolean,
 ): readonly SanitizedDiffBlock[] {
   if (!rawPatch.trim()) return [];
   const lines = rawPatch.replace(/\r\n/g, "\n").split("\n");
@@ -3159,9 +3119,7 @@ export function splitAndSanitizeUnifiedDiff(
     }
     const secret = isSecretFilePath(blk.filePath, repoRoot);
     if (secret) {
-      const placeholder = isEn
-        ? `[content hidden: sensitive file "${blk.filePath}"]`
-        : `[内容已隐藏：敏感文件 "${blk.filePath}"]`;
+      const placeholder = `[content hidden: sensitive file "${blk.filePath}"]`;
       const masked = `diff --git a/${blk.filePath} b/${blk.filePath}\n${placeholder}`;
       return {
         filePath: blk.filePath,
@@ -3334,14 +3292,12 @@ export interface SanitizedAgentDiffInspection {
 
 export async function inspectSanitizedAgentDiff(
   agent: AgentRecord,
-  isEn = true,
 ): Promise<SanitizedAgentDiffInspection | undefined> {
   const snap = await loadAgentDiffSnapshot(agent);
   if (!snap) return undefined;
   const blocks = splitAndSanitizeUnifiedDiff(
     snap.patch,
     snap.isolation.repoRoot,
-    isEn,
   );
   const offLimits = extractOffLimitsPatterns(agent);
   const blockByFile = new Map(blocks.map((b) => [b.filePath, b]));

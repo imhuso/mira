@@ -6,6 +6,7 @@ import type {
 } from "@mira/runtime-api";
 import { requestComposerDraft } from "../../lib/composer-focus.ts";
 import type { CoreWsClient } from "../../lib/core-client.ts";
+import { errorRawText, formatUserError } from "../../lib/humanize-error.ts";
 import { i18n } from "../../i18n/index.ts";
 import { fetchSessionHistoryIfMissing } from "./hydration.ts";
 import {
@@ -13,6 +14,7 @@ import {
   showRollbackUndoToast,
 } from "./rollback-undo-toast.ts";
 import { nativeBridge } from "../../lib/native-bridge.ts";
+import { toast } from "../toast-store.ts";
 import {
   abortedDraftIds,
   closeOpenThinking,
@@ -44,6 +46,7 @@ export type TurnActions = Pick<
   SessionStoreState,
   | "sendPrompt"
   | "queuePrompt"
+  | "addToTurnPrompt"
   | "steerPrompt"
   | "dequeuePrompt"
   | "compactActiveSession"
@@ -83,6 +86,16 @@ export function sessionSupportsRewind(
   return caps ? caps.rewind !== "none" : true;
 }
 
+/** Drops a session whose draft was cancelled while Core was still creating it. */
+function disposeOrphanSession(get: SessionStoreGet, sessionId: string): void {
+  get()
+    .disposeSession(sessionId)
+    .catch((err: unknown) => {
+      // It stays listed, so tell why an unwanted thread is there.
+      toast.error(formatUserError(err));
+    });
+}
+
 function assistantHasOutput(message: ChatMessage): boolean {
   return (
     message.text.length > 0 ||
@@ -106,7 +119,7 @@ function locateUserTurn(
   let before = 0;
   let droppedTurns = 0;
   for (let i = 0; i < list.length; i++) {
-    if (list[i]!.role !== "user") continue;
+    if (list[i]!.role !== "user" || list[i]!.addedToTurn) continue;
     if (i < msgIdx) before++;
     else droppedTurns++;
   }
@@ -147,8 +160,9 @@ export function createTurnActions(
       // Native shell feedback only (no-op on desktop); postToNative swallows bridge failures.
       nativeBridge.haptic("send");
       const existingUserTurns = sessionId
-        ? (get().messagesBySession[sessionId]?.filter((m) => m.role === "user")
-            .length ?? 0)
+        ? (get().messagesBySession[sessionId]?.filter(
+            (m) => m.role === "user" && !m.addedToTurn,
+          ).length ?? 0)
         : 0;
 
       const now = Date.now();
@@ -257,7 +271,7 @@ export function createTurnActions(
             abortedDraftIds.delete(targetSessionId);
             streamingMessageIdBySession.delete(targetSessionId);
             if (created) {
-              void get().disposeSession(created.id);
+              disposeOrphanSession(get, created.id);
             }
             return;
           }
@@ -361,7 +375,7 @@ export function createTurnActions(
       let userText: string | null = null;
       let userAttachments: readonly UserAttachment[] | undefined;
       for (let i = assistantIdx - 1; i >= 0; i--) {
-        if (list[i]?.role === "user") {
+        if (list[i]?.role === "user" && !list[i]?.addedToTurn) {
           userIdx = i;
           userText = list[i]!.text;
           userAttachments = list[i]!.attachments;
@@ -377,7 +391,7 @@ export function createTurnActions(
       }
       let computedTurnIdx = 0;
       for (let i = 0; i < userIdx; i++) {
-        if (list[i]?.role === "user") {
+        if (list[i]?.role === "user" && !list[i]?.addedToTurn) {
           computedTurnIdx++;
         }
       }
@@ -443,7 +457,7 @@ export function createTurnActions(
             abortedDraftIds.delete(sessionId);
             streamingMessageIdBySession.delete(sessionId);
             if (created) {
-              void get().disposeSession(created.id);
+              disposeOrphanSession(get, created.id);
             }
             return;
           }
@@ -931,8 +945,7 @@ export function createTurnActions(
           };
         });
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const stale = isStaleApprovalError(msg);
+        const stale = isStaleApprovalError(errorRawText(err));
         set((s) => {
           if (stale) {
             return {
@@ -949,7 +962,9 @@ export function createTurnActions(
             approvalsBySession: {
               ...s.approvalsBySession,
               [sessionId]: list.map((x) =>
-                x.id === requestId ? { ...x, submitting: false, error: msg } : x,
+                x.id === requestId
+                  ? { ...x, submitting: false, error: formatUserError(err) }
+                  : x,
               ),
             },
           };
@@ -1051,7 +1066,7 @@ export function createTurnActions(
       const list = get().messagesBySession[sessionId] ?? [];
       let userIdx = -1;
       for (let i = list.length - 1; i >= 0; i--) {
-        if (list[i]!.role === "user") {
+        if (list[i]!.role === "user" && !list[i]!.addedToTurn) {
           userIdx = i;
           break;
         }
@@ -1109,6 +1124,40 @@ export function createTurnActions(
           text: trimmed,
           mode: "queue",
           ...(validAttachments ? { attachments: validAttachments } : {}),
+        },
+      });
+    },
+
+    async addToTurnPrompt(options: {
+      readonly sessionId?: string;
+      readonly text?: string;
+      readonly attachments?: readonly UserAttachment[];
+      readonly requestId?: string;
+    }) {
+      const sessionId = options.sessionId ?? get().activeSessionId;
+      if (!sessionId || isDraftSessionId(sessionId)) return;
+
+      const trimmed = options.text?.trim() ?? "";
+      const validAttachments =
+        options.attachments && options.attachments.length > 0
+          ? [...options.attachments]
+          : undefined;
+      if (!trimmed && !validAttachments) return;
+      nativeBridge.haptic("send");
+
+      const requestId =
+        options.requestId ??
+        (typeof crypto?.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `add-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+
+      await client.dispatch({
+        name: "session.addToTurn",
+        payload: {
+          sessionId,
+          text: trimmed,
+          ...(validAttachments ? { attachments: validAttachments } : {}),
+          requestId,
         },
       });
     },

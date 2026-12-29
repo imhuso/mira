@@ -2,23 +2,13 @@ import { copyText } from "../lib/clipboard.ts";
 import { defaultKeymap } from "@codemirror/commands";
 import { foldGutter, foldKeymap } from "@codemirror/language";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
-import {
-  Compartment,
-  EditorState,
-  RangeSetBuilder,
-  StateEffect,
-  StateField,
-} from "@codemirror/state";
-import {
-  Decoration,
-  EditorView,
-  keymap,
-  lineNumbers,
-  type DecorationSet,
-} from "@codemirror/view";
+import { Compartment, EditorState } from "@codemirror/state";
+import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import {
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Copy,
   FileWarning,
   Maximize2,
@@ -59,12 +49,29 @@ import {
 import {
   getCachedResolvedWorkspaceFile,
   resolveAndFetchWorkspaceFile,
+  type FileLineRange,
   type OpenFileRequest,
 } from "../lib/diff-parser.ts";
+import {
+  clampRange,
+  computeHiddenSections,
+  currentRange,
+  hasLineTarget,
+  pickLine,
+  resolveTargetSelection,
+  type TargetSelection,
+} from "../lib/file-ranges.ts";
+import {
+  revealLines,
+  scrollToRange,
+  setHiddenSections,
+  setTargetHighlight,
+  targetRangesExtension,
+} from "../lib/codemirror-target-ranges.ts";
 import { inlineArtifactAssets } from "../lib/html-artifact.ts";
 import { sanitizeSvg, svgToLightboxDataUrl } from "../lib/svg-sanitize.ts";
 import { useDelayedLoading } from "../lib/use-ui-motion.ts";
-import type { LineReviewComment } from "./DiffViewer.tsx";
+import type { LineReviewComment } from "../lib/draft-items.ts";
 import { HtmlArtifactFrame } from "./HtmlArtifactFrame.tsx";
 import { openImageLightbox } from "./ImageLightbox.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
@@ -93,57 +100,54 @@ export interface WorkspaceFileViewerProps {
   readonly headerTrailing?: ReactNode;
 }
 
-interface LineRange {
-  readonly start: number;
-  readonly end: number;
+/** A request to scroll to a range; a new object scrolls again, even to the same lines. */
+interface Landing {
+  readonly range: FileLineRange;
+  readonly edge: "start" | "end";
+  readonly pulse: boolean;
 }
 
-const setHighlightRangeEffect = StateEffect.define<LineRange | null>();
+/** Slightly longer than the 1200ms `mira-target-pulse` animation. */
+const PULSE_MS = 1300;
 
-function buildRangeDecorations(
-  doc: EditorState["doc"],
-  range: LineRange | null,
-): DecorationSet {
-  if (!range || doc.lines === 0) {
-    return Decoration.none;
-  }
-  const start = Math.max(1, Math.min(doc.lines, range.start));
-  const end = Math.max(start, Math.min(doc.lines, range.end));
-  const builder = new RangeSetBuilder<Decoration>();
-  const lineDeco = Decoration.line({ class: "cm-mira-target-line" });
-  for (let n = start; n <= end; n++) {
-    const line = doc.line(n);
-    builder.add(line.from, line.from, lineDeco);
-  }
-  return builder.finish();
+/** Positions along the scrollbar in percent, by range index; `null` when the lines do not exist. */
+interface RangeMarkers {
+  readonly trackTop: number;
+  readonly items: readonly ({ readonly top: number; readonly height: number } | null)[];
 }
 
-const highlightRangeField = StateField.define<{
-  range: LineRange | null;
-  decorations: DecorationSet;
-}>({
-  create() {
-    return { range: null, decorations: Decoration.none };
-  },
-  update(value, tr) {
-    let nextRange = value.range;
-    let changed = tr.docChanged;
-    for (const ef of tr.effects) {
-      if (ef.is(setHighlightRangeEffect)) {
-        nextRange = ef.value;
-        changed = true;
-      }
-    }
-    if (!changed) {
-      return value;
-    }
-    return {
-      range: nextRange,
-      decorations: buildRangeDecorations(tr.state.doc, nextRange),
-    };
-  },
-  provide: (f) => EditorView.decorations.from(f, (v) => v.decorations),
-});
+const NO_MARKERS: RangeMarkers = { trackTop: 0, items: [] };
+
+function measureMarkers(view: EditorView, ranges: readonly FileLineRange[]): RangeMarkers {
+  const { scrollDOM, contentHeight } = view;
+  const { doc } = view.state;
+  if (contentHeight <= 0 || scrollDOM.scrollHeight <= scrollDOM.clientHeight) return NO_MARKERS;
+  return {
+    trackTop: scrollDOM.offsetTop,
+    items: ranges.map((range) => {
+      const visible = clampRange(range, doc.lines);
+      if (!visible) return null;
+      const { top } = view.lineBlockAt(doc.line(visible.start).from);
+      const { bottom } = view.lineBlockAt(doc.line(visible.end).from);
+      return {
+        top: (top / contentHeight) * 100,
+        height: ((bottom - top) / contentHeight) * 100,
+      };
+    }),
+  };
+}
+
+function isSameMarkers(a: RangeMarkers, b: RangeMarkers): boolean {
+  return (
+    a.trackTop === b.trackTop &&
+    a.items.length === b.items.length &&
+    a.items.every((item, i) => item?.top === b.items[i]?.top && item?.height === b.items[i]?.height)
+  );
+}
+
+function formatRange({ start, end }: FileLineRange): string {
+  return start === end ? `L${start}` : `L${start}–L${end}`;
+}
 
 function trimTrailingNewline(raw: string): string {
   if (raw.endsWith("\r\n")) return raw.slice(0, -2);
@@ -195,9 +199,9 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
   });
   const [wrapped, setWrapped] = useState(true);
   const [copied, setCopied] = useState(false);
-  // A line target in an HTML file means the source, not the rendered page.
+  // A line target means the source, not the rendered page.
   const [mdViewMode, setMdViewMode] = useState<"preview" | "source">(() =>
-    target.startLine && /\.html?$/i.test(target.path) ? "source" : "preview",
+    hasLineTarget(target) ? "source" : "preview",
   );
   const [htmlPreview, setHtmlPreview] = useState<{
     readonly html: string;
@@ -215,13 +219,16 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
       : null,
   );
 
-  const [selectedRange, setSelectedRange] = useState<LineRange | null>(() =>
-    target.startLine
-      ? { start: target.startLine, end: target.endLine ?? target.startLine }
-      : null,
+  const [selection, setSelection] = useState<TargetSelection>(() =>
+    resolveTargetSelection(target),
   );
-  const selectedRangeRef = useRef<LineRange | null>(selectedRange);
-  selectedRangeRef.current = selectedRange;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const [landing, setLanding] = useState<Landing | null>(() => {
+    const range = currentRange(selection);
+    return range ? { range, edge: "start", pulse: true } : null;
+  });
+  const [onlyRelevant, setOnlyRelevant] = useState(false);
 
   const [hoveredLine, setHoveredLine] = useState<{
     lineNo: number;
@@ -234,15 +241,17 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
   const [draftText, setDraftText] = useState("");
   const draftTextareaRef = useRef<HTMLTextAreaElement>(null);
 
+  const containerRef = useRef<HTMLDivElement>(null);
   const editorHostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const langCompartmentRef = useRef(new Compartment());
   const wrapCompartmentRef = useRef(new Compartment());
-  const lastScrolledNonceRef = useRef<string>("");
   const skipInitialLoadRef = useRef<boolean>(Boolean(initialCached));
   const appliedLangPathRef = useRef<string | null>(null);
   const appliedWrapRef = useRef<boolean | null>(null);
-  const appliedRangeRef = useRef<LineRange | null | undefined>(undefined);
+  const landedRef = useRef<Landing | null>(null);
+  const pulseRef = useRef<"a" | "b">("b");
+  const [markers, setMarkers] = useState<RangeMarkers>(NO_MARKERS);
 
   const loadFile = useCallback(
     async (force = false) => {
@@ -311,18 +320,13 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
     void loadFile(false);
   }, [loadFile]);
 
-  const scrollToLine = useCallback((lineNo: number) => {
-    const view = viewRef.current;
-    if (!view || lineNo <= 0 || view.state.doc.lines === 0) return;
-    const clamped = Math.max(1, Math.min(view.state.doc.lines, lineNo));
-    const line = view.state.doc.line(clamped);
-    view.dispatch({
-      effects: EditorView.scrollIntoView(line.from, {
-        y: "start",
-        yMargin: 56,
-      }),
-    });
-  }, []);
+  const landOn = useCallback(
+    (range: FileLineRange, options?: { edge?: "start" | "end"; pulse?: boolean }) => {
+      setLanding({ range, edge: options?.edge ?? "start", pulse: options?.pulse ?? true });
+    },
+    [],
+  );
+  const showSource = useCallback(() => setMdViewMode("source"), []);
 
   useEffect(() => {
     if (!isRasterImageFile) {
@@ -370,6 +374,21 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
     showHtmlPreview ||
     showRasterImagePreview;
 
+  const current = currentRange(selection);
+  const hasRanges = selection.ranges.length > 0 && !showRasterImagePreview && !missingOrBinary;
+  const totalLines = useMemo(() => docContent.split(/\r\n?|\n/).length, [docContent]);
+  const hiddenSections = useMemo(
+    () => computeHiddenSections(selection.ranges, totalLines),
+    [selection.ranges, totalLines],
+  );
+  const isOutOfBounds =
+    current !== null &&
+    !loading &&
+    !showPlaceholder &&
+    !showRasterImagePreview &&
+    docContent.length > 0 &&
+    current.start > totalLines;
+
   useEffect(() => {
     if (!showHtmlPreview) return;
     let cancelled = false;
@@ -411,20 +430,9 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
             mousedown(view, line, event) {
               const mouseEv = event as MouseEvent;
               if (mouseEv.button !== 0) return false;
+              if (line.widget) return false;
               const lineNo = view.state.doc.lineAt(line.from).number;
-              const cur = selectedRangeRef.current;
-              if (mouseEv.shiftKey && cur) {
-                setSelectedRange({
-                  start: Math.min(cur.start, lineNo),
-                  end: Math.max(cur.start, lineNo),
-                });
-              } else {
-                setSelectedRange((prev) =>
-                  prev && prev.start === lineNo && prev.end === lineNo
-                    ? null
-                    : { start: lineNo, end: lineNo },
-                );
-              }
+              setSelection((prev) => pickLine(prev, lineNo, mouseEv.shiftKey));
               return true;
             },
           },
@@ -432,7 +440,16 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
         foldGutter({ openText: "⌄", closedText: "›" }),
         search({ top: true }),
         keymap.of([...searchKeymap, ...foldKeymap, ...defaultKeymap]),
-        highlightRangeField,
+        targetRangesExtension,
+        EditorView.updateListener.of((update) => {
+          if (update.geometryChanged || update.transactions.length > 0) {
+            update.view.requestMeasure({
+              key: "mira-range-markers",
+              read: (v) => measureMarkers(v, selectionRef.current.ranges),
+              write: (next) => setMarkers((prev) => (isSameMarkers(prev, next) ? prev : next)),
+            });
+          }
+        }),
         miraSyntaxExtension,
         miraEditorTheme,
         langCompartmentRef.current.of(langSupport ?? []),
@@ -447,7 +464,6 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
     viewRef.current = view;
     appliedLangPathRef.current = resolvedPath;
     appliedWrapRef.current = wrapped;
-    appliedRangeRef.current = selectedRangeRef.current;
 
     let cancelled = false;
     if (!langSupport) {
@@ -464,21 +480,8 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
       view.scrollDOM.addEventListener("scroll", onScroll, { passive: true });
     }
 
-    const initialEffects = [];
-    if (selectedRangeRef.current) {
-      initialEffects.push(setHighlightRangeEffect.of(selectedRangeRef.current));
-    }
-    if (target.startLine && view.state.doc.lines > 0) {
-      const clamped = Math.max(1, Math.min(view.state.doc.lines, target.startLine));
-      const line = view.state.doc.line(clamped);
-      initialEffects.push(
-        EditorView.scrollIntoView(line.from, { y: "start", yMargin: 56 }),
-      );
-      lastScrolledNonceRef.current = `${resolvedPath}:${target.startLine}:${target.endLine ?? ""}:${target.nonce ?? 0}`;
-    }
-    if (initialEffects.length > 0) {
-      view.dispatch({ effects: initialEffects });
-    }
+    // A new view starts at the top, so the last landing has to be repeated in it.
+    landedRef.current = null;
 
     return () => {
       cancelled = true;
@@ -489,7 +492,6 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
       viewRef.current = null;
       appliedLangPathRef.current = null;
       appliedWrapRef.current = null;
-      appliedRangeRef.current = undefined;
     };
     // Only recreate if switching out of loading/missing/binary placeholder or rich preview; doc/lang/wrap update in-place!
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -503,7 +505,11 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
     if (current !== docContent) {
       view.dispatch({
         changes: { from: 0, to: current.length, insert: docContent },
-        effects: setHighlightRangeEffect.of(selectedRangeRef.current),
+        effects: setTargetHighlight.of({
+          ranges: selectionRef.current.ranges,
+          active: currentRange(selectionRef.current),
+          pulse: null,
+        }),
       });
     }
   }, [docContent]);
@@ -542,51 +548,114 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
     });
   }, [wrapped]);
 
-  // Sync target line range from props
-  useEffect(() => {
-    if (target.startLine) {
-      setSelectedRange({
-        start: target.startLine,
-        end: target.endLine ?? target.startLine,
-      });
-    } else {
-      setSelectedRange(null);
-    }
-  }, [target.path, target.startLine, target.endLine, target.nonce]);
-
-  // Apply range decoration to EditorView
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view || appliedRangeRef.current === selectedRange) return;
-    appliedRangeRef.current = selectedRange;
-    view.dispatch({
-      effects: setHighlightRangeEffect.of(selectedRange),
-    });
-  }, [selectedRange]);
-
-  // Scroll to target line once content is loaded and tab is visible
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!isActive || loading || showPlaceholder || !view || view.state.doc.lines === 0) return;
-    view.requestMeasure();
-    if (!target.startLine) return;
-    const scrollKey = `${resolvedPath}:${target.startLine}:${target.endLine ?? ""}:${target.nonce ?? 0}`;
-    if (lastScrolledNonceRef.current === scrollKey) return;
-    lastScrolledNonceRef.current = scrollKey;
-    requestAnimationFrame(() => {
-      scrollToLine(target.startLine!);
-    });
-  }, [
-    isActive,
-    loading,
-    showPlaceholder,
-    docContent,
-    resolvedPath,
+  // A new request replaces the ranges and lands again, even when it names the same lines.
+  const targetKey = JSON.stringify([
     target.startLine,
     target.endLine,
     target.nonce,
-    scrollToLine,
+    target.activeRangeIndex,
+    target.ranges,
   ]);
+  const appliedTargetKeyRef = useRef(targetKey);
+  useEffect(() => {
+    if (appliedTargetKeyRef.current === targetKey) return;
+    appliedTargetKeyRef.current = targetKey;
+    const next = resolveTargetSelection(target);
+    const range = currentRange(next);
+    setSelection(next);
+    setLanding(range ? { range, edge: "start", pulse: true } : null);
+    if (range) setMdViewMode("source");
+  }, [target, targetKey]);
+
+  // The three effects below run in this order: highlight, collapse, then scroll to the result.
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: setTargetHighlight.of({
+        ranges: selection.ranges,
+        active: currentRange(selection),
+        pulse: null,
+      }),
+    });
+  }, [selection, showPlaceholder, isPreviewPaneActive]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: setHiddenSections.of({
+        sections: onlyRelevant ? hiddenSections : [],
+        label: (count) => t("inspector.rangeFoldedLines", { count }),
+      }),
+    });
+    // An edited document drops its sections, even when the line count stays the same.
+  }, [onlyRelevant, hiddenSections, docContent, t, showPlaceholder, isPreviewPaneActive]);
+
+  // Land once the content is loaded and the tab is visible
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!isActive || loading || showPlaceholder || !view) return;
+    view.requestMeasure();
+    if (!landing || landedRef.current === landing) return;
+    // Stay put when the lines do not exist; a refresh may bring them back.
+    if (!docContent || !clampRange(landing.range, view.state.doc.lines)) return;
+    landedRef.current = landing;
+    if (landing.pulse) {
+      pulseRef.current = pulseRef.current === "a" ? "b" : "a";
+    }
+    const highlight = {
+      ranges: selectionRef.current.ranges,
+      active: currentRange(selectionRef.current),
+    };
+    view.dispatch({
+      effects: [
+        revealLines.of(landing.range),
+        setTargetHighlight.of({ ...highlight, pulse: landing.pulse ? pulseRef.current : null }),
+      ],
+    });
+    scrollToRange(view, landing.range, landing.edge);
+  }, [isActive, loading, showPlaceholder, isPreviewPaneActive, docContent, landing]);
+
+  // Drop the pulse class when it ends: lines scrolled back into view are new DOM and would replay it.
+  useEffect(() => {
+    if (!landing?.pulse) return;
+    const timer = setTimeout(() => {
+      viewRef.current?.dispatch({
+        effects: setTargetHighlight.of({
+          ranges: selectionRef.current.ranges,
+          active: currentRange(selectionRef.current),
+          pulse: null,
+        }),
+      });
+    }, PULSE_MS);
+    return () => clearTimeout(timer);
+  }, [landing, isActive, loading, showPlaceholder, isPreviewPaneActive]);
+
+  const goToRange = useCallback(
+    (index: number) => {
+      const range = selectionRef.current.ranges[index];
+      if (!range) return;
+      setSelection((prev) => ({ ...prev, activeIndex: index, picked: null }));
+      showSource();
+      landOn(range);
+    },
+    [landOn, showSource],
+  );
+
+  // Focus usually stays on the clicked reference in the chat, so listen on the window.
+  const canStep = isActive && selection.ranges.length > 1;
+  useEffect(() => {
+    if (!canStep) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      const el = e.target instanceof HTMLElement ? e.target : null;
+      if (el?.isContentEditable || el?.closest("input, textarea, select")) return;
+      // Skip while the panel is closed or covered by a dialog.
+      if (containerRef.current?.closest('[inert], [aria-hidden="true"]')) return;
+      e.preventDefault();
+      goToRange(selectionRef.current.activeIndex + (e.key === "ArrowUp" ? -1 : 1));
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canStep, goToRange]);
 
   useEffect(() => {
     if (draftLine !== null) {
@@ -612,6 +681,11 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
       }
       const docY = e.clientY - scrollerRect.top + view.scrollDOM.scrollTop;
       const block = view.lineBlockAtHeight(docY);
+      // A collapsed section stands for many lines; there is no single line to comment on.
+      if (block.widget) {
+        setHoveredLine(null);
+        return;
+      }
       const lineNo = view.state.doc.lineAt(block.from).number;
       const topPx =
         scrollerRect.top -
@@ -710,8 +784,39 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
     }
   };
 
+  const jumpToEdge = (edge: "start" | "end") => {
+    if (!current) return;
+    showSource();
+    landOn(current, { edge });
+  };
+  const badgeButtonClass =
+    "cursor-pointer rounded px-0.5 transition-colors duration-[120ms] hover:bg-[var(--hover)]";
+  const rangeBadge = current && !showRasterImagePreview && (
+    <span className="mr-1 inline-flex shrink-0 items-center rounded bg-[var(--brand-soft)] px-1 py-0.5 font-mono text-[10.5px] font-medium whitespace-nowrap text-[var(--brand)] tabular-nums">
+      <Tooltip content={t("inspector.rangeJumpStart")}>
+        <button type="button" className={badgeButtonClass} onClick={() => jumpToEdge("start")}>
+          L{current.start}
+        </button>
+      </Tooltip>
+      {current.end > current.start && (
+        <>
+          –
+          <Tooltip content={t("inspector.rangeJumpEnd")}>
+            <button type="button" className={badgeButtonClass} onClick={() => jumpToEdge("end")}>
+              L{current.end}
+            </button>
+          </Tooltip>
+          <span className="px-0.5 opacity-80">
+            · {t("code.lines", { count: current.end - current.start + 1 })}
+          </span>
+        </>
+      )}
+    </span>
+  );
+
   return (
     <div
+      ref={containerRef}
       tabIndex={-1}
       onKeyDown={handleContainerKeyDown}
       className={cn(
@@ -781,23 +886,7 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
               ]}
             />
           )}
-          {selectedRange && !showRasterImagePreview && (
-            <button
-              type="button"
-              onClick={() => {
-                if (showMarkdownPreview || showSvgPreview || showHtmlPreview) {
-                  setMdViewMode("source");
-                } else {
-                  scrollToLine(selectedRange.start);
-                }
-              }}
-              className="mr-1 cursor-pointer rounded bg-[var(--brand-soft)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--brand)] tabular-nums"
-            >
-              {selectedRange.start === selectedRange.end
-                ? `L${selectedRange.start}`
-                : `L${selectedRange.start}–${selectedRange.end}`}
-            </button>
-          )}
+          {!hasRanges && rangeBadge}
           {!isPreviewPaneActive && (
             <>
               <IconButton
@@ -825,7 +914,7 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
               targetPath={resolvedPath}
               cwd={cwd ?? projectCwd}
               targetKind="file"
-              line={selectedRange?.start}
+              line={current?.start}
               variant="icon"
               showCopyPath={false}
             />
@@ -857,6 +946,65 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
           {headerTrailing}
         </div>
       </div>
+
+      {/* Navigation for the ranges the opened reference points to */}
+      {hasRanges && (
+        <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-sidebar)] px-3 text-[11.5px] select-none">
+          <div className="flex min-w-0 items-center gap-1">
+            {rangeBadge}
+            {selection.ranges.length > 1 && (
+              <>
+                <span className="px-1 text-[var(--fg-subtle)] tabular-nums">
+                  {selection.activeIndex + 1}/{selection.ranges.length}
+                </span>
+                <IconButton
+                  small
+                  label={t("inspector.rangePrev")}
+                  shortcut={formatKeybindingDisplay("Alt+↑")}
+                  disabled={selection.activeIndex === 0}
+                  onClick={() => goToRange(selection.activeIndex - 1)}
+                >
+                  <ChevronUp strokeWidth={1.5} />
+                </IconButton>
+                <IconButton
+                  small
+                  label={t("inspector.rangeNext")}
+                  shortcut={formatKeybindingDisplay("Alt+↓")}
+                  disabled={selection.activeIndex === selection.ranges.length - 1}
+                  onClick={() => goToRange(selection.activeIndex + 1)}
+                >
+                  <ChevronDown strokeWidth={1.5} />
+                </IconButton>
+              </>
+            )}
+          </div>
+          {!isPreviewPaneActive && hiddenSections.length > 0 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-pressed={onlyRelevant}
+              className={cn("shrink-0", onlyRelevant && "bg-[var(--selected)] text-[var(--fg)]")}
+              onClick={() => {
+                setOnlyRelevant((v) => !v);
+                if (current) landOn(current, { pulse: false });
+              }}
+            >
+              {t("inspector.rangeOnlyRelevant")}
+            </Button>
+          )}
+        </div>
+      )}
+      {isOutOfBounds && current && (
+        <div
+          role="status"
+          className="flex shrink-0 items-center gap-1.5 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--warning)_9%,transparent)] px-3 py-1.5 text-[11.5px] text-[var(--fg)]"
+        >
+          <FileWarning className="size-3.5 shrink-0 text-[var(--warning)]" strokeWidth={1.5} />
+          <span>
+            {t("inspector.rangeOutOfBounds", { line: current.start, total: totalLines })}
+          </span>
+        </div>
+      )}
 
       {/* Viewport-virtualized CodeMirror 6 Host */}
       <div
@@ -984,6 +1132,36 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
                 <Plus className="size-3" strokeWidth={2.25} />
               </button>
             )}
+            {markers.items.length > 0 && (
+              <div
+                className="pointer-events-none absolute right-0 bottom-0 z-10 w-3"
+                style={{ top: markers.trackTop }}
+              >
+                {markers.items.map((marker, index) => {
+                  const range = selection.ranges[index];
+                  if (!range || !marker) return null;
+                  const label = t("inspector.rangeJumpTo", { range: formatRange(range) });
+                  return (
+                    <Tooltip key={formatRange(range)} content={label} side="left">
+                      <button
+                        type="button"
+                        aria-label={label}
+                        onClick={() => goToRange(index)}
+                        className="pointer-events-auto absolute right-0 flex min-h-2 w-3 cursor-pointer justify-end"
+                        style={{ top: `${marker.top}%`, height: `${marker.height}%` }}
+                      >
+                        <span
+                          className={cn(
+                            "min-h-[3px] w-[5px] self-stretch rounded-full bg-[var(--brand)] transition-opacity duration-[120ms]",
+                            index === selection.activeIndex ? "opacity-100" : "opacity-40",
+                          )}
+                        />
+                      </button>
+                    </Tooltip>
+                  );
+                })}
+              </div>
+            )}
           </>
         )}
       </div>
@@ -1002,11 +1180,9 @@ export const WorkspaceFileViewer = memo(function WorkspaceFileViewer({
                     <button
                       type="button"
                       onClick={() => {
-                        setSelectedRange({
-                          start: c.lineNumber,
-                          end: c.lineNumber,
-                        });
-                        scrollToLine(c.lineNumber);
+                        const range = { start: c.lineNumber, end: c.lineNumber };
+                        setSelection((prev) => ({ ...prev, picked: range }));
+                        landOn(range);
                       }}
                       className="flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--fg-subtle)] hover:text-[var(--brand)]"
                     >

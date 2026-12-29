@@ -1,18 +1,23 @@
 import type { Decision } from "@mira/runtime-api";
 import { Bot, ExternalLink, MessageSquareReply, MoreHorizontal, ShieldAlert } from "lucide-react";
-import { type KeyboardEvent, memo, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, memo, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  approvalOptions,
+  approvalRequiresClick,
   type DecisionSurface,
   intentKeyForKind,
+  type MergeApprovalDetail,
   parseApprovalInfo,
+  parseMergeApprovalDetail,
+  stripApprovalEffects,
 } from "../../lib/approval-display.ts";
 import { cn } from "../../lib/cn.ts";
 import { formatKeybindingDisplay } from "../../lib/keybindings.ts";
 import { requestOpenFile } from "../../lib/diff-parser.ts";
 import { shortenWorkspacePath } from "../../lib/tool-display.ts";
 import { resolveToolPresentation } from "../../lib/tool-presentation.ts";
-import { getCoreClient, type ApprovalItem, useSessionStore } from "../../store/session-store.ts";
+import type { ApprovalItem } from "../../store/session-store.ts";
 import { useToolMetadataStore } from "../../store/tool-metadata-store.ts";
 import { Button } from "../ui/button.tsx";
 import {
@@ -52,46 +57,13 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
 }: ApprovalCardProps) {
   const { t, i18n } = useTranslation();
   const toolRegistry = useToolMetadataStore((s) => s.byName);
-  const canSkipRule = useSessionStore((s) => !s.deniedCommands["hook.skip.add"]);
   const [replyOpen, setReplyOpen] = useState(false);
   const [reasonDraft, setReasonDraft] = useState("");
   const [showAllPatch, setShowAllPatch] = useState(false);
-  const [skippingRule, setSkippingRule] = useState(false);
-
-  const dangerRuleId = useMemo(() => {
-    const rawDetail = item.detail;
-    if (rawDetail && typeof rawDetail === "object" && !Array.isArray(rawDetail)) {
-      const rec = rawDetail as Record<string, unknown>;
-      if (typeof rec.ruleId === "string" && rec.ruleId.trim()) {
-        return rec.ruleId.trim();
-      }
-    }
-    const detailStr =
-      typeof rawDetail === "string"
-        ? rawDetail
-        : rawDetail !== undefined
-          ? JSON.stringify(rawDetail)
-          : "";
-    const text = `${item.action} ${detailStr}`;
-    const bracketMatch = /\[([a-zA-Z0-9._-]+)\]/.exec(text);
-    if (bracketMatch?.[1]) return bracketMatch[1];
-    return item.action.trim() || "bash";
-  }, [item.action, item.detail]);
-
-  const handleSkipRuleForRepo = async () => {
-    if (!cwd || skippingRule) return;
-    setSkippingRule(true);
-    try {
-      await getCoreClient().dispatch({
-        name: "hook.skip.add",
-        payload: { ruleId: dangerRuleId, repo: cwd },
-      });
-      onDecide(item, { kind: "allow", scope: "once" });
-    } finally {
-      setSkippingRule(false);
-    }
-  };
   const reasonInputRef = useRef<HTMLInputElement>(null);
+  // Set when the menu opens the note input, which then keeps focus.
+  const keepInputFocusRef = useRef(false);
+  const hintId = useId();
 
   const info = useMemo(
     () => parseApprovalInfo(item.action, item.detail, cwd),
@@ -102,7 +74,7 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
       const rec = item.detail as Record<string, unknown>;
       if ("input" in rec) return rec.input;
     }
-    return item.detail;
+    return stripApprovalEffects(item.detail);
   }, [item.detail]);
   const presentation = useMemo(
     () =>
@@ -180,6 +152,24 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
       : info.risk === "sensitive"
         ? "var(--warning)"
         : toolKindColorVar(info.classified.kind);
+  // Shortcuts only reach the docked card, and never allow what needs a click.
+  const allowByShortcut = surface === "docked" && !approvalRequiresClick(item);
+  const options = approvalOptions(item.detail);
+  const hints = {
+    once: t(`approval.effect.once.${options.grant}`, { name: toolLabel }),
+    // A forwarded request is granted to the sub-agent's session, not this one.
+    session: t(`approval.effect.${sourceAgentName ? "agentSession" : "session"}`, {
+      name: toolLabel,
+    }),
+    always: t("approval.effect.always"),
+    deny: t(`approval.effect.deny.${options.grant}`, { name: toolLabel }),
+    instruct: t("approval.effect.instruct"),
+  };
+  /** Hover text and screen-reader description; the menu shows the same text for touch. */
+  const describe = (key: keyof typeof hints) => ({
+    title: hints[key],
+    "aria-describedby": `${hintId}-${key}`,
+  });
 
   return (
     <div
@@ -416,6 +406,7 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
               ref={reasonInputRef}
               type="text"
               value={reasonDraft}
+              data-has-draft={reasonDraft.trim() ? "true" : undefined}
               onChange={(e) => setReasonDraft(e.target.value)}
               onKeyDown={handleReasonKeyDown}
               disabled={item.submitting}
@@ -435,6 +426,20 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
         </div>
       </div>
 
+      {surface === "docked" && !allowByShortcut && <ClickRequiredNote />}
+
+      {info.risk === "high" && options.session && (
+        <p className="border-t border-[var(--border)] px-3.5 py-1.5 text-[11.5px] leading-4 text-[var(--fg-muted)]">
+          {t("approval.allowSessionShort")}: {hints.session}
+        </p>
+      )}
+
+      {(Object.keys(hints) as (keyof typeof hints)[]).map((key) => (
+        <span key={key} id={`${hintId}-${key}`} className="sr-only">
+          {hints[key]}
+        </span>
+      ))}
+
       {/* Clean unified action bar on the same card surface */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] px-3 py-2">
         <div className="flex items-center gap-0.5">
@@ -444,82 +449,108 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
             disabled={item.submitting}
             onClick={() => onDecide(item, { kind: "deny" })}
             className="touch-target px-2"
+            {...describe("deny")}
           >
             <span>{t("approval.deny")}</span>
             {surface === "docked" && <Kbd className="ml-0.5 opacity-75">Esc</Kbd>}
           </Button>
 
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={item.submitting}
-            aria-expanded={replyOpen}
-            onClick={toggleReasonInput}
-            className={cn(
-              "touch-target px-2",
-              replyOpen && "bg-[var(--selected)] text-[var(--fg)]",
-            )}
-          >
-            <MessageSquareReply className="size-3.5" strokeWidth={1.5} />
-            <span>{t("approval.instructInstead")}</span>
-          </Button>
+          {options.instruct && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={item.submitting}
+              aria-expanded={replyOpen}
+              onClick={toggleReasonInput}
+              className={cn(
+                "touch-target px-2",
+                replyOpen && "bg-[var(--selected)] text-[var(--fg)]",
+              )}
+              {...describe("instruct")}
+            >
+              <MessageSquareReply className="size-3.5" strokeWidth={1.5} />
+              <span>{t("approval.instructInstead")}</span>
+            </Button>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={item.submitting}
-            className="touch-target"
-            aria-label={t("approval.allowSession", { name: toolLabel })}
-            onClick={() => onDecide(item, { kind: "allow", scope: "session" })}
-          >
-            <span>{t("approval.allowSessionShort")}</span>
-            {surface === "docked" && <Kbd className="ml-0.5 opacity-75">{formatKeybindingDisplay("Shift+Enter")}</Kbd>}
-          </Button>
-
-          {(info.risk !== "high" || Boolean(canSkipRule && cwd && info.bashCommand)) && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <IconButton
-                  className="touch-target"
-                  disabled={item.submitting}
-                  label={t("common.moreActions")}
-                >
-                  <MoreHorizontal className="size-4" strokeWidth={1.5} />
-                </IconButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" sideOffset={4} className="w-60">
-                <DropdownMenuItem onSelect={() => onDecide(item, { kind: "allow", scope: "once" })}>
-                  <span className="flex-1">{t("approval.allowOnce")}</span>
-                  <span className="text-[11px] text-[var(--fg-subtle)]">{formatKeybindingDisplay("Enter")}</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => onDecide(item, { kind: "allow", scope: "session" })}
-                >
-                  <span className="flex-1">{t("approval.allowSession", { name: toolLabel })}</span>
-                  <span className="text-[11px] text-[var(--fg-subtle)]">{formatKeybindingDisplay("Shift+Enter")}</span>
-                </DropdownMenuItem>
-                {info.risk !== "high" && (
-                  <DropdownMenuItem
-                    onSelect={() => onDecide(item, { kind: "allow", scope: "always" })}
-                  >
-                    <span className="flex-1">{t("approval.allowAlways", { name: toolLabel })}</span>
-                  </DropdownMenuItem>
-                )}
-                {canSkipRule && cwd && (info.risk === "high" || Boolean(info.bashCommand)) && (
-                  <DropdownMenuItem
-                    disabled={skippingRule}
-                    onSelect={() => void handleSkipRuleForRepo()}
-                  >
-                    <span className="flex-1">
-                      {t("approval.rememberForRepo")}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
+          {options.session && (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={item.submitting}
+              className="touch-target"
+              aria-label={t("approval.allowSession", { name: toolLabel })}
+              onClick={() => onDecide(item, { kind: "allow", scope: "session" })}
+              {...describe("session")}
+            >
+              <span>{t("approval.allowSessionShort")}</span>
+              {allowByShortcut && <Kbd className="ml-0.5 opacity-75">{formatKeybindingDisplay("Shift+Enter")}</Kbd>}
+            </Button>
           )}
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <IconButton
+                className="touch-target"
+                disabled={item.submitting}
+                label={t("approval.moreScopes")}
+              >
+                <MoreHorizontal className="size-4" strokeWidth={1.5} />
+              </IconButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              sideOffset={4}
+              className="w-72 max-w-[calc(100vw-24px)]"
+              onCloseAutoFocus={(e) => {
+                if (!keepInputFocusRef.current) return;
+                keepInputFocusRef.current = false;
+                e.preventDefault();
+                reasonInputRef.current?.focus();
+              }}
+            >
+              <ApprovalMenuItem
+                // A browser site stays allowed for as long as that browser is open.
+                label={t(options.grant === "site" ? "approval.allowSiteForNow" : "approval.allowOnce")}
+                hint={hints.once}
+                shortcut={allowByShortcut ? "Enter" : undefined}
+                onSelect={() => onDecide(item, { kind: "allow", scope: "once" })}
+              />
+              {options.session && (
+                <ApprovalMenuItem
+                  label={t("approval.allowSession", { name: toolLabel })}
+                  hint={hints.session}
+                  shortcut={allowByShortcut ? "Shift+Enter" : undefined}
+                  onSelect={() => onDecide(item, { kind: "allow", scope: "session" })}
+                />
+              )}
+              {options.always && (
+                <ApprovalMenuItem
+                  label={t("approval.allowAlways")}
+                  hint={hints.always}
+                  onSelect={() => onDecide(item, { kind: "allow", scope: "always" })}
+                />
+              )}
+              <ApprovalMenuItem
+                label={t("approval.deny")}
+                hint={hints.deny}
+                shortcut={surface === "docked" ? "Escape" : undefined}
+                onSelect={() => onDecide(item, { kind: "deny" })}
+              />
+              {options.instruct && (
+                <ApprovalMenuItem
+                  label={t("approval.instructInstead")}
+                  hint={hints.instruct}
+                  onSelect={() => {
+                    keepInputFocusRef.current = true;
+                    setReplyOpen(true);
+                  }}
+                />
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
 
           <Button
             variant="brand"
@@ -527,9 +558,10 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
             disabled={item.submitting}
             onClick={() => onDecide(item, { kind: "allow", scope: "once" })}
             className="touch-target px-3"
+            {...describe("once")}
           >
             <span>{t("approval.approve")}</span>
-            {surface === "docked" && <Kbd className="ml-0.5 text-current opacity-80">{formatKeybindingDisplay("Enter")}</Kbd>}
+            {allowByShortcut && <Kbd className="ml-0.5 text-current opacity-80">{formatKeybindingDisplay("Enter")}</Kbd>}
           </Button>
         </div>
       </div>
@@ -537,30 +569,39 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
   );
 });
 
-interface MergeApprovalDetail {
-  readonly prNumber: number;
-  readonly headSha: string;
-  readonly rules: readonly string[];
-  readonly htmlUrl?: string;
-  readonly summary?: string;
+function ApprovalMenuItem({
+  label,
+  hint,
+  shortcut,
+  onSelect,
+}: {
+  readonly label: string;
+  readonly hint: string;
+  readonly shortcut?: string;
+  readonly onSelect: () => void;
+}) {
+  return (
+    <DropdownMenuItem className="h-auto items-start py-1" onSelect={onSelect}>
+      <span className="min-w-0 flex-1">
+        <span className="block [overflow-wrap:anywhere]">{label}</span>
+        <span className="block text-[11px] leading-[14px] text-[var(--fg-muted)]">{hint}</span>
+      </span>
+      {shortcut && (
+        <span className="text-[11px] text-[var(--fg-subtle)]">
+          {formatKeybindingDisplay(shortcut)}
+        </span>
+      )}
+    </DropdownMenuItem>
+  );
 }
 
-export function parseMergeApprovalDetail(detail: unknown): MergeApprovalDetail | null {
-  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return null;
-  const rec = detail as Record<string, unknown>;
-  if (rec.kind !== "merge-approval") return null;
-  if (typeof rec.prNumber !== "number" || typeof rec.headSha !== "string") return null;
-  return {
-    prNumber: rec.prNumber,
-    headSha: rec.headSha,
-    rules: Array.isArray(rec.rules)
-      ? rec.rules.filter((r): r is string => typeof r === "string" && r.trim() !== "")
-      : [],
-    ...(typeof rec.htmlUrl === "string" ? { htmlUrl: rec.htmlUrl } : {}),
-    ...(typeof rec.summary === "string" && rec.summary.trim()
-      ? { summary: rec.summary }
-      : {}),
-  };
+function ClickRequiredNote() {
+  const { t } = useTranslation();
+  return (
+    <p className="border-t border-[var(--border)] px-3.5 py-1.5 text-[11.5px] leading-4 text-[var(--fg-muted)]">
+      {t("approval.clickRequired")}
+    </p>
+  );
 }
 
 function MergeApprovalCard({
@@ -655,6 +696,7 @@ function MergeApprovalCard({
         </div>
       )}
 
+      {surface === "docked" && <ClickRequiredNote />}
       <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--border)] px-3 py-2">
         <Button
           variant="ghost"

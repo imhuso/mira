@@ -101,7 +101,12 @@ export const toast = {
   },
   warning(
     message: string,
-    opts?: { readonly id?: string; readonly title?: string; readonly durationMs?: number },
+    opts?: {
+      readonly id?: string;
+      readonly title?: string;
+      readonly durationMs?: number;
+      readonly action?: { readonly label: string; readonly onClick: () => void };
+    },
   ): string {
     return useToastStore.getState().push({ message, tone: "warning", ...opts });
   },

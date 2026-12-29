@@ -1,5 +1,4 @@
 import type { Kernel } from "@mira/kernel";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import {
   TOOL_EXTENSION_POINT,
   type ToolCall,
@@ -312,6 +311,12 @@ export {
   SESSION_NOTE_TOOL_DEFINITION,
 } from "./session-note-tool.ts";
 export {
+  CORE_MCP_SIGN_IN_TOOL_PROVIDER_ID,
+  createCoreMcpSignInToolProvider,
+  MCP_SIGN_IN_TOOL_DEFINITION,
+  registerCoreMcpSignInTool,
+} from "./mcp-sign-in-tool.ts";
+export {
   CORE_UNATTENDED_TOOLS_PROVIDER_ID,
   createCoreUnattendedToolProvider,
   registerCoreUnattendedTools,
@@ -359,22 +364,16 @@ export function createCoreFileToolsProvider(kernel?: Kernel): ToolProvider {
           return executeGrepTool(call.arguments, ctx, kernel);
         case "glob":
           return executeGlobTool(call.arguments, ctx, kernel);
-        default: {
-          const isEn = isEnglishUiLanguage(
-            kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-          );
+        default:
           return {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Unknown core file tool: "${call.name}"`
-                  : `未知的核心文件工具："${call.name}"`,
+                text: `Unknown core file tool: "${call.name}"`,
               },
             ],
             isError: true,
           };
-        }
       }
     },
   };

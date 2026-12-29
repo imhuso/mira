@@ -34,6 +34,7 @@ export function UpdateRestartOverlay() {
   const { t } = useTranslation();
   const connected = useSessionStore((s) => s.connectionState === "connected");
   const phase = useUpdateStore((s) => s.status?.phase);
+  const errorCode = useUpdateStore((s) => s.status?.error?.code);
   const target = useUpdateStore((s) => s.status?.available?.version);
   const resident = useDaemonStore((s) => s.status?.installed === true);
   const allowed = useCommandAllowed("update.status");
@@ -44,6 +45,8 @@ export function UpdateRestartOverlay() {
   const [timedOut, setTimedOut] = useState(false);
   /** One attempt per installed update, so a failure leaves the manual button instead of looping. */
   const attemptedRef = useRef(false);
+  /** An update is being installed, so a failure must be reported wherever the user is. */
+  const installingRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement>(null);
   const stage = restart?.stage;
   const version = restart?.version;
@@ -59,6 +62,23 @@ export function UpdateRestartOverlay() {
     const reopenNow = !resident && !isRemoteShell() && phase === "restart-required";
     setRestart({ version: target, stage: reopenNow ? "reopen" : "core" });
   }, [allowed, connected, phase, resident, stage, target]);
+
+  useEffect(() => {
+    if (
+      phase === "downloading" ||
+      phase === "installing" ||
+      phase === "verifying" ||
+      phase === "switching"
+    ) {
+      installingRef.current = true;
+    } else if (phase && installingRef.current) {
+      installingRef.current = false;
+      // While the window is covered, `checkCore` reports it.
+      if (phase === "idle" && errorCode && !stage) {
+        toast.error(t(`settings.general.updateErrors.${errorCode}`));
+      }
+    }
+  }, [errorCode, phase, stage, t]);
 
   const checkCore = useCallback(async () => {
     if (!(await useUpdateStore.getState().fetchUpdate())) return;

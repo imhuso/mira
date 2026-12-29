@@ -1,3 +1,4 @@
+import type { SessionLaunchOptions } from "@mira/store-api";
 import type { JsonSchema } from "@mira/ui-api";
 import { create } from "zustand";
 import { getCoreClient } from "./session-store.ts";
@@ -27,6 +28,7 @@ export type AutomationActionView =
       readonly model?: string;
       readonly permissionMode?: AutomationPermissionModeView;
       readonly worktree?: boolean;
+      readonly launch?: SessionLaunchOptions;
     }
   | {
       readonly kind: "command";
@@ -202,7 +204,8 @@ interface AutomationsStoreState {
     readonly project?: string;
   }) => Promise<{ readonly count: number; readonly removedIds: readonly string[] }>;
   saveAutomation: (payload: Record<string, unknown>, editingId?: string) => Promise<AutomationView>;
-  resetSeen: (id: string, key?: string) => Promise<void>;
+  /** Resolves with how many deduplication entries were cleared. */
+  resetSeen: (id: string, key?: string) => Promise<number>;
 }
 
 let toggleSeq = 0;
@@ -394,9 +397,13 @@ export const useAutomationsStore = create<AutomationsStoreState>((set, get) => (
   },
 
   resetSeen: async (id, key) => {
-    await getCoreClient().dispatch({
+    const res = await getCoreClient().dispatch<
+      { id: string; key?: string },
+      { readonly removed?: number }
+    >({
       name: "automation.seen.reset",
       payload: { id, ...(key ? { key } : {}) },
     });
+    return res?.removed ?? 0;
   },
 }));

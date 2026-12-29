@@ -77,31 +77,23 @@ export function scanEncoding(text: string, mode: EncodingScanMode): readonly Enc
   return issues;
 }
 
-const KIND_LABEL: Record<EncodingIssueKind, { readonly zh: string; readonly en: string }> = {
-  "replacement-char": { zh: "替换字符 U+FFFD（原字节已丢失）", en: "replacement character U+FFFD (original bytes lost)" },
-  "double-encoded": {
-    zh: "UTF-8 被按 Latin-1/CP1252 再编码（双重编码）",
-    en: "UTF-8 re-encoded as Latin-1/CP1252 (double-encoded)",
-  },
-  "cjk-escape": { zh: "中文被写成了 \\uXXXX 转义", en: "Chinese text written as \\uXXXX escapes" },
-  "escape-run": { zh: "出现多个字面 \\uXXXX 转义", en: "multiple literal \\uXXXX escapes" },
+const KIND_LABEL: Record<EncodingIssueKind, string> = {
+  "replacement-char": "replacement character U+FFFD (original bytes lost)",
+  "double-encoded": "UTF-8 re-encoded as Latin-1/CP1252 (double-encoded)",
+  "cjk-escape": "Chinese text written as \\uXXXX escapes",
+  "escape-run": "multiple literal \\uXXXX escapes",
 };
 
-/** Human-readable rejection message shared by the tool hook and GitHub write paths. */
+/** Rejection message shared by the tool hook and GitHub write paths (model-facing English). */
 export function formatEncodingIssues(
   issues: readonly EncodingIssue[],
-  opts: { readonly isEn: boolean; readonly subject: string },
+  opts: { readonly subject: string },
 ): string {
-  const lang = opts.isEn ? "en" : "zh";
-  const head = opts.isEn
-    ? `Encoding guard: ${opts.subject} contains garbled text and was rejected; nothing was written.`
-    : `编码乱码守卫：${opts.subject}含乱码，已拒绝，未写入。`;
+  const head = `Encoding guard: ${opts.subject} contains garbled text and was rejected; nothing was written.`;
   const rows = issues
     .slice(0, 5)
-    .map((it) => (opts.isEn ? `- line ${it.line}: ${KIND_LABEL[it.kind][lang]}: ${it.fragment}` : `- 第 ${it.line} 行 ${KIND_LABEL[it.kind][lang]}：${it.fragment}`));
-  const fix = opts.isEn
-    ? `Fix: write Chinese characters directly instead of \\uXXXX; replace double-encoded fragments with the original text. If a line must keep such content literally (e.g. a test fixture), add the comment \`${ALLOW_MARKER}\` on that line.`
-    : `改法：中文直接写原字，不要写成 \\uXXXX；双重编码的片段换回原文。确实需要原样保留的行（例如测试夹具）在该行加注释 \`${ALLOW_MARKER}\`。`;
+    .map((it) => `- line ${it.line}: ${KIND_LABEL[it.kind]}: ${it.fragment}`);
+  const fix = `Fix: write Chinese characters directly instead of \\uXXXX; replace double-encoded fragments with the original text. If a line must keep such content literally (e.g. a test fixture), add the comment \`${ALLOW_MARKER}\` on that line.`;
   return [head, ...rows, fix].join("\n");
 }
 
@@ -150,7 +142,7 @@ export function incomingWriteText(
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
-export function createEncodingGuardHook(deps: { readonly isEnglish: () => boolean }): HookHandler {
+export function createEncodingGuardHook(): HookHandler {
   return {
     id: "core.encoding-guard",
     label: "Encoding Guard",
@@ -163,19 +155,18 @@ export function createEncodingGuardHook(deps: { readonly isEnglish: () => boolea
       if (!text) return { allow: true };
       const issues = scanEncoding(text, "code");
       if (issues.length === 0) return { allow: true };
-      const isEn = deps.isEnglish();
       return {
         allow: false,
         ruleId: "encoding-guard",
-        reason: formatEncodingIssues(issues, { isEn, subject: isEn ? "the content to write" : "本次写入的内容" }),
+        reason: formatEncodingIssues(issues, { subject: "the content to write" }),
       };
     },
   };
 }
 
-export function createEncodingGuardService(deps: { readonly isEnglish: () => boolean }): EncodingGuardService {
+export function createEncodingGuardService(): EncodingGuardService {
   return {
     scan: scanEncoding,
-    format: (issues, subject) => formatEncodingIssues(issues, { isEn: deps.isEnglish(), subject }),
+    format: (issues, subject) => formatEncodingIssues(issues, { subject }),
   };
 }

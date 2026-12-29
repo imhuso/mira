@@ -1,4 +1,6 @@
 export {
+  collectAddedToTurnEntryIds,
+  PI_ADDED_TO_TURN_CUSTOM_TYPE,
   PROTECTED_SHAKE_TOOL_NAMES,
   serializeToolResultForSpill,
   shakePiSession,
@@ -102,3 +104,14 @@ export type {
   ToolCallGateFn,
   ToolCallGateResult,
 } from "./pi-runtime.ts";
+export {
+  createPiStorageArea,
+  PI_MIN_SESSION_FILE_AGE_MS,
+  PI_ORPHAN_SESSIONS_CATEGORY_ID,
+  PI_STORAGE_AREA_ID,
+  readPiSessionHeader,
+} from "./storage-area.ts";
+export type {
+  PiSessionHeaderInfo,
+  PiStorageAreaOptions,
+} from "./storage-area.ts";

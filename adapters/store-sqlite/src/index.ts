@@ -3,7 +3,9 @@ import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import {
+  DEFAULT_STORAGE_RETENTION_POLICY,
   isAgentFailureReason,
   type AgentDirectFixState,
   type AgentFailureReason,
@@ -51,6 +53,7 @@ import {
   type DeviceRecord,
   type DeviceStore,
   type EventAppendInput,
+  type EventCompressionProgress,
   type EventLog,
   type EventQuery,
   type InboxInsertInput,
@@ -73,6 +76,7 @@ import {
   type SessionSearchStore,
   type StorageCompactResult,
   type StoragePruneResult,
+  type StorageRetentionPolicy,
   type Store,
   type StoredDeviceApnsEnv,
   type StoredDevicePlatform,
@@ -99,7 +103,66 @@ import {
   type UnattendedReverseAtomicResult,
   type UnattendedStateRecord,
   type UnattendedStore,
+  type UsageStore,
 } from "@mira/store-api";
+import {
+  SqliteUsageStore,
+  USAGE_EXPECTED_TABLE_COLUMNS,
+  USAGE_MIGRATION_INDEXES,
+  USAGE_TABLES_DDL,
+  initUsageMeta,
+} from "./usage-store.ts";
+
+/**
+ * Newest data format this build can read. A build that writes data older builds cannot
+ * read must store its own format number as `min_reader_version` in `store_meta`.
+ * Additive schema changes must not, so that rolling back to an older build keeps working.
+ */
+const STORE_READER_VERSION = 26;
+
+/** Marks an event payload stored as raw-deflate compressed JSON. */
+const COMPRESSED_PAYLOAD_MAGIC = [0x4d, 0x5a, 0x01] as const;
+
+/** First data format with compressed event payloads. */
+const COMPRESSED_PAYLOAD_FORMAT = 26;
+const COMPRESS_MIN_BYTES = 256;
+
+/** Compresses a payload when that makes it smaller; short payloads stay plain JSON. */
+function encodeEventPayloadJson(json: string): string | Uint8Array {
+  if (json.length < COMPRESS_MIN_BYTES) return json;
+  const packed = Buffer.concat([
+    Buffer.from(COMPRESSED_PAYLOAD_MAGIC),
+    deflateRawSync(json),
+  ]);
+  return packed.length < Buffer.byteLength(json) ? packed : json;
+}
+
+/** Returns the JSON text of an `event_log.payload_json` value, compressed or not. */
+export function decodeEventPayloadJson(raw: unknown): string {
+  if (!(raw instanceof Uint8Array)) {
+    return String(raw);
+  }
+  return COMPRESSED_PAYLOAD_MAGIC.every((byte, i) => raw[i] === byte)
+    ? inflateRawSync(raw.subarray(COMPRESSED_PAYLOAD_MAGIC.length)).toString("utf8")
+    : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8");
+}
+
+/** Refuses a database whose data this build cannot read, before anything is changed in it. */
+function assertReadableStore(db: LowLevelDatabase, filename: string): void {
+  const hasMeta = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_meta'")
+    .get();
+  if (!hasMeta) return;
+  const required = Number(
+    db.prepare("SELECT value FROM store_meta WHERE key = 'min_reader_version'").get()
+      ?.value ?? 0,
+  );
+  if (required > STORE_READER_VERSION) {
+    throw new Error(
+      `${filename} was written by a newer version of Mira (data format ${required}, this version reads up to ${STORE_READER_VERSION}). Update Mira to open it.`,
+    );
+  }
+}
 
 export function defaultMiraSqlitePath(): string {
   const explicit = process.env.MIRA_STORE_PATH?.trim();
@@ -117,7 +180,7 @@ export interface SqliteStoreOptions {
   readonly filename?: string;
 }
 
-type SqlParam = string | number | null;
+type SqlParam = string | number | null | Uint8Array;
 
 interface LowLevelStatement {
   get(...params: SqlParam[]): Record<string, unknown> | undefined;
@@ -254,6 +317,10 @@ class SqliteKvStore implements KvStore {
   private readonly listPrefixStmt: LowLevelStatement;
   private readonly listAllEntriesStmt: LowLevelStatement;
   private readonly listPrefixEntriesStmt: LowLevelStatement;
+  private readonly hooks: {
+    readonly onSet?: (key: string, serialized: string) => void;
+    readonly onDelete?: (key: string) => void;
+  };
   private cacheBytes = 0;
   private readonly cache = new Map<
     string,
@@ -272,7 +339,14 @@ class SqliteKvStore implements KvStore {
       }
   >();
 
-  constructor(db: LowLevelDatabase) {
+  constructor(
+    db: LowLevelDatabase,
+    hooks: {
+      readonly onSet?: (key: string, serialized: string) => void;
+      readonly onDelete?: (key: string) => void;
+    } = {},
+  ) {
+    this.hooks = hooks;
     this.getStmt = db.prepare("SELECT value_json FROM kv_entries WHERE key = ?");
     this.setStmt = db.prepare(
       `INSERT INTO kv_entries (key, value_json, updated_at)
@@ -395,6 +469,9 @@ class SqliteKvStore implements KvStore {
   async set<T = unknown>(key: string, value: T): Promise<void> {
     const serialized = JSON.stringify(value) ?? "null";
     this.setStmt.run(key, serialized, Date.now());
+    if (key.startsWith("session:")) {
+      this.hooks.onSet?.(key, serialized);
+    }
     this.putCache(key, {
       present: true,
       parsed: false,
@@ -406,6 +483,9 @@ class SqliteKvStore implements KvStore {
   async delete(key: string): Promise<boolean> {
     this.invalidateCacheKey(key);
     const res = this.deleteStmt.run(key);
+    if (res.changes > 0 && key.startsWith("session:")) {
+      this.hooks.onDelete?.(key);
+    }
     return res.changes > 0;
   }
 
@@ -472,14 +552,37 @@ function extractEventKind(payload: unknown): string | null {
 }
 
 class SqliteEventLog implements EventLog {
+  /** Off until the host allows it, because older builds cannot read compressed payloads. */
+  compressPayloads = false;
   private readonly db: LowLevelDatabase;
   private readonly insertStmt: LowLevelStatement;
   private readonly deleteFromSeqStmt: LowLevelStatement;
   private readonly nonEmptyStreamsStmt: LowLevelStatement;
   private readonly readStmtCache = new Map<string, LowLevelStatement>();
+  private readonly onUsageEventInserted?: (row: {
+    readonly seq: number;
+    readonly id: string;
+    readonly type: string;
+    readonly timestamp: number;
+    readonly streamId: string | null;
+    readonly payload: unknown;
+    readonly eventKind: string | null;
+  }) => void;
 
-  constructor(db: LowLevelDatabase) {
+  constructor(
+    db: LowLevelDatabase,
+    onUsageEventInserted?: (row: {
+      readonly seq: number;
+      readonly id: string;
+      readonly type: string;
+      readonly timestamp: number;
+      readonly streamId: string | null;
+      readonly payload: unknown;
+      readonly eventKind: string | null;
+    }) => void,
+  ) {
     this.db = db;
+    this.onUsageEventInserted = onUsageEventInserted;
     this.insertStmt = db.prepare(
       `INSERT INTO event_log (id, type, timestamp, stream_id, payload_json, event_kind)
        VALUES (?, ?, ?, ?, ?, ?)`,
@@ -492,6 +595,10 @@ class SqliteEventLog implements EventLog {
     );
   }
 
+  encodePayload(json: string): string | Uint8Array {
+    return this.compressPayloads ? encodeEventPayloadJson(json) : json;
+  }
+
   async append<TPayload = unknown>(
     event: EventAppendInput<TPayload>,
   ): Promise<StoredEvent<TPayload>> {
@@ -500,16 +607,54 @@ class SqliteEventLog implements EventLog {
     const streamId = event.streamId ?? null;
     const payloadJson = JSON.stringify(event.payload) ?? "null";
     const eventKind = extractEventKind(event.payload);
+    const isUsageEvent =
+      event.type === "session.event" &&
+      eventKind === "usage" &&
+      streamId !== null &&
+      this.onUsageEventInserted !== undefined;
 
-    const res = this.insertStmt.run(
-      id,
-      event.type,
-      timestamp,
-      streamId,
-      payloadJson,
-      eventKind,
-    );
-    const seq = Number(res.lastInsertRowid);
+    let seq: number;
+    if (isUsageEvent) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        const res = this.insertStmt.run(
+          id,
+          event.type,
+          timestamp,
+          streamId,
+          this.encodePayload(payloadJson),
+          eventKind,
+        );
+        seq = Number(res.lastInsertRowid);
+        this.onUsageEventInserted?.({
+          seq,
+          id,
+          type: event.type,
+          timestamp,
+          streamId,
+          payload: event.payload,
+          eventKind,
+        });
+        this.db.exec("COMMIT");
+      } catch (err) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback failure
+        }
+        throw err;
+      }
+    } else {
+      const res = this.insertStmt.run(
+        id,
+        event.type,
+        timestamp,
+        streamId,
+        this.encodePayload(payloadJson),
+        eventKind,
+      );
+      seq = Number(res.lastInsertRowid);
+    }
     return {
       seq,
       id,
@@ -541,10 +686,26 @@ class SqliteEventLog implements EventLog {
           event.type,
           timestamp,
           streamId,
-          payloadJson,
+          this.encodePayload(payloadJson),
           eventKind,
         );
         const seq = Number(res.lastInsertRowid);
+        if (
+          event.type === "session.event" &&
+          eventKind === "usage" &&
+          streamId !== null &&
+          this.onUsageEventInserted !== undefined
+        ) {
+          this.onUsageEventInserted({
+            seq,
+            id,
+            type: event.type,
+            timestamp,
+            streamId,
+            payload: event.payload,
+            eventKind,
+          });
+        }
         out.push({
           seq,
           id,
@@ -633,7 +794,7 @@ class SqliteEventLog implements EventLog {
         type: String(r.type),
         timestamp: Number(r.timestamp),
         ...(streamId !== undefined ? { streamId } : {}),
-        payload: JSON.parse(String(r.payload_json)) as TPayload,
+        payload: JSON.parse(decodeEventPayloadJson(r.payload_json)) as TPayload,
       };
     });
   }
@@ -3083,6 +3244,7 @@ class SqliteAutomationStore implements AutomationStore {
     automationId: string,
     sinceMs: number,
     statuses?: readonly AutomationRunStatus[],
+    excludeTriggers?: readonly AutomationRunTrigger[],
   ): Promise<number> {
     const params: SqlParam[] = [automationId, sinceMs];
     let sql =
@@ -3092,6 +3254,13 @@ class SqliteAutomationStore implements AutomationStore {
       sql += ` AND status IN (${placeholders})`;
       for (const s of statuses) {
         params.push(s);
+      }
+    }
+    if (excludeTriggers && excludeTriggers.length > 0) {
+      const placeholders = excludeTriggers.map(() => "?").join(", ");
+      sql += ` AND trigger NOT IN (${placeholders})`;
+      for (const t of excludeTriggers) {
+        params.push(t);
       }
     }
     const row = this.db.prepare(sql).get(...params);
@@ -3792,6 +3961,7 @@ function parseAutopilotItemState(raw: unknown): AutopilotItemState {
     case "failed":
     case "taken_over":
     case "skipped":
+    case "stopped":
     case "running":
       return raw;
     default:
@@ -4471,24 +4641,42 @@ export class SqliteStore implements Store {
   readonly autopilot: AutopilotStore;
   readonly devices: DeviceStore;
   readonly secretary: SecretaryStore;
+  readonly usage: UsageStore;
   readonly filename: string;
   private readonly db: LowLevelDatabase;
+  private readonly eventLog: SqliteEventLog;
+  private readonly usageStore: SqliteUsageStore;
   private closed = false;
 
   constructor(options: SqliteStoreOptions = {}) {
     this.filename = options.filename ?? defaultMiraSqlitePath();
     this.db = openLowLevelDatabase(this.filename);
-    this.db.exec(`
-      PRAGMA auto_vacuum = INCREMENTAL;
-      PRAGMA journal_mode = WAL;
+    try {
+      assertReadableStore(this.db, this.filename);
+      this.db.exec(`
+      PRAGMA busy_timeout = 5000;
       PRAGMA synchronous = NORMAL;
       PRAGMA foreign_keys = ON;
-      PRAGMA busy_timeout = 5000;
       PRAGMA cache_size = -16384;
       PRAGMA temp_store = MEMORY;
       PRAGMA mmap_size = 33554432;
       PRAGMA journal_size_limit = 67108864;
-
+      `);
+      const autoVacuum = Number(
+        this.db.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum ?? 0,
+      );
+      if (autoVacuum !== 2) {
+        this.db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
+      }
+      if (this.filename !== ":memory:") {
+        const journalMode = String(
+          this.db.prepare("PRAGMA journal_mode").get()?.journal_mode ?? "",
+        ).toLowerCase();
+        if (journalMode !== "wal") {
+          this.db.exec("PRAGMA journal_mode = WAL;");
+        }
+      }
+      this.db.exec(`
       CREATE TABLE IF NOT EXISTS kv_entries (
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL,
@@ -4659,8 +4847,6 @@ export class SqliteStore implements Store {
         ON unattended_ledger (repo_root, resolved, created_at);
       CREATE INDEX IF NOT EXISTS idx_unattended_ledger_session
         ON unattended_ledger (session_id, created_at);
-      CREATE INDEX IF NOT EXISTS idx_unattended_ledger_batch
-        ON unattended_ledger (batch_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_unattended_ledger_kind
         ON unattended_ledger (kind, created_at);
       CREATE INDEX IF NOT EXISTS idx_unattended_ledger_open
@@ -4881,390 +5067,15 @@ export class SqliteStore implements Store {
 
       CREATE INDEX IF NOT EXISTS idx_autopilot_events_cwd_actionable
         ON autopilot_events (cwd, actionable, seq);
+      ${USAGE_TABLES_DDL}
     `);
 
-    let ftsEnabled = false;
-    const warnMigration = (table: string, err: unknown): void => {
-      console.warn(
-        `[mira store-sqlite] migration for ${table} failed:`,
-        err instanceof Error ? err.message : err,
-      );
-    };
-    // Bump whenever a migration below changes; v16 drops redundant indexes and migrates FTS5 to external-content.
-    const SCHEMA_USER_VERSION = 25;
-    const currentUserVersion = Number(
-      this.db.prepare("PRAGMA user_version").get()?.user_version ?? 0,
-    );
-    if (currentUserVersion < SCHEMA_USER_VERSION) {
-    try {
-      const agentCols = this.db.prepare("PRAGMA table_info(agents)").all();
-      if (!agentCols.some((c) => c.name === "pending_spec_json")) {
-        this.db.exec("ALTER TABLE agents ADD COLUMN pending_spec_json TEXT");
-      }
-      if (!agentCols.some((c) => c.name === "served_model")) {
-        this.db.exec("ALTER TABLE agents ADD COLUMN served_model TEXT");
-      }
-      if (!agentCols.some((c) => c.name === "served_models_json")) {
-        this.db.exec("ALTER TABLE agents ADD COLUMN served_models_json TEXT");
-      }
-      if (!agentCols.some((c) => c.name === "dismissed_at")) {
-        this.db.exec("ALTER TABLE agents ADD COLUMN dismissed_at INTEGER");
-      }
-      if (!agentCols.some((c) => c.name === "thread_id")) {
-        this.db.exec("ALTER TABLE agents ADD COLUMN thread_id TEXT");
-      }
-      if (!agentCols.some((c) => c.name === "review_state_json")) {
-        this.db.exec("ALTER TABLE agents ADD COLUMN review_state_json TEXT");
-      }
-    } catch (err) {
-      warnMigration("agents", err);
-    }
-    try {
-      const stateCols = this.db.prepare("PRAGMA table_info(unattended_state)").all();
-      if (!stateCols.some((c) => c.name === "batch_id")) {
-        this.db.exec("ALTER TABLE unattended_state ADD COLUMN batch_id TEXT");
-      }
-      if (!stateCols.some((c) => c.name === "alert")) {
-        this.db.exec("ALTER TABLE unattended_state ADD COLUMN alert TEXT");
-      }
-    } catch (err) {
-      warnMigration("unattended_state", err);
-    }
-    try {
-      const ledgerCols = this.db.prepare("PRAGMA table_info(unattended_ledger)").all();
-      if (!ledgerCols.some((c) => c.name === "code")) {
-        this.db.exec("ALTER TABLE unattended_ledger ADD COLUMN code TEXT");
-      }
-      if (!ledgerCols.some((c) => c.name === "batch_id")) {
-        this.db.exec("ALTER TABLE unattended_ledger ADD COLUMN batch_id TEXT");
-      }
-      if (!ledgerCols.some((c) => c.name === "payload_json")) {
-        this.db.exec("ALTER TABLE unattended_ledger ADD COLUMN payload_json TEXT");
-      }
-      if (!ledgerCols.some((c) => c.name === "resolved_choice")) {
-        this.db.exec("ALTER TABLE unattended_ledger ADD COLUMN resolved_choice TEXT");
-      }
-      // v23: unified delegated decision ledger & reversal tracking
-      const v23LedgerCols: readonly [string, string][] = [
-        ["event_key", "TEXT"],
-        ["decider_kind", "TEXT"],
-        ["decider_id", "TEXT"],
-        ["decider_label", "TEXT"],
-        ["reversible", "INTEGER"],
-        ["irreversible_reason", "TEXT"],
-        ["status", "TEXT"],
-        ["reverses_id", "TEXT"],
-        ["reversed_by_id", "TEXT"],
-        ["delivery_state", "TEXT"],
-        ["delivery_attempts", "INTEGER"],
-        ["delivery_error", "TEXT"],
-        ["delivery_session_id", "TEXT"],
-        ["delivery_updated_at", "INTEGER"],
-        ["seen_at", "INTEGER"],
-      ];
-      for (const [colName, colType] of v23LedgerCols) {
-        if (!ledgerCols.some((c) => c.name === colName)) {
-          this.db.exec(`ALTER TABLE unattended_ledger ADD COLUMN ${colName} ${colType}`);
-        }
-      }
-      this.db.exec(`
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_unattended_ledger_event_key
-          ON unattended_ledger (event_key)
-          WHERE event_key IS NOT NULL;
-        CREATE INDEX IF NOT EXISTS idx_unattended_ledger_decider
-          ON unattended_ledger (decider_kind, status, created_at);
-        CREATE INDEX IF NOT EXISTS idx_unattended_ledger_seen
-          ON unattended_ledger (kind, seen_at, created_at);
-        CREATE INDEX IF NOT EXISTS idx_unattended_ledger_links
-          ON unattended_ledger (reverses_id, reversed_by_id);
-      `);
-      // Migrate historical stall / auto-continue-cap blockers to `incident`
-      this.db.exec(
-        `UPDATE unattended_ledger
-         SET kind = 'incident', resolved = 1, resolved_at = COALESCE(resolved_at, created_at)
-         WHERE kind = 'blocker'
-           AND (
-             summary LIKE '%判定停滞%'
-             OR summary LIKE '%连续%轮无工具调用%'
-             OR summary LIKE '%自动续跑已达上限%'
-             OR summary LIKE '%已达上限%轮%'
-           )`,
-      );
-    } catch (err) {
-      warnMigration("unattended_ledger", err);
-    }
-    try {
-      const runCols = this.db.prepare("PRAGMA table_info(automation_runs)").all();
-      if (!runCols.some((c) => c.name === "tokens")) {
-        this.db.exec(
-          "ALTER TABLE automation_runs ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-      if (!runCols.some((c) => c.name === "input_tokens")) {
-        this.db.exec(
-          "ALTER TABLE automation_runs ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-      if (!runCols.some((c) => c.name === "output_tokens")) {
-        this.db.exec(
-          "ALTER TABLE automation_runs ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-      if (!runCols.some((c) => c.name === "cache_read_tokens")) {
-        this.db.exec(
-          "ALTER TABLE automation_runs ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-      if (!runCols.some((c) => c.name === "cache_write_tokens")) {
-        this.db.exec(
-          "ALTER TABLE automation_runs ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-    } catch (err) {
-      warnMigration("automation_runs", err);
-    }
-    try {
-      const autoCols = this.db.prepare("PRAGMA table_info(automations)").all();
-      if (!autoCols.some((c) => c.name === "metadata_json")) {
-        this.db.exec("ALTER TABLE automations ADD COLUMN metadata_json TEXT");
-      }
-    } catch (err) {
-      warnMigration("automations", err);
-    }
-    try {
-      const dayCols = this.db
-        .prepare("PRAGMA table_info(automation_token_days)")
-        .all();
-      if (!dayCols.some((c) => c.name === "input_tokens")) {
-        this.db.exec(
-          "ALTER TABLE automation_token_days ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-      if (!dayCols.some((c) => c.name === "output_tokens")) {
-        this.db.exec(
-          "ALTER TABLE automation_token_days ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-      if (!dayCols.some((c) => c.name === "cache_read_tokens")) {
-        this.db.exec(
-          "ALTER TABLE automation_token_days ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-      if (!dayCols.some((c) => c.name === "cache_write_tokens")) {
-        this.db.exec(
-          "ALTER TABLE automation_token_days ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-    } catch (err) {
-      warnMigration("automation_token_days", err);
-    }
-    try {
-      const dispatchCols = this.db
-        .prepare("PRAGMA table_info(secretary_dispatches)")
-        .all();
-      if (!dispatchCols.some((c) => c.name === "origin")) {
-        this.db.exec(
-          "ALTER TABLE secretary_dispatches ADD COLUMN origin TEXT NOT NULL DEFAULT 'dispatch'",
-        );
-      }
-    } catch (err) {
-      warnMigration("secretary_dispatches", err);
-    }
-    try {
-      const runCols = this.db.prepare("PRAGMA table_info(autopilot_runs)").all();
-      if (!runCols.some((c) => c.name === "waiting_for_session")) {
-        this.db.exec(
-          "ALTER TABLE autopilot_runs ADD COLUMN waiting_for_session INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-      if (!runCols.some((c) => c.name === "driver_id")) {
-        this.db.exec("ALTER TABLE autopilot_runs ADD COLUMN driver_id TEXT");
-      }
-      if (!runCols.some((c) => c.name === "driver_label")) {
-        this.db.exec("ALTER TABLE autopilot_runs ADD COLUMN driver_label TEXT");
-      }
-      if (!runCols.some((c) => c.name === "confirm_batches")) {
-        this.db.exec(
-          "ALTER TABLE autopilot_runs ADD COLUMN confirm_batches INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-      if (!runCols.some((c) => c.name === "pending_batch_approval_json")) {
-        this.db.exec(
-          "ALTER TABLE autopilot_runs ADD COLUMN pending_batch_approval_json TEXT",
-        );
-      }
-      if (!runCols.some((c) => c.name === "queued_ids_json")) {
-        this.db.exec(
-          "ALTER TABLE autopilot_runs ADD COLUMN queued_ids_json TEXT",
-        );
-      }
-      if (!runCols.some((c) => c.name === "target_count")) {
-        this.db.exec("ALTER TABLE autopilot_runs ADD COLUMN target_count INTEGER");
-      }
-      if (!runCols.some((c) => c.name === "ids_only")) {
-        this.db.exec(
-          "ALTER TABLE autopilot_runs ADD COLUMN ids_only INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-      if (!runCols.some((c) => c.name === "draining")) {
-        this.db.exec(
-          "ALTER TABLE autopilot_runs ADD COLUMN draining INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-      if (!runCols.some((c) => c.name === "queue_hold_json")) {
-        this.db.exec(
-          "ALTER TABLE autopilot_runs ADD COLUMN queue_hold_json TEXT",
-        );
-      }
-      if (!runCols.some((c) => c.name === "driver_epoch")) {
-        this.db.exec("ALTER TABLE autopilot_runs ADD COLUMN driver_epoch INTEGER");
-      }
-      if (!runCols.some((c) => c.name === "driver_watch_json")) {
-        this.db.exec("ALTER TABLE autopilot_runs ADD COLUMN driver_watch_json TEXT");
-      }
-      if (!runCols.some((c) => c.name === "driver_switched")) {
-        this.db.exec(
-          "ALTER TABLE autopilot_runs ADD COLUMN driver_switched INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-    } catch (err) {
-      warnMigration("autopilot_runs", err);
-    }
-    try {
-      const itemCols = this.db.prepare("PRAGMA table_info(autopilot_items)").all();
-      if (itemCols.some((c) => c.name === "issue_number")) {
-        this.db.exec(`
-          CREATE TABLE autopilot_items_v8 (
-            cwd TEXT NOT NULL,
-            batch INTEGER NOT NULL,
-            issue_id TEXT NOT NULL,
-            title TEXT NOT NULL,
-            session_id TEXT,
-            model TEXT,
-            model_reason TEXT,
-            state TEXT NOT NULL,
-            skip_reason TEXT,
-            retries INTEGER NOT NULL DEFAULT 0,
-            finished_at INTEGER,
-            PRIMARY KEY (cwd, batch, issue_id)
-          );
-          INSERT INTO autopilot_items_v8 (
-            cwd, batch, issue_id, title, session_id, model, model_reason,
-            state, skip_reason, retries, finished_at
-          )
-          SELECT
-            cwd, batch, 'github:' || CAST(issue_number AS TEXT), title, session_id, model, model_reason,
-            state, skip_reason, retries, finished_at
-          FROM autopilot_items;
-          DROP TABLE autopilot_items;
-          ALTER TABLE autopilot_items_v8 RENAME TO autopilot_items;
-          CREATE INDEX IF NOT EXISTS idx_autopilot_items_cwd_batch
-            ON autopilot_items (cwd, batch);
-        `);
-      }
-      if (
-        !this.db
-          .prepare("PRAGMA table_info(autopilot_items)")
-          .all()
-          .some((c) => c.name === "issue_snapshot_json")
-      ) {
-        this.db.exec("ALTER TABLE autopilot_items ADD COLUMN issue_snapshot_json TEXT");
-      }
-      if (
-        !this.db
-          .prepare("PRAGMA table_info(autopilot_items)")
-          .all()
-          .some((c) => c.name === "user_wait_json")
-      ) {
-        this.db.exec("ALTER TABLE autopilot_items ADD COLUMN user_wait_json TEXT");
-      }
-      if (
-        !this.db
-          .prepare("PRAGMA table_info(autopilot_items)")
-          .all()
-          .some((c) => c.name === "timeline_json")
-      ) {
-        this.db.exec("ALTER TABLE autopilot_items ADD COLUMN timeline_json TEXT");
-      }
-      if (
-        !this.db
-          .prepare("PRAGMA table_info(autopilot_items)")
-          .all()
-          .some((c) => c.name === "skip_blockers_json")
-      ) {
-        this.db.exec("ALTER TABLE autopilot_items ADD COLUMN skip_blockers_json TEXT");
-      }
-      if (
-        !this.db
-          .prepare("PRAGMA table_info(autopilot_items)")
-          .all()
-          .some((c) => c.name === "started_at")
-      ) {
-        this.db.exec("ALTER TABLE autopilot_items ADD COLUMN started_at INTEGER");
-      }
-      backfillAutopilotItemStartedAt(this.db);
-    } catch (err) {
-      warnMigration("autopilot_items", err);
-    }
-    try {
-      const eventCols = this.db.prepare("PRAGMA table_info(event_log)").all();
-      if (!eventCols.some((c) => c.name === "event_kind")) {
-        this.db.exec("ALTER TABLE event_log ADD COLUMN event_kind TEXT");
-        this.db.exec(`
-          UPDATE event_log
-          SET event_kind = COALESCE(
-            json_extract(payload_json, '$.event.type'),
-            json_extract(payload_json, '$.type')
-          )
-          WHERE event_kind IS NULL
-        `);
-      }
-      this.db.exec(
-        "CREATE INDEX IF NOT EXISTS idx_event_log_stream_kind_seq ON event_log (stream_id, event_kind, seq)",
-      );
-    } catch (err) {
-      warnMigration("event_log_event_kind", err);
-    }
-    try {
-      const searchCols = this.db
-        .prepare("PRAGMA table_info(session_search_docs)")
-        .all();
-      if (!searchCols.some((c) => c.name === "last_indexed_seq")) {
-        this.db.exec(
-          "ALTER TABLE session_search_docs ADD COLUMN last_indexed_seq INTEGER NOT NULL DEFAULT 0",
-        );
-      }
-    } catch (err) {
-      warnMigration("session_search_docs_cursor", err);
-    }
-    try {
-      this.db.exec(`
-        DROP INDEX IF EXISTS idx_event_log_type_seq;
-        DROP INDEX IF EXISTS idx_devices_token_hash;
-        DROP INDEX IF EXISTS idx_autopilot_items_cwd_batch;
-      `);
-    } catch (err) {
-      warnMigration("drop_redundant_indexes", err);
-    }
-    try {
-      this.db.exec(`PRAGMA user_version = ${SCHEMA_USER_VERSION};`);
-    } catch {
-      // Ignore if read-only
-    }
-    }
-    try {
-      const existingFtsRow = this.db
-        .prepare(
-          "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'session_fts'",
-        )
-        .get();
-      const existingFtsSql =
-        typeof existingFtsRow?.sql === "string" ? existingFtsRow.sql : "";
-      const isExternalFts = /content\s*=\s*['"]?session_search_docs['"]?/i.test(
-        existingFtsSql,
-      );
-      if (!isExternalFts) {
-        this.db.exec(`
+      runSqliteSchemaMigrations(this.db, this.filename);
+
+      const ftsEnabled = ensureExternalFtsTable(this.db, {
+        name: "session_fts",
+        matches: (sql) => /content\s*=\s*['"]?session_search_docs['"]?/i.test(sql),
+        createSql: `
           DROP TABLE IF EXISTS session_fts;
           CREATE VIRTUAL TABLE session_fts USING fts5(
             session_id UNINDEXED,
@@ -5277,27 +5088,14 @@ export class SqliteStore implements Store {
             tokenize = 'unicode61'
           );
           INSERT INTO session_fts(session_fts) VALUES('rebuild');
-        `);
-      }
-      ftsEnabled = true;
-    } catch {
-      ftsEnabled = false;
-    }
-
-    let trigramEnabled = false;
-    try {
-      const existingTriRow = this.db
-        .prepare(
-          "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'session_fts_trigram'",
-        )
-        .get();
-      const existingTriSql =
-        typeof existingTriRow?.sql === "string" ? existingTriRow.sql : "";
-      const isExternalSlimTrigram =
-        /content\s*=\s*['"]?session_search_docs['"]?/i.test(existingTriSql) &&
-        !/\bcontent\s*,/i.test(existingTriSql);
-      if (!isExternalSlimTrigram) {
-        this.db.exec(`
+        `,
+      });
+      const trigramEnabled = ensureExternalFtsTable(this.db, {
+        name: "session_fts_trigram",
+        matches: (sql) =>
+          /content\s*=\s*['"]?session_search_docs['"]?/i.test(sql) &&
+          !/\bcontent\s*,/i.test(sql),
+        createSql: `
           DROP TABLE IF EXISTS session_fts_trigram;
           CREATE VIRTUAL TABLE session_fts_trigram USING fts5(
             session_id UNINDEXED,
@@ -5309,29 +5107,41 @@ export class SqliteStore implements Store {
             tokenize = 'trigram'
           );
           INSERT INTO session_fts_trigram(session_fts_trigram) VALUES('rebuild');
-        `);
-      }
-      trigramEnabled = true;
-    } catch {
-      trigramEnabled = false;
-    }
+        `,
+      });
 
-    this.kv = new SqliteKvStore(this.db);
-    this.events = new SqliteEventLog(this.db);
-    this.inbox = new SqliteInboxStore(this.db);
-    this.agents = new SqliteAgentStore(this.db);
-    this.sessionSearch = new SqliteSessionSearchStore(
-      this.db,
-      ftsEnabled,
-      trigramEnabled,
-    );
-    this.promptHistory = new SqlitePromptHistoryStore(this.db);
-    this.commandUsage = new SqliteCommandUsageStore(this.db);
-    this.unattended = new SqliteUnattendedStore(this.db);
-    this.automations = new SqliteAutomationStore(this.db);
-    this.autopilot = new SqliteAutopilotStore(this.db);
-    this.devices = new SqliteDeviceStore(this.db);
-    this.secretary = new SqliteSecretaryStore(this.db);
+      this.usageStore = new SqliteUsageStore(this.db, decodeEventPayloadJson);
+      this.usage = this.usageStore;
+      this.kv = new SqliteKvStore(this.db, {
+        onSet: (key, serialized) => this.usageStore.onSessionKvSet(key, serialized),
+        onDelete: (key) => this.usageStore.markSessionDeleted(key.slice(8)),
+      });
+      this.eventLog = new SqliteEventLog(this.db, (row) => {
+        this.usageStore.recordInsertedEvent(row);
+      });
+      this.events = this.eventLog;
+      this.inbox = new SqliteInboxStore(this.db);
+      this.agents = new SqliteAgentStore(this.db);
+      this.sessionSearch = new SqliteSessionSearchStore(
+        this.db,
+        ftsEnabled,
+        trigramEnabled,
+      );
+      this.promptHistory = new SqlitePromptHistoryStore(this.db);
+      this.commandUsage = new SqliteCommandUsageStore(this.db);
+      this.unattended = new SqliteUnattendedStore(this.db);
+      this.automations = new SqliteAutomationStore(this.db);
+      this.autopilot = new SqliteAutopilotStore(this.db);
+      this.devices = new SqliteDeviceStore(this.db);
+      this.secretary = new SqliteSecretaryStore(this.db);
+    } catch (err) {
+      try {
+        this.db.close();
+      } catch {
+        // Ignore close error while propagating startup failure
+      }
+      throw err;
+    }
   }
 
   /**
@@ -5343,12 +5153,15 @@ export class SqliteStore implements Store {
    *   telemetry, trims oversized tool payloads to summaries, trims archived search docs,
    *   while preserving all user prompts and assistant text turns)
    * - Prunes orphan `event_log` streams via DISTINCT stream_id diff (no full-table scan)
-   * - Garbage-collects unreferenced `prompt_blob:*` & orphan per-session KV keys
+   * - Garbage-collects unreferenced `prompt_blob:*`, `prefix_snapshot_blob:*` & orphan per-session KV keys
    * - Enforces retention TTLs on `autopilot_events`, `secretary_*`, `automation_seen`, and
    *   resolved `unattended_ledger` entries
    * - Reclaims freelist pages in batches, checkpoints WAL, and runs `PRAGMA optimize`
    */
-  pruneStaleData(nowMs = Date.now()): StoragePruneResult {
+  pruneStaleData(
+    nowMs = Date.now(),
+    policy?: StorageRetentionPolicy,
+  ): StoragePruneResult {
     if (this.closed) {
       return {
         inboxDeleted: 0,
@@ -5358,13 +5171,20 @@ export class SqliteStore implements Store {
         archivedToolPayloadsTrimmed: 0,
         staleKvDeleted: 0,
         staleLogsDeleted: 0,
+        subagentSessionsDeleted: 0,
+        subagentTranscriptEventsDeleted: 0,
       };
     }
+    const effectivePolicy = policy ?? DEFAULT_STORAGE_RETENTION_POLICY;
+    const subagentSessionsRule = effectivePolicy.subagentSessions;
+    const subagentTranscriptsRule = effectivePolicy.subagentTranscripts;
+    const archivedTranscriptsRule = effectivePolicy.archivedTranscripts;
+
     const dayMs = 24 * 60 * 60 * 1000;
     const inboxCutoff = nowMs - 7 * dayMs;
-    const archivedChildEventCutoff = nowMs - 2 * dayMs;
-    const archivedRootTierCutoff = nowMs - 14 * dayMs;
-    const agentsCutoff = nowMs - 14 * dayMs;
+    const archivedChildEventCutoff = nowMs - subagentTranscriptsRule.days * dayMs;
+    const archivedRootTierCutoff = nowMs - archivedTranscriptsRule.days * dayMs;
+    const agentsCutoff = nowMs - subagentSessionsRule.days * dayMs;
     const orphanCutoff = nowMs - dayMs;
     const log30dCutoff = nowMs - 30 * dayMs;
     const seen90dCutoff = nowMs - 90 * dayMs;
@@ -5377,8 +5197,11 @@ export class SqliteStore implements Store {
       "team_rigor:",
       "team_plan:",
       "team_events:",
-      "team_alert:",
+      "team-alert:",
       "agent:silence_watch:",
+      "smart_shake_decisions:",
+      "cache_inv:",
+      "cache_fp:",
     ] as const;
 
     let inboxDeleted = 0;
@@ -5388,7 +5211,10 @@ export class SqliteStore implements Store {
     let archivedToolPayloadsTrimmed = 0;
     let staleKvDeleted = 0;
     let staleLogsDeleted = 0;
+    let subagentSessionsDeleted = 0;
+    let subagentTranscriptEventsDeleted = 0;
     let kvMutated = false;
+    const usageBackfillPending = !this.usageStore.getBackfillStatus().done;
     try {
       const r1 = this.db
         .prepare(
@@ -5396,32 +5222,6 @@ export class SqliteStore implements Store {
         )
         .run(inboxCutoff);
       inboxDeleted = Number(r1.changes ?? 0);
-
-      // Collect child_session_id values of expired terminal agents before deleting them
-      // so their `session:<childId>` KV summary, usage snapshot, and FTS docs are
-      // cascade-cleaned (allowing their `event_log` stream to be reclaimed below).
-      const staleAgentChildren = this.db
-        .prepare(
-          `SELECT child_session_id
-           FROM agents
-           WHERE status IN ('expired', 'failed', 'killed', 'aborted', 'idle')
-             AND COALESCE(ended_at, last_activity_at, started_at) < ?
-             AND child_session_id IS NOT NULL`,
-        )
-        .all(agentsCutoff)
-        .map((row) =>
-          typeof row.child_session_id === "string" ? row.child_session_id.trim() : "",
-        )
-        .filter(Boolean);
-
-      const r2 = this.db
-        .prepare(
-          `DELETE FROM agents
-           WHERE status IN ('expired', 'failed', 'killed', 'aborted', 'idle')
-             AND COALESCE(ended_at, last_activity_at, started_at) < ?`,
-        )
-        .run(agentsCutoff);
-      agentsDeleted = Number(r2.changes ?? 0);
 
       const delKvStmt = this.db.prepare("DELETE FROM kv_entries WHERE key = ?");
       const deleteSessionAuxKv = (sid: string): void => {
@@ -5434,215 +5234,330 @@ export class SqliteStore implements Store {
         }
       };
 
-      if (staleAgentChildren.length > 0) {
-        for (const cid of staleAgentChildren) {
-          if (delKvStmt.run(`session:${cid}`).changes > 0) kvMutated = true;
-          deleteSessionAuxKv(cid);
-          void this.sessionSearch.remove(cid).catch(() => false);
+      if (subagentSessionsRule.enabled && !usageBackfillPending) {
+        // Collect child_session_id values of expired terminal agents before deleting them
+        // so their `session:<childId>` KV summary, usage snapshot, and FTS docs are
+        // cascade-cleaned (allowing their `event_log` stream to be reclaimed below).
+        const staleAgentChildren = this.db
+          .prepare(
+            `SELECT child_session_id
+             FROM agents
+             WHERE status IN ('expired', 'failed', 'killed', 'aborted', 'idle')
+               AND COALESCE(ended_at, last_activity_at, started_at) < ?
+               AND child_session_id IS NOT NULL`,
+          )
+          .all(agentsCutoff)
+          .map((row) =>
+            typeof row.child_session_id === "string"
+              ? row.child_session_id.trim()
+              : "",
+          )
+          .filter(Boolean);
+
+        const r2 = this.db
+          .prepare(
+            `DELETE FROM agents
+             WHERE status IN ('expired', 'failed', 'killed', 'aborted', 'idle')
+               AND COALESCE(ended_at, last_activity_at, started_at) < ?`,
+          )
+          .run(agentsCutoff);
+        agentsDeleted = Number(r2.changes ?? 0);
+
+        if (staleAgentChildren.length > 0) {
+          const isProtectedArchivedChildStmt = !subagentTranscriptsRule.enabled
+            ? this.db.prepare(
+                `SELECT 1
+                 FROM kv_entries
+                 WHERE key = ?
+                   AND json_extract(value_json, '$.archived') = 1
+                   AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM event_log e WHERE e.stream_id = ?)`,
+              )
+            : undefined;
+          for (const cid of staleAgentChildren) {
+            if (isProtectedArchivedChildStmt?.get(`session:${cid}`, cid)) {
+              // Preserve the archived child's KV summary while `subagentTranscripts`
+              // is disabled so its `event_log` stream is never swept as an orphan
+              // on this run or any subsequent prune pass.
+              continue;
+            }
+            if (delKvStmt.run(`session:${cid}`).changes > 0) {
+              kvMutated = true;
+              subagentSessionsDeleted += 1;
+              this.usageStore.markSessionDeleted(cid, nowMs);
+            }
+            deleteSessionAuxKv(cid);
+            void this.sessionSearch.remove(cid).catch(() => false);
+          }
+        }
+
+        // Also clean up historical leaked subagent child KV summaries (>24h old) whose
+        // `agents` row was previously pruned or whose parent session no longer exists.
+        // When `subagentTranscripts` is disabled, skip archived child summaries that
+        // still own `event_log` rows so those transcripts are never swept as orphans.
+        const orphanChildSql = subagentTranscriptsRule.enabled
+          ? `SELECT substr(key, 9) AS sid
+             FROM kv_entries
+             WHERE key >= 'session:' AND key < 'session;'
+               AND updated_at < ?
+               AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+               AND (
+                 NOT EXISTS (
+                   SELECT 1 FROM kv_entries p
+                   WHERE p.key = 'session:' || json_extract(kv_entries.value_json, '$.parentSessionId')
+                 )
+                 OR NOT EXISTS (
+                   SELECT 1 FROM agents a
+                   WHERE a.child_session_id = substr(kv_entries.key, 9)
+                 )
+               )`
+          : `SELECT substr(key, 9) AS sid
+             FROM kv_entries
+             WHERE key >= 'session:' AND key < 'session;'
+               AND updated_at < ?
+               AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+               AND NOT (
+                 json_extract(value_json, '$.archived') = 1
+                 AND EXISTS (
+                   SELECT 1 FROM event_log e
+                   WHERE e.stream_id = substr(kv_entries.key, 9)
+                 )
+               )
+               AND (
+                 NOT EXISTS (
+                   SELECT 1 FROM kv_entries p
+                   WHERE p.key = 'session:' || json_extract(kv_entries.value_json, '$.parentSessionId')
+                 )
+                 OR NOT EXISTS (
+                   SELECT 1 FROM agents a
+                   WHERE a.child_session_id = substr(kv_entries.key, 9)
+                 )
+               )`;
+        const orphanChildRows = this.db
+          .prepare(orphanChildSql)
+          .all(orphanCutoff)
+          .map((row) => (typeof row.sid === "string" ? row.sid : ""))
+          .filter(Boolean);
+
+        if (orphanChildRows.length > 0) {
+          for (const cid of orphanChildRows) {
+            if (delKvStmt.run(`session:${cid}`).changes > 0) {
+              kvMutated = true;
+              subagentSessionsDeleted += 1;
+              this.usageStore.markSessionDeleted(cid, nowMs);
+            }
+            deleteSessionAuxKv(cid);
+            void this.sessionSearch.remove(cid).catch(() => false);
+          }
         }
       }
 
-      // Also clean up historical leaked subagent child KV summaries (>24h old) whose
-      // `agents` row was previously pruned or whose parent session no longer exists.
-      const orphanChildRows = this.db
-        .prepare(
-          `SELECT substr(key, 9) AS sid
-           FROM kv_entries
-           WHERE key >= 'session:' AND key < 'session;'
-             AND updated_at < ?
-             AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
-             AND (
-               NOT EXISTS (
-                 SELECT 1 FROM kv_entries p
-                 WHERE p.key = 'session:' || json_extract(kv_entries.value_json, '$.parentSessionId')
-               )
-               OR NOT EXISTS (
+      if (subagentTranscriptsRule.enabled && !usageBackfillPending) {
+        // Reclaim heavy subagent `event_log` transcripts for archived child sessions
+        // whose archive age exceeds the configured retention period (default 48 hours).
+        const archivedOldChildRows = this.db
+          .prepare(
+            `SELECT substr(key, 9) AS sid
+             FROM kv_entries
+             WHERE key >= 'session:' AND key < 'session;'
+               AND json_extract(value_json, '$.archived') = 1
+               AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+               AND COALESCE(json_extract(value_json, '$.archivedAt'), updated_at) < ?
+               AND NOT EXISTS (
                  SELECT 1 FROM agents a
                  WHERE a.child_session_id = substr(kv_entries.key, 9)
-               )
-             )`,
-        )
-        .all(orphanCutoff)
-        .map((row) => (typeof row.sid === "string" ? row.sid : ""))
-        .filter(Boolean);
+                   AND a.status IN ('queued', 'running', 'waiting_approval')
+               )`,
+          )
+          .all(archivedChildEventCutoff)
+          .map((row) => (typeof row.sid === "string" ? row.sid : ""))
+          .filter(Boolean);
 
-      if (orphanChildRows.length > 0) {
-        for (const cid of orphanChildRows) {
-          if (delKvStmt.run(`session:${cid}`).changes > 0) kvMutated = true;
-          deleteSessionAuxKv(cid);
-          void this.sessionSearch.remove(cid).catch(() => false);
-        }
-      }
-
-      // Reclaim heavy subagent `event_log` transcripts for archived child sessions
-      // whose archive age exceeds 48 hours.
-      const archivedOldChildRows = this.db
-        .prepare(
-          `SELECT substr(key, 9) AS sid
-           FROM kv_entries
-           WHERE key >= 'session:' AND key < 'session;'
-             AND json_extract(value_json, '$.archived') = 1
-             AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
-             AND COALESCE(json_extract(value_json, '$.archivedAt'), updated_at) < ?
-             AND NOT EXISTS (
-               SELECT 1 FROM agents a
-               WHERE a.child_session_id = substr(kv_entries.key, 9)
-                 AND a.status IN ('queued', 'running', 'waiting_approval')
-             )`,
-        )
-        .all(archivedChildEventCutoff)
-        .map((row) => (typeof row.sid === "string" ? row.sid : ""))
-        .filter(Boolean);
-
-      if (archivedOldChildRows.length > 0) {
-        const delStreamStmt = this.db.prepare(
-          "DELETE FROM event_log WHERE stream_id = ?",
-        );
-        for (const cid of archivedOldChildRows) {
-          orphanEventsDeleted += Number(delStreamStmt.run(cid).changes ?? 0);
-        }
-      }
-
-      // Tiered pruning for root sessions archived >14 days:
-      // keep user prompts & assistant text turns intact; drop thinking/usage telemetry
-      // and compact >2.5 KB tool inputs/outputs down to a 1 KB summary.
-      const archivedOldRootIds = this.db
-        .prepare(
-          `SELECT substr(key, 9) AS sid
-           FROM kv_entries
-           WHERE key >= 'session:' AND key < 'session;'
-             AND json_extract(value_json, '$.archived') = 1
-             AND json_extract(value_json, '$.parentSessionId') IS NULL
-             AND COALESCE(json_extract(value_json, '$.archivedAt'), updated_at) < ?`,
-        )
-        .all(archivedRootTierCutoff)
-        .map((row) => (typeof row.sid === "string" ? row.sid : ""))
-        .filter(Boolean);
-
-      if (archivedOldRootIds.length > 0) {
-        const delTelemetryStmt = this.db.prepare(
-          `DELETE FROM event_log
-           WHERE stream_id = ?
-             AND type = 'session.event'
-             AND json_extract(payload_json, '$.event.type') IN (
-               'thinking.delta', 'usage', 'model.resolved', 'status.update'
-             )`,
-        );
-        const selectHeavyToolStmt = this.db.prepare(
-          `SELECT seq, payload_json
-           FROM event_log
-           WHERE stream_id = ?
-             AND type = 'session.event'
-             AND length(payload_json) > 2500
-             AND json_extract(payload_json, '$.event.type') IN ('tool.start', 'tool.end')`,
-        );
-        const updatePayloadStmt = this.db.prepare(
-          "UPDATE event_log SET payload_json = ? WHERE seq = ?",
-        );
-        const selectLongSearchDocStmt = this.db.prepare(
-          `SELECT rowid, session_id, title, recap, content, cwd, project_cwd, updated_at
-           FROM session_search_docs
-           WHERE session_id = ? AND length(content) > 4096`,
-        );
-        let searchDocsTrimmed = false;
-        const truncateArchivedText = (val: unknown, limit = 1024): unknown => {
-          if (typeof val === "string" && val.length > limit) {
-            return `${val.slice(0, limit)}\n… [archived summary truncated: ${val.length} chars]`;
+        if (archivedOldChildRows.length > 0) {
+          const delStreamStmt = this.db.prepare(
+            "DELETE FROM event_log WHERE stream_id = ?",
+          );
+          for (const cid of archivedOldChildRows) {
+            const deleted = Number(delStreamStmt.run(cid).changes ?? 0);
+            orphanEventsDeleted += deleted;
+            subagentTranscriptEventsDeleted += deleted;
           }
-          if (val && typeof val === "object") {
-            const raw = JSON.stringify(val);
-            if (raw.length > limit) {
-              return `${raw.slice(0, limit)}… [archived summary truncated: ${raw.length} chars]`;
+        }
+      }
+
+      if (archivedTranscriptsRule.enabled) {
+        // Tiered pruning for root sessions archived past the retention threshold (default 14 days):
+        // keep user prompts & assistant text turns intact; drop thinking/usage telemetry
+        // and compact >2.5 KB tool inputs/outputs down to a 1 KB summary.
+        const archivedOldRootIds = this.db
+          .prepare(
+            `SELECT substr(key, 9) AS sid
+             FROM kv_entries
+             WHERE key >= 'session:' AND key < 'session;'
+               AND json_extract(value_json, '$.archived') = 1
+               AND json_extract(value_json, '$.parentSessionId') IS NULL
+               AND COALESCE(json_extract(value_json, '$.archivedAt'), updated_at) < ?`,
+          )
+          .all(archivedRootTierCutoff)
+          .map((row) => (typeof row.sid === "string" ? row.sid : ""))
+          .filter(Boolean);
+
+        if (archivedOldRootIds.length > 0) {
+          const delTelemetryStmt = this.db.prepare(
+            usageBackfillPending
+              ? `DELETE FROM event_log
+                 WHERE stream_id = ?
+                   AND type = 'session.event'
+                   AND event_kind IN (
+                     'thinking.delta', 'status.update'
+                   )`
+              : `DELETE FROM event_log
+                 WHERE stream_id = ?
+                   AND type = 'session.event'
+                   AND event_kind IN (
+                     'thinking.delta', 'usage', 'model.resolved', 'status.update'
+                   )`,
+          );
+          const selectHeavyToolStmt = this.db.prepare(
+            `SELECT seq, payload_json
+             FROM event_log
+             WHERE stream_id = ?
+               AND type = 'session.event'
+               AND event_kind IN ('tool.start', 'tool.end')
+               AND (typeof(payload_json) = 'blob' OR length(payload_json) > 2500)`,
+          );
+          const updatePayloadStmt = this.db.prepare(
+            "UPDATE event_log SET payload_json = ? WHERE seq = ?",
+          );
+          const selectLongSearchDocStmt = this.db.prepare(
+            `SELECT rowid, session_id, title, recap, content, cwd, project_cwd, updated_at
+             FROM session_search_docs
+             WHERE session_id = ? AND length(content) > 4096`,
+          );
+          let searchDocsTrimmed = false;
+          const truncateArchivedText = (val: unknown, limit = 1024): unknown => {
+            if (typeof val === "string" && val.length > limit) {
+              return `${val.slice(0, limit)}\n… [archived summary truncated: ${val.length} chars]`;
             }
-          }
-          return val;
-        };
-
-        this.db.exec("BEGIN");
-        try {
-          for (const rid of archivedOldRootIds) {
-            archivedRootEventsPruned += Number(
-              delTelemetryStmt.run(rid).changes ?? 0,
-            );
-            const heavyRows = selectHeavyToolStmt.all(rid);
-            for (const row of heavyRows) {
-              if (typeof row.payload_json !== "string") continue;
-              try {
-                const parsed = JSON.parse(row.payload_json) as {
-                  event?: Record<string, unknown>;
-                };
-                const ev = parsed?.event;
-                if (!ev) continue;
-                let changed = false;
-                if (ev.type === "tool.end" && "output" in ev) {
-                  const next = truncateArchivedText(ev.output, 1024);
-                  if (next !== ev.output) {
-                    ev.output = next;
-                    changed = true;
-                  }
-                } else if (ev.type === "tool.start" && "input" in ev) {
-                  const next = truncateArchivedText(ev.input, 1024);
-                  if (next !== ev.input) {
-                    ev.input = next;
-                    changed = true;
-                  }
-                }
-                if (changed) {
-                  updatePayloadStmt.run(JSON.stringify(parsed), Number(row.seq));
-                  archivedToolPayloadsTrimmed += 1;
-                }
-              } catch {
-                // Skip malformed historical payloads
+            if (val && typeof val === "object") {
+              const raw = JSON.stringify(val);
+              if (raw.length > limit) {
+                return `${raw.slice(0, limit)}… [archived summary truncated: ${raw.length} chars]`;
               }
             }
+            return val;
+          };
 
-            const longDoc = selectLongSearchDocStmt.get(rid);
-            if (longDoc && typeof longDoc.content === "string") {
-              const trimmedContent = longDoc.content.slice(0, 4096);
-              this.db
-                .prepare(
-                  "UPDATE session_search_docs SET content = ? WHERE session_id = ?",
-                )
-                .run(trimmedContent, rid);
-              searchDocsTrimmed = true;
-            }
-          }
-          if (searchDocsTrimmed) {
-            try {
-              this.db.exec("INSERT INTO session_fts(session_fts) VALUES('rebuild');");
-            } catch {
-              // ignore if FTS disabled
-            }
-          }
-          this.db.exec("COMMIT");
-        } catch {
+          this.db.exec("BEGIN");
           try {
-            this.db.exec("ROLLBACK");
+            for (const rid of archivedOldRootIds) {
+              archivedRootEventsPruned += Number(
+                delTelemetryStmt.run(rid).changes ?? 0,
+              );
+              const heavyRows = selectHeavyToolStmt.all(rid);
+              for (const row of heavyRows) {
+                try {
+                  const json = decodeEventPayloadJson(row.payload_json);
+                  if (json.length <= 2500) continue;
+                  const parsed = JSON.parse(json) as {
+                    event?: Record<string, unknown>;
+                  };
+                  const ev = parsed?.event;
+                  if (!ev) continue;
+                  let changed = false;
+                  if (ev.type === "tool.end" && "output" in ev) {
+                    const next = truncateArchivedText(ev.output, 1024);
+                    if (next !== ev.output) {
+                      ev.output = next;
+                      changed = true;
+                    }
+                  } else if (ev.type === "tool.start" && "input" in ev) {
+                    const next = truncateArchivedText(ev.input, 1024);
+                    if (next !== ev.input) {
+                      ev.input = next;
+                      changed = true;
+                    }
+                  }
+                  if (changed) {
+                    updatePayloadStmt.run(
+                      this.eventLog.encodePayload(JSON.stringify(parsed)),
+                      Number(row.seq),
+                    );
+                    archivedToolPayloadsTrimmed += 1;
+                  }
+                } catch {
+                  // Skip malformed historical payloads
+                }
+              }
+
+              const longDoc = selectLongSearchDocStmt.get(rid);
+              if (longDoc && typeof longDoc.content === "string") {
+                const trimmedContent = longDoc.content.slice(0, 4096);
+                this.db
+                  .prepare(
+                    "UPDATE session_search_docs SET content = ? WHERE session_id = ?",
+                  )
+                  .run(trimmedContent, rid);
+                searchDocsTrimmed = true;
+              }
+            }
+            if (searchDocsTrimmed) {
+              try {
+                this.db.exec("INSERT INTO session_fts(session_fts) VALUES('rebuild');");
+              } catch {
+                // ignore if FTS disabled
+              }
+            }
+            this.db.exec("COMMIT");
           } catch {
-            // ignore
+            try {
+              this.db.exec("ROLLBACK");
+            } catch {
+              // ignore
+            }
           }
         }
       }
 
-      // Strip legacy inline `$.systemPrompt` from all archived sessions (root + child).
-      const stripPromptRes = this.db
-        .prepare(
-          `UPDATE kv_entries
-           SET value_json = json_remove(value_json, '$.systemPrompt')
-           WHERE key >= 'session:' AND key < 'session;'
-             AND json_extract(value_json, '$.archived') = 1
-             AND json_type(value_json, '$.systemPrompt') IS NOT NULL`,
-        )
-        .run();
-      if (Number(stripPromptRes.changes ?? 0) > 0) {
-        kvMutated = true;
+      // Strip legacy inline `$.systemPrompt` from archived sessions only when the
+      // corresponding archived-transcript retention rule is enabled.
+      if (archivedTranscriptsRule.enabled) {
+        const stripRootPromptRes = this.db
+          .prepare(
+            `UPDATE kv_entries
+             SET value_json = json_remove(value_json, '$.systemPrompt')
+             WHERE key >= 'session:' AND key < 'session;'
+               AND json_extract(value_json, '$.archived') = 1
+               AND json_extract(value_json, '$.parentSessionId') IS NULL
+               AND json_type(value_json, '$.systemPrompt') IS NOT NULL`,
+          )
+          .run();
+        if (Number(stripRootPromptRes.changes ?? 0) > 0) {
+          kvMutated = true;
+        }
+      }
+      if (subagentTranscriptsRule.enabled) {
+        const stripChildPromptRes = this.db
+          .prepare(
+            `UPDATE kv_entries
+             SET value_json = json_remove(value_json, '$.systemPrompt')
+             WHERE key >= 'session:' AND key < 'session;'
+               AND json_extract(value_json, '$.archived') = 1
+               AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+               AND json_type(value_json, '$.systemPrompt') IS NOT NULL`,
+          )
+          .run();
+        if (Number(stripChildPromptRes.changes ?? 0) > 0) {
+          kvMutated = true;
+        }
       }
 
-      // Collect existing session IDs once for both orphan stream cleanup and prompt_blob GC.
+      // Collect existing session IDs once for both orphan stream cleanup and blob GC.
       const sessionRows = this.db
         .prepare(
           `SELECT substr(key, 9) AS sid,
-                  json_extract(value_json, '$.promptBlobKey') AS blob_key
+                  json_extract(value_json, '$.promptBlobKey') AS blob_key,
+                  json_extract(value_json, '$.prefixSnapshotBlobKey') AS prefix_blob_key
            FROM kv_entries
            WHERE key >= 'session:' AND key < 'session;'`,
         )
@@ -5656,10 +5571,32 @@ export class SqliteStore implements Store {
         if (typeof row.blob_key === "string" && row.blob_key) {
           referencedBlobKeys.add(row.blob_key);
         }
+        if (typeof row.prefix_blob_key === "string" && row.prefix_blob_key) {
+          referencedBlobKeys.add(row.prefix_blob_key);
+        }
+      }
+
+      // When subagentSessions pruning is disabled, also protect any child_session_id
+      // referenced by an `agents` row from being swept as an orphan stream or aux KV.
+      const protectedChildIds = new Set<string>();
+      if (!subagentSessionsRule.enabled) {
+        const agentChildRows = this.db
+          .prepare(
+            "SELECT child_session_id FROM agents WHERE child_session_id IS NOT NULL",
+          )
+          .all();
+        for (const row of agentChildRows) {
+          if (typeof row.child_session_id === "string") {
+            const trimmed = row.child_session_id.trim();
+            if (trimmed) {
+              protectedChildIds.add(trimmed);
+            }
+          }
+        }
       }
 
       // Orphan `event_log` cleanup via DISTINCT stream_id diff (O(sessions) instead of full scan).
-      if (existingSessionIds.size > 0) {
+      if (existingSessionIds.size > 0 && !usageBackfillPending) {
         const distinctStreams = this.db
           .prepare(
             "SELECT DISTINCT stream_id FROM event_log WHERE stream_id IS NOT NULL",
@@ -5670,19 +5607,22 @@ export class SqliteStore implements Store {
         );
         for (const row of distinctStreams) {
           const sid = typeof row.stream_id === "string" ? row.stream_id : "";
-          if (!sid || existingSessionIds.has(sid)) continue;
+          if (!sid || existingSessionIds.has(sid) || protectedChildIds.has(sid)) {
+            continue;
+          }
           orphanEventsDeleted += Number(
             delOrphanStreamStmt.run(sid, orphanCutoff).changes ?? 0,
           );
           deleteSessionAuxKv(sid);
         }
 
-        // Garbage-collect unreferenced `prompt_blob:*` entries older than 24h.
+        // Garbage-collect unreferenced blob entries older than 24h.
         const blobRows = this.db
           .prepare(
             `SELECT key
              FROM kv_entries
-             WHERE key >= 'prompt_blob:' AND key < 'prompt_blob;'
+             WHERE ((key >= 'prompt_blob:' AND key < 'prompt_blob;')
+                 OR (key >= 'prefix_snapshot_blob:' AND key < 'prefix_snapshot_blob;'))
                AND updated_at < ?`,
           )
           .all(orphanCutoff);
@@ -5712,7 +5652,9 @@ export class SqliteStore implements Store {
             const key = typeof row.key === "string" ? row.key : "";
             if (!key.startsWith(prefix)) continue;
             const sid = key.slice(prefix.length);
-            if (!sid || existingSessionIds.has(sid)) continue;
+            if (!sid || existingSessionIds.has(sid) || protectedChildIds.has(sid)) {
+              continue;
+            }
             const ch = Number(delKvStmt.run(key).changes ?? 0);
             if (ch > 0) {
               kvMutated = true;
@@ -5760,6 +5702,7 @@ export class SqliteStore implements Store {
           .prepare("DELETE FROM automation_seen WHERE first_seen_at < ?")
           .run(seen90dCutoff).changes ?? 0,
       );
+      staleLogsDeleted += this.usageStore.pruneCountedEvents(seen90dCutoff);
       staleLogsDeleted += Number(
         this.db
           .prepare(
@@ -5840,7 +5783,109 @@ export class SqliteStore implements Store {
       ...(archivedToolPayloadsTrimmed > 0 ? { archivedToolPayloadsTrimmed } : {}),
       ...(staleKvDeleted > 0 ? { staleKvDeleted } : {}),
       ...(staleLogsDeleted > 0 ? { staleLogsDeleted } : {}),
+      ...(subagentSessionsDeleted > 0 ? { subagentSessionsDeleted } : {}),
+      ...(subagentTranscriptEventsDeleted > 0
+        ? { subagentTranscriptEventsDeleted }
+        : {}),
     };
+  }
+
+  private readMetaNumber(key: string): number {
+    return Number(
+      this.db.prepare("SELECT value FROM store_meta WHERE key = ?").get(key)?.value ?? 0,
+    );
+  }
+
+  private writeMetaNumber(key: string, value: number): void {
+    this.db
+      .prepare("INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)")
+      .run(key, String(value));
+  }
+
+  /** Free space inside and between pages, whichever build left it there. */
+  private measureUnusedBytes(): number {
+    try {
+      const row = this.db.prepare("SELECT sum(unused) AS bytes FROM dbstat").get();
+      return Number(row?.bytes ?? 0) + this.reclaimableBytes();
+    } catch {
+      // Some SQLite builds have no dbstat table.
+      return this.reclaimableBytes();
+    }
+  }
+
+  compressEvents(maxRows: number): EventCompressionProgress {
+    if (this.closed) {
+      return { done: true, progress: 1, savedBytes: 0, looseBytes: 0 };
+    }
+    if (!this.eventLog.compressPayloads) {
+      this.db.exec(
+        "CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+      );
+      this.writeMetaNumber("min_reader_version", COMPRESSED_PAYLOAD_FORMAT);
+      this.eventLog.compressPayloads = true;
+    }
+    const rows = this.db
+      .prepare(
+        "SELECT seq, payload_json FROM event_log WHERE seq > ? ORDER BY seq LIMIT ?",
+      )
+      .all(this.readMetaNumber("compressed_through_seq"), maxRows);
+    let savedBytes = this.readMetaNumber("saved_bytes");
+    if (rows.length > 0) {
+      const update = this.db.prepare(
+        "UPDATE event_log SET payload_json = ? WHERE seq = ?",
+      );
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const row of rows) {
+          if (typeof row.payload_json !== "string") continue;
+          const packed = encodeEventPayloadJson(row.payload_json);
+          if (typeof packed === "string") continue;
+          update.run(packed, Number(row.seq));
+          savedBytes += Buffer.byteLength(row.payload_json) - packed.byteLength;
+        }
+        this.writeMetaNumber("compressed_through_seq", Number(rows.at(-1)!.seq));
+        this.writeMetaNumber("saved_bytes", savedBytes);
+        this.db.exec("COMMIT");
+      } catch (err) {
+        this.db.exec("ROLLBACK");
+        throw err;
+      }
+      this.db.prepare("PRAGMA incremental_vacuum(256)").all();
+    }
+    if (rows.length < maxRows) {
+      // Even a freshly compacted database has some unused space; only count what came after.
+      const looseBytes = Math.max(
+        0,
+        this.measureUnusedBytes() - this.readMetaNumber("unused_after_compaction"),
+      );
+      return { done: true, progress: 1, savedBytes, looseBytes };
+    }
+    const lastSeq = Number(
+      this.db.prepare("SELECT max(seq) AS seq FROM event_log").get()?.seq ?? 0,
+    );
+    const progress = lastSeq > 0 ? Number(rows.at(-1)!.seq) / lastSeq : 1;
+    return { done: false, progress, savedBytes, looseBytes: 0 };
+  }
+
+  reclaimableBytes(): number {
+    if (this.closed) {
+      return 0;
+    }
+    try {
+      const freelistRow = this.db.prepare("PRAGMA freelist_count").get();
+      const pageSizeRow = this.db.prepare("PRAGMA page_size").get();
+      const freelistCount =
+        freelistRow && typeof freelistRow.freelist_count === "number"
+          ? freelistRow.freelist_count
+          : 0;
+      const pageSize =
+        pageSizeRow && typeof pageSizeRow.page_size === "number"
+          ? pageSizeRow.page_size
+          : 0;
+      return Math.max(0, freelistCount * pageSize);
+    } catch {
+      return 0;
+    }
   }
 
   private measureDbBytes(): number {
@@ -5861,6 +5906,8 @@ export class SqliteStore implements Store {
   compactStorage(options?: {
     readonly vacuum?: boolean;
     readonly nowMs?: number;
+    readonly prune?: boolean;
+    readonly policy?: StorageRetentionPolicy;
   }): StorageCompactResult {
     if (this.closed) {
       return {
@@ -5876,12 +5923,22 @@ export class SqliteStore implements Store {
       };
     }
     const beforeBytes = this.measureDbBytes();
-    const pruned = this.pruneStaleData(options?.nowMs ?? Date.now());
+    const shouldPrune = options?.prune ?? true;
+    const pruned: StoragePruneResult = shouldPrune
+      ? this.pruneStaleData(options?.nowMs ?? Date.now(), options?.policy)
+      : {
+          inboxDeleted: 0,
+          agentsDeleted: 0,
+          orphanEventsDeleted: 0,
+        };
     let vacuumed = false;
     try {
       if (options?.vacuum) {
         this.db.exec("VACUUM;");
         vacuumed = true;
+        if (this.eventLog.compressPayloads) {
+          this.writeMetaNumber("unused_after_compaction", this.measureUnusedBytes());
+        }
       } else {
         const avRow = this.db.prepare("PRAGMA auto_vacuum").get();
         const autoVacuumMode =
@@ -5928,6 +5985,991 @@ export class SqliteStore implements Store {
       // Ignore optimize failure on close
     }
     this.db.close();
+  }
+}
+
+// Bump whenever a migration below changes; v16 drops redundant indexes and migrates FTS5 to external-content.
+const SCHEMA_USER_VERSION = 26;
+
+const EXPECTED_TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  kv_entries: ["key", "value_json", "updated_at"],
+  event_log: [
+    "seq",
+    "id",
+    "type",
+    "timestamp",
+    "stream_id",
+    "payload_json",
+    "event_kind",
+  ],
+  session_inbox: [
+    "id",
+    "session_id",
+    "kind",
+    "source_id",
+    "payload_json",
+    "created_at",
+    "delivered_at",
+    "attempt",
+  ],
+  agents: [
+    "id",
+    "name",
+    "parent_session_id",
+    "child_session_id",
+    "thread_id",
+    "role",
+    "model",
+    "served_model",
+    "served_models_json",
+    "thinking_level",
+    "status",
+    "assignment",
+    "context",
+    "solution_space",
+    "output_schema",
+    "isolation_json",
+    "pending_spec_json",
+    "request_count",
+    "request_budget",
+    "tokens",
+    "cost",
+    "lines_added",
+    "lines_removed",
+    "continuation_count",
+    "started_at",
+    "ended_at",
+    "last_activity_at",
+    "last_activity",
+    "yield_json",
+    "error",
+    "dismissed_at",
+    "review_state_json",
+    "depth",
+  ],
+  session_search_docs: [
+    "session_id",
+    "cwd",
+    "project_cwd",
+    "title",
+    "recap",
+    "content",
+    "updated_at",
+    "last_indexed_seq",
+  ],
+  prompt_history: [
+    "id",
+    "text",
+    "text_norm",
+    "cwd",
+    "cwd_key",
+    "count",
+    "created_at",
+    "updated_at",
+  ],
+  command_usage: ["name", "count", "last_used_at"],
+  unattended_state: [
+    "scope",
+    "batch_id",
+    "repo_root",
+    "active",
+    "note",
+    "alert",
+    "started_at",
+    "auto_continue_count",
+    "no_tool_turns",
+    "updated_at",
+  ],
+  unattended_ledger: [
+    "id",
+    "code",
+    "batch_id",
+    "repo_root",
+    "session_id",
+    "kind",
+    "summary",
+    "detail",
+    "payload_json",
+    "source",
+    "resolved",
+    "resolved_choice",
+    "resolved_note",
+    "created_at",
+    "resolved_at",
+    "event_key",
+    "decider_kind",
+    "decider_id",
+    "decider_label",
+    "reversible",
+    "irreversible_reason",
+    "status",
+    "reverses_id",
+    "reversed_by_id",
+    "delivery_state",
+    "delivery_attempts",
+    "delivery_error",
+    "delivery_session_id",
+    "delivery_updated_at",
+    "seen_at",
+  ],
+  automations: [
+    "id",
+    "name",
+    "description",
+    "scope_kind",
+    "project_id",
+    "cwd",
+    "enabled",
+    "trigger_json",
+    "source_json",
+    "action_json",
+    "policy_json",
+    "state_json",
+    "metadata_json",
+    "created_at",
+    "updated_at",
+  ],
+  automation_runs: [
+    "id",
+    "automation_id",
+    "trigger",
+    "status",
+    "skip_reason",
+    "skip_count",
+    "started_at",
+    "finished_at",
+    "items_json",
+    "session_ids_json",
+    "tokens",
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "error",
+  ],
+  automation_token_days: [
+    "automation_id",
+    "day",
+    "tokens",
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+  ],
+  automation_seen: [
+    "automation_id",
+    "item_key",
+    "first_seen_at",
+    "run_id",
+    "status",
+  ],
+  devices: [
+    "id",
+    "name",
+    "platform",
+    "token_hash",
+    "scopes",
+    "push_token",
+    "apns_env",
+    "created_at",
+    "last_seen_at",
+    "revoked_at",
+  ],
+  secretary_proposals: [
+    "id",
+    "secretary_id",
+    "kind",
+    "payload_json",
+    "status",
+    "origin_session_id",
+    "created_at",
+    "decided_at",
+    "result_json",
+  ],
+  secretary_dispatches: [
+    "session_id",
+    "secretary_id",
+    "origin",
+    "origin_session_id",
+    "project_id",
+    "project_name",
+    "cwd",
+    "goal",
+    "auto_continue_count",
+    "max_continues",
+    "status",
+    "last_outcome",
+    "last_report_key",
+    "created_at",
+    "updated_at",
+    "reported_at",
+  ],
+  secretary_grants: ["session_id", "secretary_id", "granted_by", "created_at"],
+  secretary_notes: [
+    "id",
+    "secretary_id",
+    "kind",
+    "cwd",
+    "project_name",
+    "text",
+    "created_at",
+    "updated_at",
+  ],
+  secretary_audit: [
+    "id",
+    "secretary_id",
+    "origin_session_id",
+    "action",
+    "target_id",
+    "status",
+    "detail_json",
+    "created_at",
+  ],
+  autopilot_runs: [
+    "cwd",
+    "enabled",
+    "mode",
+    "batch_size",
+    "current_batch",
+    "driver_id",
+    "driver_label",
+    "driver_epoch",
+    "driver_switched",
+    "confirm_batches",
+    "pending_batch_approval_json",
+    "queued_ids_json",
+    "stopped_reason",
+    "paused_automation_ids_json",
+    "consecutive_high_failure_batches",
+    "waiting_for_session",
+    "target_count",
+    "ids_only",
+    "draining",
+    "queue_hold_json",
+    "driver_watch_json",
+    "updated_at",
+  ],
+  autopilot_items: [
+    "cwd",
+    "batch",
+    "issue_id",
+    "title",
+    "session_id",
+    "model",
+    "model_reason",
+    "state",
+    "skip_reason",
+    "skip_blockers_json",
+    "retries",
+    "started_at",
+    "finished_at",
+    "issue_snapshot_json",
+    "user_wait_json",
+    "timeline_json",
+  ],
+  autopilot_events: [
+    "cwd",
+    "seq",
+    "kind",
+    "actionable",
+    "batch",
+    "issue_id",
+    "session_id",
+    "title",
+    "payload_json",
+    "created_at",
+  ],
+  ...USAGE_EXPECTED_TABLE_COLUMNS,
+};
+
+const ADDITIVE_COLUMN_MIGRATIONS: Readonly<
+  Record<string, readonly (readonly [string, string])[]>
+> = {
+  agents: [
+    ["pending_spec_json", "TEXT"],
+    ["served_model", "TEXT"],
+    ["served_models_json", "TEXT"],
+    ["dismissed_at", "INTEGER"],
+    ["thread_id", "TEXT"],
+    ["review_state_json", "TEXT"],
+  ],
+  unattended_state: [
+    ["batch_id", "TEXT"],
+    ["alert", "TEXT"],
+  ],
+  unattended_ledger: [
+    ["code", "TEXT"],
+    ["batch_id", "TEXT"],
+    ["payload_json", "TEXT"],
+    ["resolved_choice", "TEXT"],
+    // v23: unified delegated decision ledger & reversal tracking
+    ["event_key", "TEXT"],
+    ["decider_kind", "TEXT"],
+    ["decider_id", "TEXT"],
+    ["decider_label", "TEXT"],
+    ["reversible", "INTEGER"],
+    ["irreversible_reason", "TEXT"],
+    ["status", "TEXT"],
+    ["reverses_id", "TEXT"],
+    ["reversed_by_id", "TEXT"],
+    ["delivery_state", "TEXT"],
+    ["delivery_attempts", "INTEGER"],
+    ["delivery_error", "TEXT"],
+    ["delivery_session_id", "TEXT"],
+    ["delivery_updated_at", "INTEGER"],
+    ["seen_at", "INTEGER"],
+  ],
+  automation_runs: [
+    ["tokens", "INTEGER NOT NULL DEFAULT 0"],
+    ["input_tokens", "INTEGER NOT NULL DEFAULT 0"],
+    ["output_tokens", "INTEGER NOT NULL DEFAULT 0"],
+    ["cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"],
+    ["cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"],
+  ],
+  automations: [["metadata_json", "TEXT"]],
+  automation_token_days: [
+    ["input_tokens", "INTEGER NOT NULL DEFAULT 0"],
+    ["output_tokens", "INTEGER NOT NULL DEFAULT 0"],
+    ["cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"],
+    ["cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"],
+  ],
+  secretary_dispatches: [["origin", "TEXT NOT NULL DEFAULT 'dispatch'"]],
+  autopilot_runs: [
+    ["waiting_for_session", "INTEGER NOT NULL DEFAULT 0"],
+    ["driver_id", "TEXT"],
+    ["driver_label", "TEXT"],
+    ["confirm_batches", "INTEGER NOT NULL DEFAULT 0"],
+    ["pending_batch_approval_json", "TEXT"],
+    ["queued_ids_json", "TEXT"],
+    ["target_count", "INTEGER"],
+    ["ids_only", "INTEGER NOT NULL DEFAULT 0"],
+    ["draining", "INTEGER NOT NULL DEFAULT 0"],
+    ["queue_hold_json", "TEXT"],
+    ["driver_epoch", "INTEGER"],
+    ["driver_watch_json", "TEXT"],
+    ["driver_switched", "INTEGER NOT NULL DEFAULT 0"],
+  ],
+  autopilot_items: [
+    ["issue_snapshot_json", "TEXT"],
+    ["user_wait_json", "TEXT"],
+    ["timeline_json", "TEXT"],
+    ["skip_blockers_json", "TEXT"],
+    ["started_at", "INTEGER"],
+  ],
+  event_log: [["event_kind", "TEXT"]],
+  session_search_docs: [["last_indexed_seq", "INTEGER NOT NULL DEFAULT 0"]],
+};
+
+interface MigrationIndexSpec {
+  readonly name: string;
+  readonly table: string;
+  readonly requiredColumns: readonly string[];
+  readonly sql: string;
+}
+
+const MIGRATION_INDEXES: readonly MigrationIndexSpec[] = [
+  {
+    name: "idx_unattended_ledger_batch",
+    table: "unattended_ledger",
+    requiredColumns: ["batch_id", "created_at"],
+    sql: "CREATE INDEX IF NOT EXISTS idx_unattended_ledger_batch ON unattended_ledger (batch_id, created_at)",
+  },
+  {
+    name: "idx_unattended_ledger_event_key",
+    table: "unattended_ledger",
+    requiredColumns: ["event_key"],
+    sql: "CREATE UNIQUE INDEX IF NOT EXISTS idx_unattended_ledger_event_key ON unattended_ledger (event_key) WHERE event_key IS NOT NULL",
+  },
+  {
+    name: "idx_unattended_ledger_decider",
+    table: "unattended_ledger",
+    requiredColumns: ["decider_kind", "status", "created_at"],
+    sql: "CREATE INDEX IF NOT EXISTS idx_unattended_ledger_decider ON unattended_ledger (decider_kind, status, created_at)",
+  },
+  {
+    name: "idx_unattended_ledger_seen",
+    table: "unattended_ledger",
+    requiredColumns: ["kind", "seen_at", "created_at"],
+    sql: "CREATE INDEX IF NOT EXISTS idx_unattended_ledger_seen ON unattended_ledger (kind, seen_at, created_at)",
+  },
+  {
+    name: "idx_unattended_ledger_links",
+    table: "unattended_ledger",
+    requiredColumns: ["reverses_id", "reversed_by_id"],
+    sql: "CREATE INDEX IF NOT EXISTS idx_unattended_ledger_links ON unattended_ledger (reverses_id, reversed_by_id)",
+  },
+  {
+    name: "idx_event_log_stream_kind_seq",
+    table: "event_log",
+    requiredColumns: ["stream_id", "event_kind", "seq"],
+    sql: "CREATE INDEX IF NOT EXISTS idx_event_log_stream_kind_seq ON event_log (stream_id, event_kind, seq)",
+  },
+  ...USAGE_MIGRATION_INDEXES,
+];
+
+interface MigrationStepFailure {
+  readonly step: string;
+  readonly message: string;
+}
+
+interface SchemaIssues {
+  readonly missingTables: readonly string[];
+  readonly missingColumns: readonly { readonly table: string; readonly columns: readonly string[] }[];
+  readonly legacyAutopilotItems: boolean;
+  readonly missingIndexes: readonly string[];
+}
+
+function formatMigrationError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function hintForMigrationErrors(messages: readonly string[]): string {
+  const combined = messages.join(" ").toLowerCase();
+  const hints: string[] = [];
+  if (combined.includes("readonly") || combined.includes("read-only")) {
+    hints.push(
+      "The database file or its directory appears to be read-only. Make it writable and restart Mira.",
+    );
+  }
+  if (combined.includes("full") || combined.includes("nospc")) {
+    hints.push("Disk space appears to be full. Free up space and restart Mira.");
+  }
+  if (combined.includes("busy") || combined.includes("locked")) {
+    hints.push(
+      "The database is locked by another process. Close other Mira instances using it and restart Mira.",
+    );
+  }
+  return hints.join(" ");
+}
+
+function listTableColumnNames(db: LowLevelDatabase, table: string): Set<string> {
+  return new Set(
+    db
+      .prepare(`PRAGMA table_info(${table})`)
+      .all()
+      .map((c) => String(c.name)),
+  );
+}
+
+function readUserVersion(db: LowLevelDatabase): number {
+  return Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+}
+
+const DB_WIDE_SQLITE_CODES = new Set([
+  "SQLITE_BUSY",
+  "SQLITE_LOCKED",
+  "SQLITE_READONLY",
+  "SQLITE_IOERR",
+  "SQLITE_CORRUPT",
+  "SQLITE_FULL",
+  "SQLITE_NOTADB",
+]);
+
+const DB_WIDE_SQLITE_ERRNOS = new Set([5, 6, 8, 10, 11, 13, 26]);
+
+function isDbWideMigrationError(err: unknown): boolean {
+  if (err && typeof err === "object") {
+    const code = "code" in err ? (err as { code?: unknown }).code : undefined;
+    if (typeof code === "string") {
+      const baseCode = code.split("_").slice(0, 2).join("_");
+      if (DB_WIDE_SQLITE_CODES.has(code) || DB_WIDE_SQLITE_CODES.has(baseCode)) {
+        return true;
+      }
+    }
+    const errcode =
+      "errcode" in err ? (err as { errcode?: unknown }).errcode : undefined;
+    if (typeof errcode === "number" && DB_WIDE_SQLITE_ERRNOS.has(errcode & 0xff)) {
+      return true;
+    }
+  }
+  return /readonly|read-only|disk is full|database is locked|database is busy|disk i\/o error|malformed|not a database/i.test(
+    formatMigrationError(err),
+  );
+}
+
+function inspectSchemaIssues(db: LowLevelDatabase): SchemaIssues {
+  const catalogRows = db
+    .prepare("SELECT name, type FROM sqlite_master WHERE type IN ('table', 'index')")
+    .all();
+  const tables = new Set<string>();
+  const indexes = new Set<string>();
+  for (const row of catalogRows) {
+    const name = String(row.name);
+    if (row.type === "table") {
+      tables.add(name);
+    } else if (row.type === "index") {
+      indexes.add(name);
+    }
+  }
+
+  const missingTables: string[] = [];
+  const missingColumns: { table: string; columns: string[] }[] = [];
+  let legacyAutopilotItems = false;
+
+  for (const [table, expectedCols] of Object.entries(EXPECTED_TABLE_COLUMNS)) {
+    if (!tables.has(table)) {
+      missingTables.push(table);
+      continue;
+    }
+    const existing = listTableColumnNames(db, table);
+    if (table === "autopilot_items" && existing.has("issue_number")) {
+      legacyAutopilotItems = true;
+    }
+    const absent = expectedCols.filter((colName) => !existing.has(colName));
+    if (absent.length > 0) {
+      missingColumns.push({ table, columns: absent });
+    }
+  }
+
+  const missingIndexes = MIGRATION_INDEXES.map((spec) => spec.name).filter(
+    (name) => !indexes.has(name),
+  );
+
+  return { missingTables, missingColumns, legacyAutopilotItems, missingIndexes };
+}
+
+function hasCriticalSchemaIssues(issues: SchemaIssues): boolean {
+  return (
+    issues.missingTables.length > 0 ||
+    issues.missingColumns.length > 0 ||
+    issues.legacyAutopilotItems
+  );
+}
+
+function hasAnySchemaIssues(issues: SchemaIssues): boolean {
+  return hasCriticalSchemaIssues(issues) || issues.missingIndexes.length > 0;
+}
+
+function formatSchemaIssues(issues: SchemaIssues): string {
+  const parts: string[] = [];
+  if (issues.missingTables.length > 0) {
+    parts.push(`missing tables: ${issues.missingTables.join(", ")}`);
+  }
+  if (issues.legacyAutopilotItems) {
+    parts.push("autopilot_items still uses legacy issue_number schema");
+  }
+  for (const entry of issues.missingColumns) {
+    parts.push(`${entry.table} missing columns: ${entry.columns.join(", ")}`);
+  }
+  if (issues.missingIndexes.length > 0) {
+    parts.push(`missing indexes: ${issues.missingIndexes.join(", ")}`);
+  }
+  return parts.join("; ");
+}
+
+function buildMigrationFailureMessage(
+  filename: string,
+  fromVersion: number,
+  failedSteps: readonly MigrationStepFailure[],
+  issues: SchemaIssues,
+): string {
+  const action =
+    fromVersion < SCHEMA_USER_VERSION
+      ? `Failed to upgrade database ${filename} from schema version ${fromVersion} to ${SCHEMA_USER_VERSION}`
+      : `Failed to repair database ${filename} (schema version ${SCHEMA_USER_VERSION})`;
+  const stepDetail =
+    failedSteps.length > 0
+      ? ` (failed steps: ${failedSteps.map((s) => `${s.step}: ${s.message}`).join("; ")})`
+      : "";
+  const issueDetail = hasAnySchemaIssues(issues)
+    ? ` Schema check failed: ${formatSchemaIssues(issues)}.`
+    : "";
+  const hint = hintForMigrationErrors(failedSteps.map((s) => s.message));
+  return `${action}${stepDetail}.${issueDetail} Your existing data was not deleted or reset.${hint ? ` ${hint}` : ""}`;
+}
+
+function warnMigrationFailures(
+  filename: string,
+  fromVersion: number,
+  failedSteps: readonly MigrationStepFailure[],
+  issues: SchemaIssues,
+): void {
+  const stepDetail = failedSteps.map((s) => `${s.step}: ${s.message}`).join("; ");
+  const issueDetail = hasAnySchemaIssues(issues)
+    ? ` Incomplete schema: ${formatSchemaIssues(issues)}.`
+    : "";
+  const hint = hintForMigrationErrors(failedSteps.map((s) => s.message));
+  const versionNote =
+    fromVersion < SCHEMA_USER_VERSION
+      ? ` Keeping schema version at ${fromVersion} so it will be retried on the next start.`
+      : " Missing items will be retried on the next start.";
+  console.warn(
+    `[mira store-sqlite] Database migration for ${filename} did not finish (${stepDetail}).${issueDetail}${versionNote} Your existing data was not deleted or reset.${hint ? ` ${hint}` : ""}`,
+  );
+}
+
+function safeRollbackTransaction(db: LowLevelDatabase): void {
+  try {
+    db.exec("ROLLBACK");
+  } catch {
+    // SQLite may have already rolled back on a fatal error (e.g. SQLITE_FULL/IOERR)
+  }
+}
+
+function backfillMissingEventKinds(db: LowLevelDatabase): void {
+  db.exec(`
+    UPDATE event_log
+    SET event_kind = COALESCE(
+      json_extract(payload_json, '$.event.type'),
+      json_extract(payload_json, '$.type')
+    )
+    WHERE event_kind IS NULL AND typeof(payload_json) = 'text' AND json_valid(payload_json)
+  `);
+  const blobRows = db
+    .prepare(
+      "SELECT seq, payload_json FROM event_log WHERE event_kind IS NULL AND typeof(payload_json) = 'blob'",
+    )
+    .all();
+  if (blobRows.length === 0) return;
+  const updateStmt = db.prepare(
+    "UPDATE event_log SET event_kind = ? WHERE seq = ? AND event_kind IS NULL",
+  );
+  for (const row of blobRows) {
+    try {
+      const parsed: unknown = JSON.parse(decodeEventPayloadJson(row.payload_json));
+      const kind = extractEventKind(parsed);
+      if (kind) {
+        updateStmt.run(kind, Number(row.seq));
+      }
+    } catch {
+      // Skip corrupted historical blob payload
+    }
+  }
+}
+
+function runSqliteSchemaMigrations(db: LowLevelDatabase, filename: string): void {
+  const initialVersion = readUserVersion(db);
+  // Leave databases from newer schema versions untouched (incompatible data formats
+  // are already refused by assertReadableStore).
+  if (initialVersion > SCHEMA_USER_VERSION) {
+    return;
+  }
+
+  const initialIssues = inspectSchemaIssues(db);
+  if (initialVersion === SCHEMA_USER_VERSION && !hasAnySchemaIssues(initialIssues)) {
+    return;
+  }
+
+  try {
+    db.exec("BEGIN IMMEDIATE");
+  } catch (err) {
+    const failure: MigrationStepFailure = {
+      step: "begin_transaction",
+      message: formatMigrationError(err),
+    };
+    if (hasCriticalSchemaIssues(initialIssues)) {
+      throw new Error(
+        buildMigrationFailureMessage(filename, initialVersion, [failure], initialIssues),
+      );
+    }
+    warnMigrationFailures(filename, initialVersion, [failure], initialIssues);
+    return;
+  }
+
+  let txnActive = true;
+  let savepointCounter = 0;
+  const failedSteps: MigrationStepFailure[] = [];
+
+  const runStep = (step: string, fn: () => void): boolean => {
+    if (!txnActive) return false;
+    const spName = `mira_mig_${++savepointCounter}`;
+    try {
+      db.exec(`SAVEPOINT ${spName}`);
+    } catch (err) {
+      failedSteps.push({ step, message: formatMigrationError(err) });
+      txnActive = false;
+      return false;
+    }
+    try {
+      fn();
+      db.exec(`RELEASE SAVEPOINT ${spName}`);
+      return true;
+    } catch (err) {
+      failedSteps.push({ step, message: formatMigrationError(err) });
+      try {
+        db.exec(`ROLLBACK TO SAVEPOINT ${spName}; RELEASE SAVEPOINT ${spName};`);
+      } catch (rollbackErr) {
+        const msg = formatMigrationError(rollbackErr);
+        if (/no such savepoint|no transaction is active/i.test(msg)) {
+          txnActive = false;
+        }
+      }
+      if (isDbWideMigrationError(err)) {
+        txnActive = false;
+      }
+      return false;
+    }
+  };
+
+  let lockedVersion = initialVersion;
+  try {
+    // Re-check inside BEGIN IMMEDIATE so concurrent startups serialize cleanly
+    // and the second process observes the completed upgrade as a no-op.
+    lockedVersion = readUserVersion(db);
+    if (lockedVersion > SCHEMA_USER_VERSION) {
+      db.exec("COMMIT");
+      txnActive = false;
+      return;
+    }
+
+    const lockedIssues = inspectSchemaIssues(db);
+    const isVersionUpgrade = lockedVersion < SCHEMA_USER_VERSION;
+    if (!isVersionUpgrade && !hasAnySchemaIssues(lockedIssues)) {
+      db.exec("COMMIT");
+      txnActive = false;
+      return;
+    }
+
+    // 1. Rebuild legacy autopilot_items (issue_number -> issue_id) atomically before
+    // additive columns are checked. Uses a distinct temp table name so a leftover
+    // `autopilot_items_v8` from a pre-fix interrupted upgrade never blocks retry.
+    if (lockedIssues.legacyAutopilotItems) {
+      runStep("autopilot_items_v8", () => {
+        db.exec(`
+          CREATE TABLE autopilot_items_v8_tmp (
+            cwd TEXT NOT NULL,
+            batch INTEGER NOT NULL,
+            issue_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            session_id TEXT,
+            model TEXT,
+            model_reason TEXT,
+            state TEXT NOT NULL,
+            skip_reason TEXT,
+            retries INTEGER NOT NULL DEFAULT 0,
+            finished_at INTEGER,
+            PRIMARY KEY (cwd, batch, issue_id)
+          );
+          INSERT INTO autopilot_items_v8_tmp (
+            cwd, batch, issue_id, title, session_id, model, model_reason,
+            state, skip_reason, retries, finished_at
+          )
+          SELECT
+            cwd, batch, 'github:' || CAST(issue_number AS TEXT), title, session_id, model, model_reason,
+            state, skip_reason, retries, finished_at
+          FROM autopilot_items;
+          DROP TABLE autopilot_items;
+          ALTER TABLE autopilot_items_v8_tmp RENAME TO autopilot_items;
+        `);
+      });
+    }
+
+    // 2. Additive column migrations for every migrated table.
+    let startedAtJustAdded = false;
+    const postColumnSets = new Map<string, Set<string>>();
+
+    for (const [table, cols] of Object.entries(ADDITIVE_COLUMN_MIGRATIONS)) {
+      if (!txnActive) break;
+      if (lockedIssues.missingTables.includes(table)) continue;
+
+      if (table === "event_log") {
+        const beforeCols = listTableColumnNames(db, table);
+        if (!beforeCols.has("event_kind")) {
+          runStep("event_log", () => {
+            db.exec("ALTER TABLE event_log ADD COLUMN event_kind TEXT");
+            backfillMissingEventKinds(db);
+          });
+        }
+        postColumnSets.set(table, listTableColumnNames(db, table));
+        continue;
+      }
+
+      const existingCols = listTableColumnNames(db, table);
+      if (table === "autopilot_items" && existingCols.has("issue_number")) {
+        // Legacy rebuild failed; do not layer v8+ columns onto the old table shape.
+        postColumnSets.set(table, existingCols);
+        continue;
+      }
+
+      const missingCols = cols.filter(([colName]) => !existingCols.has(colName));
+      if (missingCols.length > 0) {
+        const ok = runStep(table, () => {
+          for (const [colName, colType] of missingCols) {
+            db.exec(`ALTER TABLE ${table} ADD COLUMN ${colName} ${colType}`);
+          }
+        });
+        if (ok && table === "autopilot_items") {
+          startedAtJustAdded = missingCols.some(([name]) => name === "started_at");
+        }
+      }
+      postColumnSets.set(table, listTableColumnNames(db, table));
+    }
+
+    // 3. Indexes introduced by migrations (each isolated so one index conflict,
+    // such as duplicate event_key rows, does not block unrelated indexes).
+    for (const spec of MIGRATION_INDEXES) {
+      if (!txnActive) break;
+      const colSet = postColumnSets.get(spec.table);
+      if (!colSet) continue;
+      if (!spec.requiredColumns.every((col) => colSet.has(col))) continue;
+      if (!isVersionUpgrade && !lockedIssues.missingIndexes.includes(spec.name)) {
+        continue;
+      }
+      runStep(spec.name, () => {
+        db.exec(spec.sql);
+      });
+    }
+
+    // 4. Historical data backfills and redundant index cleanup.
+    if (
+      txnActive &&
+      isVersionUpgrade &&
+      !lockedIssues.missingTables.includes("unattended_ledger") &&
+      !failedSteps.some((f) => f.step === "unattended_ledger")
+    ) {
+      runStep("unattended_ledger_incidents", () => {
+        // Migrate historical stall / auto-continue-cap blockers to `incident`
+        db.exec(
+          `UPDATE unattended_ledger
+           SET kind = 'incident', resolved = 1, resolved_at = COALESCE(resolved_at, created_at)
+           WHERE kind = 'blocker'
+             AND (
+               summary LIKE '%判定停滞%'
+               OR summary LIKE '%连续%轮无工具调用%'
+               OR summary LIKE '%自动续跑已达上限%'
+               OR summary LIKE '%已达上限%轮%'
+             )`,
+        );
+      });
+    }
+
+    const autopilotItemsCols = postColumnSets.get("autopilot_items");
+    if (
+      txnActive &&
+      autopilotItemsCols?.has("started_at") &&
+      !autopilotItemsCols.has("issue_number") &&
+      (isVersionUpgrade || startedAtJustAdded)
+    ) {
+      runStep("autopilot_items_started_at_backfill", () => {
+        backfillAutopilotItemStartedAt(db);
+      });
+    }
+
+    if (txnActive && isVersionUpgrade) {
+      runStep("drop_redundant_indexes", () => {
+        db.exec(`
+          DROP INDEX IF EXISTS idx_event_log_type_seq;
+          DROP INDEX IF EXISTS idx_devices_token_hash;
+          DROP INDEX IF EXISTS idx_autopilot_items_cwd_batch;
+        `);
+      });
+    }
+
+    if (
+      txnActive &&
+      !lockedIssues.missingTables.includes("usage_meta") &&
+      !failedSteps.some((f) => f.step === "usage_meta")
+    ) {
+      runStep("usage_meta_init", () => {
+        initUsageMeta(db);
+      });
+    }
+
+    if (!txnActive) {
+      safeRollbackTransaction(db);
+      const postAbortIssues = inspectSchemaIssues(db);
+      throw new Error(
+        buildMigrationFailureMessage(
+          filename,
+          lockedVersion,
+          failedSteps,
+          postAbortIssues,
+        ),
+      );
+    }
+
+    const postIssues = inspectSchemaIssues(db);
+    if (hasCriticalSchemaIssues(postIssues)) {
+      safeRollbackTransaction(db);
+      txnActive = false;
+      throw new Error(
+        buildMigrationFailureMessage(filename, lockedVersion, failedSteps, postIssues),
+      );
+    }
+
+    if (isVersionUpgrade && failedSteps.length === 0 && !hasAnySchemaIssues(postIssues)) {
+      runStep("user_version", () => {
+        db.exec(`PRAGMA user_version = ${SCHEMA_USER_VERSION};`);
+      });
+    }
+
+    if (!txnActive) {
+      safeRollbackTransaction(db);
+      const postAbortIssues = inspectSchemaIssues(db);
+      throw new Error(
+        buildMigrationFailureMessage(
+          filename,
+          lockedVersion,
+          failedSteps,
+          postAbortIssues,
+        ),
+      );
+    }
+
+    db.exec("COMMIT");
+    txnActive = false;
+
+    if (failedSteps.length > 0) {
+      warnMigrationFailures(filename, lockedVersion, failedSteps, postIssues);
+    }
+  } catch (err) {
+    if (txnActive) {
+      safeRollbackTransaction(db);
+      txnActive = false;
+    }
+    if (err instanceof Error && /^Failed to (upgrade|repair) database /.test(err.message)) {
+      throw err;
+    }
+    const postIssues = inspectSchemaIssues(db);
+    const failures: MigrationStepFailure[] =
+      failedSteps.length > 0
+        ? failedSteps
+        : [{ step: "commit", message: formatMigrationError(err) }];
+    throw new Error(
+      buildMigrationFailureMessage(filename, lockedVersion, failures, postIssues),
+    );
+  }
+}
+
+function ensureExternalFtsTable(
+  db: LowLevelDatabase,
+  options: {
+    readonly name: string;
+    readonly matches: (sql: string) => boolean;
+    readonly createSql: string;
+  },
+): boolean {
+  const readSql = (): string => {
+    const row = db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(options.name);
+    return typeof row?.sql === "string" ? row.sql : "";
+  };
+
+  try {
+    if (options.matches(readSql())) {
+      return true;
+    }
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      // Re-check after acquiring the write lock so concurrent startups do not rebuild twice.
+      if (!options.matches(readSql())) {
+        db.exec(options.createSql);
+      }
+      db.exec("COMMIT");
+    } catch (err) {
+      safeRollbackTransaction(db);
+      throw err;
+    }
+    return true;
+  } catch (err) {
+    const msg = formatMigrationError(err);
+    if (!/no such module:\s*fts5/i.test(msg)) {
+      console.warn(
+        `[mira store-sqlite] FTS5 index migration for ${options.name} failed (falling back to LIKE search; will retry on next start): ${msg}`,
+      );
+    }
+    return false;
   }
 }
 

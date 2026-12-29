@@ -8,7 +8,7 @@ import {
   useHostingEntryStore,
 } from "../src/components/hosting/entry/hosting-entry-store.ts";
 import { Sidebar } from "../src/components/Sidebar.tsx";
-import { TopbarOverflowMenu } from "../src/components/TopbarOverflowMenu.tsx";
+import { TopbarOverflowMenu } from "../src/components/topbar/TopbarOverflowMenu.tsx";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 import { i18n } from "../src/i18n/index.ts";
 import { useAutopilotStore } from "../src/store/autopilot-store.ts";
@@ -185,7 +185,12 @@ describe("hosting entry", () => {
         <TopbarOverflowMenu
           isSecretarySession={false}
           sessionId={null}
-          showIssuesEntry={false}
+          streamSessionId={null}
+          noteEditing={false}
+          onNoteEditingChange={() => {}}
+          openInTarget={null}
+          issuesAvailable={false}
+          controlIds={["hosting"]}
           issuesActive={false}
           onIssuesAction={() => {}}
           pluginPages={[]}

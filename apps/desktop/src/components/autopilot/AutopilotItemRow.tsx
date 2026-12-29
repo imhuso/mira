@@ -6,7 +6,7 @@ import { type AutopilotItemView, autopilotUserWait } from "../../store/autopilot
 import { useSessionStore } from "../../store/session-store.ts";
 import { QueueWaited } from "../agent-hub/AgentQueueDetails.tsx";
 import { IssueOriginIcon } from "../issues/IssueOriginIcon.tsx";
-import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import { StatusDot, type StatusTone } from "../ui/status-dot.tsx";
 import {
   HostingItemDetails,
@@ -29,6 +29,7 @@ const STATE_STYLE: Record<
   failed: { dot: "error", text: "text-[var(--danger)]" },
   taken_over: { dot: "idle", text: "text-[var(--fg-muted)]" },
   skipped: { dot: "idle", text: "text-[var(--fg-muted)]" },
+  stopped: { dot: "idle", text: "text-[var(--fg-muted)]" },
 };
 
 export function AutopilotItemRow({
@@ -63,7 +64,10 @@ export function AutopilotItemRow({
   const reason = skipped ? undefined : item.modelReason;
   const style = STATE_STYLE[item.state];
   const running = item.state === "running";
-  const hasDetails = Boolean(reason) || (item.timeline?.length ?? 0) > 0;
+  const hasDetails =
+    Boolean(reason) ||
+    (item.timeline?.length ?? 0) > 0 ||
+    (running && !wait && item.startedAt !== undefined);
 
   return (
     <li
@@ -72,14 +76,14 @@ export function AutopilotItemRow({
       style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}
       data-waiting={wait ? wait.reason : undefined}
       className={cn(
-        "mira-ap-row-enter relative flex items-start gap-2.5 rounded-[8px] px-2 py-2 transition-colors duration-[120ms]",
+        "mira-ap-row-enter relative flex items-start gap-2.5 rounded-[8px] px-2 py-1.5 transition-colors duration-[120ms]",
         jump && "hover:bg-[var(--hover)]",
       )}
     >
       <span className="flex h-[18px] shrink-0 items-center">
         <StatusDot tone={wait ? "waiting" : style.dot} size="sm" />
       </span>
-      <div className="min-w-0 flex-1 space-y-1">
+      <div className="min-w-0 flex-1 space-y-0.5">
         {jump ? (
           // The stretched pseudo-element makes the whole row the hit area without nesting controls.
           <button
@@ -119,11 +123,11 @@ export function AutopilotItemRow({
           )}
           {!skipped && effectiveModel && (
             <span className="relative z-[1] inline-flex min-w-0 max-w-[60%] shrink-0 items-center gap-1">
-              <ModelIdentityLabel
+              <ModelDisplay
                 model={effectiveModel}
                 effort={effort}
                 iconSize={12}
-                detailOnHover
+                detail
                 className="text-[11px] text-[var(--fg-muted)]"
               />
             </span>

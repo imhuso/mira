@@ -12,10 +12,25 @@ import {
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../lib/cn.ts";
-import { formatKeybindingDisplay } from "../lib/keybindings.ts";
+import { formatKeybindingDisplay, matchesKeybindingEvent } from "../lib/keybindings.ts";
 import { requestComposerFocus } from "../lib/composer-focus.ts";
-import { humanizeError } from "../lib/humanize-error.ts";
+import { formatUserError } from "../lib/humanize-error.ts";
 import { useIsCoarsePointer } from "../lib/layout-mode.ts";
+import {
+  nextPermissionCycleKey,
+  type PermissionState,
+  type PermissionTarget,
+} from "../lib/permission-switch.ts";
+import { useKeybindingsStore } from "../store/keybindings-store.ts";
+import {
+  isPlanning,
+  isSwitchingPermission,
+  offerPermissionUndo,
+  type PermissionSwitchRequest,
+  requestPermissionSwitch,
+  usePermissionSwitchStore,
+  withdrawPermissionUndo,
+} from "../store/permission-switch-store.ts";
 import { getCoreClient, isDraftSessionId, useSessionStore } from "../store/session-store.ts";
 import { useSettingsStore } from "../store/settings-store.ts";
 import { toast } from "../store/toast-store.ts";
@@ -80,6 +95,14 @@ function isRealSessionId(id: string | null): id is string {
   return Boolean(id && !isDraftSessionId(id));
 }
 
+const MODAL_SELECTOR = '[data-blocking-overlay="true"], [role="dialog"], [role="alertdialog"]';
+
+/** The session on screen right now, or `null` for a draft. */
+function currentRealSessionId(): string | null {
+  const id = useSessionStore.getState().activeSessionId;
+  return isRealSessionId(id) ? id : null;
+}
+
 export interface PermissionPickerProps {
   /** Controlled permission mode (for launch / settings forms). */
   readonly value?: PermissionMode;
@@ -132,20 +155,53 @@ export const PermissionPicker = memo(function PermissionPicker({
 
   const [open, setOpen] = useState(false);
   const [settingsMode, setSettingsMode] = useState<PermissionMode>("default");
+  // What Core holds, or the held choice of a draft. A switch still on its way is shown on top.
   const [mode, setMode] = useState<PermissionMode>("default");
   const [source, setSource] = useState<PermissionSource>("settings");
   const [draftPlanOn, setDraftPlanOn] = useState(false);
   const pendingModeRef = useRef<PermissionMode | null>(null);
   const pendingPlanRef = useRef(false);
   const suppressComposerFocusRef = useRef(false);
+  const switchesInFlight = usePermissionSwitchStore((s) => s.inFlight);
+  const settledSwitches = usePermissionSwitchStore((s) => s.settled);
+  const cycleBinding = useKeybindingsStore((s) => s.bindings.cyclePermission);
   const openSettings = useSettingsStore((s) => s.openSettings);
 
+  const sessionMode = activeSession?.permissionMode;
+  const sessionSource = activeSession?.permissionSource;
   const sessionPlanState = activeSession?.planState ?? "off";
+  const targetsInFlight = switchesInFlight
+    .filter((r) => r.sessionId === activeSessionId)
+    .map((r) => r.target);
+  const modeInFlight = targetsInFlight.map((target) => target.mode).filter(isPermissionMode).at(-1);
   const isPlanActive =
     !isControlled &&
-    (isRealSessionId(activeSessionId)
-      ? sessionPlanState === "planning" || sessionPlanState === "awaiting_approval"
-      : draftPlanOn);
+    (targetsInFlight.at(-1)?.plan ??
+      (isRealSessionId(activeSessionId) ? isPlanning(sessionPlanState) : draftPlanOn));
+
+  const applyToSession = useCallback(
+    (sessionId: string, from: PermissionState, target: PermissionTarget) => {
+      const request = requestPermissionSwitch(sessionId, from, target);
+      const changesMode = target.mode !== undefined;
+      void request.done.then(({ state, error }) => {
+        if (changesMode && currentRealSessionId() === sessionId) {
+          setMode(state.mode);
+          setSource(state.source);
+        }
+        if (error === undefined) return;
+        // A newer choice reports its own outcome, but only for what it changes itself.
+        const superseded = usePermissionSwitchStore
+          .getState()
+          .inFlight.some(
+            (r) => r.sessionId === sessionId && (!changesMode || r.target.mode !== undefined),
+          );
+        if (superseded) return;
+        toast.error(formatUserError(error, t), { title: t("permissions.switchFailed") });
+      });
+      return request;
+    },
+    [t],
+  );
 
   // Sync draft-level pending permission mode from store (and reset when starting a fresh thread).
   useEffect(() => {
@@ -205,7 +261,15 @@ export const PermissionPicker = memo(function PermissionPicker({
     };
   }, [connectionState, activeSessionId]);
 
-  // Sync with active session's permission mode, or apply pending selection on session creation.
+  // Follow what Core announces for the session on screen.
+  useEffect(() => {
+    if (isControlled || isFixtureMode() || connectionState !== "connected") return;
+    if (!isRealSessionId(activeSessionId)) return;
+    setMode(sessionMode ?? settingsMode);
+    setSource(sessionSource ?? "settings");
+  }, [activeSessionId, connectionState, isControlled, sessionMode, sessionSource, settingsMode]);
+
+  // Ask Core for the active session's permission mode, or apply a held choice once there is a session.
   useEffect(() => {
     if (isControlled || isFixtureMode() || connectionState !== "connected") return;
     if (!isRealSessionId(activeSessionId)) {
@@ -217,28 +281,23 @@ export const PermissionPicker = memo(function PermissionPicker({
     }
 
     const pending = pendingModeRef.current;
-    if (pending) {
+    const pendingPlan = pendingPlanRef.current;
+    if (pending || pendingPlan) {
       pendingModeRef.current = null;
-      void getCoreClient()
-        .dispatch({
-          name: "session.setPermissionMode",
-          payload: { sessionId: activeSessionId, mode: pending },
-        })
-        .catch(() => {
-          // Ignore if backend command is not yet available.
-        });
-    }
-    if (pendingPlanRef.current) {
       pendingPlanRef.current = false;
       setDraftPlanOn(false);
-      void getCoreClient()
-        .dispatch({
-          name: "session.plan.on",
-          payload: { sessionId: activeSessionId },
-        })
-        .catch(() => {});
+      // Its Undo would only change the held choice, which Core is being told about now.
+      withdrawPermissionUndo();
+      applyToSession(
+        activeSessionId,
+        {
+          plan: false,
+          mode: sessionMode ?? settingsMode,
+          source: sessionSource ?? "settings",
+        },
+        { plan: pendingPlan, ...(pending ? { mode: pending } : {}) },
+      );
     }
-    if (pending) return;
 
     let cancelled = false;
     void getCoreClient()
@@ -247,55 +306,129 @@ export const PermissionPicker = memo(function PermissionPicker({
         params: { sessionId: activeSessionId },
       })
       .then((res) => {
+        // A switch settled after the question was asked; this effect asks again.
+        if (usePermissionSwitchStore.getState().settled !== settledSwitches) return;
         if (cancelled) return;
         if (isPermissionMode(res?.permissionMode)) {
           setMode(res.permissionMode);
           setSource(res.permissionSource === "session" ? "session" : "settings");
-        } else {
-          setMode(settingsMode);
-          setSource("settings");
         }
       })
       .catch(() => {
-        if (!cancelled) {
-          setMode(settingsMode);
-          setSource("settings");
-        }
+        // Keep what the session list says.
       });
 
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, connectionState, isControlled, settingsMode]);
+  }, [
+    activeSessionId,
+    applyToSession,
+    connectionState,
+    isControlled,
+    sessionMode,
+    sessionSource,
+    settingsMode,
+    settledSwitches,
+  ]);
 
+  const shownMode = modeInFlight ?? mode;
+  const shownSource = modeInFlight ? "session" : source;
   const effectiveMode: PermissionMode = isControlled
     ? value && isPermissionMode(value)
       ? value
       : settingsMode
-    : mode;
+    : shownMode;
+
+  // The Undo of a session (or draft) that is no longer shown would act out of sight.
+  const realSessionId = isRealSessionId(activeSessionId) ? activeSessionId : null;
+  const undoScopeRef = useRef(realSessionId);
+  useEffect(() => {
+    if (undoScopeRef.current === realSessionId) return;
+    undoScopeRef.current = realSessionId;
+    withdrawPermissionUndo();
+  }, [realSessionId]);
+
+  /** Switches at once, then offers Undo; a failure puts everything back and says so. */
+  const change = useCallback(
+    (target: PermissionTarget) => {
+      setOpen(false);
+      requestComposerFocus();
+      const from: PermissionState = { plan: isPlanActive, mode: shownMode, source: shownSource };
+      const changesMode = target.mode !== undefined;
+      let request: PermissionSwitchRequest | undefined;
+      let undo: () => void;
+
+      if (realSessionId && connectionState === "connected" && !isFixtureMode()) {
+        pendingModeRef.current = null;
+        pendingPlanRef.current = false;
+        setDraftPlanOn(false);
+        setPendingPermissionMode(null);
+        const sent = applyToSession(realSessionId, from, target);
+        request = sent;
+        undo = () => {
+          // `from` may show an earlier switch that failed later on, so go back to what Core held.
+          void sent.done.then(({ before, state, error, changedElsewhere }) => {
+            if (error !== undefined || changedElsewhere || isSwitchingPermission(realSessionId)) {
+              return;
+            }
+            applyToSession(realSessionId, state, {
+              plan: before.plan,
+              ...(changesMode ? { mode: before.mode } : {}),
+            });
+          });
+        };
+      } else {
+        // No session to tell yet: hold the choice until there is one.
+        const hold = (next: PermissionState, pending: PermissionMode | null) => {
+          setDraftPlanOn(next.plan);
+          if (changesMode) {
+            setMode(next.mode);
+            setSource(next.source);
+          }
+          if (isFixtureMode()) return;
+          pendingPlanRef.current = next.plan;
+          if (changesMode) {
+            pendingModeRef.current = pending;
+            setPendingPermissionMode(pending);
+          }
+        };
+        const prevPending = pendingModeRef.current;
+        hold(
+          { plan: target.plan, mode: target.mode ?? from.mode, source: "session" },
+          target.mode ?? null,
+        );
+        undo = () => hold(from, prevPending);
+      }
+
+      if (target.plan === from.plan && (target.mode ?? from.mode) === from.mode) return;
+      const label = target.plan
+        ? t("permissions.modes.plan.label")
+        : t(`permissions.modes.${target.mode ?? from.mode}.label`);
+      offerPermissionUndo({
+        message: t("permissions.switched", { mode: label }),
+        undoLabel: t("common.undo"),
+        onUndo: () => {
+          if (currentRealSessionId() === realSessionId) undo();
+        },
+        ...(request ? { request } : {}),
+      });
+    },
+    [
+      applyToSession,
+      connectionState,
+      isPlanActive,
+      realSessionId,
+      setPendingPermissionMode,
+      shownMode,
+      shownSource,
+      t,
+    ],
+  );
 
   const handleSelectPlan = useCallback(() => {
-    if (isControlled) return;
-    setOpen(false);
-    requestComposerFocus();
-    if (isFixtureMode()) {
-      setDraftPlanOn(true);
-      return;
-    }
-    if (isRealSessionId(activeSessionId) && connectionState === "connected") {
-      void getCoreClient()
-        .dispatch({
-          name: "session.plan.on",
-          payload: { sessionId: activeSessionId },
-        })
-        .catch((err: unknown) => {
-          toast.error(humanizeError(err, t).title);
-        });
-    } else {
-      pendingPlanRef.current = true;
-      setDraftPlanOn(true);
-    }
-  }, [activeSessionId, connectionState, isControlled, t]);
+    if (!isControlled) change({ plan: true });
+  }, [change, isControlled]);
 
   const handleSelect = useCallback(
     (nextMode: PermissionMode) => {
@@ -304,87 +437,56 @@ export const PermissionPicker = memo(function PermissionPicker({
         setOpen(false);
         return;
       }
-      setMode(nextMode);
-      setSource("session");
-      setOpen(false);
-      requestComposerFocus();
-
-      if (isFixtureMode()) {
-        setDraftPlanOn(false);
-        return;
-      }
-
-      if (isRealSessionId(activeSessionId) && connectionState === "connected") {
-        pendingModeRef.current = null;
-        pendingPlanRef.current = false;
-        setDraftPlanOn(false);
-        setPendingPermissionMode(null);
-        if (sessionPlanState === "planning" || sessionPlanState === "awaiting_approval") {
-          void getCoreClient()
-            .dispatch({
-              name: "session.plan.off",
-              payload: { sessionId: activeSessionId },
-            })
-            .catch(() => {});
-        }
-        void getCoreClient()
-          .dispatch({
-            name: "session.setPermissionMode",
-            payload: { sessionId: activeSessionId, mode: nextMode },
-          })
-          .catch(() => {
-            // Ignore if backend command is not yet available.
-          });
-      } else {
-        pendingPlanRef.current = false;
-        setDraftPlanOn(false);
-        pendingModeRef.current = nextMode;
-        setPendingPermissionMode(nextMode);
-      }
+      change({ plan: false, mode: nextMode });
     },
-    [
-      activeSessionId,
-      connectionState,
-      isControlled,
-      onChange,
-      sessionPlanState,
-      setPendingPermissionMode,
-    ],
+    [change, isControlled, onChange],
   );
 
-  // Shift+Tab cycles Plan -> Review -> Default -> Auto -> Turbo (desktop/hardware keyboard)
+  // A child session has no plan of its own, and a running plan cannot go back to planning.
+  const planAvailable = !activeSession?.parentSessionId && sessionPlanState !== "executing";
+
+  // Cycles Plan -> Review -> Default -> Auto (desktop/hardware keyboard).
   useEffect(() => {
-    if (isControlled) return;
+    if (isControlled || disabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Tab" || !e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (!matchesKeybindingEvent(e, cycleBinding)) return;
+      const isChord = e.metaKey || e.ctrlKey || e.altKey;
+      if (!open && document.querySelector(MODAL_SELECTOR) !== null) {
+        if (isChord) e.preventDefault();
+        return;
+      }
+      // A binding without a modifier (Shift+Tab) still has to move focus elsewhere in the app.
       const target = e.target as HTMLElement | null;
       const inComposerOrBody =
-        !target ||
-        target === document.body ||
-        Boolean(target.closest("[data-composer-dropzone]"));
-      if (!inComposerOrBody) return;
+        !target || target === document.body || Boolean(target.closest("[data-composer-dropzone]"));
+      if (!isChord && !inComposerOrBody) return;
       e.preventDefault();
+      if (e.repeat || (realSessionId && connectionState !== "connected")) return;
 
-      const cycle: readonly ("plan" | PermissionMode)[] = [
-        "plan",
-        "review",
-        "default",
-        "auto",
-        "turbo",
-      ];
-      const currentKey: "plan" | PermissionMode = isPlanActive ? "plan" : effectiveMode;
-      const idx = cycle.indexOf(currentKey);
-      const nextKey = cycle[(idx + 1) % cycle.length]!;
-      if (nextKey === "plan") {
-        handleSelectPlan();
-      } else {
-        handleSelect(nextKey);
-      }
+      const next = nextPermissionCycleKey(isPlanActive ? "plan" : effectiveMode, {
+        supportedModes: supportedPermissionModes,
+        planAvailable,
+      });
+      if (next === "plan") handleSelectPlan();
+      else if (next) handleSelect(next);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [effectiveMode, handleSelect, handleSelectPlan, isControlled, isPlanActive]);
+  }, [
+    connectionState,
+    cycleBinding,
+    disabled,
+    effectiveMode,
+    handleSelect,
+    handleSelectPlan,
+    isControlled,
+    isPlanActive,
+    open,
+    planAvailable,
+    realSessionId,
+    supportedPermissionModes,
+  ]);
 
   const handleOpenSettings = () => {
     suppressComposerFocusRef.current = true;
@@ -528,7 +630,7 @@ export const PermissionPicker = memo(function PermissionPicker({
           <span>{t("permissions.title")}</span>
           {!isControlled && !isCoarsePointer && (
             <span className="font-mono text-[10.5px] font-normal text-[var(--fg-subtle)]">
-              {formatKeybindingDisplay("Shift+Tab")}
+              {formatKeybindingDisplay(cycleBinding)}
             </span>
           )}
         </div>
@@ -581,7 +683,7 @@ export const PermissionPicker = memo(function PermissionPicker({
               Boolean(supportedPermissionModes) && !supportedPermissionModes!.includes(opt.id);
             const fromSettings =
               opt.id === settingsMode &&
-              (!isControlled && source === "settings" ? true : !selected);
+              (!isControlled && shownSource === "settings" ? true : !selected);
 
             const optionBtn = (
               <button

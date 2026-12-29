@@ -8,6 +8,23 @@ The list of changes in each release is in its [GitHub Release notes](https://git
 
 This is the first public version of Mira. Changes made before it are not listed.
 
+### Added
+
+- Antigravity: when the `agy` command is missing, Mira can download, verify and install it, from **Add provider** or the runtime settings.
+- Antigravity: the model settings show which account is signed in.
+
+### Changed
+
+- The permission mode has its own shortcut, `Mod+Shift+P`, which you can change in Settings. `Shift+Tab` now only changes the thinking effort. The shortcut skips modes the runtime does not support and never enters Turbo. Every switch can be undone, and a failed one is rolled back and reported.
+- Merges and high-risk operations can only be approved with the button on the card, not with a shortcut. Esc no longer denies an approval while you have unsent text.
+- Code blocks ask before they run a dangerous or multi-line command.
+- The command palette shows what a Core command does, has a button to copy its CLI form, and asks before it runs a command that is hard to undo, lowers protection or widens access.
+
 ### Fixed
 
+- Autopilot: turning off **Take new issues** now also holds for an outside AI that drives the run. It is told at once, whatever events it waits for, and Mira refuses new issues it tries to start or add until you turn the switch back on.
+- Updates: checking a new version before switching no longer continues subagents, inbox messages or hosted projects in a second copy, which could make the check time out and the update fail.
+- Updates: Mira shows when it is checking the new version and announces the restart only after the check passes. A failed update stays visible in the sidebar with its reason and a retry.
+- Antigravity: signing in and out from the model settings works. When it cannot finish, Mira says what to do and gives the command to run, for PowerShell on Windows.
+- Windows: `agy` is found in its default install folder without restarting Mira.
 - macOS: switching to another version registers the background service again, so the system does not hold the new version to the old one's launch restrictions.

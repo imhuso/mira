@@ -292,7 +292,7 @@ function buildTransport(
   });
 }
 
-function isNeedsAuthError(err: unknown): boolean {
+export function isNeedsAuthError(err: unknown): boolean {
   return (
     err instanceof McpOAuthAuthorizationRequiredError ||
     err instanceof McpAuthRequiredError

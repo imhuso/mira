@@ -41,6 +41,29 @@ export const UI_PAGE_CONTRIBUTION_POINT = "ui.page";
 export const UI_PANEL_CONTRIBUTION_POINT = "ui.panel";
 export const UI_MENU_CONTRIBUTION_POINT = "ui.menu";
 export const UI_COMPOSER_TOP_CONTRIBUTION_POINT = "ui.composer.top";
+export const COMPOSER_COMPLETION_CONTRIBUTION_POINT = "composer.completion";
+
+/** Suggests the rest of what is being typed. Asked on every keystroke, so it must answer fast. */
+export interface ComposerCompletionProvider {
+  readonly id: string;
+  /**
+   * Learn from prompts the user sent: the recent history in batches, oldest first,
+   * before the first `complete`, then each new prompt. Prompts excluded from the history never arrive here.
+   */
+  learn?(prompts: readonly ComposerCompletionPrompt[]): void;
+  /** The characters to insert after `before` (the text up to the caret), or null for none. */
+  complete(before: string): string | null | Promise<string | null>;
+}
+
+export interface ComposerCompletionPrompt {
+  readonly text: string;
+  /** How often it was sent. */
+  readonly count: number;
+}
+
+export interface ComposerCompletionResult {
+  readonly suffix: string | null;
+}
 
 export interface UiSlotContribution {
   readonly id: string;
@@ -181,6 +204,13 @@ export interface CommandMetadata {
    * per-automation concurrency regardless of which plugin provides them.
    */
   readonly automationAction?: boolean;
+  /**
+   * Interactive UIs ask for confirmation before they run the command; the CLI and RPC behavior is
+   * unchanged. Set it when the effects are hard to undo (it deletes, clears, resets or stops
+   * something, or starts work that cannot be taken back), and when it lowers protection or widens
+   * access, even if it can be switched back.
+   */
+  readonly destructive?: boolean;
 }
 
 export interface CommandDefinition<TInput = Record<string, unknown>, TOutput = unknown>
@@ -525,6 +555,8 @@ export type UpdateErrorCode =
   | "downgrade"
   | "verification-failed"
   | "install-failed"
+  | "self-check-failed"
+  | "self-check-timeout"
   | "rolled-back";
 
 /** The release an update check found, when it differs from the running version. */
@@ -541,13 +573,16 @@ export interface UpdateStatus {
   readonly supported: boolean;
   readonly currentVersion: string;
   readonly channel: UpdateChannel;
-  /** Whether Mira looks for a new version once a day. */
+  /** Whether Mira looks for a new version by itself. */
   readonly autoCheck: boolean;
   readonly phase:
     | "idle"
     | "checking"
     | "downloading"
     | "installing"
+    /** Checking that the new version starts; the current one keeps working. */
+    | "verifying"
+    /** The new version is ready; Core restarts once running turns finish or time out. */
     | "switching"
     | "restart-required";
   /** Download progress in bytes. */
@@ -577,6 +612,7 @@ export type KeybindingActionId =
   | "commandPalette"
   | "shortcutsHelp"
   | "sessionSwitcher"
+  | "recentSession"
   | "historySearch"
   | "toggleSidebar"
   | "toggleInspector"
@@ -585,6 +621,7 @@ export type KeybindingActionId =
   | "openGithubIssues"
   | "modelPicker"
   | "cycleEffort"
+  | "cyclePermission"
   | "openSettings"
   | "quickStartWork"
   | "archiveSession"
@@ -1397,6 +1434,25 @@ export interface SessionActivity {
   readonly detail?: string;
 }
 
+export type SessionInterruptedByKind =
+  | "user"
+  | "secretary"
+  | "external"
+  | "session"
+  | "automation"
+  | "plugin"
+  | "system";
+
+/** Who deliberately stopped a session's turn, and why. */
+export interface SessionInterruptedBy {
+  readonly kind: SessionInterruptedByKind;
+  /** Session, driver or automation id, when known. */
+  readonly id?: string;
+  /** Display name, such as the external driver's label. */
+  readonly label?: string;
+  readonly reason?: string;
+}
+
 export type SessionOutcomeState =
   | "done"
   | "needs_user"
@@ -1458,6 +1514,8 @@ export const DEFAULT_NOTIFICATION_LEVELS: readonly NotificationLevel[] = [
 
 export interface NotificationsConfig {
   readonly enabled: boolean;
+  /** Popups on the computer; off leaves external channels untouched. Omitted means on. */
+  readonly desktop?: boolean;
   readonly events: Readonly<Record<NotificationEventType, boolean>>;
   readonly suppressWhenFocused: boolean;
   readonly mergeWindowSec: number;
@@ -2327,6 +2385,7 @@ export type AttentionKind =
   | "ask"
   | "unattended-blocker"
   | "failed"
+  | "stalled"
   | "automation-error"
   | "agent-attention"
   | "secretary-report"
@@ -2354,6 +2413,11 @@ export interface AttentionItem {
   readonly title: string;
   readonly summary: string;
   readonly detail?: string;
+  /**
+   * What the item is about, without any localized wrapping: an approval's action, a
+   * question's own heading, a subagent's name. Safe to show on compact list rows.
+   */
+  readonly subject?: string;
   readonly riskLevel?: "low" | "medium" | "high";
   readonly navigate?: PluginNavigateTarget;
   readonly createdAt: number;
@@ -2885,6 +2949,21 @@ export interface BrowserCursorEvent {
   readonly timestamp: number;
 }
 
+/**
+ * What deciding a pending approval will do, set by Core on the approval `detail`.
+ * Absent fields mean an ordinary tool call: a session grant covers later calls of
+ * the same tool, and a deny note reaches the agent.
+ */
+export interface ApprovalEffects {
+  /**
+   * `request`: nothing is remembered beyond this request. `site`: a browser origin,
+   * remembered while that browser stays open, or saved when allowed always.
+   */
+  readonly approvalGrant?: "request" | "site";
+  /** A note sent with a deny is discarded. */
+  readonly approvalNoteDropped?: true;
+}
+
 export interface BrowserActuationRule {
   readonly pattern: string;
   readonly policy: BrowserRulePolicy;
@@ -3028,6 +3107,198 @@ export interface BrowserStreamCursorMessage {
   readonly cursor: string;
 }
 
+export const STORAGE_OVERVIEW_UPDATED_TOPIC = "storage.overview.updated";
+export const STORAGE_RUN_UPDATED_TOPIC = "storage.run.updated";
+
+export interface StorageLabel {
+  readonly en: string;
+  readonly zh: string;
+}
+
+export type StorageKeepReason =
+  | "running"
+  | "waiting"
+  | "pinned"
+  | "undelivered"
+  | "open_todos"
+  | "has_session"
+  | "not_archived"
+  | "too_recent"
+  | "in_use"
+  | "current_version"
+  | "previous_version"
+  | "pending_upgrade"
+  | "dirty"
+  | "untracked"
+  | "unpushed"
+  | "locked"
+  | "outside_root"
+  | "symlink"
+  | "protected"
+  | "already_gone"
+  | "changed"
+  | "unknown";
+
+export interface StorageCategoryView {
+  readonly id: string;
+  readonly areaId: string;
+  readonly label: StorageLabel;
+  readonly description: StorageLabel;
+  readonly content: boolean;
+  readonly ageApplies: boolean;
+  readonly reclaimableBytes: number | null;
+  readonly itemCount: number | null;
+}
+
+export interface StorageAreaView {
+  readonly id: string;
+  readonly label: StorageLabel;
+  readonly bytes: number | null;
+  readonly error?: string;
+}
+
+/** Background compression of older session records. `waiting` means it waits for running sessions. */
+export interface StorageCompressionStatus {
+  readonly state: "running" | "waiting" | "done";
+  /** From 0 to 1. */
+  readonly progress: number;
+  readonly savedBytes: number;
+}
+
+export interface StorageOverview {
+  /** Missing until compression has started. */
+  readonly compression?: StorageCompressionStatus;
+  readonly scanning: boolean;
+  readonly scannedAt: number | null;
+  readonly totalBytes: number;
+  readonly reclaimableBytes: number;
+  readonly areas: readonly StorageAreaView[];
+  readonly categories: readonly StorageCategoryView[];
+}
+
+export interface StoragePreviewItem {
+  readonly id: string;
+  readonly label: string;
+  readonly bytes: number | null;
+  readonly lastUsedAt?: number;
+}
+
+export interface StoragePreviewKeptItem {
+  readonly id: string;
+  readonly label: string;
+  readonly bytes: number | null;
+  readonly reason: StorageKeepReason;
+  readonly detail?: string;
+}
+
+export interface StoragePreviewCategory {
+  readonly id: string;
+  readonly content: boolean;
+  readonly itemCount: number;
+  readonly bytes: number;
+  readonly items: readonly StoragePreviewItem[];
+  readonly kept: readonly StoragePreviewKeptItem[];
+  readonly keptCount: number;
+  readonly error?: string;
+}
+
+export interface StoragePreview {
+  readonly planId: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+  readonly olderThanDays: number;
+  readonly itemCount: number;
+  readonly bytes: number;
+  readonly requiresPermanentConfirmation: boolean;
+  readonly categories: readonly StoragePreviewCategory[];
+}
+
+export type StorageRunState =
+  | "awaiting_confirmation"
+  | "running"
+  | "done"
+  | "cancelled"
+  | "interrupted";
+
+export type StorageRunTrigger = "manual" | "automatic" | "compact";
+
+export interface StorageRunCategorySummary {
+  readonly id: string;
+  readonly label: StorageLabel;
+  readonly removed: number;
+  readonly skipped: number;
+  readonly failed: number;
+  readonly freedBytes: number;
+  readonly total: number;
+}
+
+export interface StorageRunIssue {
+  readonly categoryId: string;
+  readonly label: string;
+  readonly outcome: "skipped" | "failed";
+  readonly reason: string;
+  readonly detail?: string;
+}
+
+export interface StorageRunPendingItem {
+  readonly categoryId: string;
+  readonly label: string;
+  readonly bytes: number | null;
+  readonly lastUsedAt?: number;
+}
+
+export interface StorageRun {
+  readonly id: string;
+  readonly trigger: StorageRunTrigger;
+  readonly state: StorageRunState;
+  readonly startedAt: number;
+  readonly finishedAt?: number;
+  readonly total: number;
+  readonly processed: number;
+  readonly removed: number;
+  readonly skipped: number;
+  readonly failed: number;
+  readonly freedBytes: number;
+  readonly estimatedBytes: number;
+  readonly olderThanDays?: number;
+  readonly requiresPermanentConfirmation: boolean;
+  readonly pendingItems?: readonly StorageRunPendingItem[];
+  readonly categories: readonly StorageRunCategorySummary[];
+  readonly issues: readonly StorageRunIssue[];
+  readonly counts?: Readonly<Record<string, number>>;
+}
+
+export interface StorageHistoryResult {
+  readonly runs: readonly StorageRun[];
+}
+
+export interface StoragePolicyRule {
+  readonly enabled: boolean;
+  readonly days: number;
+}
+
+export interface StoragePolicyRuleSet {
+  readonly subagentSessions: StoragePolicyRule;
+  readonly subagentTranscripts: StoragePolicyRule;
+  readonly archivedTranscripts: StoragePolicyRule;
+}
+
+export interface StoragePolicyFixedRule {
+  readonly id: string;
+  readonly days: number;
+}
+
+export interface StoragePolicy {
+  readonly subagentSessions: StoragePolicyRule;
+  readonly subagentTranscripts: StoragePolicyRule;
+  readonly archivedTranscripts: StoragePolicyRule;
+  readonly defaults: StoragePolicyRuleSet;
+  readonly fixedRules: readonly StoragePolicyFixedRule[];
+  readonly worktrees: {
+    readonly archivedDays: number;
+  };
+}
+
 export {
   classifyAgentAttention,
   classifyAgentsAttention,
@@ -3047,6 +3318,22 @@ export {
   type ResolveLeadPhaseInput,
 } from "./agent-attention.ts";
 export { formatTokenCount, type FormatTokenCountOptions } from "./token-format.ts";
+export {
+  DEFAULT_USAGE_LIMIT,
+  DEFAULT_USAGE_RANGE,
+  MAX_USAGE_LIMIT,
+  USAGE_RANGES,
+  formatUsageUsd,
+  isUsageRange,
+  type UsageBackfillStatus,
+  type UsageDayBucket,
+  type UsageModelRow,
+  type UsageOverview,
+  type UsageProjectRow,
+  type UsageRange,
+  type UsageSessionRow,
+  type UsageTotals,
+} from "./usage.ts";
 export {
   MIRA_REPOSITORY,
   compareReleaseVersions,

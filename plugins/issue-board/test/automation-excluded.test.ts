@@ -244,6 +244,28 @@ describe("createIssueAutomationSource excluded candidates", () => {
     expect(byKey.get("github:4")?.message).toContain("#99");
   });
 
+  it("passes on how to prepare an issue that its provider refused to start", async () => {
+    const { source } = makeHarness({
+      issues: [makeIssue("1", "Unprepared")],
+      checkStart: () => ({
+        ok: false,
+        code: "missing_required_comment",
+        message: "missing",
+        preparePrompt: "Write the design notes",
+      }),
+    });
+    const result = await source.poll({
+      config: {},
+      cwd: "/tmp/repo-prepare",
+      signal: new AbortController().signal,
+    });
+    expect(result.items).toEqual([]);
+    expect(result.excluded![0]).toMatchObject({
+      reason: "missing_required_comment",
+      data: { issueId: "github:1", preparePrompt: "Write the design notes" },
+    });
+  });
+
   it("lists issues held back by a label, naming the label, and never offers them", async () => {
     const { source } = makeHarness({
       issues: [

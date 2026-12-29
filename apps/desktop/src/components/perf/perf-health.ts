@@ -296,11 +296,12 @@ export function evaluatePerfHealth(input: {
     stallSecondary !== "ok" ? `${ui.maxStallMs}ms` : `${totalStalls}`,
   );
 
-  // 9. Mira SQLite State Store (calibrated for 7x24 resident history + FTS trigram index)
+  // 9. Mira SQLite State Store. Size alone does not slow Mira down, since reads go through
+  // indexes, so only an unusually large file counts. A large WAL does slow reads.
   const dbMb = (snapshot?.storage.totalDbBytes ?? 0) / MB;
   const walMb = (snapshot?.storage.stateWalBytes ?? 0) / MB;
   const sqliteStore = snapshot
-    ? makeCell(gradeHigh(dbMb, 256, 768), gradeHigh(walMb, 32, 96))
+    ? makeCell(gradeHigh(dbMb, 1024, 3072), gradeHigh(walMb, 32, 96))
     : makeCell("ok", "ok");
   pushAnomaly(
     "sqlite",

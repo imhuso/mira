@@ -194,6 +194,8 @@ interface HarnessOptions {
     number: number,
     args: Record<string, unknown>,
   ) => unknown | Promise<unknown>;
+  /** Issue numbers the board holds back but says how to prepare. */
+  readonly preparable?: readonly number[];
   readonly sourceConfigSchema?: unknown;
   readonly isEnglish?: boolean;
   readonly now?: () => number;
@@ -263,6 +265,13 @@ function createHarness(options: HarnessOptions = {}): Harness {
       poll: async (input: { config?: unknown }) => {
         pollConfigs.push(input.config);
         return {
+          excluded: (options.preparable ?? []).map((number) => ({
+            key: `local:${number}`,
+            title: `Issue ${number}`,
+            reason: "missing_required_comment",
+            message: "missing",
+            data: { issueId: `local:${number}`, preparePrompt: "Write the design notes" },
+          })),
           items: pollItems.map((entry) => {
             const issueId = `local:${entry.number}`;
             return {
@@ -419,7 +428,7 @@ function createHarness(options: HarnessOptions = {}): Harness {
       command: string,
       args: Record<string, unknown>,
     ) => Promise<unknown>,
-    isEnglish: () => options.isEnglish === true,
+    getLanguage: () => (options.isEnglish === true ? "en" : "zh-CN"),
     now,
     hasCommand: () => options.issueBoardAvailable !== false,
     ...(options.stallThresholdMs !== undefined
@@ -1410,12 +1419,62 @@ describe("AutopilotService delivery target", () => {
     harness.service.dispose();
   });
 
-  it("keeps real progress after the user stops early", async () => {
+  it("keeps real progress after the user stops early and settles running items to stopped", async () => {
     const harness = createHarness({ pollItems: six });
     await harness.service.start({ cwd: harness.cwd, batchSize: 1, target: 5 });
     await merge(harness, 1);
     const status = await harness.service.stop({ cwd: harness.cwd });
-    expect(status.progress).toMatchObject({ done: 1, total: 5, target: 5 });
+    expect(status.enabled).toBe(false);
+    expect(status.stoppedReason).toBe("user");
+    expect(status.progress).toMatchObject({ done: 1, running: 0, total: 5, target: 5 });
+    const item2 = status.items.find((item) => item.issueId === "local:2");
+    expect(item2?.state).toBe("stopped");
+    expect(item2?.finishedAt).toBeTypeOf("number");
+    harness.service.dispose();
+  });
+
+  it("settles legacy running items on a stopped run during hydration", async () => {
+    const store = createMemoryAutopilotStore();
+    const cwd = "/tmp/ap-hydrate-stopped";
+    await store.saveRun({
+      cwd,
+      enabled: false,
+      mode: "rolling",
+      batchSize: 1,
+      currentBatch: 1,
+      driverId: "external",
+      driverLabel: "Oh My Pi",
+      driverEpoch: 1,
+      stoppedReason: "user",
+      pausedAutomationIds: [],
+      consecutiveHighFailureBatches: 0,
+      updatedAt: 2_000,
+    });
+    await store.saveItem({
+      cwd,
+      batch: 1,
+      issueId: "github:imhuso/mira#1135",
+      title: "Stale running item",
+      sessionId: "sess-stale",
+      state: "running",
+      retries: 0,
+      startedAt: 1_500,
+    });
+
+    const harness = createHarness({ cwd, store, pollItems: [] });
+    await harness.service.hydrateFromStore();
+    const rawStatus = await harness.service.status({ cwd });
+    expect(Array.isArray(rawStatus)).toBe(false);
+    if (Array.isArray(rawStatus)) throw new Error("expected single status");
+    expect(rawStatus.enabled).toBe(false);
+    expect(rawStatus.progress?.running).toBe(0);
+    expect(rawStatus.progress?.done).toBe(0);
+    const settled = rawStatus.items.find((item) => item.issueId === "github:imhuso/mira#1135");
+    expect(settled?.state).toBe("stopped");
+    expect(settled?.finishedAt).toBe(2_000);
+    const persisted = await store.listItems(cwd);
+    expect(persisted[0]?.state).toBe("stopped");
+    expect(persisted[0]?.finishedAt).toBe(2_000);
     harness.service.dispose();
   });
 
@@ -1744,6 +1803,74 @@ describe("AutopilotService finish current work then stop", () => {
       "intake_paused",
       "intake_resumed",
     ]);
+    service.dispose();
+  });
+
+  it("tells every waiting driver about intake changes, whatever kinds it asked for", async () => {
+    const harness = createHarness({ pollItems: six });
+    const { cwd, service } = harness;
+    await service.start({ cwd, batchSize: 2 });
+    const before = (await read(harness)).cursor ?? 0;
+    const filter = { kinds: ["ask_pending"] as const, timeoutMs: 1000 };
+
+    const live = service.nextEvent({ cwd, after: before, ...filter });
+    const liveMulti = service.nextEventsMulti({ cwds: [cwd], cursors: { [cwd]: before }, ...filter });
+    await harness.flush();
+    await service.stop({ cwd, afterCurrent: true });
+    const paused = await live;
+    expect(paused.events.map((e) => e.kind)).toEqual(["intake_paused"]);
+    expect((await liveMulti).projects[0]?.events.map((e) => e.kind)).toEqual(["intake_paused"]);
+
+    // A driver that was busy meanwhile catches up on its next wait, and only once.
+    await service.resume({ cwd });
+    const late = await service.nextEvent({ cwd, after: before, actionableOnly: true, timeoutMs: 1000 });
+    expect(late.events.map((e) => e.kind)).toEqual(["intake_paused", "intake_resumed"]);
+    const again = await service.nextEvent({ cwd, after: late.cursor, ...filter, timeoutMs: 50 });
+    expect(again).toMatchObject({ events: [], timedOut: true });
+    service.dispose();
+  });
+
+  it("keeps outside callers from adding issues while intake is off", async () => {
+    const harness = createHarness({ pollItems: six });
+    const { cwd, service } = harness;
+    const addSession = (number: number): void => {
+      harness.sessions.set(`own-${number}`, {
+        id: `own-${number}`,
+        cwd,
+        status: "idle",
+        metadata: { issueId: `local:${number}` },
+      });
+    };
+    await service.start({ cwd, batchSize: 2 });
+    expect(() => service.assertExternalStartAllowed(cwd)).not.toThrow();
+    await service.stop({ cwd, afterCurrent: true });
+
+    const refused = { code: "AUTOPILOT_INTAKE_PAUSED" };
+    expect(() => service.assertExternalStartAllowed(cwd)).toThrow(
+      expect.objectContaining(refused),
+    );
+    expect(await service.plan({ cwd })).toMatchObject({
+      draining: true,
+      available: 0,
+      candidates: [],
+    });
+    addSession(20);
+    await expect(
+      service.adoptSession({ sessionId: "own-20", enforceDriverEpoch: true }),
+    ).rejects.toMatchObject(refused);
+    expect((await read(harness)).draining).toEqual({ remaining: 2 });
+
+    // This run's own work may come back, and the user may still add a session in the app.
+    await service.takeoverSession({ sessionId: "sess-1" });
+    await service.adoptSession({ sessionId: "sess-1", enforceDriverEpoch: true });
+    expect((await read(harness)).draining).toEqual({ remaining: 2 });
+    await service.adoptSession({ sessionId: "own-20" });
+    expect((await read(harness)).draining).toEqual({ remaining: 3 });
+
+    await service.resume({ cwd });
+    expect(() => service.assertExternalStartAllowed(cwd)).not.toThrow();
+    addSession(21);
+    await service.adoptSession({ sessionId: "own-21", enforceDriverEpoch: true });
     service.dispose();
   });
 
@@ -3041,6 +3168,48 @@ describe("AutopilotService external start suggestions", () => {
     service.dispose();
   });
 
+  it("reports who stopped a session and does not suggest a blind resume", async () => {
+    let clock = 10_000;
+    const harness = createHarness({
+      pollItems: [{ number: 1, title: "Stopped by the driver" }],
+      now: () => clock,
+      stallThresholdMs: 5_000,
+      stallCheckIntervalMs: 60_000,
+    });
+    const { cwd, kernel, service } = harness;
+    registerBuiltinAutopilotDrivers(kernel, {
+      unattended: { set: harness.unattendedSet } as unknown as UnattendedService,
+    });
+    await service.start({ cwd, batchSize: 1, driver: "external" });
+    await harness.flush();
+
+    const interruptedBy = { kind: "external", label: "Antigravity", reason: "Wrong model" } as const;
+    const stopped = {
+      ...harness.sessions.get("sess-1"),
+      id: "sess-1",
+      status: "idle",
+      interrupted: true,
+      interruptReason: "user",
+      interruptedBy,
+      activity: { state: "interrupted", detail: "user", since: 10_000, lastEventAt: 10_000 },
+    };
+    harness.sessions.set("sess-1", stopped);
+    kernel.events.emit(SESSION_UPDATED_TOPIC, stopped);
+    clock = 16_000;
+    service.checkStalledSessions();
+    await harness.flush();
+
+    const { events } = await service.events({ cwd, after: 0, kinds: ["session_stalled"] });
+    expect(events).toHaveLength(1);
+    expect(events[0]?.payload).toMatchObject({
+      interruptedBy,
+      hint: expect.stringContaining("stopped on purpose"),
+    });
+    const status = (await service.status({ cwd })) as AutopilotStatus;
+    expect(status.items[0]?.currentActivity).toContain("Wrong model");
+    service.dispose();
+  });
+
   it("excludes non-temporary skip reasons like branch_or_pr_exists from subsequent plans and batches", async () => {
     const harness = createHarness({
       pollItems: [
@@ -3121,7 +3290,7 @@ describe("AutopilotService external start suggestions", () => {
 
     // Simulate Core restart hydrating from the same store
     const restarted = new AutopilotService(kernel, {
-      isEnglish: () => false,
+      getLanguage: () => "zh-CN",
       sessions: {
         getSession: harness.getSession,
         updateSession: harness.updateSession,
@@ -5148,7 +5317,10 @@ describe("AutopilotService running issue changes", () => {
     await h.change(patch);
     await h.change({});
     expect(h.abort).toHaveBeenCalledTimes(1);
-    expect(h.abort).toHaveBeenCalledWith("sess-1", { cascade: true });
+    expect(h.abort).toHaveBeenCalledWith("sess-1", {
+      cascade: true,
+      interruptedBy: { kind: "system", reason: expect.any(String) },
+    });
     const events = await h.holds();
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ actionable: true, payload: { reason } });
@@ -5188,6 +5360,41 @@ describe("AutopilotService running issue changes", () => {
 });
 
 describe("AutopilotService excluded candidates", () => {
+  it("prepares held-back issues once each, two at a time, and never starts them", async () => {
+    const harness = createHarness({
+      pollItems: [],
+      preparable: [7, 8, 9],
+      refillCheckIntervalMs: 10,
+      onDispatch: (command, args) => {
+        if (command !== "issue.triage") return undefined;
+        expect(args.prompt).toBe("Write the design notes");
+        const sessionId = `prepare-${String(args.id)}`;
+        harness.sessions.set(sessionId, { id: sessionId, status: "running", metadata: {} });
+        return { ok: true, sessionId };
+      },
+    });
+    const triaged = () =>
+      harness.dispatch.mock.calls
+        .filter(([command]) => command === "issue.triage")
+        .map(([, args]) => args.id);
+
+    await harness.service.start({ cwd: harness.cwd, batchSize: 2, mode: "rolling" });
+    await vi.waitFor(() => expect(triaged()).toEqual(["local:7", "local:8"]));
+
+    const polls = harness.pollConfigs.length;
+    await vi.waitFor(() => expect(harness.pollConfigs.length).toBeGreaterThan(polls + 2));
+    expect(triaged()).toHaveLength(2);
+
+    // A finished session frees a slot; its issue is not prepared again.
+    harness.sessions.set("prepare-local:7", {
+      ...harness.sessions.get("prepare-local:7"),
+      status: "idle",
+    });
+    await vi.waitFor(() => expect(triaged()).toEqual(["local:7", "local:8", "local:9"]));
+    expect(harness.dispatch.mock.calls.some(([command]) => command === "issue.start")).toBe(false);
+    harness.service.dispose();
+  });
+
   it("surfaces excluded candidates in plan(), status(), and autopilot.updated even when available is 0", async () => {
     const cwd = makeProjectDir();
     const kernel = createKernel();
@@ -5274,7 +5481,7 @@ describe("AutopilotService excluded candidates", () => {
         return { ok: true, sessionId: "sess-1" };
       },
       hasCommand: () => true,
-      isEnglish: () => false,
+      getLanguage: () => "zh-CN",
       refillCheckIntervalMs: 0,
       deliveryReconcileIntervalMs: 0,
       issueWatchIntervalMs: 0,
@@ -6151,7 +6358,7 @@ describe("Autopilot interjection, explicit takeover and hand-back adoption", () 
         }
         return { ok: true };
       },
-      isEnglish: () => false,
+      getLanguage: () => "zh-CN",
       hasCommand: () => true,
       stallCheckIntervalMs: 0,
       deliveryReconcileIntervalMs: 0,

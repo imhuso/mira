@@ -55,7 +55,8 @@ import { GitService } from "./git-service.ts";
 import { ENCODING_GUARD_SERVICE } from "@mira/tool-api";
 import { createEncodingGuardService } from "./encoding-guard.ts";
 import { HookService } from "./hook-service.ts";
-import { isEnglishUiLanguage } from "./mira-config.ts";
+import { createCoreTranslator, resolveCoreLocale, type CoreLocale } from "./i18n/index.ts";
+import { inferMiraHomeDir } from "./mira-config.ts";
 import { MemoryService } from "./memory-service.ts";
 import { HABIT_SERVICE_NAME, HabitService } from "./habit-service.ts";
 import { PRESENCE_SERVICE_NAME, PresenceService } from "./presence-service.ts";
@@ -99,6 +100,7 @@ import {
   REMOTE_CONTROL_SERVICE_NAME,
   RemoteControlService,
 } from "./remote-control/remote-control-service.ts";
+import { ComposerCompletionService } from "./composer-completion-service.ts";
 import { PromptHistoryService } from "./prompt-history-service.ts";
 import { registerAgentsRpcCommands } from "./rpc/agents-rpc.ts";
 import { registerAutomationRpcCommands } from "./rpc/automation-rpc.ts";
@@ -130,6 +132,8 @@ import { registerPlanRpcCommands } from "./rpc/plan-rpc.ts";
 import { registerReminderRpcCommands } from "./rpc/reminder-rpc.ts";
 import { registerPrivacyRpcCommands } from "./rpc/privacy-rpc.ts";
 import { registerStatusRpcCommands } from "./rpc/status-rpc.ts";
+import { registerStorageRpcCommands } from "./rpc/storage-rpc.ts";
+import { registerUsageRpcCommands } from "./rpc/usage-rpc.ts";
 import { registerTeamRpcCommands } from "./rpc/team-rpc.ts";
 import { registerToolsRpcCommands } from "./rpc/tools-rpc.ts";
 import { registerUnattendedRpcCommands } from "./rpc/unattended-rpc.ts";
@@ -162,6 +166,8 @@ import { SessionInboxService } from "./session-inbox.ts";
 import { AppError, SessionService } from "./session-service.ts";
 import { SlashCommandRegistry } from "./slash-command-registry.ts";
 import { StatusService } from "./status-service.ts";
+import { STORAGE_SERVICE_NAME, StorageService } from "./storage/index.ts";
+import { USAGE_SERVICE_NAME, UsageService } from "./usage/index.ts";
 import { TeamModeService } from "./team-mode-service.ts";
 import { PlanModeService } from "./plan-mode-service.ts";
 import { TeamService } from "./team-service.ts";
@@ -184,6 +190,7 @@ import {
   registerCoreEvalTool,
   registerCoreFileTools,
   registerCoreLspTool,
+  registerCoreMcpSignInTool,
   registerCoreOutcomeTool,
   registerCorePrivacyTools,
   registerCoreSessionNoteTool,
@@ -252,9 +259,12 @@ export class CoreRpcRouter {
   readonly appHost: AppPluginHost;
   readonly configService: LayeredConfigService;
   readonly privacy: PrivacyService;
+  readonly storage: StorageService;
+  readonly usage: UsageService;
   readonly prompts: PromptTemplateRegistry;
   readonly keybindings: KeybindingRegistry;
   readonly promptHistory: PromptHistoryService;
+  private readonly composerCompletion: ComposerCompletionService;
   readonly slashCommands: SlashCommandRegistry;
   readonly unattended: UnattendedService;
   readonly presence: PresenceService;
@@ -328,6 +338,7 @@ export class CoreRpcRouter {
     registerCoreAskTool(kernel);
     registerCoreOutcomeTool(kernel);
     registerCoreSessionNoteTool(kernel);
+    registerCoreMcpSignInTool(kernel);
     registerCoreLspTool(kernel);
     registerCoreAstEditTool(kernel);
     registerCoreWebSearchTool(kernel, this.models.secrets);
@@ -386,11 +397,15 @@ export class CoreRpcRouter {
     if (!kernel.services.has("inbox")) {
       kernel.services.register("inbox", this.inbox, "core");
     }
-    this.hydrationPromises.push(
-      this.inbox.hydratePending().catch((err: unknown) => {
-        console.error("[rpc-router] inbox.hydratePending failed:", err);
-      }),
-    );
+    // Work started here would die with a one-shot process; the next Core picks it up.
+    if (options?.probe) this.sessions.setDraining(true);
+    if (!options?.headless) {
+      this.hydrationPromises.push(
+        this.inbox.hydratePending().catch((err: unknown) => {
+          console.error("[rpc-router] inbox.hydratePending failed:", err);
+        }),
+      );
+    }
     bashJobs.onNotification(({ sessionId, job, reason, matchedLine }) => {
       if (!sessionId || sessionId === "default") return;
       const title =
@@ -548,9 +563,11 @@ export class CoreRpcRouter {
     if (!kernel.services.has("agents")) {
       kernel.services.register("agents", this.agents, "core");
     }
-    const agentsHydrated = this.agents.hydrateFromStore().catch((err: unknown) => {
-      console.error("[rpc-router] agents.hydrateFromStore failed:", err);
-    });
+    const agentsHydrated = this.agents
+      .hydrateFromStore({ resumeWork: !options?.headless })
+      .catch((err: unknown) => {
+        console.error("[rpc-router] agents.hydrateFromStore failed:", err);
+      });
     this.hydrationPromises.push(agentsHydrated);
     this.hydrationPromises.push(
       this.teams.hydrateFromStore().catch((err: unknown) => {
@@ -563,12 +580,9 @@ export class CoreRpcRouter {
       kernel.services.register("hooks", this.hooks, "core");
     }
     if (!kernel.services.has(ENCODING_GUARD_SERVICE)) {
-      const configStore = this.models.configStore;
       kernel.services.register(
         ENCODING_GUARD_SERVICE,
-        createEncodingGuardService({
-          isEnglish: () => isEnglishUiLanguage(configStore.read().language),
-        }),
+        createEncodingGuardService(),
         "core",
       );
     }
@@ -631,16 +645,18 @@ export class CoreRpcRouter {
         .hydrateFromStore()
         .then(() => {
           if (!options?.headless) {
-            const isEn = this.isEnglishUi();
+            const t = createCoreTranslator(this.getUiLocale());
             this.notifications.recordEvent({
               source: "core",
               category: "runtime",
               level: "info",
               tone: "default",
-              title: isEn ? "Mira Core started" : "Mira 核心服务已启动",
-              message: isEn
-                ? `Runtime ready (PID ${process.pid}, ${process.platform}/${process.arch})`
-                : `服务已就绪（PID ${process.pid}，${process.platform}/${process.arch}）`,
+              title: t("core.startedTitle"),
+              message: t("core.startedMessage", {
+                pid: process.pid,
+                platform: process.platform,
+                arch: process.arch,
+              }),
               details: {
                 pid: process.pid,
                 platform: process.platform,
@@ -731,6 +747,7 @@ export class CoreRpcRouter {
     if (!kernel.services.has("prompt.history")) {
       kernel.services.register("prompt.history", this.promptHistory, "core");
     }
+    this.composerCompletion = new ComposerCompletionService(kernel, this.promptHistory);
     this.slashCommands =
       kernel.services.tryGet<SlashCommandRegistry>("commands.slash") ??
       new SlashCommandRegistry(kernel, {
@@ -780,7 +797,7 @@ export class CoreRpcRouter {
         configService: this.configService,
         getAgentQueue: (cwd) =>
           this.agents.isHydrating() ? undefined : this.agents.getQueueSnapshot(cwd),
-        isEnglish: () => isEnglishUiLanguage(this.getConfigStore().read().language),
+        getLanguage: () => this.getConfigStore().read().language,
         dispatchCommand: (command, args) =>
           this.dispatch(command, args, { kind: "local" }),
         hasCommand: (id) => this.commands.has(id),
@@ -790,13 +807,16 @@ export class CoreRpcRouter {
     }
     // Wait for AgentService to restore its teammate queue before AutopilotService
     // evaluates any persisted queue hold on restart.
-    this.hydrationPromises.push(
-      agentsHydrated
-        .then(() => this.autopilot.hydrateFromStore())
-        .catch((err: unknown) => {
-          console.error("[rpc-router] autopilot.hydrateFromStore failed:", err);
-        }),
-    );
+    // Restoring a run continues it and may start new sessions.
+    if (!options?.probe) {
+      this.hydrationPromises.push(
+        agentsHydrated
+          .then(() => this.autopilot.hydrateFromStore())
+          .catch((err: unknown) => {
+            console.error("[rpc-router] autopilot.hydrateFromStore failed:", err);
+          }),
+      );
+    }
     this.pluginWatcher =
       kernel.services.tryGet<PluginUpdateWatcher>("plugin.watcher") ??
       new PluginUpdateWatcher(kernel);
@@ -851,6 +871,31 @@ export class CoreRpcRouter {
       kernel.services.register(BROWSER_SERVICE_NAME, this.browser, "core");
     }
     this.browser.attachAttentionProvider(this.attention);
+    this.storage =
+      kernel.services.tryGet<StorageService>(STORAGE_SERVICE_NAME) ??
+      new StorageService({
+        kernel,
+        sessions: this.sessions,
+        configStore: this.models.configStore,
+        configService: this.configService,
+        browser: this.browser,
+        daemon: this.daemon,
+        miraHome: inferMiraHomeDir(globalConfigPath),
+      });
+    if (!kernel.services.has(STORAGE_SERVICE_NAME)) {
+      kernel.services.register(STORAGE_SERVICE_NAME, this.storage, "core");
+    }
+    this.hydrationPromises.push(
+      this.storage.hydrateFromStore().catch((err: unknown) => {
+        console.error("[rpc-router] storage.hydrateFromStore failed:", err);
+      }),
+    );
+    this.usage =
+      kernel.services.tryGet<UsageService>(USAGE_SERVICE_NAME) ??
+      new UsageService({ kernel });
+    if (!kernel.services.has(USAGE_SERVICE_NAME)) {
+      kernel.services.register(USAGE_SERVICE_NAME, this.usage, "core");
+    }
     this.secretary =
       kernel.services.tryGet<SecretaryService>(SECRETARY_SERVICE_NAME) ??
       new SecretaryService({
@@ -866,6 +911,9 @@ export class CoreRpcRouter {
         memory: this.memory,
         git: this.git,
         listWorkspaces: () => this.listWorkspaces(),
+        listCommands: () => this.commands.list(),
+        dispatchCommand: (command, args) =>
+          this.dispatch(command, args, { kind: "local" }),
         ...(options?.headless ? { stallPollIntervalMs: 0 } : {}),
       });
     if (!kernel.services.has(SECRETARY_SERVICE_NAME)) {
@@ -914,9 +962,9 @@ export class CoreRpcRouter {
     this.registerBuiltinCommands();
   }
 
-  /** Whether Core's user-facing text (including the local jump page) should be English. */
-  isEnglishUi(): boolean {
-    return isEnglishUiLanguage(this.getConfigStore().read().language);
+  /** Resolved locale for Core's user-facing text (including the local jump page). */
+  getUiLocale(): CoreLocale {
+    return resolveCoreLocale(this.getConfigStore().read().language);
   }
 
   private getConfigStore(): MiraConfigStore {
@@ -1056,9 +1104,12 @@ export class CoreRpcRouter {
       appHost: this.appHost,
       configService: this.configService,
       privacy: this.privacy,
+      storage: this.storage,
+      usage: this.usage,
       prompts: this.prompts,
       keybindings: this.keybindings,
       promptHistory: this.promptHistory,
+      composerCompletion: this.composerCompletion,
       slashCommands: this.slashCommands,
       unattended: this.unattended,
       pluginWatcher: this.pluginWatcher,
@@ -1151,6 +1202,8 @@ export class CoreRpcRouter {
     registerPlanRpcCommands(ctx);
     registerReminderRpcCommands(ctx);
     registerPrivacyRpcCommands(ctx);
+    registerStorageRpcCommands(ctx);
+    registerUsageRpcCommands(ctx);
     registerGitRpcCommands(ctx);
     registerModelRpcCommands(ctx);
     registerConfigRpcCommands(ctx);
@@ -1551,6 +1604,8 @@ export class CoreRpcRouter {
     await this.browser.dispose().catch(() => {});
     this.appHost.disposeAll();
     this.remoteControl.dispose();
+    this.storage.dispose();
+    this.usage.dispose();
     this.privacy.dispose();
     this.unsubAutopilotDrivers();
     this.secretary.dispose();
@@ -1589,6 +1644,13 @@ export class CoreRpcRouter {
     }
     if (effectiveCaller.kind === "remote" && effectiveCaller.deviceId) {
       void this.devices.touchDeviceSeen(effectiveCaller.deviceId);
+    }
+    if (
+      isExternalAutopilotStartCall(method, params) &&
+      typeof params?.cwd === "string" &&
+      params.cwd.trim()
+    ) {
+      this.autopilot.assertExternalStartAllowed(params.cwd);
     }
     const result = await this.callerStorage.run(effectiveCaller, () =>
       cmd.handler(params ?? {}, effectiveCaller),

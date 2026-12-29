@@ -33,6 +33,7 @@ import { AutopilotSwitchDriverDialog } from "../../autopilot/AutopilotSwitchDriv
 import { AutopilotWheelIcon } from "../../autopilot/AutopilotWheelIcon.tsx";
 import { formatAutopilotProgress } from "../../autopilot/autopilot-helpers.ts";
 import { AdaptivePanel, AdaptivePanelTrigger } from "../../ui/adaptive-panel.tsx";
+import { IconButton } from "../../ui/icon-button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../../ui/popover.tsx";
 import { SegmentedControl } from "../../ui/segmented-control.tsx";
 import { StatusDot } from "../../ui/status-dot.tsx";
@@ -42,7 +43,7 @@ import {
   UNATTENDED_LEDGER_PAGE_ID,
 } from "../../unattended/unattended-helpers.ts";
 import { HostingDecisions } from "../panel/HostingDecisions.tsx";
-import { type HostingMode, useAllowedHostingModes } from "./hosting-entry-store.ts";
+import { type HostingMode, openHostingFlow, useAllowedHostingModes } from "./hosting-entry-store.ts";
 
 function fullChipLabel(status: AutopilotStatusView, t: TFunction): string {
   const progress = resolveAutopilotProgress(status);
@@ -295,8 +296,11 @@ function StandardHostingPanel({ onClose }: { readonly onClose: () => void }) {
   );
 }
 
-/** The one top-bar hosting chip; renders nothing while neither kind has anything to show. */
-export function HostingControl() {
+/**
+ * The one top-bar hosting chip. While neither kind has anything to show it renders nothing,
+ * or with `showWhenIdle` a button that starts hosting.
+ */
+export function HostingControl({ showWhenIdle = false }: { readonly showWhenIdle?: boolean } = {}) {
   const { t } = useTranslation();
   useAutopilotSync();
   const [open, setOpen] = useState(false);
@@ -304,6 +308,7 @@ export function HostingControl() {
   // Kept outside the panel, which closes while the dialog is open.
   const [switchCwd, setSwitchCwd] = useState<string | null>(null);
   const compact = useLayoutMode() === "compact";
+  const allowed = useAllowedHostingModes();
 
   const connected = useSessionStore((s) => s.connectionState === "connected");
   useUnattendedSync(connected);
@@ -328,7 +333,18 @@ export function HostingControl() {
   const full =
     projectPath && status && (status.enabled || status.stoppedReason) ? status : undefined;
   const standard = standardOn || alert === "stalled" || blockerCount > 0;
-  if (!full && !standard && !open) return null;
+  if (!full && !standard && !open) {
+    if (!showWhenIdle || !(allowed.standard || allowed.full)) return null;
+    return (
+      <IconButton
+        label={t("hosting.entry.menuStart")}
+        disabled={!connected}
+        onClick={openHostingFlow}
+      >
+        <Moon strokeWidth={1.5} />
+      </IconButton>
+    );
+  }
 
   const shown: HostingMode = !full ? "standard" : !standard ? "full" : view;
   const progress = full ? resolveAutopilotProgress(full) : undefined;
@@ -405,7 +421,14 @@ export function HostingControl() {
     <div
       data-testid="hosting-panel"
       // Fixed height: switching tabs or live updates must not resize the surface.
-      className={cn("flex flex-col select-none", compact ? "h-full" : "h-[min(70vh,480px)]")}
+      className={cn(
+        "flex flex-col select-none",
+        compact
+          ? "h-full"
+          : full
+            ? "h-[min(640px,var(--radix-popover-content-available-height,80vh))]"
+            : "h-[min(70vh,480px)]",
+      )}
     >
       {full && standard && (
         <div className="border-b border-[var(--border)] px-3.5 py-2">

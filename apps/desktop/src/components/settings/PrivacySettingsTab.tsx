@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { pickLocalizedText } from "../../i18n/index.ts";
 import { isRemoteShell } from "../../lib/core-client.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import { useCommandAllowed } from "../../lib/use-command-allowed.ts";
@@ -103,9 +104,8 @@ export function PrivacySettingsTab() {
     );
   }
 
-  const zh = i18n.language.startsWith("zh");
   const kindLabels = new Map(
-    status.kinds.map((kind) => [kind.kind, zh ? kind.label.zh : kind.label.en]),
+    status.kinds.map((kind) => [kind.kind, pickLocalizedText(kind.label, i18n.language)]),
   );
 
   const toggleRow = (

@@ -399,6 +399,57 @@ export function findModelEntryByRef<T extends EnrichedModelEntry>(
   return base ? matches(base) : undefined;
 }
 
+const MODEL_WORD_LABELS: Readonly<Record<string, string>> = {
+  ai: "AI",
+  deepseek: "DeepSeek",
+  glm: "GLM",
+  gpt: "GPT",
+  minimax: "MiniMax",
+  mimo: "MiMo",
+  oss: "OSS",
+  qwq: "QwQ",
+  swe: "SWE",
+  vl: "VL",
+};
+/** Families written with a hyphen before the version (`GPT-5.5`, `SWE-2.1`). */
+const HYPHENATED_FAMILIES: ReadonlySet<string> = new Set(["glm", "gpt", "swe"]);
+
+/**
+ * Readable name for a versioned model id that left the catalogue, so old sessions do not
+ * show raw ids: `claude-opus-5-5` -> `Claude Opus 5.5`. Other ids are returned unchanged.
+ */
+export function humanizeModelId(id: string): string {
+  if (!/^[a-z][a-z0-9.]*(?:[-_][a-z0-9.]+)+$/.test(id) || !/\d/.test(id)) return id;
+  // A one- or two-digit part after the major version is the minor version; longer ones are dates.
+  const words = id.replace(/([-_]v?\d{1,2})[-_](\d{1,2})(?=[-_]|$)/, "$1.$2").split(/[-_]/);
+  return words.reduce((name, word, i) => {
+    const label =
+      MODEL_WORD_LABELS[word] ??
+      (/^\d+(?:\.\d+)?[bk]$/.test(word)
+        ? word.toUpperCase()
+        : word.charAt(0).toUpperCase() + word.slice(1));
+    if (i === 0) return label;
+    const hyphen = HYPHENATED_FAMILIES.has(words[i - 1]!) && /^\d/.test(word);
+    return `${name}${hyphen ? "-" : " "}${label}`;
+  }, "");
+}
+
+/** Name another provider's catalogue entry gives the same model id. */
+function findSameModelName(
+  shortId: string,
+  entries: readonly EnrichedModelEntry[],
+): string | undefined {
+  const key = (id: string) => id.slice(id.lastIndexOf("/") + 1).replaceAll(".", "-");
+  const target = key(shortId);
+  const entry = entries.find(
+    (e) =>
+      key(e.id) === target &&
+      !e.id.split("/").slice(0, -1).some((part) => isRoutingBucketLabel(part)) &&
+      getModelDisplayName(e) !== getShortModelId(e.id),
+  );
+  return entry ? getModelDisplayName(entry) : undefined;
+}
+
 /**
  * Resolves a raw model reference (`provider/id`, `magpie/group/x`, a plain id,
  * or a concrete served upstream such as `cursor/composer-2.5`) into the same
@@ -465,7 +516,9 @@ export function resolveModelRefIdentity(
         )?.ownerIcon?.trim()
       : undefined;
   return {
-    name: shortId,
+    name: hasRoutingBucket
+      ? shortId
+      : (findSameModelName(shortId, entries) ?? humanizeModelId(shortId)),
     ...(vendor ? { vendor } : {}),
     ...(owner ? { owner } : {}),
     ...(matchedOwnerIcon ? { ownerIcon: matchedOwnerIcon } : {}),
@@ -867,24 +920,4 @@ export function formatModelPrice(
   if (price === null) return null;
   const rounded = Number(price.toFixed(2));
   return `$${rounded}/M`;
-}
-
-/**
- * Formats a raw model reference string (`<provider>/<id>`) into a concise
- * human-friendly label, preferring the matching catalog entry's display name.
- */
-export function formatAgentModelLabel(
-  rawModel: string | undefined,
-  entries?: readonly EnrichedModelEntry[],
-): string {
-  const trimmed = rawModel?.trim() ?? "";
-  if (!trimmed) return "";
-  if (entries && entries.length > 0) {
-    const matched = findModelEntryByRef(trimmed, entries);
-    if (matched) {
-      return getModelDisplayName(matched);
-    }
-  }
-  const firstSlash = trimmed.indexOf("/");
-  return firstSlash > 0 ? trimmed.slice(firstSlash + 1) : trimmed;
 }

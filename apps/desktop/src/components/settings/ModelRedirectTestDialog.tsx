@@ -1,5 +1,5 @@
 import type { ModelRef } from "@mira/runtime-api";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
@@ -7,7 +7,7 @@ import { getCoreClient, useSessionStore } from "../../store/session-store.ts";
 import { toast } from "../../store/toast-store.ts";
 import { ModelPicker } from "../ModelPicker.tsx";
 import { findModelEntryByRef } from "../models/model-display.ts";
-import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import { Dialog, DialogHeader } from "../ui/dialog.tsx";
 
 interface ModelRedirectTestPlan {
@@ -36,18 +36,12 @@ export function ModelRedirectTestDialog({
 }: ModelRedirectTestDialogProps) {
   const { t } = useTranslation();
   const connectionState = useSessionStore((s) => s.connectionState);
-  const providers = useSessionStore((s) => s.providers);
   const modelEntries = useSessionStore((s) => s.modelEntries);
   const rules = useSessionStore((s) => s.modelRedirects);
 
   const [model, setModel] = useState<ModelRef | null>(null);
   const [testing, setTesting] = useState(false);
   const [plan, setPlan] = useState<ModelRedirectTestPlan | null>(null);
-
-  const providerLabelById = useMemo(
-    () => new Map(providers.map((p) => [p.id, p.label ?? p.id])),
-    [providers],
-  );
 
   // Closing discards the selection and the last result.
   useEffect(() => {
@@ -90,24 +84,15 @@ export function ModelRedirectTestDialog({
 
   const renderModel = (ref: ModelRef) => {
     const refStr = formatRef(ref);
-    const providerLabel = ref.provider
-      ? providerLabelById.get(ref.provider)
-      : undefined;
     return (
-      <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5">
-        <ModelIdentityLabel
-          entry={findModelEntryByRef(refStr, modelEntries) ?? null}
-          model={refStr}
-          iconSize={13}
-          detailOnHover
-          className="min-w-0 text-[12.5px] font-medium"
-        />
-        {providerLabel && (
-          <span className="truncate text-[11.5px] text-[var(--fg-subtle)]">
-            {providerLabel}
-          </span>
-        )}
-      </span>
+      <ModelDisplay
+        entry={findModelEntryByRef(refStr, modelEntries) ?? null}
+        model={refStr}
+        iconSize={13}
+        qualifier="provider"
+        detail
+        className="min-w-0 max-w-full text-[12.5px] font-medium"
+      />
     );
   };
 

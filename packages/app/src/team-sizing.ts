@@ -29,7 +29,6 @@ export interface ComputeTeamSizingInput {
   readonly rigor?: Partial<TeamRigorConfig>;
   /** User-specified explicit shape (`--shape`); when set, sizing honors it directly. */
   readonly explicitShape?: TeamShape;
-  readonly isEn?: boolean;
 }
 
 const IGNORED_REPO_TOP_LEVEL_DIRS = new Set([
@@ -155,6 +154,8 @@ const CROSS_FE_BE_TEXT_RE =
 
 const BACKEND_TEXT_RE = /\b(?:backend|server[- ]side)\b|后端|服务端/i;
 const FRONTEND_TEXT_RE = /\b(?:frontend|client[- ]side)\b|前端|界面层/i;
+
+const DOC_OR_CONFIG_TOP_DIRS = new Set(["docs", "doc", "config", "configs"]);
 
 const COPY_OR_CONFIG_LABEL_RE =
   /\b(?:docs?|documentation|typo|copy|i18n|l10n|locale|translation|config(?:-only)?)\b/i;
@@ -396,7 +397,6 @@ function classifyPathStackArea(filePathOrDir: string): "backend" | "frontend" | 
 }
 
 export function computeTeamSizingSuggestion(input: ComputeTeamSizingInput): TeamSizingSuggestion {
-  const isEn = input.isEn === true;
   const repoTopLevelDirs =
     input.repoTopLevelDirs !== undefined
       ? [...input.repoTopLevelDirs]
@@ -445,7 +445,38 @@ export function computeTeamSizingSuggestion(input: ComputeTeamSizingInput): Team
 
   const concreteFiles = mentionedPaths.filter((p) => !p.endsWith("/") && !p.includes("*"));
   const hasWildcardOrBareDir = mentionedPaths.some((p) => p.endsWith("/") || p.includes("*"));
+  const hasDirScopeOrWildcard = mentionedPaths.some(
+    (p) =>
+      p.endsWith("/") ||
+      p.includes("*") ||
+      !ANY_FILE_EXTENSION_RE.test(p.split("/").pop() ?? ""),
+  );
   const nonDocConfigFiles = concreteFiles.filter((p) => !DOC_OR_CONFIG_FILE_RE.test(p));
+  const codeTopLevelDirs = topLevelDirs.filter((dir) => {
+    const firstSeg = dir.split("/")[0]?.toLowerCase() ?? "";
+    if (DOC_OR_CONFIG_TOP_DIRS.has(firstSeg)) return false;
+    const dirLower = dir.toLowerCase();
+    const pathsInDir = mentionedPaths.filter((p) => {
+      const pLower = p.toLowerCase();
+      return pLower === dirLower || pLower.startsWith(`${dirLower}/`);
+    });
+    if (
+      pathsInDir.length > 0 &&
+      pathsInDir.every(
+        (p) => !p.endsWith("/") && !p.includes("*") && DOC_OR_CONFIG_FILE_RE.test(p),
+      )
+    ) {
+      return false;
+    }
+    return true;
+  });
+  const isMultiModuleRefactor = MULTI_MODULE_REFACTOR_RE.test(combinedText);
+  const isSubstantialCrossDir =
+    codeTopLevelDirs.length >= 3 ||
+    (codeTopLevelDirs.length === 2 &&
+      (hasDirScopeOrWildcard || isMultiModuleRefactor || nonDocConfigFiles.length >= 4)) ||
+    (hasFrontendBackendPair && isMultiModuleRefactor);
+
   const allMentionedAreDocsOrConfig =
     concreteFiles.length >= 1 &&
     !hasWildcardOrBareDir &&
@@ -455,7 +486,7 @@ export function computeTeamSizingSuggestion(input: ComputeTeamSizingInput): Team
   const hasCopyOrConfigWording =
     (labels.some((l) => COPY_OR_CONFIG_LABEL_RE.test(l)) ||
       COPY_OR_CONFIG_TEXT_RE.test(combinedText)) &&
-    !MULTI_MODULE_REFACTOR_RE.test(combinedText) &&
+    !isMultiModuleRefactor &&
     !hasWildcardOrBareDir &&
     nonDocConfigFiles.length <= 1;
 
@@ -469,55 +500,39 @@ export function computeTeamSizingSuggestion(input: ComputeTeamSizingInput): Team
   let recommendation: TeamSizingProfile;
   let rawReason: string;
 
-  if (
-    effectiveIssueCount >= 2 ||
-    topLevelDirs.length >= 2 ||
-    hasMigration ||
-    hasFrontendBackendPair
-  ) {
+  if (effectiveIssueCount >= 2 || isSubstantialCrossDir || hasMigration) {
     recommendation = "slices";
     const parts: string[] = [];
     if (effectiveIssueCount >= 2) {
-      parts.push(
-        isEn ? `${effectiveIssueCount} issues referenced` : `关联 ${effectiveIssueCount} 个 Issue`,
-      );
+      parts.push(`${effectiveIssueCount} issues referenced`);
     }
-    if (topLevelDirs.length >= 2) {
-      const preview = topLevelDirs.slice(0, 4).join(isEn ? ", " : "、");
-      parts.push(
-        isEn
-          ? `spans ${topLevelDirs.length} top-level directories (${preview})`
-          : `跨越 ${topLevelDirs.length} 个独立目录（${preview}）`,
-      );
+    if (codeTopLevelDirs.length >= 2) {
+      const preview = codeTopLevelDirs.slice(0, 4).join(", ");
+      parts.push(`spans ${codeTopLevelDirs.length} top-level directories (${preview})`);
     }
     if (hasMigration) {
-      parts.push(isEn ? "includes database/schema migration" : "含数据库/表结构迁移");
+      parts.push("includes database/schema migration");
     }
-    if (hasFrontendBackendPair && topLevelDirs.length < 2) {
-      parts.push(isEn ? "spans frontend and backend changes" : "跨前后端联动改动");
+    if (hasFrontendBackendPair && codeTopLevelDirs.length < 2) {
+      parts.push("spans frontend and backend refactor");
     }
-    rawReason = parts.join(isEn ? ", " : "、");
+    rawReason = parts.join(", ");
   } else if (isCopyOrConfigOrSingleFile) {
     recommendation = "solo";
-    const fileNote =
-      concreteFiles.length === 1
-        ? isEn
-          ? ` (${concreteFiles[0]})`
-          : `（${concreteFiles[0]}）`
-        : "";
-    rawReason = isEn
-      ? `pure copy/config or single-file edit${fileNote}`
-      : `纯文案/配置或单文件小改${fileNote}`;
+    const fileNote = concreteFiles.length === 1 ? ` (${concreteFiles[0]})` : "";
+    rawReason = `pure copy/config or single-file edit${fileNote}`;
   } else {
     recommendation = "solo+verify";
-    if (topLevelDirs.length === 1) {
-      rawReason = isEn
-        ? `scoped to 1 top-level directory (${topLevelDirs[0]}) without migration`
-        : `改动集中在单顶层目录（${topLevelDirs[0]}）且无迁移`;
+    if (topLevelDirs.length >= 2 || hasFrontendBackendPair) {
+      const preview =
+        topLevelDirs.length >= 2 ? topLevelDirs.slice(0, 4).join(", ") : "";
+      rawReason = preview
+        ? `small cross-layer change (${preview}); 1 author + verification avoids split coordination overhead`
+        : "small cross-layer change; 1 author + verification avoids split coordination overhead";
+    } else if (topLevelDirs.length === 1) {
+      rawReason = `scoped to 1 top-level directory (${topLevelDirs[0]}) without migration`;
     } else {
-      rawReason = isEn
-        ? "localized or uncertain scope signals; defaulting safely to author + verification"
-        : "范围信号局部或尚不明确，按稳妥默认采用编码+独立核验";
+      rawReason = "localized or uncertain scope signals; defaulting safely to author + verification";
     }
   }
 
@@ -546,22 +561,16 @@ export function computeTeamSizingSuggestion(input: ComputeTeamSizingInput): Team
   );
   const escalationReason =
     mergedRigorTriggers.length > 0
-      ? mergedRigorTriggers.join("；")
+      ? mergedRigorTriggers.join("; ")
       : effectiveRigorLevel === "strict"
-        ? isEn
-          ? "opening rigor prediction is strict"
-          : "开工严谨度预判为严格（strict）"
+        ? "opening rigor prediction is strict"
         : undefined;
   if (escalationReason !== undefined) {
     if (recommendation === "solo") recommendation = "solo+verify";
     if (rigorEval.triggers.length > 0) {
-      rawReason = isEn
-        ? `${rawReason}; matched team.rigor.strict (${escalationReason})`
-        : `${rawReason}；命中 team.rigor.strict（${escalationReason}）`;
+      rawReason = `${rawReason}; matched team.rigor.strict (${escalationReason})`;
     } else {
-      rawReason = isEn
-        ? `${rawReason}; opening rigor prediction strict (${escalationReason})`
-        : `${rawReason}；开工严谨度预判为 strict（${escalationReason}）`;
+      rawReason = `${rawReason}; opening rigor prediction strict (${escalationReason})`;
     }
   }
 
@@ -615,20 +624,12 @@ export function computeTeamSizingSuggestion(input: ComputeTeamSizingInput): Team
 
   const staffingText =
     shape === "solo"
-      ? isEn
-        ? "lead solo"
-        : "主控独做"
+      ? "lead solo"
       : shape === "delegate"
-        ? isEn
-          ? "1 delegated worker"
-          : "1 名单任务/只读队员"
-        : isEn
-          ? `${authors} author(s) + ${verifiers} verifier(s)`
-          : `${authors} 作者 + ${verifiers} 核验员`;
+        ? "1 delegated worker"
+        : `${authors} author(s) + ${verifiers} verifier(s)`;
 
-  const rawHintLine = isEn
-    ? `Sizing suggestion: shape \`${shape}\` (${staffingText}; rigor preview: ${rigorPreview.level}; reason: ${reason}. If deviating from suggested shape, state \`deviationReason\` in \`team://plan\`).`
-    : `编制建议：形态 \`${shape}\`（${staffingText}；严谨度预判：${rigorPreview.level}；依据：${reason}。若偏离建议形态，请在 \`team://plan\` 填写 \`deviationReason\`）。`;
+  const rawHintLine = `Sizing suggestion: shape \`${shape}\` (${staffingText}; rigor preview: ${rigorPreview.level}; reason: ${reason}. If deviating from suggested shape, state \`deviationReason\` in \`team://plan\`).`;
 
   const hintLine = sanitizeSingleLine(rawHintLine);
   const validIssueNum =

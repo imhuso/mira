@@ -19,7 +19,7 @@ Mira is cross-platform. What is verified differs by system:
 | Windows x64 | In CI: a subset of platform tests, and building and installing the package and self-checking its Core. |
 | Linux x64 | In CI: a subset of platform tests, and building the AppImage and `.deb`, installing the `.deb` in a clean Ubuntu 22.04 container and self-checking the Core from both. |
 
-The platform tests are in [`platform.yml`](.github/workflows/platform.yml) and the package builds in [`package.yml`](.github/workflows/package.yml). Nobody has yet opened the desktop window from a Windows or Linux package or run a full agent session there.
+The platform tests are in [`pr.yml`](.github/workflows/pr.yml) and the package builds in [`package.yml`](.github/workflows/package.yml). Nobody has yet opened the desktop window from a Windows or Linux package or run a full agent session there.
 
 You need [Bun](https://bun.sh) 1.4.4, Node.js 24 and ripgrep.
 
@@ -51,7 +51,9 @@ The rules that most often affect a review (`bun run check` enforces the dependen
 - Plugins never import each other. They cooperate through services.
 - A feature for one specific tool, service or personal workflow is an optional plugin that is off by default. It does not add code to the core or the desktop app.
 - Every operation in the UI is also a command, so it works from the `mira` CLI.
+- User-facing text uses i18n catalogs (`apps/desktop/src/locales/`, `packages/app/src/locales/`, or typed locale maps in plugins) rather than inline locale flags/branching (`isEn`, `isZh`, `language === "en"`). Model-facing prompts, hooks, and tool outputs are English-only. `bun run check` enforces both.
 - A change to documented behavior updates the documentation in the same pull request.
+- The UI follows [docs/guidelines/ui.md](docs/guidelines/ui.md). Settings pages also follow [docs/guidelines/settings-ui.md](docs/guidelines/settings-ui.md).
 
 ## Pull requests
 

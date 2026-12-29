@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TFunction } from "i18next";
 import {
+  type AutomationFormState,
   buildAutomationSavePayload,
   buildTriggerFromForm,
   createBlankFormState,
@@ -161,6 +162,32 @@ describe("automation-form-state", () => {
     expect(
       buildTriggerFromForm({ ...createBlankFormState(), triggerMode: "manual" }),
     ).toEqual({ kind: "manual" });
+  });
+
+  it("keeps launch options through edit and omits them when unset", () => {
+    const rec: AutomationView = {
+      ...triageAutomation(),
+      action: {
+        kind: "prompt",
+        prompt: "Review",
+        session: "new",
+        launch: { teamMode: true, shape: "delegate" },
+      },
+    };
+    const save = (form: AutomationFormState) => {
+      const built = buildAutomationSavePayload(
+        form,
+        { kind: "manual" },
+        { kind: "global" },
+        rec,
+        mockT,
+      );
+      if (!built.ok) throw new Error(built.error);
+      return built.payload.action;
+    };
+    const form = createFormStateFromRecord(rec, null, mockT);
+    expect(save(form)).toMatchObject({ launch: { teamMode: true, shape: "delegate" } });
+    expect(save({ ...form, launch: {} })).not.toHaveProperty("launch");
   });
 
   it("validates required fields when building save payload", () => {

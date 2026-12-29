@@ -26,7 +26,7 @@ import { readTeamParityConfig } from "../parity-config.ts";
 import {
   isAgentIsolationInfo,
 } from "../agent-isolation.ts";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
+import type { MiraConfigStore } from "../mira-config.ts";
 import type { RoleDescriptor, RoleRegistry } from "../role-registry.ts";
 import type { SessionInboxService } from "../session-inbox.ts";
 import {
@@ -228,7 +228,7 @@ export function buildTaskToolDefinition(
   return {
     name: "task",
     description:
-      "Dispatch concurrent subagents via `tasks[]` with optional shared `context`. Declare `capabilities` (`write`/`exec`/`network`/`browser`) when required so Core verifies role tools before creation. Non-blocking roles return immediately and deliver results via session inbox (do not poll)." +
+      "Dispatch concurrent subagents via `tasks[]` with optional shared `context`. Declare `capabilities` (`write`/`exec`/`network`/`browser`) when required so Core verifies role tools before creation. Read-only roles (e.g. reviewer, scout) have no bash/shell and cannot write workspace files (including temp/* reports); assign tasks needing shell commands (such as git diff) or file writes to a writable role (e.g. task, qa, coder). Non-blocking roles return immediately and deliver results via session inbox (do not poll)." +
       formatAvailableRolesDescription(roles),
     inputSchema: {
       type: "object",
@@ -638,16 +638,13 @@ export function createCoreAgentToolsProvider(kernel: Kernel): ToolProvider {
       ];
     },
     async callTool(call: ToolCall, ctx?: ToolContext): Promise<ToolResult> {
-      const isEn = isEnglishUiLanguage(
-        kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-      );
       const agents = kernel.services.tryGet<AgentService>("agents");
       if (!agents) {
         return {
           content: [
             {
               type: "text",
-              text: isEn ? "AgentService is not available." : "智能体服务（AgentService）不可用。",
+              text: "AgentService is not available.",
             },
           ],
           isError: true,
@@ -665,9 +662,7 @@ export function createCoreAgentToolsProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? "Only the main session may call `stop_work`."
-                  : "仅主会话可调用 `stop_work`。",
+                text: "Only the main session may call `stop_work`.",
               },
             ],
             isError: true,
@@ -683,9 +678,7 @@ export function createCoreAgentToolsProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? 'Invalid "all": expected a boolean.'
-                  : '参数 "all" 无效：应为布尔值。',
+                text: 'Invalid "all": expected a boolean.',
               },
             ],
             isError: true,
@@ -699,9 +692,7 @@ export function createCoreAgentToolsProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? 'Invalid "includeServices": expected a boolean.'
-                  : '参数 "includeServices" 无效：应为布尔值。',
+                text: 'Invalid "includeServices": expected a boolean.',
               },
             ],
             isError: true,
@@ -714,9 +705,7 @@ export function createCoreAgentToolsProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? 'Invalid "targets": expected an array of non-empty strings.'
-                    : '参数 "targets" 无效：应为非空字符串数组。',
+                  text: 'Invalid "targets": expected an array of non-empty strings.',
                 },
               ],
               isError: true,
@@ -728,9 +717,7 @@ export function createCoreAgentToolsProvider(kernel: Kernel): ToolProvider {
                 content: [
                   {
                     type: "text",
-                    text: isEn
-                      ? 'Invalid "targets": every entry must be a non-empty string.'
-                      : '参数 "targets" 无效：每一项都必须是非空字符串。',
+                    text: 'Invalid "targets": every entry must be a non-empty string.',
                   },
                 ],
                 isError: true,
@@ -750,9 +737,7 @@ export function createCoreAgentToolsProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? 'Specify exactly one of `all: true` or non-empty `targets`. Nothing was stopped.'
-                  : "必须且只能指定 `all: true` 或非空 `targets` 其中之一，未停止任何任务。",
+                text: 'Specify exactly one of `all: true` or non-empty `targets`. Nothing was stopped.',
               },
             ],
             isError: true,
@@ -942,9 +927,7 @@ export function createCoreAgentToolsProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Invalid task name(s): ${badNames.map((n) => JSON.stringify(n ?? "")).join(", ")}. Every task needs "name" in short Chinese 「角色-描述」 format (<=32 chars; role and description in Chinese; no issue/PR numbers, spaces or # ? / % .), e.g. 编码-门禁修复. Nothing was spawned; resend with fixed names.`
-                  : `无效的任务名称：${badNames.map((n) => JSON.stringify(n ?? "")).join(", ")}。每个任务都需要简短中文「角色-描述」格式的 "name"（<=32 字符；角色和描述须为中文；不含 issue/PR 编号、空格或 # ? / % .），例如：编码-门禁修复。尚未派发任何任务，请修正名称后重试。`,
+                text: `Invalid task name(s): ${badNames.map((n) => JSON.stringify(n ?? "")).join(", ")}. Every task needs "name" in short Chinese 「角色-描述」 format (<=32 chars; role and description in Chinese; no issue/PR numbers, spaces or # ? / % .), e.g. 编码-门禁修复. Nothing was spawned; resend with fixed names.`,
               },
             ],
             isError: true,
@@ -1000,9 +983,8 @@ export function createCoreAgentToolsProvider(kernel: Kernel): ToolProvider {
                     })),
                     ...(result.autoIsolatedAgentIds && result.autoIsolatedAgentIds.length > 0
                       ? {
-                          autoIsolationNote: isEn
-                            ? "This repository has strict main-checkout protection enabled; writable subagents without an explicit `isolated` value were auto-isolated into their own git worktree. Pass `isolated: false` to opt out (writes to the main checkout will then be blocked)."
-                            : "该仓库已开启主工作区严格保护，未指定 `isolated` 的可写队员已自动隔离到独立 git worktree（已自动隔离）。如需关闭请显式传 `isolated: false`（届时写入主工作区会被拦截）。",
+                          autoIsolationNote:
+                            "This repository has strict main-checkout protection enabled; writable subagents without an explicit `isolated` value were auto-isolated into their own git worktree. Pass `isolated: false` to opt out (writes to the main checkout will then be blocked).",
                         }
                       : {}),
                     ...(result.warnings && result.warnings.length > 0
@@ -1108,9 +1090,7 @@ export function createCoreAgentToolsProvider(kernel: Kernel): ToolProvider {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? `Invalid \`failureReason\` (${JSON.stringify(rawFailureReason)}). Supported values: ${AGENT_FAILURE_REASONS.join(", ")}.`
-                    : `无效的 \`failureReason\`（${JSON.stringify(rawFailureReason)}）。支持值：${AGENT_FAILURE_REASONS.join(", ")}。`,
+                  text: `Invalid \`failureReason\` (${JSON.stringify(rawFailureReason)}). Supported values: ${AGENT_FAILURE_REASONS.join(", ")}.`,
                 },
               ],
               isError: true,
@@ -1177,9 +1157,7 @@ export function createCoreAgentToolsProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Missing \`data\` (or \`error\`) in \`yield\` call.${fieldHint} Please call \`yield\` again with \`{ data: { ... } }\`.`
-                  : `\`yield\` 调用缺少 \`data\`（或 \`error\`）。${fieldHint} 请使用 \`{ data: { ... } }\` 重新调用 \`yield\`。`,
+                text: `Missing \`data\` (or \`error\`) in \`yield\` call.${fieldHint} Please call \`yield\` again with \`{ data: { ... } }\`.`,
               },
             ],
             isError: true,
@@ -1370,9 +1348,7 @@ export function createCoreAgentToolsProvider(kernel: Kernel): ToolProvider {
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Unknown agent tool: "${call.name}"`
-              : `未知的智能体工具："${call.name}"`,
+            text: `Unknown agent tool: "${call.name}"`,
           },
         ],
         isError: true,

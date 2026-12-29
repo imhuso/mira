@@ -10,7 +10,7 @@ import {
   type CommandDefinition,
   type PluginPageContribution,
 } from "@mira/ui-api";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildDefaultTriagePrompt,
   createGithubIssuesPlugin,
@@ -42,6 +42,12 @@ function createTriageTestHarness(options: {
   const fetchedUrls: string[] = [];
   const fetchedSignals: Array<{ url: string; signal?: AbortSignal | null }> = [];
   const labelMutationUrls: string[] = [];
+  const delivered: Array<{ sessionId: string; text: string }> = [];
+  const control: {
+    deliverError?: Error;
+    unarchiveError?: Error;
+    contextUsage?: { usedTokens: number; windowTokens: number };
+  } = {};
   const eventHandlers = new Map<string, Set<(payload: unknown) => void>>();
   let sessionSeq = 0;
 
@@ -140,12 +146,32 @@ function createTriageTestHarness(options: {
             const existing = liveSessions.get(id);
             if (existing) {
               existing.metadata = { ...(existing.metadata ?? {}), ...patch };
+              emitEvent("session.updated", { ...existing });
             }
+          },
+          async deliver(sessionId: string, text: string) {
+            if (control.deliverError) throw control.deliverError;
+            delivered.push({ sessionId, text });
+            const snap = liveSessions.get(sessionId)!;
+            snap.status = "running";
+            snap.outcome = undefined;
+            emitEvent("session.updated", { ...snap });
+          },
+          async getContextUsage() {
+            return control.contextUsage;
+          },
+          async archive(id: string) {
+            liveSessions.get(id)!.archived = true;
           },
           setModel() {},
           setPermissionMode() {},
           setWorktree() {},
-          unarchive() {},
+          unarchive(id: string) {
+            if (control.unarchiveError) throw control.unarchiveError;
+            const snap = liveSessions.get(id)!;
+            snap.archived = false;
+            emitEvent("session.updated", { ...snap });
+          },
         },
         workspaces: {
           async list() {
@@ -224,6 +250,8 @@ function createTriageTestHarness(options: {
     fetchedUrls,
     fetchedSignals,
     labelMutationUrls,
+    delivered,
+    control,
     emitEvent,
     defaultCwd,
     repo,
@@ -1113,6 +1141,169 @@ describe("github.issues.triage retrigger", () => {
       harness.fetchedUrls.some((u) => u.includes("/issues/41/comments") && u.includes("page=2")),
     ).toBe(true);
 
+    await harness.kernel.dispose();
+  });
+});
+
+describe("github.triage continuing the original session", () => {
+  async function setup() {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "mira-triage-continue-"));
+    tempDirs.push(cwd);
+    const harness = createTriageTestHarness({
+      cwd,
+      issues: [feedbackIssue(61, 2)],
+      commentsByIssue: {
+        61: [
+          commentRecord(610, REVIEWED_COMMENT, "2026-12-01T00:00:00Z"),
+          commentRecord(611, `${RETRIGGER_MARKER}more details`, "2026-12-02T00:00:00Z"),
+        ],
+      },
+    });
+    await harness.kernel.reconcile();
+    await harness.getCmd("github.sync").handler({ cwd });
+    const stored = harness.kv.get("issues:acme/demo") as Array<Record<string, unknown>>;
+    stored[0]!.sessionIds = ["original"];
+    const original: MockSessionRecord = {
+      id: "original",
+      cwd,
+      status: "idle",
+      activity: { state: "idle" },
+      outcome: { state: "needs_user" },
+      metadata: { mode: "triage" },
+    };
+    harness.liveSessions.set("original", original);
+    return {
+      harness,
+      original,
+      triage: async (replyCommentId = "611") =>
+        (await harness.getCmd("github.triage").handler({ number: 61, cwd, replyCommentId })) as {
+          ok: boolean;
+          sessionId?: string;
+          skipReason?: string;
+          message: string;
+        },
+      claim: async () =>
+        (
+          (await harness.getCmd("github.claim.status").handler({ number: 61, cwd })) as {
+            claim?: { sessionId?: string; kind?: string } | null;
+          }
+        ).claim,
+      // The claim cleanup is fire-and-forget; proving that it does NOT run has no signal to await.
+      settle: () => new Promise((resolve) => setTimeout(resolve, 30)),
+    };
+  }
+
+  it("passes the reply ID from the source, empty for a first triage", async () => {
+    const { harness } = await setup();
+    const poll = async () =>
+      (
+        await harness.getSource("github.issues.triage").poll({
+          config: { retriggerMarker: RETRIGGER_MARKER },
+          cwd: harness.defaultCwd,
+          signal: new AbortController().signal,
+        })
+      ).items[0]?.data;
+    expect(await poll()).toMatchObject({ replyCommentId: "611" });
+    await harness.kernel.dispose();
+  });
+
+  it("continues in the same session, holds the claim while it works and delivers a reply once", async () => {
+    const { harness, original, triage, claim, settle } = await setup();
+    expect(await triage()).toMatchObject({ ok: true, sessionId: "original" });
+    expect(harness.delivered).toHaveLength(1);
+    expect(harness.delivered[0]!.text).toContain("/issues/61#issuecomment-611");
+    await settle();
+    expect(await claim()).toMatchObject({ sessionId: "original", kind: "triage" });
+
+    original.status = "idle";
+    original.outcome = { state: "done" };
+    harness.emitEvent("session.updated", { ...original });
+    await vi.waitFor(async () => expect(await claim()).toBeNull());
+
+    expect(await triage()).toMatchObject({ ok: true, sessionId: "original" });
+    expect(harness.delivered).toHaveLength(1);
+    expect(await triage("612")).toMatchObject({ ok: true, sessionId: "original" });
+    expect(harness.delivered).toHaveLength(2);
+    expect(harness.startedSessions).toHaveLength(0);
+    await harness.kernel.dispose();
+  });
+
+  it.each([
+    { status: "running" as const },
+    { activity: { state: "waiting_input" } },
+    { activity: { state: "waiting_approval" } },
+    { waitingAgentNames: ["qa"] },
+  ])("does not interrupt a busy session: %o", async (busy) => {
+    const { harness, original, triage, claim } = await setup();
+    Object.assign(original, busy);
+    expect(await triage()).toMatchObject({ ok: false, skipReason: "overlap" });
+    expect(harness.delivered).toHaveLength(0);
+    expect(harness.startedSessions).toHaveLength(0);
+    expect(await claim()).toBeNull();
+    await harness.kernel.dispose();
+  });
+
+  it("restores an archived session before continuing", async () => {
+    const { harness, original, triage, claim, settle } = await setup();
+    original.archived = true;
+    expect(await triage()).toMatchObject({ ok: true, sessionId: "original" });
+    expect(original.archived).toBe(false);
+    await settle();
+    expect(await claim()).toMatchObject({ sessionId: "original" });
+    await harness.kernel.dispose();
+  });
+
+  it.each(["missing", "unrestorable", "context"])(
+    "starts a new session and records why: %s",
+    async (kind) => {
+      const { harness, original, triage, claim } = await setup();
+      if (kind === "missing") harness.liveSessions.delete("original");
+      if (kind === "unrestorable") {
+        original.archived = true;
+        harness.control.unarchiveError = new Error("gone");
+      }
+      if (kind === "context") {
+        harness.control.contextUsage = { usedTokens: 80, windowTokens: 100 };
+      }
+      expect(await triage()).toMatchObject({ ok: true, sessionId: "sess-triage-1" });
+      expect(harness.delivered).toHaveLength(0);
+      expect(harness.liveSessions.get("sess-triage-1")?.metadata).toMatchObject({
+        triageReplyId: "611",
+        triageFallback: { reason: expect.any(String), previousSessionId: "original" },
+      });
+      expect(await claim()).toMatchObject({ sessionId: "sess-triage-1" });
+      await harness.kernel.dispose();
+    },
+  );
+
+  it("delivers nothing while another session holds the claim", async () => {
+    const { harness, triage, claim } = await setup();
+    // `force` passes the hold label that the feedback issue carries.
+    await harness.getCmd("github.claim.acquire").handler({
+      number: 61,
+      cwd: harness.defaultCwd,
+      session: "other",
+      force: true,
+    });
+    expect(await claim()).toMatchObject({ sessionId: "other" });
+    expect(await triage()).toMatchObject({ ok: false, skipReason: "already_claimed" });
+    expect(harness.delivered).toHaveLength(0);
+    expect(harness.startedSessions).toHaveLength(0);
+    await harness.kernel.dispose();
+  });
+
+  it("releases the claim and allows a retry when delivery fails", async () => {
+    const { harness, original, triage, claim } = await setup();
+    original.archived = true;
+    harness.control.deliverError = new Error("runtime unavailable");
+    await expect(triage()).rejects.toThrow("runtime unavailable");
+    expect(await claim()).toBeNull();
+    expect(original.archived).toBe(true);
+    expect(original.metadata?.triageReplyId).toBeUndefined();
+
+    harness.control.deliverError = undefined;
+    expect(await triage()).toMatchObject({ ok: true, sessionId: "original" });
+    expect(harness.delivered).toHaveLength(1);
     await harness.kernel.dispose();
   });
 });

@@ -1,3 +1,6 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createKernel, type Kernel } from "@mira/kernel";
 import type {
@@ -25,7 +28,9 @@ import {
 } from "../src/agent-scheduler.ts";
 import {
   AgentService,
+  CoreRpcRouter,
   DEFAULT_TEAM_PARITY_CONFIG,
+  MiraConfigStore,
   RoleRegistry,
   SessionInboxService,
   SessionService,
@@ -436,20 +441,27 @@ function waitForAgentSettled(
   agents: AgentService,
   agentId: string,
 ): Promise<AgentRecord> {
+  const isSettled = (rec: AgentRecord | undefined): rec is AgentRecord =>
+    Boolean(
+      rec &&
+        (rec.status === "idle" ||
+          rec.status === "failed" ||
+          rec.status === "aborted"),
+    );
   const cur = agents.findAgent(agentId);
-  if (cur && (cur.status === "idle" || cur.status === "failed")) {
+  if (isSettled(cur)) {
     return Promise.resolve(cur);
   }
   return new Promise<AgentRecord>((resolve) => {
     const off = kernel.events.on("agent.updated", () => {
       const next = agents.findAgent(agentId);
-      if (next && (next.status === "idle" || next.status === "failed")) {
+      if (isSettled(next)) {
         off();
         resolve(next);
       }
     });
     const recheck = agents.findAgent(agentId);
-    if (recheck && (recheck.status === "idle" || recheck.status === "failed")) {
+    if (isSettled(recheck)) {
       off();
       resolve(recheck);
     }
@@ -457,6 +469,61 @@ function waitForAgentSettled(
 }
 
 describe("Core restart recovery for subagents", () => {
+  it.each([true, false])("starts no work during a startup check (probe: %s)", async (probe) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-probe-"));
+    const store1 = createSnapshottableStore();
+    const core1 = createCoreInstance(store1, { holdChildIds: true, idPrefix: "rt1_", maxConcurrent: 1 });
+    try {
+      const parent = await core1.sessions.createSession({ cwd: dir });
+      const { agents: spawned } = await core1.agents.spawn({
+        parentSessionId: parent.id,
+        tasks: [
+          { agent: "scout", name: "running", task: "Read README" },
+          { agent: "scout", name: "queued", task: "Read LICENSE" },
+        ],
+      });
+      expect(spawned.map((a) => a.status)).toEqual(["running", "queued"]);
+      const store2 = store1.snapshot();
+      await store2.inbox!.insert({
+        sessionId: parent.id,
+        kind: "system.notice",
+        sourceId: "test",
+        payload: { title: "Notice", body: "Wake up" },
+      });
+
+      const kernel = createKernel();
+      const rt = makeInspectableRuntime({ idPrefix: "rt2_" });
+      kernel.services.register("store", store2);
+      kernel.services.register("runtime", rt.runtime);
+      kernel.services.register("capabilities", makeTestCapabilities(), "test");
+      kernel.services.register("config.mira", new MiraConfigStore(path.join(dir, "config.yml")), "core");
+      const sessions = new SessionService(kernel);
+      await sessions.hydrateFromStore();
+      const router = new CoreRpcRouter(kernel, sessions, undefined, undefined, {
+        headless: true,
+        probe,
+      });
+      try {
+        await router.waitForHydration();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(rt.prompts).toEqual([]);
+        // The next real Core still finds the work to continue.
+        for (const agent of spawned) {
+          expect((await store2.agents!.get(agent.id))?.status).toBe(agent.status);
+        }
+        expect(await store2.inbox!.listAllPending()).toHaveLength(1);
+      } finally {
+        await router.dispose();
+        await sessions.disposeAll();
+      }
+    } finally {
+      core1.inbox.dispose();
+      core1.agents.dispose();
+      await core1.sessions.disposeAll();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("Case 1: SIGKILL within 300ms debounce window with never-prompted parent recovers child & preserves restrictions", async () => {
     const store1 = createSnapshottableStore();
     const core1 = createCoreInstance(store1, {
@@ -1023,6 +1090,73 @@ describe("Core restart recovery for subagents", () => {
         ]);
         expect(a1.status).toBe("idle");
         expect(a2.status).toBe("idle");
+      } finally {
+        core2.inbox.dispose();
+        core2.agents.dispose();
+        await core2.sessions.disposeAll();
+      }
+    } finally {
+      core1.inbox.dispose();
+      core1.agents.dispose();
+      await core1.sessions.disposeAll();
+    }
+  });
+
+  it("Case 9: Restart-resume pre-turn failure (e.g. JSON Parse error) leaves agent aborted with aborted_restart and continuable in-place", async () => {
+    const store1 = createSnapshottableStore();
+    const core1 = createCoreInstance(store1, {
+      holdChildIds: true,
+      debounce: false,
+      idPrefix: "rt1_",
+    });
+    try {
+      const parent = await core1.sessions.createSession({ cwd: "/tmp" });
+      await core1.sessions.prompt(parent.id, { text: "Lead prompt" });
+      const { agents: spawned } = await core1.agents.spawn({
+        parentSessionId: parent.id,
+        tasks: [{ agent: "scout", name: "restart-parse-err", task: "Continue after restart" }],
+      });
+      const agent = spawned[0]!;
+      expect(agent.status).toBe("running");
+
+      const store2 = store1.snapshot();
+      const core2 = createCoreInstance(store2, {
+        holdChildIds: false,
+        debounce: false,
+        idPrefix: "rt2_",
+      });
+      try {
+        await core2.sessions.hydrateFromStore();
+        const origPrompt = core2.sessions.prompt.bind(core2.sessions);
+        let failedRestartOnce = false;
+        core2.sessions.prompt = (async (sid, input, opts) => {
+          if (!failedRestartOnce && opts?.noticeKind === "restart-resume") {
+            failedRestartOnce = true;
+            throw new SyntaxError("JSON Parse error: Unable to parse JSON string");
+          }
+          return origPrompt(sid, input, opts);
+        }) as typeof core2.sessions.prompt;
+
+        await core2.agents.hydrateFromStore();
+        const settled = await waitForAgentSettled(core2.kernel, core2.agents, agent.id);
+        expect(failedRestartOnce).toBe(true);
+        expect(settled.status).toBe("aborted");
+        expect(settled.reasonCode).toBe("aborted_restart");
+        expect(settled.error).toBeUndefined();
+        expect(settled.failureReason).toBeUndefined();
+        expect(settled.lastActivity).toBe("Interrupted by Core restart");
+        expect(settled.termination?.trigger).toBe("restart");
+
+        // Lead can continue the interrupted agent in-place via message()
+        const resumed = await core2.agents.message(
+          agent.id,
+          "Core restarted; please continue your work.",
+          { parentSessionId: parent.id },
+        );
+        expect(resumed.status).toBe("running");
+        expect(resumed.childSessionId).toBe(agent.childSessionId);
+        const completed = await waitForAgentSettled(core2.kernel, core2.agents, agent.id);
+        expect(completed.status).toBe("idle");
       } finally {
         core2.inbox.dispose();
         core2.agents.dispose();

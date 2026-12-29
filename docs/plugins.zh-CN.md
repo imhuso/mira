@@ -2,13 +2,13 @@
 
 [English](plugins.md) | **简体中文**
 
-内置插件随 Mira 发布。外部插件由你安装到 `~/.mira/plugins/`，启用前不运行。可选插件在 [imhuso/mira-plugins](https://github.com/imhuso/mira-plugins)。
+内置插件随 Mira 发布。外部插件由你安装到 `~/.mira/plugins/`，只在启用时运行。可选插件在 [imhuso/mira-plugins](https://github.com/imhuso/mira-plugins)。
 
 **信任：** 外部插件在 Mira 内以你的用户权限运行，没有沙箱。请只安装你信任的插件。
 
 ## 安装、更新和卸载
 
-在桌面应用中打开 **设置 → 插件 → 安装插件**。选择官方可选插件，或填写 GitHub 地址、git 地址或本地目录（以 `/` 或 `~` 开头）。在插件详情页更新或卸载。
+在桌面应用中打开 **设置 → 插件 → 安装插件**。选择官方可选插件，或填写 GitHub 地址、git 地址或本地目录（以 `/` 或 `~` 开头）。安装后默认立即启用，不需要时先关闭 **安装后立即启用**。在插件详情页更新或卸载。
 
 命令行方式：
 
@@ -86,15 +86,18 @@ bun build src/index.ts --target=bun --outfile dist/index.js
 | `memory.provider` | 长期记忆后端 |
 | `issue.provider` | 需求看板的需求来源 |
 | `tool` | 给智能体的工具 |
+| `command` | `mira` CLI 和命令面板里的命令。效果难以撤销，或者会降低保护、扩大访问范围时，设置 `destructive: true`，命令面板会先确认再执行 |
 | `hook` | 会话和工具调用前后的检查；250 毫秒超时，默认出错放行 |
 | `role` | 智能体角色 |
 | `skill.source`、`context.source`、`mcp.source` | 技能、项目指令和 MCP 服务 |
 | `automation.source` | 自动化的条目来源 |
 | `change.check` | 改动风险闸门的额外检查 |
 | `privacy.detector` | 出站敏感信息检测器 |
+| `storage.area` | 存储占用统计与安全清理区域（上报占用、预览可清理与保留原因，并通过受保护的 `StorageFs` 执行清理） |
 | `channel` | 消息通道 |
 | `secretary` | 启用秘书 |
 | `ui.page`、`ui.status`、`ui.composer.top`、`ui.content` | 声明式页面、状态项、会话上方横幅、聊天内容渲染 |
+| `composer.completion` | 输入框打字时的补全提示 |
 | `deeplink.handler` | `mira://plugin/<id>/...` 链接 |
 
 类型定义在 `packages/*-api`。

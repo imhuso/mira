@@ -7,8 +7,6 @@ import { UpdateRestartOverlay } from "../src/components/UpdateRestartOverlay.tsx
 import {
   readRelaunch,
   saveRelaunch,
-  takeComposerExtras,
-  trackComposerExtras,
 } from "../src/lib/update-relaunch.ts";
 import { DESKTOP_UI_VERSION, useDaemonStore } from "../src/store/daemon-store.ts";
 import { useSessionStore } from "../src/store/session-store.ts";
@@ -122,6 +120,18 @@ describe("UpdateRestartOverlay", () => {
     expect(useToastStore.getState().items).toHaveLength(1);
   });
 
+  it("reports a failed download once, but not an error from an earlier check", async () => {
+    const failed = status({ error: { code: "network", message: "" } });
+    mount();
+    await push(failed);
+    expect(useToastStore.getState().items).toHaveLength(0);
+    await push(status({ phase: "downloading" }));
+    await push(failed);
+    await push({ ...failed });
+    expect(useToastStore.getState().items).toHaveLength(1);
+    expect(overlay()).toBeNull();
+  });
+
   it("reopens right away without the background service, and only once when that fails", async () => {
     reopen.mockRejectedValue(new Error("no"));
     mount(false);
@@ -151,18 +161,4 @@ describe("UpdateRestartOverlay", () => {
     expect(useToastStore.getState().items[0]?.message).toContain(DESKTOP_UI_VERSION);
   });
 
-  it("hands unsent attachments to the new window once", () => {
-    trackComposerExtras({
-      attachments: [
-        { id: "a", status: "ready", name: "a.png", path: "/tmp/a.png", previewUrl: "blob:x" },
-        { id: "b", status: "saving", name: "b.png" },
-      ],
-      references: [],
-    });
-    saveRelaunch(NEXT);
-    expect(takeComposerExtras()?.attachments).toEqual([
-      { id: "a", status: "ready", name: "a.png", path: "/tmp/a.png" },
-    ]);
-    expect(takeComposerExtras()).toBeNull();
-  });
 });

@@ -1,5 +1,4 @@
 import type { Kernel } from "@mira/kernel";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import {
   TOOL_EXTENSION_POINT,
   WEB_SEARCH_PROVIDER_EXTENSION_POINT,
@@ -470,18 +469,13 @@ export class WebSearchService {
     args: Readonly<Record<string, unknown>>,
     ctx?: ToolContext,
   ): Promise<ToolResult> {
-    const isEn = isEnglishUiLanguage(
-      this.kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-    );
     const query = typeof args.query === "string" ? args.query.trim() : "";
     if (!query) {
       return {
         content: [
           {
             type: "text",
-            text: isEn
-              ? 'Missing required parameter "query".'
-              : '缺少必填参数 "query"。',
+            text: 'Missing required parameter "query".',
           },
         ],
         isError: true,
@@ -494,9 +488,7 @@ export class WebSearchService {
         content: [
           {
             type: "text",
-            text: isEn
-              ? "No web search provider plugin is installed. Install or register a search provider plugin and configure its API key via `mira secret set <key>`."
-              : "未安装网页搜索提供方插件。请安装或注册搜索提供方插件，并通过 `mira secret set <key>` 配置其 API 密钥。",
+            text: "No web search provider plugin is installed. Install or register a search provider plugin and configure its API key via `mira secret set <key>`.",
           },
         ],
         isError: true,
@@ -543,9 +535,7 @@ export class WebSearchService {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Web search provider "${explicitId}" not found. Available: ${providers.map((p) => p.id).join(", ")}`
-                : `未找到网页搜索提供方 "${explicitId}"。可用：${providers.map((p) => p.id).join(", ")}`,
+              text: `Web search provider "${explicitId}" not found. Available: ${providers.map((p) => p.id).join(", ")}`,
             },
           ],
           isError: true,
@@ -589,9 +579,7 @@ export class WebSearchService {
               content: [
                 {
                   type: "text",
-                  text: isEn
-                    ? `Missing endpoint URL for search provider "${provider.id}". Configure \`tools.webSearch.searxngUrl\` via \`mira config set tools.webSearch.searxngUrl <url>\`.`
-                    : `搜索提供方 "${provider.id}" 缺少端点 URL。请通过 \`mira config set tools.webSearch.searxngUrl <url>\` 配置 \`tools.webSearch.searxngUrl\`。`,
+                  text: `Missing endpoint URL for search provider "${provider.id}". Configure \`tools.webSearch.searxngUrl\` via \`mira config set tools.webSearch.searxngUrl <url>\`.`,
                 },
               ],
               isError: true,
@@ -625,9 +613,7 @@ export class WebSearchService {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Search provider "${provider.id}" has no API key configured and keyless search is disabled (\`tools.webSearch.keyless = false\`).${provider.secretKey ? ` Configure an API key via \`mira secret set ${provider.secretKey}\`.` : ""}`
-                  : `搜索提供方 "${provider.id}" 未配置 API 密钥，且已禁用无密钥搜索（\`tools.webSearch.keyless = false\`）。${provider.secretKey ? ` 请通过 \`mira secret set ${provider.secretKey}\` 配置 API 密钥。` : ""}`,
+                text: `Search provider "${provider.id}" has no API key configured and keyless search is disabled (\`tools.webSearch.keyless = false\`).${provider.secretKey ? ` Configure an API key via \`mira secret set ${provider.secretKey}\`.` : ""}`,
               },
             ],
             isError: true,
@@ -705,7 +691,7 @@ export class WebSearchService {
               content: [
                 {
                   type: "text",
-                  text: isEn ? `No results for "${query}".` : `未找到关于 "${query}" 的结果。`,
+                  text: `No results for "${query}".`,
                 },
               ],
               details: { webSearch: emptyDetails },
@@ -804,9 +790,7 @@ export class WebSearchService {
         content: [
           {
             type: "text",
-            text: isEn
-              ? `No results from ${strictScopeEmptyProviders.join(", ")} matched \`${scopeHint}\`.`
-              : `${strictScopeEmptyProviders.join(", ")} 中没有匹配 \`${scopeHint}\` 的结果。`,
+            text: `No results from ${strictScopeEmptyProviders.join(", ")} matched \`${scopeHint}\`.`,
           },
         ],
         details: { webSearch: details },
@@ -820,9 +804,7 @@ export class WebSearchService {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Missing API key for search provider "${only.id}". Configure it via \`mira secret set ${only.secretKey}\`.`
-                : `搜索提供方 "${only.id}" 缺少 API 密钥。请通过 \`mira secret set ${only.secretKey}\` 进行配置。`,
+              text: `Missing API key for search provider "${only.id}". Configure it via \`mira secret set ${only.secretKey}\`.`,
             },
           ],
           isError: true,
@@ -833,9 +815,7 @@ export class WebSearchService {
           content: [
             {
               type: "text",
-              text: isEn
-                ? "No configured web search API key is available and keyless search is disabled (`tools.webSearch.keyless = false`). Configure an API key via `mira secret set web-search:parallel` or enable `tools.webSearch.keyless`."
-                : "没有可用的网页搜索 API 密钥，且已禁用无密钥搜索（`tools.webSearch.keyless = false`）。请通过 `mira secret set web-search:parallel` 配置 API 密钥，或启用 `tools.webSearch.keyless`。",
+              text: "No configured web search API key is available and keyless search is disabled (`tools.webSearch.keyless = false`). Configure an API key via `mira secret set web-search:parallel` or enable `tools.webSearch.keyless`.",
             },
           ],
           isError: true,
@@ -846,9 +826,7 @@ export class WebSearchService {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Missing API keys for registered search providers. Configure one via \`mira secret set ${missingSecrets[0]!.secretKey}\`.`
-                : `已注册的搜索提供方缺少 API 密钥。请通过 \`mira secret set ${missingSecrets[0]!.secretKey}\` 配置其中一个。`,
+              text: `Missing API keys for registered search providers. Configure one via \`mira secret set ${missingSecrets[0]!.secretKey}\`.`,
             },
           ],
           isError: true,
@@ -873,13 +851,9 @@ export class WebSearchService {
       content: [
         {
           type: "text",
-          text: isEn
-            ? `All web search providers failed: ${failures
-                .map((f) => `${f.provider}: ${f.reason}`)
-                .join("; ")}`
-            : `所有网页搜索提供方均失败：${failures
-                .map((f) => `${f.provider}: ${f.reason}`)
-                .join("; ")}`,
+          text: `All web search providers failed: ${failures
+            .map((f) => `${f.provider}: ${f.reason}`)
+            .join("; ")}`,
         },
       ],
       isError: true,

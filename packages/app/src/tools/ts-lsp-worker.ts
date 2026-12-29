@@ -6,6 +6,41 @@ import type { StagedFileMutation } from "./file-pipeline.ts";
 
 export const MAX_WARM_TS_PROJECTS = 1;
 
+/**
+ * Resolves a real on-disk `typescript/lib` directory containing `lib.*.d.ts`.
+ * Inside a compiled `$bunfs` binary, `ts.getDefaultLibFilePath(opts)` points to
+ * the virtual bundle root where `lib.*.d.ts` files do not exist, causing false
+ * `TS2318 Cannot find global type 'Promise'` diagnostics. Walking up from the
+ * workspace/tsconfig directory locates the project's `node_modules/typescript/lib`.
+ */
+export function resolveTypeScriptLibDir(
+  startDirs: readonly string[],
+  defaultLibFilePath?: string,
+): string | undefined {
+  const visited = new Set<string>();
+  for (const rawStart of startDirs) {
+    if (!rawStart) continue;
+    let dir = path.resolve(rawStart);
+    const stopRoot = path.parse(dir).root;
+    while (true) {
+      if (visited.has(dir)) break;
+      visited.add(dir);
+      const candidate = path.join(dir, "node_modules", "typescript", "lib");
+      if (fs.existsSync(path.join(candidate, "lib.d.ts"))) {
+        return candidate;
+      }
+      if (dir === stopRoot) break;
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  if (defaultLibFilePath && fs.existsSync(defaultLibFilePath)) {
+    return path.dirname(defaultLibFilePath);
+  }
+  return undefined;
+}
+
 export function lineColToOffset(
   text: string,
   line1: number,
@@ -71,7 +106,6 @@ export interface TsWorkerActionParams {
   readonly query?: string;
   readonly newName?: string;
   readonly apply?: boolean;
-  readonly isEn?: boolean;
 }
 
 export interface TsWorkerActionResult {
@@ -226,6 +260,14 @@ export class TsLspWorkerEngine {
         return next;
       };
 
+      const configDir = configPath
+        ? path.dirname(configPath)
+        : path.resolve(cwd);
+      const resolvedLibDir = resolveTypeScriptLibDir(
+        [configDir, path.resolve(cwd)],
+        ts.getDefaultLibFilePath(compilerOptions),
+      );
+
       const host: import("typescript").LanguageServiceHost = {
         getScriptFileNames: () => [...rootFiles],
         getScriptVersion: (fileName) => {
@@ -233,10 +275,12 @@ export class TsLspWorkerEngine {
           return String(entry?.version ?? 0);
         },
         getScriptSnapshot: (fileName) => syncSnapshot(fileName)?.snapshot,
-        getCurrentDirectory: () =>
-          configPath ? path.dirname(configPath) : path.resolve(cwd),
+        getCurrentDirectory: () => configDir,
         getCompilationSettings: () => compilerOptions,
-        getDefaultLibFileName: (opts) => ts.getDefaultLibFilePath(opts),
+        getDefaultLibFileName: (opts) =>
+          resolvedLibDir
+            ? path.join(resolvedLibDir, ts.getDefaultLibFileName(opts))
+            : ts.getDefaultLibFilePath(opts),
         fileExists: ts.sys.fileExists,
         readFile: ts.sys.readFile,
         readDirectory: ts.sys.readDirectory,
@@ -331,7 +375,6 @@ export class TsLspWorkerEngine {
   async executeAction(
     params: TsWorkerActionParams,
   ): Promise<TsWorkerActionResult> {
-    const isEn = params.isEn ?? false;
     const rel = (f: string) => {
       const r = path.relative(params.cwd, f) || f;
       return r.startsWith("..") ? f : r.replace(/\\/g, "/");
@@ -340,9 +383,7 @@ export class TsLspWorkerEngine {
     const proj = await this.getWarmTsProject(params.absPath, params.cwd);
     if (!proj) {
       return {
-        text: isEn
-          ? "TypeScript compiler package is not installed."
-          : "未安装 TypeScript 编译器包。",
+        text: "TypeScript compiler package is not installed.",
         isError: true,
         activeProjects: this.tsProjects.size,
       };
@@ -360,9 +401,7 @@ export class TsLspWorkerEngine {
       ];
       if (diags.length === 0) {
         return {
-          text: isEn
-            ? `No diagnostics in ${rel(params.absPath)}.`
-            : `${rel(params.absPath)} 中没有诊断信息。`,
+          text: `No diagnostics in ${rel(params.absPath)}.`,
           activeProjects,
         };
       }
@@ -383,7 +422,7 @@ export class TsLspWorkerEngine {
       const info = ls.getQuickInfoAtPosition(params.absPath, pos);
       if (!info) {
         return {
-          text: isEn ? "No hover info at position." : "该位置没有悬停信息。",
+          text: "No hover info at position.",
           activeProjects,
         };
       }
@@ -399,7 +438,7 @@ export class TsLspWorkerEngine {
       const defs = ls.getDefinitionAtPosition(params.absPath, pos) ?? [];
       if (defs.length === 0) {
         return {
-          text: isEn ? "No definition found." : "未找到定义。",
+          text: "No definition found.",
           activeProjects,
         };
       }
@@ -417,7 +456,7 @@ export class TsLspWorkerEngine {
       const refs = ls.getReferencesAtPosition(params.absPath, pos) ?? [];
       if (refs.length === 0) {
         return {
-          text: isEn ? "No references found." : "未找到引用。",
+          text: "No references found.",
           activeProjects,
         };
       }
@@ -437,9 +476,7 @@ export class TsLspWorkerEngine {
         const items = ls.getNavigateToItems(params.query.trim(), 60);
         if (items.length === 0) {
           return {
-            text: isEn
-              ? `No workspace symbols matching "${params.query}".`
-              : `未找到匹配 "${params.query}" 的工作区符号。`,
+            text: `No workspace symbols matching "${params.query}".`,
             activeProjects,
           };
         }
@@ -494,9 +531,7 @@ export class TsLspWorkerEngine {
       const errorCodes = diagsAtLine.map((d) => d.code);
       if (errorCodes.length === 0) {
         return {
-          text: isEn
-            ? `No TypeScript diagnostics on line ${params.line} of ${rel(params.absPath)} to generate quick fixes for.`
-            : `${rel(params.absPath)} 第 ${params.line} 行没有可生成快速修复的 TypeScript 诊断信息。`,
+          text: `No TypeScript diagnostics on line ${params.line} of ${rel(params.absPath)} to generate quick fixes for.`,
           activeProjects,
         };
       }
@@ -510,9 +545,7 @@ export class TsLspWorkerEngine {
       );
       if (fixes.length === 0) {
         return {
-          text: isEn
-            ? "No quick-fix code actions available at this position."
-            : "该位置没有可用的快速修复代码操作。",
+          text: "No quick-fix code actions available at this position.",
           activeProjects,
         };
       }
@@ -520,9 +553,7 @@ export class TsLspWorkerEngine {
       if (!params.apply) {
         const list = fixes.map((f, i) => `${i + 1}. ${f.description}`).join("\n");
         return {
-          text: isEn
-            ? `Available code actions (pass \`apply: true\` to apply #1):\n${list}`
-            : `可用的代码操作（传入 \`apply: true\` 以应用第 1 项）：\n${list}`,
+          text: `Available code actions (pass \`apply: true\` to apply #1):\n${list}`,
           activeProjects,
         };
       }
@@ -551,9 +582,7 @@ export class TsLspWorkerEngine {
         });
       }
       return {
-        text: isEn
-          ? `Applied code action "${chosen.description}" across ${mutations.length} file(s).`
-          : `已在 ${mutations.length} 个文件中应用代码操作 "${chosen.description}"。`,
+        text: `Applied code action "${chosen.description}" across ${mutations.length} file(s).`,
         mutations,
         activeProjects,
       };
@@ -570,9 +599,7 @@ export class TsLspWorkerEngine {
       const info = ls.getRenameInfo(params.absPath, pos);
       if (!info.canRename) {
         return {
-          text: isEn
-            ? `Cannot rename: ${info.localizedErrorMessage}`
-            : `无法重命名：${info.localizedErrorMessage}`,
+          text: `Cannot rename: ${info.localizedErrorMessage}`,
           isError: true,
           activeProjects,
         };
@@ -624,9 +651,7 @@ export class TsLspWorkerEngine {
     }
 
     return {
-      text: isEn
-        ? `Unsupported LSP action: "${params.action}". Supported: definition, references, hover, diagnostics, symbols, codeAction, rename.`
-        : `不支持的 LSP 操作："${params.action}"。支持：definition, references, hover, diagnostics, symbols, codeAction, rename。`,
+      text: `Unsupported LSP action: "${params.action}". Supported: definition, references, hover, diagnostics, symbols, codeAction, rename.`,
       isError: true,
       activeProjects,
     };

@@ -27,6 +27,7 @@ import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import { useCommandAllowed } from "../../lib/use-command-allowed.ts";
 import { useFlipList } from "../../lib/use-ui-motion.ts";
+import { useAutomationQuickStore } from "../../store/automation-quick-store.ts";
 import { type AutomationView, useAutomationsStore } from "../../store/automations-store.ts";
 import { useDaemonStore } from "../../store/daemon-store.ts";
 import { usePowerStore } from "../../store/power-store.ts";
@@ -62,18 +63,10 @@ import {
   describeTrigger,
   formatAutomationRunError,
   formatRelativeFuture,
+  isCompletedOnceTask,
   resolveSourceDisplayTitle,
   sortAutomationsEnabledFirst,
 } from "./automation-helpers.ts";
-
-function isCompletedOnceTask(auto: AutomationView): boolean {
-  return (
-    !auto.metadata?.ownerSessionId &&
-    auto.trigger.kind === "once" &&
-    !auto.enabled &&
-    typeof auto.state.completedAt === "number"
-  );
-}
 
 function resolveRowDotTone(
   auto: AutomationView,
@@ -187,18 +180,44 @@ export function AutomationsPanel({
     });
   };
 
-  const updateSubView = (next: PanelSubView) => {
-    setSubView(next);
-    onSubViewChange?.(next.kind !== "list");
-  };
+  const inSubView = subView.kind !== "list";
+  useEffect(() => {
+    onSubViewChange?.(inSubView);
+  }, [inSubView, onSubViewChange]);
 
   // Reset sub-view when switching projects
   useEffect(() => {
     setSubView({ kind: "list" });
     setExpandedReminderIds(new Set());
-    onSubViewChange?.(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, projectPath]);
+
+  // Land on the page another surface (the top-bar popover) asked for.
+  const panelRequest = useAutomationQuickStore((s) => s.panelRequest);
+  const clearPanelRequest = useAutomationQuickStore((s) => s.clearPanelRequest);
+  useEffect(() => {
+    if (!panelRequest) return;
+    const matches =
+      panelRequest.projectPath === null
+        ? mode === "global"
+        : mode === "project" &&
+          projectPath !== undefined &&
+          pathKey(panelRequest.projectPath) === pathKey(projectPath);
+    // Whatever panel shows next settles the request, so a stale one never fires later.
+    clearPanelRequest();
+    if (!matches) return;
+    const { view } = panelRequest;
+    if (view.kind === "create") {
+      setSubView({ kind: "create", template: null, duplicateFrom: null });
+    } else if (view.kind === "detail") {
+      setSubView({
+        kind: "detail",
+        automationId: view.automationId,
+        initialTab: canUpdate ? "config" : "history",
+      });
+    } else {
+      setSubView({ kind: "list" });
+    }
+  }, [panelRequest, clearPanelRequest, mode, projectPath, canUpdate]);
 
   useEffect(() => {
     if (connectionState !== "connected") return;
@@ -284,9 +303,8 @@ export function AutomationsPanel({
   // If the currently inspected automation was deleted externally, return to list
   useEffect(() => {
     if (subView.kind === "detail" && !activeDetailAutomation) {
-      updateSubView({ kind: "list" });
+      setSubView({ kind: "list" });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subView.kind, activeDetailAutomation]);
 
   // Keep run history synced while inspecting an automation
@@ -326,7 +344,7 @@ export function AutomationsPanel({
   }, [mode, projectPath]);
 
   const openCreateBlank = () => {
-    updateSubView({
+    setSubView({
       kind: "create",
       template: null,
       duplicateFrom: null,
@@ -334,7 +352,7 @@ export function AutomationsPanel({
   };
 
   const openFromTemplate = (tpl: AutomationTemplate) => {
-    updateSubView({
+    setSubView({
       kind: "create",
       template: tpl,
       duplicateFrom: null,
@@ -342,7 +360,7 @@ export function AutomationsPanel({
   };
 
   const openDuplicate = (auto: AutomationView) => {
-    updateSubView({
+    setSubView({
       kind: "create",
       template: null,
       duplicateFrom: auto,
@@ -350,7 +368,7 @@ export function AutomationsPanel({
   };
 
   const openDetail = (auto: AutomationView, initialTab: AutomationDetailTab = "config") => {
-    updateSubView({
+    setSubView({
       kind: "detail",
       automationId: auto.id,
       initialTab,
@@ -390,7 +408,7 @@ export function AutomationsPanel({
       toast.error(
         t("automations.toast.failed", {
           name: auto.name,
-          error: err instanceof Error ? err.message : String(err),
+          error: formatUserError(err, t),
         }),
       );
     }
@@ -413,8 +431,8 @@ export function AutomationsPanel({
                 activeDetailAutomation.lastRun?.status === "running"
               : false
           }
-          onBack={() => updateSubView({ kind: "list" })}
-          onSaved={() => updateSubView({ kind: "list" })}
+          onBack={() => setSubView({ kind: "list" })}
+          onSaved={() => setSubView({ kind: "list" })}
           onRunNow={(auto) => void handleRunNow(auto)}
           onCancelRun={(runId) => void cancelRun(runId)}
           onRefreshRuns={(id) => void refreshRuns(id)}
@@ -1151,6 +1169,8 @@ export function AutomationsPanel({
                       <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
                         {completedOnceAutomations.map((auto) => {
                           const latestSessionId = auto.lastRun?.sessionIds[0];
+                          const isRunningNow =
+                            runningIds.includes(auto.id) || auto.lastRun?.status === "running";
                           const completedAtText = auto.state.completedAt
                             ? new Date(auto.state.completedAt).toLocaleString(undefined, {
                                 month: "numeric",
@@ -1197,6 +1217,16 @@ export function AutomationsPanel({
                               </button>
 
                               <div className="flex shrink-0 items-center gap-1">
+                                {canRun && (
+                                  <IconButton
+                                    small
+                                    label={t("automations.runNow")}
+                                    disabled={isRunningNow}
+                                    onClick={() => void handleRunNow(auto)}
+                                  >
+                                    <Play className="size-3.5" strokeWidth={1.5} />
+                                  </IconButton>
+                                )}
                                 {latestSessionId && (
                                   <IconButton
                                     small
@@ -1204,15 +1234,6 @@ export function AutomationsPanel({
                                     onClick={() => onJumpToSession(latestSessionId)}
                                   >
                                     <ExternalLink className="size-3.5" strokeWidth={1.5} />
-                                  </IconButton>
-                                )}
-                                {canRun && (
-                                  <IconButton
-                                    small
-                                    label={t("automations.runNow")}
-                                    onClick={() => void handleRunNow(auto)}
-                                  >
-                                    <Play className="size-3.5" strokeWidth={1.5} />
                                   </IconButton>
                                 )}
                                 {canRemove && (
@@ -1265,7 +1286,7 @@ export function AutomationsPanel({
             setDeleting(false);
             setDeleteTarget(null);
             if (subView.kind === "detail" && subView.automationId === deletedId) {
-              updateSubView({ kind: "list" });
+              setSubView({ kind: "list" });
             }
           });
         }}

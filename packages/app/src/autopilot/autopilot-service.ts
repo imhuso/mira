@@ -36,6 +36,9 @@ import { AGENT_UPDATED_TOPIC } from "../agent-service.ts";
 import type { AutomationService } from "../automation-service.ts";
 import type { LayeredConfigService } from "../config/layered-config-service.ts";
 import { AppError } from "../errors.ts";
+import { createScopedTranslator } from "../i18n/index.ts";
+import autopilotEn from "../locales/en/autopilot.json";
+import autopilotZhCn from "../locales/zh-CN/autopilot.json";
 import { resolveCanonicalProjectRoot } from "../mira-config.ts";
 import type {
   NotificationService,
@@ -46,6 +49,7 @@ import {
   SESSION_ASK_REQUEST_TOPIC,
   SESSION_ASK_RESOLVED_TOPIC,
 } from "../session-activity.ts";
+import { describeInterruptedBy } from "../session-interrupt.ts";
 import {
   isUserOnlyApprovalDetail,
   SESSION_APPROVAL_RESOLVED_TOPIC,
@@ -97,6 +101,14 @@ import {
 export const AUTOPILOT_SERVICE_NAME = "autopilot";
 export const AUTOPILOT_UPDATED_TOPIC = "autopilot.updated";
 export const AUTOPILOT_EVENT_TOPIC = "autopilot.event";
+
+const AUTOPILOT_CATALOGS = {
+  en: autopilotEn,
+  "zh-CN": autopilotZhCn,
+} as const;
+type AutopilotTranslator = ReturnType<
+  typeof createScopedTranslator<typeof autopilotEn>
+>;
 
 export const AUTOPILOT_DEFAULT_MODE: AutopilotMode = "rolling";
 export const AUTOPILOT_DEFAULT_BATCH_SIZE = 4;
@@ -173,6 +185,12 @@ export const AUTOPILOT_MILESTONE_EVENT_KINDS: readonly AutopilotEventKind[] = [
   "driver_changed",
   "autopilot_standby",
   "autopilot_stopped",
+];
+
+/** Delivered to every `autopilot.next` wait, whatever filter the caller chose. */
+const AUTOPILOT_INTAKE_EVENT_KINDS: readonly AutopilotEventKind[] = [
+  "intake_paused",
+  "intake_resumed",
 ];
 
 export const AUTOPILOT_EVENT_KINDS: readonly AutopilotEventKind[] = [
@@ -380,6 +398,7 @@ export type AutopilotExcludedReason =
   | "external_author"
   | "blocked_dependency"
   | "parent_issue"
+  | "missing_required_comment"
   | "active_session"
   | "label_mismatch"
   | "other";
@@ -398,6 +417,8 @@ export interface AutopilotExcludedCandidate {
   readonly message: string;
   readonly detail?: Readonly<Record<string, unknown>>;
   readonly action?: AutopilotExcludedAction;
+  /** Instructions for a read-only session that can make the issue startable. */
+  readonly preparePrompt?: string;
 }
 
 export interface AutopilotPlanCandidate {
@@ -410,6 +431,8 @@ export interface AutopilotPlanResult {
   readonly cwd: string;
   readonly batchSize: number;
   readonly activeRun: boolean;
+  /** Set while taking new issues is turned off; nothing is offered then. */
+  readonly draining?: true;
   /** Total eligible issues right now, including those beyond `candidates`. */
   readonly available: number;
   readonly candidates: readonly AutopilotPlanCandidate[];
@@ -468,6 +491,7 @@ export interface AutopilotItemSessionSnapshot {
   readonly status: SessionSummary["status"];
   readonly activityState?: string;
   readonly activityDetail?: string;
+  readonly interruptedBy?: SessionSummary["interruptedBy"];
   readonly outcomeState?: string;
   readonly outcomeSummary?: string;
   readonly lastError?: string;
@@ -668,7 +692,7 @@ export interface AutopilotServiceOptions {
     args: Record<string, unknown>,
   ) => Promise<unknown>;
   readonly hasCommand?: (id: string) => boolean;
-  readonly isEnglish: () => boolean;
+  readonly getLanguage?: () => unknown;
   readonly now?: () => number;
   /** Idle duration before emitting `session_stalled` for non-unattended drivers (ms, 0 disables). */
   readonly stallThresholdMs?: number;
@@ -734,6 +758,8 @@ interface InternalState {
   refillQueued?: boolean;
   /** The last source poll failed; repeated failures are not logged as new activity. */
   pollFailing?: boolean;
+  /** Issues already sent for preparation in this run; each gets one attempt. */
+  prepared?: Set<string>;
   /** Ran out of issues and announced it; cleared once a session is attached. */
   standby?: boolean;
   /** Last observed queue snapshot, used as fallback while queue provider is hydrating. */
@@ -984,41 +1010,44 @@ function resultSentence(summary: SessionSummary | undefined): string | undefined
 /** Fixed wording only, so no tool names, commands or session content leave Core. */
 function activityText(
   summary: SessionSummary | undefined,
-  text: (en: string, zh: string) => string,
+  t: AutopilotTranslator,
+  language: unknown,
 ): string | undefined {
   const activity = summary?.activity;
   switch (activity?.state) {
     case "thinking":
-      return text("Thinking", "正在思考");
+      return t("activity.thinking");
     case "tool":
       switch (activity.detail) {
         case "bash":
         case "eval":
-          return text("Running commands", "正在运行命令");
+          return t("activity.runningCommands");
         case "edit":
         case "write":
         case "ast_edit":
-          return text("Editing files", "正在修改文件");
+          return t("activity.editingFiles");
         case "read":
         case "grep":
         case "glob":
         case "lsp":
-          return text("Reading the code", "正在查看代码");
+          return t("activity.readingCode");
         case "web_search":
-          return text("Searching the web", "正在查资料");
+          return t("activity.searchingWeb");
         default:
-          return text("Working", "正在处理");
+          return t("activity.working");
       }
     case "waiting_agents":
-      return text("Waiting for teammates", "正在等待协作成员");
+      return t("activity.waitingTeammates");
     case "waiting_input":
-      return text("Waiting for your answer", "等待你回答");
+      return t("activity.waitingAnswer");
     case "waiting_approval":
-      return text("Waiting for your approval", "等待你批准");
+      return t("activity.waitingApproval");
     case "stalled":
-      return text("No progress for a while", "较长时间没有进展");
+      return t("activity.stalled");
     case "interrupted":
-      return text("Interrupted", "已中断");
+      return summary?.interruptedBy
+        ? describeInterruptedBy(summary.interruptedBy, language)
+        : t("activity.interrupted");
     default:
       return undefined;
   }
@@ -1065,6 +1094,7 @@ function buildSessionSnapshot(
     status: summary.status,
     ...(activityState ? { activityState } : {}),
     ...(activityDetail ? { activityDetail } : {}),
+    ...(summary.interruptedBy ? { interruptedBy: summary.interruptedBy } : {}),
     ...(outcomeState ? { outcomeState } : {}),
     ...(outcomeSummary ? { outcomeSummary } : {}),
     ...(lastError ? { lastError } : {}),
@@ -1210,7 +1240,12 @@ function matchesEventFilter(
   filter: ResolvedEventFilter,
   isWaiter: boolean,
 ): boolean {
-  if (isWaiter && event.kind === "autopilot_stopped") return true;
+  if (
+    isWaiter &&
+    (event.kind === "autopilot_stopped" || AUTOPILOT_INTAKE_EVENT_KINDS.includes(event.kind))
+  ) {
+    return true;
+  }
   if (filter.kindSet && !filter.kindSet.has(event.kind)) return false;
   if (filter.actionableOnly && !event.actionable) return false;
   return true;
@@ -1420,14 +1455,14 @@ function computeUserWaitMergeLookaheadMs(baseIntervalMs: number): number {
   );
 }
 
-function formatUserWaitDuration(ms: number, isEn: boolean): string {
+function formatUserWaitDuration(ms: number, t: AutopilotTranslator): string {
   const clamped = Math.max(0, ms);
   if (clamped < 60_000) {
-    return isEn ? "<1m" : "不足 1 分钟";
+    return t("duration.lessThanMinute");
   }
   if (clamped < 3_600_000) {
     const mins = Math.max(1, Math.round(clamped / 60_000));
-    return isEn ? `${mins}m` : `${mins} 分钟`;
+    return t("duration.minutes", { mins });
   }
   let hours = Math.floor(clamped / 3_600_000);
   let mins = Math.round((clamped % 3_600_000) / 60_000);
@@ -1436,9 +1471,9 @@ function formatUserWaitDuration(ms: number, isEn: boolean): string {
     mins = 0;
   }
   if (mins === 0) {
-    return isEn ? `${hours}h` : `${hours} 小时`;
+    return t("duration.hours", { hours });
   }
-  return isEn ? `${hours}h ${mins}m` : `${hours} 小时 ${mins} 分钟`;
+  return t("duration.hoursMinutes", { hours, mins });
 }
 
 function rememberBoundedId(set: Set<string>, id: string): void {
@@ -1453,12 +1488,13 @@ function rememberBoundedId(set: Set<string>, id: string): void {
 function toPublicItem(
   item: InternalItem,
   summary: SessionSummary | undefined,
-  text: (en: string, zh: string) => string,
+  t: AutopilotTranslator,
+  language: unknown,
 ): AutopilotItem {
   const running = item.state === "running";
   const resultSummary =
     running || item.state === "skipped" ? undefined : resultSentence(summary);
-  const currentActivity = running ? activityText(summary, text) : undefined;
+  const currentActivity = running ? activityText(summary, t, language) : undefined;
   const lastActivityAt = running
     ? (summary?.activity?.lastEventAt ?? summary?.lastActiveAt)
     : undefined;
@@ -1590,6 +1626,9 @@ function isSkippedResult(result: unknown): {
   };
 }
 
+/** Preparation sessions one project may have running at a time. */
+const MAX_PREPARATION_SESSIONS = 2;
+
 const TEMPORARY_SKIP_REASONS: Readonly<Record<string, true>> = {
   path_overlap: true,
   claim_conflict: true,
@@ -1599,6 +1638,7 @@ const TEMPORARY_SKIP_REASONS: Readonly<Record<string, true>> = {
 const REPICKABLE_NON_WAITING_SKIP_REASONS: Readonly<Record<string, true>> = {
   not_ready: true,
   blocking_label: true,
+  missing_required_comment: true,
   claim_expired: true,
   claim_bind_failed: true,
 };
@@ -1833,8 +1873,8 @@ export class AutopilotService {
     return this.options.now ? this.options.now() : Date.now();
   }
 
-  private text(english: string, chinese: string): string {
-    return this.options.isEnglish() ? english : chinese;
+  private t(): AutopilotTranslator {
+    return createScopedTranslator(AUTOPILOT_CATALOGS, this.options.getLanguage?.());
   }
 
   private normalizeCwd(cwd: string): string {
@@ -1862,14 +1902,15 @@ export class AutopilotService {
     void this.enqueue(cwd, task).catch((err) => {
       console.error("[autopilot] background task failed:", err);
       const errMsg = err instanceof Error ? err.message : String(err);
+      const t = this.t();
       this.logActivity({
         level: "error",
         tone: "danger",
-        title: this.text("Autopilot background task failed", "项目托管后台任务异常"),
-        message: this.text(
-          `Project ${cwd}: background task failed (${truncateLogText(errMsg, 180)})`,
-          `项目 ${cwd}：后台任务执行异常（${truncateLogText(errMsg, 180)}）`,
-        ),
+        title: t("background.taskFailedTitle"),
+        message: t("background.taskFailedMessage", {
+          cwd,
+          error: truncateLogText(errMsg, 180),
+        }),
         details: { cwd, event: "background_task_error", error: truncateLogText(errMsg, 240) },
         read: false,
       });
@@ -1976,15 +2017,17 @@ export class AutopilotService {
   private heldByLabelText(state: InternalState): string {
     const held = this.heldByLabel(state);
     if (held.length === 0) return "";
+    const t = this.t();
     const shown = held.slice(0, 5).map(({ issueId, label }) => {
       const ref = `#${issueId.split(/[:#]/).pop()}`;
-      return label ? this.text(`${ref} (${label})`, `${ref}（${label}）`) : ref;
+      return label ? t("heldByLabel.itemWithLabel", { ref, label }) : ref;
     });
-    const more = held.length > shown.length;
-    return this.text(
-      `${held.length} held back by a label: ${shown.join(", ")}${more ? ", …" : ""}`,
-      `${held.length} 个被标签拦下：${shown.join("、")}${more ? " 等" : ""}`,
-    );
+    const more = held.length > shown.length ? t("heldByLabel.moreSuffix") : "";
+    return t("heldByLabel.summary", {
+      count: held.length,
+      items: shown.join(t("heldByLabel.separator")),
+      more,
+    });
   }
 
   /** Keeps the run on with nothing to do; `refillOpenSlots` starts issues that become ready. */
@@ -2001,12 +2044,12 @@ export class AutopilotService {
       payload: { heldByLabel: this.heldByLabel(state) },
     });
     const held = this.heldByLabelText(state);
+    const t = this.t();
     await this.notify({
-      title: this.text("Project Autopilot", "项目托管"),
-      message: this.text(
-        `Project ${cwd}: nothing is ready to start, new issues will be picked up automatically${held ? `. ${held}` : ""}`,
-        `项目 ${cwd}：暂时没有可开工的需求，有新的会自动接手${held ? `。${held}` : ""}`,
-      ),
+      title: t("title.projectAutopilot"),
+      message: held
+        ? t("standby.messageWithHeld", { cwd, held })
+        : t("standby.message", { cwd }),
       tone: "default",
       level: "info",
       details: { cwd, event: "standby" },
@@ -2026,6 +2069,67 @@ export class AutopilotService {
     );
   }
 
+  /** Starts read-only sessions for held-back issues whose source says how to make them startable. */
+  private async dispatchPreparation(state: InternalState): Promise<void> {
+    if (!state.record.enabled || state.record.draining) return;
+    if (!state.excludedCandidates.some((item) => item.preparePrompt)) return;
+    const { cwd } = state.record;
+    const past = (this.options.sessions.listSessions?.({ includeArchived: true }) ?? []).filter(
+      (session) => typeof session.metadata?.autopilotPreparation === "string",
+    );
+    let free =
+      MAX_PREPARATION_SESSIONS -
+      past.filter(
+        (session) =>
+          session.metadata?.autopilotPreparationCwd === cwd &&
+          !session.archived &&
+          session.status === "running",
+      ).length;
+    const prepared = (state.prepared ??= new Set());
+    for (const { issueId, preparePrompt } of state.excludedCandidates) {
+      if (!preparePrompt) continue;
+      if (free <= 0 || this.isGlobalCapReached()) return;
+      if (
+        prepared.has(issueId) ||
+        past.some((session) =>
+          issueIdsMatch(String(session.metadata?.autopilotPreparation), issueId),
+        )
+      ) {
+        continue;
+      }
+      prepared.add(issueId);
+      try {
+        const result = await this.options.dispatchCommand("issue.triage", {
+          id: issueId,
+          cwd,
+          prompt: preparePrompt,
+        });
+        const sessionId = extractAutomationActionSessionIds(result)[0];
+        // Another holder may be working on it, so a skipped attempt is not counted.
+        if (!sessionId) {
+          prepared.delete(issueId);
+          continue;
+        }
+        free -= 1;
+        await this.options.sessions.updateSession(sessionId, {
+          metadata: { autopilotPreparation: issueId, autopilotPreparationCwd: cwd },
+        });
+        const t = this.t();
+        this.logActivity({
+          level: "info",
+          tone: "default",
+          title: t("preparation.startedTitle"),
+          message: t("preparation.startedMessage", { issueId, sessionId }),
+          navigate: { kind: "session", sessionId },
+          details: { cwd, issueId, sessionId, event: "preparation_started" },
+          read: true,
+        });
+      } catch (err) {
+        console.error(`[autopilot] preparation dispatch failed for ${issueId}:`, err);
+      }
+    }
+  }
+
   private async pickUpNewIssues(state: InternalState): Promise<void> {
     // These are retried when a session settles; retrying them on every check would only loop.
     const retriedLater = new Set(
@@ -2043,6 +2147,7 @@ export class AutopilotService {
       excluded.map((entry) => `${entry.issueId}:${entry.reason}`).join("|");
     const changed = fingerprint(state.excludedCandidates) !== fingerprint(polled.excluded);
     state.excludedCandidates = polled.excluded;
+    await this.dispatchPreparation(state);
     if (polled.eligible.length === 0) {
       if (changed) this.emitStatus(state);
       return;
@@ -2255,10 +2360,10 @@ export class AutopilotService {
     return new AppError(
       "AUTOPILOT_DRIVER_SUPERSEDED",
       -32054,
-      this.text(
-        `This autopilot run has been taken over by driver "${superseded.driver.label}" (${superseded.driver.id}).`,
-        `该项目托管已被驾驶员「${superseded.driver.label}」（${superseded.driver.id}）接管，旧驾驶员操作已失效。`,
-      ),
+      this.t()("driver.superseded", {
+        label: superseded.driver.label,
+        id: superseded.driver.id,
+      }),
       {
         cwd,
         driver: superseded.driver,
@@ -2389,6 +2494,15 @@ export class AutopilotService {
     this.assertSecretaryCanActForCwd(binding.cwd, options);
   }
 
+  /** True when `sessionId` (or an ancestor) is currently bound to an enabled autopilot run. */
+  isSessionManaged(sessionId: string): boolean {
+    const rootSessionId = this.resolveBoundSessionId(sessionId);
+    if (!rootSessionId) return false;
+    const binding = this.bindings.get(rootSessionId);
+    if (!binding) return false;
+    return this.stateOf(binding.cwd)?.record.enabled === true;
+  }
+
   private usesUnattendedDriverForSession(sessionId: string): boolean {
     const binding = this.bindings.get(sessionId);
     if (!binding) return true;
@@ -2507,18 +2621,17 @@ export class AutopilotService {
       readonly sessionId?: string;
     },
   ): void {
+    const t = this.t();
     this.logActivity({
       level: "error",
       tone: "warning",
-      title: this.text("Autopilot driver unavailable", "项目托管驾驶员不可用"),
-      message: this.text(
-        context.eventKind
-          ? `Driver "${driverId}" is disabled or missing; event ${context.eventKind} was not delivered. Enable it or switch driver.`
-          : `Driver "${driverId}" is disabled or missing; session attach hook was skipped. Enable it or switch driver.`,
-        context.eventKind
-          ? `驾驶员 "${driverId}" 已关闭或未安装，事件 ${context.eventKind} 未能送达。请重新启用或切换驾驶员。`
-          : `驾驶员 "${driverId}" 已关闭或未安装，已跳过会话接入回调。请重新启用或切换驾驶员。`,
-      ),
+      title: t("driver.unavailableTitle"),
+      message: context.eventKind
+        ? t("driver.unavailableEventMessage", {
+            driverId,
+            eventKind: context.eventKind,
+          })
+        : t("driver.unavailableAttachMessage", { driverId }),
       ...(context.sessionId
         ? { navigate: { kind: "session", sessionId: context.sessionId } }
         : {}),
@@ -2537,11 +2650,8 @@ export class AutopilotService {
     if (!this.missingDriverNotified.has(warnKey)) {
       this.missingDriverNotified.add(warnKey);
       void this.notify({
-        title: this.text("Autopilot driver unavailable", "项目托管驾驶员不可用"),
-        message: this.text(
-          `Project ${cwd} is using driver "${driverId}", which is currently disabled or missing. Events cannot be delivered until it is re-enabled or switched.`,
-          `项目 ${cwd} 当前使用的驾驶员 "${driverId}" 已关闭或未安装，事件暂无法送达，请重新启用或切换驾驶员。`,
-        ),
+        title: t("driver.unavailableTitle"),
+        message: t("driver.unavailableNotifyMessage", { cwd, driverId }),
         tone: "warning",
         level: "error",
         details: {
@@ -2565,10 +2675,7 @@ export class AutopilotService {
       throw new AppError(
         "AUTOPILOT_UNKNOWN_DRIVER",
         -32602,
-        this.text(
-          `Unknown autopilot driver "${id}". Run \`mira autopilot drivers\` to see available drivers.`,
-          `未知的自动驾驶驾驶员 "${id}"，可运行 \`mira autopilot drivers\` 查看可用驾驶员。`,
-        ),
+        this.t()("driver.unknown", { id }),
       );
     }
     return this.fallbackUnattendedDriver();
@@ -2689,14 +2796,16 @@ export class AutopilotService {
       const onDriverError = (err: unknown): void => {
         console.error(`[autopilot] driver "${driver.id}" onEvent failed:`, err);
         const errMsg = err instanceof Error ? err.message : String(err);
+        const t = this.t();
         this.logActivity({
           level: "error",
           tone: "danger",
-          title: this.text("Autopilot driver hook failed", "项目托管驾驶员回调异常"),
-          message: this.text(
-            `Driver "${driver.id}" onEvent(${recorded.kind}) failed: ${truncateLogText(errMsg, 180)}`,
-            `驾驶员 "${driver.id}" 处理事件 ${recorded.kind} 失败：${truncateLogText(errMsg, 180)}`,
-          ),
+          title: t("driver.hookFailedTitle"),
+          message: t("driver.hookFailedMessage", {
+            driverId: driver.id,
+            eventKind: recorded.kind,
+            error: truncateLogText(errMsg, 180),
+          }),
           ...(recorded.sessionId
             ? { navigate: { kind: "session", sessionId: recorded.sessionId } }
             : {}),
@@ -2739,14 +2848,16 @@ export class AutopilotService {
     void this.recordEvent(state, input).catch((err) => {
       console.error("[autopilot] fast-path event failed:", err);
       const errMsg = err instanceof Error ? err.message : String(err);
+      const t = this.t();
       this.logActivity({
         level: "error",
         tone: "danger",
-        title: this.text("Autopilot event delivery failed", "项目托管事件写入异常"),
-        message: this.text(
-          `Project ${state.record.cwd}: failed to record ${input.kind} (${truncateLogText(errMsg, 180)})`,
-          `项目 ${state.record.cwd}：记录事件 ${input.kind} 失败（${truncateLogText(errMsg, 180)}）`,
-        ),
+        title: t("driver.eventDeliveryFailedTitle"),
+        message: t("driver.eventDeliveryFailedMessage", {
+          cwd: state.record.cwd,
+          eventKind: input.kind,
+          error: truncateLogText(errMsg, 180),
+        }),
         details: {
           cwd: state.record.cwd,
           event: "fast_path_event_error",
@@ -2852,7 +2963,7 @@ export class AutopilotService {
       readonly kinds?: readonly AutopilotEventKind[];
     },
   ): Promise<AutopilotEventsResult> {
-    const res = await this.events({
+    const matched = await this.events({
       cwd,
       after,
       ...(filterInput.actionableOnly ? { actionableOnly: true } : {}),
@@ -2860,6 +2971,16 @@ export class AutopilotService {
       ...(filterInput.kinds ? { kinds: filterInput.kinds } : {}),
       limit: 100,
     });
+    const intake = await this.events({ cwd, after, kinds: AUTOPILOT_INTAKE_EVENT_KINDS });
+    const seen = new Set(matched.events.map((event) => event.seq));
+    // Anything past the cursor is left for the next query, so no event is skipped or repeated.
+    const missed = intake.events.filter(
+      (event) => event.seq <= matched.cursor && !seen.has(event.seq),
+    );
+    const res =
+      missed.length > 0
+        ? { ...matched, events: [...matched.events, ...missed].sort((a, b) => a.seq - b.seq) }
+        : matched;
     if (res.events.length > 0) return res;
     // Ensure terminal autopilot_stopped events are not hidden during catch-up
     // when caller passed actionableOnly without includeMilestones.
@@ -3442,7 +3563,7 @@ export class AutopilotService {
     const summary = item.sessionId
       ? this.options.sessions.getSession(item.sessionId)
       : undefined;
-    return toPublicItem(item, summary, (en, zh) => this.text(en, zh));
+    return toPublicItem(item, summary, this.t(), this.options.getLanguage?.());
   }
 
   private computePoolProgress(state: InternalState): {
@@ -3472,6 +3593,8 @@ export class AutopilotService {
         } else if (!isRepickableItem(item)) {
           settledOrActiveIds.add(item.issueId);
         }
+      } else if (item.state === "stopped") {
+        settledOrActiveIds.add(item.issueId);
       } else {
         if (item.state === "failed") failed += 1;
         else {
@@ -3597,7 +3720,7 @@ export class AutopilotService {
       if (this.isIssueBlockedByOtherItem(state, item.issueId, item.sessionId, item)) {
         continue;
       }
-      out.push(toPublicItem(item, summary, (en, zh) => this.text(en, zh)));
+      out.push(toPublicItem(item, summary, this.t(), this.options.getLanguage?.()));
     }
     return out;
   }
@@ -3845,6 +3968,19 @@ export class AutopilotService {
     return batches;
   }
 
+  private makeIntakePausedError(cwd: string): AppError {
+    return new AppError("AUTOPILOT_INTAKE_PAUSED", -32055, this.t()("errors.intakePaused"), {
+      cwd,
+    });
+  }
+
+  /** Refuses issue starts from outside Mira while taking new issues is turned off. */
+  assertExternalStartAllowed(rawCwd: string): void {
+    const cwd = this.normalizeCwd(rawCwd);
+    const record = this.stateOf(cwd)?.record;
+    if (record?.enabled && record.draining) throw this.makeIntakePausedError(cwd);
+  }
+
   async suggestForExternalStart(
     input: AutopilotExternalStartInput,
   ): Promise<AutopilotSuggestion | undefined> {
@@ -3953,10 +4089,11 @@ export class AutopilotService {
           switchCommand,
           ...ignored,
           message: [
-            this.text(
-              `Autopilot is already running with driver "${currentDriver.label}" (${currentDriver.id}); it was not switched. To switch drivers without interrupting active sessions, run: ${switchCommand}`,
-              `该项目正在由「${currentDriver.label}」（${currentDriver.id}）托管运行中，未切换驾驶员。如需在不中断会话的情况下更换驾驶员，请执行：${switchCommand}`,
-            ),
+            this.t()("start.alreadyRunningDriver", {
+              label: currentDriver.label,
+              id: currentDriver.id,
+              switchCommand,
+            }),
             ...(optionsMessage ? [optionsMessage] : []),
           ].join(" "),
         };
@@ -3969,10 +4106,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_UNAVAILABLE",
           -32048,
-          this.text(
-            "Project autopilot requires the issue board plugin. Install and enable it to continue.",
-            "项目托管需要「需求看板」插件，请先安装并启用后再试。",
-          ),
+          this.t()("start.issueBoardRequired"),
         );
       }
       const explicitIds = requestedIds
@@ -4059,14 +4193,25 @@ export class AutopilotService {
       this.driverWatchSince.set(cwd, state.record.updatedAt);
       this.driverDutySeenAt.delete(cwd);
       await this.persistRun(state);
+      const t = this.t();
+      const driverDisplay = driverLabel ? `${driver.id}/${driverLabel}` : driver.id;
       this.logActivity({
         level: "info",
         tone: "brand",
-        title: this.text("Autopilot started", "项目托管已启动"),
-        message: this.text(
-          `Project ${cwd}: started (${mode}, batchSize=${batchSize}, driver=${driverLabel ? `${driver.id}/${driverLabel}` : driver.id}${confirmBatches ? ", confirmBatches" : ""})`,
-          `项目 ${cwd}：已开启托管（模式：${mode}，并发上限 ${batchSize} 个，驾驶员：${driverLabel ? `${driver.id}/${driverLabel}` : driver.id}${confirmBatches ? "，启用批间确认" : ""}）`,
-        ),
+        title: t("start.startedTitle"),
+        message: confirmBatches
+          ? t("start.startedMessageConfirmBatches", {
+              cwd,
+              mode,
+              batchSize,
+              driver: driverDisplay,
+            })
+          : t("start.startedMessage", {
+              cwd,
+              mode,
+              batchSize,
+              driver: driverDisplay,
+            }),
         details: {
           cwd,
           event: "started",
@@ -4094,11 +4239,12 @@ export class AutopilotService {
           this.logActivity({
             level: "error",
             tone: "danger",
-            title: this.text("Autopilot driver attach failed", "项目托管驾驶员挂载失败"),
-            message: this.text(
-              `Driver "${driver.id}" onAttach failed for ${cwd}: ${truncateLogText(errMsg, 180)}`,
-              `驾驶员 "${driver.id}" 挂载项目 ${cwd} 失败：${truncateLogText(errMsg, 180)}`,
-            ),
+            title: t("driver.attachFailedTitle"),
+            message: t("driver.attachFailedMessage", {
+              driverId: driver.id,
+              cwd,
+              error: truncateLogText(errMsg, 180),
+            }),
             details: {
               cwd,
               driverId: driver.id,
@@ -4168,38 +4314,24 @@ export class AutopilotService {
       needRestart.push({ option: "confirmBatches", howToApply: restart });
     }
 
+    const t = this.t();
     const parts: string[] = [];
     if (live.length > 0) {
       const names = live.map((entry) => entry.option).join(", ");
       const commands = live.map((entry) => entry.howToApply).join(" ; ");
-      parts.push(
-        this.text(
-          `Not applied: ${names}. Change them on the running Autopilot with: ${commands}`,
-          `以下参数没有生效：${names}。可在运行中直接调整：${commands}`,
-        ),
-      );
+      parts.push(t("start.ignoredLiveOptions", { names, commands }));
     }
     if (needRestart.length > 0) {
       const names = needRestart.map((entry) => entry.option).join(", ");
-      parts.push(
-        this.text(
-          `Not applied: ${names}. These only take effect on a new run: finish the current one with ${restart}, then start again with them.`,
-          `以下参数没有生效：${names}。它们只在重新启动后生效：先执行 ${restart} 做完当前任务，结束后再带上这些参数启动。`,
-        ),
-      );
+      parts.push(t("start.ignoredRestartOptions", { names, restart }));
     }
     if (!requestedIds && record.idsOnly) {
-      parts.push(
-        this.text(
-          `This run is still limited to the issues it was started with. To work on all issues without stopping, run: mira autopilot clear-scope ${cwdArg}`,
-          `本次运行仍只做启动时指定的任务。如需在不停止的情况下扩大到全部任务，请执行：mira autopilot clear-scope ${cwdArg}`,
-        ),
-      );
+      parts.push(t("start.stillScopedToIds", { cwdArg }));
     }
     if (parts.length === 0) return { ignoredOptions: [] };
     return {
       ignoredOptions: [...live, ...needRestart],
-      message: [this.text("Autopilot is already running.", "自动驾驶已在运行。"), ...parts].join(" "),
+      message: [t("start.alreadyRunningPrefix"), ...parts].join(" "),
     };
   }
 
@@ -4270,10 +4402,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_NOT_RUNNING",
           -32050,
-          this.text(
-            "No project currently has autopilot enabled.",
-            "当前没有开启项目托管的项目。",
-          ),
+          this.t()("errors.noProjectEnabled"),
         );
       }
     }
@@ -4304,10 +4433,7 @@ export class AutopilotService {
       throw new AppError(
         "AUTOPILOT_NOT_RUNNING",
         -32050,
-        this.text(
-          "Project autopilot is not currently enabled for this project.",
-          "当前项目尚未开启项目托管。",
-        ),
+        this.t()("errors.notRunning"),
       );
     }
     this.assertDriverEpoch(state, {
@@ -4319,10 +4445,7 @@ export class AutopilotService {
       throw new AppError(
         "AUTOPILOT_DRIVER_NOT_EXTERNAL",
         -32050,
-        this.text(
-          `Heartbeats apply only to an external driver; this project is driven by "${driver.label}" (${driver.id}).`,
-          `只有外部驾驶员需要上报心跳，该项目当前的驾驶员是「${driver.label}」（${driver.id}）。`,
-        ),
+        this.t()("driver.notExternal", { label: driver.label, id: driver.id }),
         { cwd, driver },
       );
     }
@@ -4461,12 +4584,14 @@ export class AutopilotService {
         await this.persistRun(state);
         if (unavailableNotified) {
           const minutes = Math.floor(decision.idleMs / 60_000);
+          const t = this.t();
           await this.notify({
-            title: this.text("External autopilot driver not responding", "外部驾驶员无响应"),
-            message: this.text(
-              `Project ${cwd}: ${decision.dutyCount} item(s) have waited ${minutes} min and the secretary is unavailable, so the driver was kept. Handle them or switch the driver.`,
-              `项目 ${cwd}：有 ${decision.dutyCount} 项事项已等待 ${minutes} 分钟，秘书不可用，驾驶员保持不变。请处理这些事项或切换驾驶员。`,
-            ),
+            title: t("driver.notRespondingTitle"),
+            message: t("driver.notRespondingMessage", {
+              cwd,
+              dutyCount: decision.dutyCount,
+              minutes,
+            }),
             tone: "warning",
             level: "needs-user",
             details: { cwd, reason: "driver_takeover_unavailable" },
@@ -4498,12 +4623,15 @@ export class AutopilotService {
         continue;
       }
       const minutes = Math.floor(decision.idleMs / 60_000);
+      const t = this.t();
       await this.notify({
-        title: this.text("Secretary took over autopilot", "秘书已接手项目托管"),
-        message: this.text(
-          `Project ${cwd}: the external driver "${fromLabel}" did not respond for ${minutes} min with ${decision.dutyCount} item(s) pending. The secretary is now driving.`,
-          `项目 ${cwd}：外部驾驶员「${fromLabel}」已 ${minutes} 分钟无响应，仍有 ${decision.dutyCount} 项待处理，现由秘书驾驶。`,
-        ),
+        title: t("driver.secretaryTookOverTitle"),
+        message: t("driver.secretaryTookOverMessage", {
+          cwd,
+          fromLabel,
+          minutes,
+          dutyCount: decision.dutyCount,
+        }),
         tone: "warning",
         level: "info",
         details: { cwd, reason: "driver_takeover" },
@@ -4554,10 +4682,7 @@ export class AutopilotService {
           ok: false,
           error: {
             code: "AUTOPILOT_NOT_RUNNING",
-            message: this.text(
-              "Project autopilot is not currently enabled for this project.",
-              "当前项目尚未开启项目托管。",
-            ),
+            message: this.t()("errors.notRunning"),
           },
           ...(state
             ? {
@@ -4690,17 +4815,16 @@ export class AutopilotService {
             rErr,
           );
           const rMsg = rErr instanceof Error ? rErr.message : String(rErr);
+          const t = this.t();
           this.logActivity({
             level: "error",
             tone: "danger",
-            title: this.text(
-              "Autopilot driver rollback failed",
-              "项目托管驾驶员回退失败",
-            ),
-            message: this.text(
-              `Project ${cwd}: failed to reattach previous driver "${previousDriverRef.label}" after switch failure (${truncateLogText(rMsg, 180)}). Keeping previous driver as recorded.`,
-              `项目 ${cwd}：切换失败后恢复原驾驶员「${previousDriverRef.label}」也失败（${truncateLogText(rMsg, 180)}），已保留原驾驶员记录。`,
-            ),
+            title: t("driver.rollbackFailedTitle"),
+            message: t("driver.rollbackFailedLogMessage", {
+              cwd,
+              label: previousDriverRef.label,
+              error: truncateLogText(rMsg, 180),
+            }),
             details: {
               cwd,
               driverId: previousDriver.id,
@@ -4710,14 +4834,11 @@ export class AutopilotService {
             read: false,
           });
           await this.notify({
-            title: this.text(
-              "Autopilot driver rollback failed",
-              "项目托管驾驶员回退失败",
-            ),
-            message: this.text(
-              `Project ${cwd}: could not reattach driver "${previousDriverRef.label}" after switch error. Please check the project status.`,
-              `项目 ${cwd}：切换驾驶员失败后未能恢复「${previousDriverRef.label}」，请检查项目状态。`,
-            ),
+            title: t("driver.rollbackFailedTitle"),
+            message: t("driver.rollbackFailedNotifyMessage", {
+              cwd,
+              label: previousDriverRef.label,
+            }),
             level: "error",
             tone: "danger",
             details: {
@@ -4745,14 +4866,22 @@ export class AutopilotService {
         }
 
         const errMsg = err instanceof Error ? err.message : String(err);
+        const t = this.t();
         this.logActivity({
           level: "error",
           tone: "danger",
-          title: this.text("Autopilot driver switch failed", "项目托管更换驾驶员失败"),
-          message: this.text(
-            `Project ${cwd}: could not switch from "${previousDriverRef.label}" to "${nextDriverRef.label}". Previous driver "${previousDriverRef.label}" is still in charge.${reattachErr ? " Rollback also reported an error." : ""}`,
-            `项目 ${cwd}：无法从「${previousDriverRef.label}」切换为「${nextDriverRef.label}」，仍由原驾驶员「${previousDriverRef.label}」继续托管。${reattachErr ? "恢复原驾驶员时也出现异常。" : ""}`,
-          ),
+          title: t("driver.switchFailedTitle"),
+          message: reattachErr
+            ? t("driver.switchFailedLogMessageWithRollbackError", {
+                cwd,
+                from: previousDriverRef.label,
+                to: nextDriverRef.label,
+              })
+            : t("driver.switchFailedLogMessage", {
+                cwd,
+                from: previousDriverRef.label,
+                to: nextDriverRef.label,
+              }),
           details: {
             cwd,
             from: previousDriverRef,
@@ -4776,10 +4905,10 @@ export class AutopilotService {
           ok: false,
           error: {
             code: "AUTOPILOT_DRIVER_SWITCH_FAILED",
-            message: this.text(
-              `Could not switch to driver "${nextDriverRef.label}". Previous driver "${previousDriverRef.label}" is still in charge.`,
-              `无法切换为驾驶员「${nextDriverRef.label}」，仍由原驾驶员「${previousDriverRef.label}」继续托管。`,
-            ),
+            message: t("driver.switchFailedError", {
+              to: nextDriverRef.label,
+              from: previousDriverRef.label,
+            }),
           },
           driver: previousDriverRef,
           driverEpoch: previousEpoch,
@@ -4921,17 +5050,16 @@ export class AutopilotService {
         );
         const errMsg = err instanceof Error ? err.message : String(err);
         try {
+          const t = this.t();
           this.logActivity({
             level: "error",
             tone: "danger",
-            title: this.text(
-              "Autopilot post-switch follow-up error",
-              "项目托管切换驾驶员后续步骤异常",
-            ),
-            message: this.text(
-              `Project ${cwd}: driver switched to "${nextDriverRef.label}", but follow-up step "${step}" reported an error.`,
-              `项目 ${cwd}：已切换为「${nextDriverRef.label}」，但后续步骤「${step}」出现异常。`,
-            ),
+            title: t("driver.postSwitchErrorTitle"),
+            message: t("driver.postSwitchErrorMessage", {
+              cwd,
+              label: nextDriverRef.label,
+              step,
+            }),
             details: {
               cwd,
               step,
@@ -4973,14 +5101,16 @@ export class AutopilotService {
       }
 
       try {
+        const t = this.t();
         this.logActivity({
           level: "info",
           tone: "brand",
-          title: this.text("Autopilot driver switched", "项目托管已更换驾驶员"),
-          message: this.text(
-            `Project ${cwd}: switched driver from "${previousDriverRef.label}" to "${nextDriverRef.label}"`,
-            `项目 ${cwd}：已将驾驶员从「${previousDriverRef.label}」切换为「${nextDriverRef.label}」`,
-          ),
+          title: t("driver.switchedTitle"),
+          message: t("driver.switchedMessage", {
+            cwd,
+            from: previousDriverRef.label,
+            to: nextDriverRef.label,
+          }),
           details: {
             cwd,
             from: previousDriverRef,
@@ -5044,14 +5174,12 @@ export class AutopilotService {
         console.error(`[autopilot] unexpected error switching driver for ${cwd}:`, unexpectedErr);
         const errMsg =
           unexpectedErr instanceof Error ? unexpectedErr.message : String(unexpectedErr);
+        const t = this.t();
         this.logActivity({
           level: "error",
           tone: "danger",
-          title: this.text("Autopilot driver switch error", "项目托管更换驾驶员异常"),
-          message: this.text(
-            `Project ${cwd}: an unexpected error occurred while switching the autopilot driver.`,
-            `项目 ${cwd}：更换项目托管驾驶员时发生意外错误。`,
-          ),
+          title: t("driver.switchUnexpectedErrorTitle"),
+          message: t("driver.switchUnexpectedErrorLogMessage", { cwd }),
           details: {
             cwd,
             to: nextDriver.id,
@@ -5066,10 +5194,7 @@ export class AutopilotService {
           ok: false,
           error: {
             code: "INTERNAL_ERROR",
-            message: this.text(
-              "An unexpected error occurred while switching the autopilot driver.",
-              "更换项目托管驾驶员时发生意外错误。",
-            ),
+            message: t("driver.switchUnexpectedError"),
           },
           ...(currentState
             ? {
@@ -5361,11 +5486,19 @@ export class AutopilotService {
       throw new AppError(
         "AUTOPILOT_UNAVAILABLE",
         -32048,
-        this.text(
-          "Project autopilot requires the issue board plugin. Install and enable it to continue.",
-          "项目托管需要「需求看板」插件，请先安装并启用后再试。",
-        ),
+        this.t()("start.issueBoardRequired"),
       );
+    }
+    if (existing?.record.enabled && existing.record.draining) {
+      return {
+        cwd,
+        batchSize,
+        activeRun: true,
+        draining: true,
+        available: 0,
+        candidates: [],
+        excluded: [],
+      };
     }
     const probeState: InternalState = existing
       ? existing
@@ -5411,10 +5544,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_NOT_RUNNING",
           -32050,
-          this.text(
-            "Project autopilot is not currently enabled for this project.",
-            "当前项目尚未开启项目托管。",
-          ),
+          this.t()("errors.notRunning"),
         );
       }
       this.assertDriverEpoch(state, input);
@@ -5424,10 +5554,7 @@ export class AutopilotService {
           throw new AppError(
             "AUTOPILOT_INVALID_TARGET",
             -32052,
-            this.text(
-              `Target cannot be less than ${committed} (already delivered and running). Use stop with afterCurrent to finish current work without starting new issues.`,
-              `本次目标不能小于已完成和进行中的数量（至少为 ${committed}）。如果想做完当前需求后不再补位，请使用「做完当前后停止」（stop --afterCurrent）。`,
-            ),
+            this.t()("errors.targetTooSmall", { committed }),
             { cwd, target, minTarget: committed },
           );
         }
@@ -5449,14 +5576,15 @@ export class AutopilotService {
       }
       await this.persistRun(state);
       this.syncQueueHoldTimer();
+      const t = this.t();
       this.logActivity({
         level: "info",
         tone: "brand",
-        title: this.text("Autopilot target updated", "项目托管目标已调整"),
-        message: this.text(
-          `Project ${cwd}: ${target === null ? "no delivery limit" : `target set to ${target}`}`,
-          `项目 ${cwd}：${target === null ? "不限数量，做完为止" : `本次目标改为 ${target} 个`}`,
-        ),
+        title: t("config.targetUpdatedTitle"),
+        message:
+          target === null
+            ? t("config.targetUpdatedUnlimited", { cwd })
+            : t("config.targetUpdatedValue", { cwd, target }),
         details: { cwd, target, event: "target_updated" },
         read: true,
       });
@@ -5481,10 +5609,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_NOT_RUNNING",
           -32050,
-          this.text(
-            "Project autopilot is not currently enabled for this project.",
-            "当前项目尚未开启项目托管。",
-          ),
+          this.t()("errors.notRunning"),
         );
       }
       this.assertDriverEpoch(state, input);
@@ -5497,14 +5622,12 @@ export class AutopilotService {
       state.remainingCandidates = outside;
       state.outsideCandidates = undefined;
       await this.persistRun(state);
+      const t = this.t();
       this.logActivity({
         level: "info",
         tone: "brand",
-        title: this.text("Autopilot now covers all issues", "项目托管已扩大到全部任务"),
-        message: this.text(
-          `Project ${cwd}: no longer limited to the issues it was started with`,
-          `项目 ${cwd}：不再只做启动时指定的任务`,
-        ),
+        title: t("config.scopeClearedTitle"),
+        message: t("config.scopeClearedMessage", { cwd }),
         details: { cwd, event: "scope_cleared" },
         read: true,
       });
@@ -5538,24 +5661,19 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_NOT_RUNNING",
           -32050,
-          this.text(
-            "Project autopilot is not currently enabled for this project.",
-            "当前项目尚未开启项目托管。",
-          ),
+          this.t()("errors.notRunning"),
         );
       }
       this.assertDriverEpoch(state, input);
       if (state.record.batchSize === batchSize) return this.toStatus(state);
       state.record = { ...state.record, batchSize, updatedAt: this.now() };
       await this.persistRun(state);
+      const t = this.t();
       this.logActivity({
         level: "info",
         tone: "brand",
-        title: this.text("Autopilot concurrency updated", "项目托管并发数已调整"),
-        message: this.text(
-          `Project ${cwd}: up to ${batchSize} at a time`,
-          `项目 ${cwd}：同时最多 ${batchSize} 个`,
-        ),
+        title: t("config.batchSizeUpdatedTitle"),
+        message: t("config.batchSizeUpdatedMessage", { cwd, batchSize }),
         details: { cwd, batchSize, event: "batch_size_updated" },
         read: true,
       });
@@ -5582,10 +5700,7 @@ export class AutopilotService {
       throw new AppError(
         "AUTOPILOT_SESSION_NOT_MANAGED",
         -32049,
-        this.text(
-          `Session "${sessionId}" is not currently managed by an active autopilot run.`,
-          `会话 "${sessionId}" 当前不在活跃的项目托管中。`,
-        ),
+        this.t()("errors.sessionNotManaged", { sessionId }),
       );
     }
     const cwd = initialBinding.cwd;
@@ -5596,10 +5711,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_SESSION_NOT_MANAGED",
           -32049,
-          this.text(
-            `Session "${sessionId}" is not currently managed by an active autopilot run.`,
-            `会话 "${sessionId}" 当前不在活跃的项目托管中。`,
-          ),
+          this.t()("errors.sessionNotManaged", { sessionId }),
         );
       }
       this.assertDriverEpoch(state, input);
@@ -5613,14 +5725,16 @@ export class AutopilotService {
     const promptPreview = truncateLogText(text, 120);
     const logPromptError = (err: unknown): void => {
       const errMsg = err instanceof Error ? err.message : String(err);
+      const t = this.t();
       this.logActivity({
         level: "error",
         tone: "danger",
-        title: this.text("Autopilot driver prompt failed", "项目托管驱动指令发送失败"),
-        message: this.text(
-          `Failed to send driver prompt to ${binding.issueId} (${sessionId}): ${truncateLogText(errMsg, 180)}`,
-          `向 ${binding.issueId}（${sessionId}）发送驱动指令失败：${truncateLogText(errMsg, 180)}`,
-        ),
+        title: t("session.driverPromptFailedTitle"),
+        message: t("session.driverPromptFailedMessage", {
+          issueId: binding.issueId,
+          sessionId,
+          error: truncateLogText(errMsg, 180),
+        }),
         navigate: { kind: "session", sessionId },
         details: {
           cwd: binding.cwd,
@@ -5633,14 +5747,15 @@ export class AutopilotService {
         read: false,
       });
     };
+    const t = this.t();
     this.logActivity({
       level: "info",
       tone: "default",
-      title: this.text("Autopilot driver sent prompt", "项目托管驾驶员已介入会话"),
-      message: this.text(
-        `Sent instruction to ${binding.issueId}: ${promptPreview}`,
-        `已向 ${binding.issueId} 发送驱动指令：${promptPreview}`,
-      ),
+      title: t("session.driverPromptSentTitle"),
+      message: t("session.driverPromptSentMessage", {
+        issueId: binding.issueId,
+        preview: promptPreview,
+      }),
       navigate: { kind: "session", sessionId },
       details: {
         cwd: binding.cwd,
@@ -5703,10 +5818,7 @@ export class AutopilotService {
       throw new AppError(
         "AUTOPILOT_SESSION_NOT_MANAGED",
         -32049,
-        this.text(
-          `Session "${sessionId}" is not currently managed by an active autopilot run.`,
-          `会话 "${sessionId}" 当前不在活跃的项目托管中。`,
-        ),
+        this.t()("errors.sessionNotManaged", { sessionId }),
       );
     }
     const note =
@@ -5720,10 +5832,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_SESSION_NOT_MANAGED",
           -32049,
-          this.text(
-            `Session "${sessionId}" is not currently managed by an active autopilot run.`,
-            `会话 "${sessionId}" 当前不在活跃的项目托管中。`,
-          ),
+          this.t()("errors.sessionNotManaged", { sessionId }),
         );
       }
       this.assertDriverEpoch(state, input);
@@ -5732,10 +5841,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_SESSION_NOT_MANAGED",
           -32049,
-          this.text(
-            `Session "${sessionId}" has already settled in autopilot.`,
-            `会话 "${sessionId}" 在项目托管中已结算。`,
-          ),
+          this.t()("errors.sessionAlreadySettled", { sessionId }),
         );
       }
       const archived = await this.markCompleted(state, sessionId, item, {
@@ -5765,10 +5871,7 @@ export class AutopilotService {
       throw new AppError(
         "AUTOPILOT_SESSION_NOT_MANAGED",
         -32049,
-        this.text(
-          `Session "${sessionId}" is not currently managed by an active autopilot run.`,
-          `会话 "${sessionId}" 当前不在活跃的项目托管中。`,
-        ),
+        this.t()("errors.sessionNotManaged", { sessionId }),
       );
     }
     return this.enqueue(binding.cwd, async () => {
@@ -5778,10 +5881,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_SESSION_NOT_MANAGED",
           -32049,
-          this.text(
-            `Session "${sessionId}" is not currently managed by an active autopilot run.`,
-            `会话 "${sessionId}" 当前不在活跃的项目托管中。`,
-          ),
+          this.t()("errors.sessionNotManaged", { sessionId }),
         );
       }
       this.assertDriverEpoch(state, input);
@@ -5790,10 +5890,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_SESSION_NOT_MANAGED",
           -32049,
-          this.text(
-            `Session "${sessionId}" has already settled in autopilot.`,
-            `会话 "${sessionId}" 在项目托管中已结算。`,
-          ),
+          this.t()("errors.sessionAlreadySettled", { sessionId }),
         );
       }
       const usesUnattended =
@@ -5848,10 +5945,7 @@ export class AutopilotService {
       throw new AppError(
         "AUTOPILOT_SESSION_NOT_ADOPTABLE",
         -32053,
-        this.text(
-          `Session "${sessionId}" was not found and cannot be handed back to autopilot.`,
-          `找不到会话 "${sessionId}"，无法交回项目托管。`,
-        ),
+        this.t()("errors.sessionNotFoundAdopt", { sessionId }),
         { sessionId },
       );
     }
@@ -5859,10 +5953,7 @@ export class AutopilotService {
       throw new AppError(
         "AUTOPILOT_SESSION_NOT_ADOPTABLE",
         -32053,
-        this.text(
-          `Subagent session "${sessionId}" cannot be handed back to autopilot.`,
-          `子智能体会话 "${sessionId}" 不能交回项目托管。`,
-        ),
+        this.t()("errors.subagentNotAdoptable", { sessionId }),
         { sessionId },
       );
     }
@@ -5870,10 +5961,7 @@ export class AutopilotService {
       throw new AppError(
         "AUTOPILOT_SESSION_NOT_ADOPTABLE",
         -32053,
-        this.text(
-          `Session "${sessionId}" is archived or disposed and cannot be handed back to autopilot.`,
-          `会话 "${sessionId}" 已归档或已释放，无法交回项目托管。`,
-        ),
+        this.t()("errors.archivedNotAdoptable", { sessionId }),
         { sessionId },
       );
     }
@@ -5895,10 +5983,7 @@ export class AutopilotService {
       throw new AppError(
         "AUTOPILOT_NOT_RUNNING",
         -32050,
-        this.text(
-          "Project autopilot is not currently enabled for this project.",
-          "当前项目尚未开启项目托管。",
-        ),
+        this.t()("errors.notRunning"),
         { sessionId },
       );
     }
@@ -5913,10 +5998,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_NOT_RUNNING",
           -32050,
-          this.text(
-            "Project autopilot is not currently enabled for this project.",
-            "当前项目尚未开启项目托管。",
-          ),
+          this.t()("errors.notRunning"),
           { sessionId },
         );
       }
@@ -5941,10 +6023,11 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_SESSION_NOT_ADOPTABLE",
           -32053,
-          this.text(
-            `Session "${sessionId}" (${existingItem.issueId}) is already ${existingItem.state} and cannot be handed back.`,
-            `会话 "${sessionId}"（${existingItem.issueId}）已完成结算，无法再次交回托管。`,
-          ),
+          this.t()("errors.itemAlreadySettledAdopt", {
+            sessionId,
+            issueId: existingItem.issueId,
+            state: existingItem.state,
+          }),
           { sessionId, issueId: existingItem.issueId, state: existingItem.state },
         );
       }
@@ -5952,10 +6035,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_SESSION_NOT_ADOPTABLE",
           -32053,
-          this.text(
-            `Session "${sessionId}" already has a merged PR and cannot be handed back to autopilot.`,
-            `会话 "${sessionId}" 的 PR 已合并，无法交回项目托管。`,
-          ),
+          this.t()("errors.mergedPrNotAdoptable", { sessionId }),
           { sessionId },
         );
       }
@@ -5976,20 +6056,20 @@ export class AutopilotService {
             throw new AppError(
               "AUTOPILOT_SESSION_NOT_ADOPTABLE",
               -32053,
-              this.text(
-                `Issue ${conflict.issueId} is already ${conflict.state} in autopilot.`,
-                `需求 ${conflict.issueId} 在项目托管中已完成结算，无法交回。`,
-              ),
+              this.t()("errors.issueAlreadySettledAdopt", {
+                issueId: conflict.issueId,
+                state: conflict.state,
+              }),
               { sessionId, issueId: conflict.issueId, state: conflict.state },
             );
           }
           throw new AppError(
             "AUTOPILOT_SESSION_NOT_ADOPTABLE",
             -32053,
-            this.text(
-              `Issue ${conflict.issueId} is already managed by another live session (${conflict.sessionId}).`,
-              `需求 ${conflict.issueId} 已由另一个活跃会话（${conflict.sessionId}）托管。`,
-            ),
+            this.t()("errors.issueManagedByOtherSession", {
+              issueId: conflict.issueId,
+              otherSessionId: conflict.sessionId ?? "",
+            }),
             { sessionId, issueId: conflict.issueId, otherSessionId: conflict.sessionId },
           );
         }
@@ -5999,10 +6079,7 @@ export class AutopilotService {
           throw new AppError(
             "AUTOPILOT_SESSION_NOT_ADOPTABLE",
             -32053,
-            this.text(
-              `Session "${sessionId}" is not bound to an issue and cannot be handed back to autopilot.`,
-              `会话 "${sessionId}" 未绑定需求，无法交回项目托管。`,
-            ),
+            this.t()("errors.sessionNoIssueAdopt", { sessionId }),
             { sessionId },
           );
         }
@@ -6019,10 +6096,10 @@ export class AutopilotService {
               throw new AppError(
                 "AUTOPILOT_SESSION_NOT_ADOPTABLE",
                 -32053,
-                this.text(
-                  `Issue ${conflict.issueId} is already managed by another live session (${conflict.sessionId}).`,
-                  `需求 ${conflict.issueId} 已由另一个活跃会话（${conflict.sessionId}）托管。`,
-                ),
+                this.t()("errors.issueManagedByOtherSession", {
+                  issueId: conflict.issueId,
+                  otherSessionId: conflict.sessionId ?? "",
+                }),
                 { sessionId, issueId: conflict.issueId, otherSessionId: conflict.sessionId },
               );
             }
@@ -6035,10 +6112,10 @@ export class AutopilotService {
           throw new AppError(
             "AUTOPILOT_SESSION_NOT_ADOPTABLE",
             -32053,
-            this.text(
-              `Issue ${settledConflict?.issueId ?? boundIssueIds[0]} is already ${settledConflict?.state ?? "settled"} in autopilot.`,
-              `需求 ${settledConflict?.issueId ?? boundIssueIds[0]} 在项目托管中已完成结算，无法交回。`,
-            ),
+            this.t()("errors.issueAlreadySettledAdopt", {
+              issueId: settledConflict?.issueId ?? boundIssueIds[0] ?? "",
+              state: settledConflict?.state ?? "settled",
+            }),
             { sessionId, issueId: settledConflict?.issueId ?? boundIssueIds[0] },
           );
         }
@@ -6056,18 +6133,28 @@ export class AutopilotService {
         }
       }
 
+      // Outside callers may bring back this run's own work, but not add new issues.
+      if (
+        state.record.draining &&
+        input.enforceDriverEpoch &&
+        (!targetItem || targetItem.state === "skipped")
+      ) {
+        throw this.makeIntakePausedError(cwd);
+      }
+
       // All validation passed; reserve a global concurrency slot before restarting
       // a settled item or adopting a brand-new item into the run.
       const needsGlobalSlot = !targetItem || targetItem.state !== "running";
       if (needsGlobalSlot && !this.tryReserveGlobalSlot(cwd)) {
+        const limit = this.maxTotalRunning();
         throw new AppError(
           "AUTOPILOT_SESSION_NOT_ADOPTABLE",
           -32053,
-          this.text(
-            `Global concurrency limit (${this.maxTotalRunning()}) reached; cannot adopt session "${sessionId}" right now.`,
-            `已达到跨项目总并发上限（${this.maxTotalRunning()}），暂时无法将「${sessionId}」交回托管。`,
-          ),
-          { sessionId, maxTotalRunning: this.maxTotalRunning() },
+          this.t()("errors.globalCapAdopt", {
+            limit: limit ?? "",
+            sessionId,
+          }),
+          { sessionId, maxTotalRunning: limit },
         );
       }
 
@@ -6114,10 +6201,9 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_SESSION_NOT_ADOPTABLE",
           -32053,
-          this.text(
-            `Failed to attach session "${sessionId}" to autopilot driver${detail ? `: ${detail}` : ""}.`,
-            `将会话 "${sessionId}" 交回项目托管驾驶员失败${detail ? `：${detail}` : ""}。`,
-          ),
+          detail
+            ? this.t()("errors.attachDriverFailedWithDetail", { sessionId, detail })
+            : this.t()("errors.attachDriverFailed", { sessionId }),
           { sessionId, issueId: item.issueId },
         );
       }
@@ -6180,14 +6266,16 @@ export class AutopilotService {
         sessionId,
         title: item.title,
       });
+      const t = this.t();
       this.logActivity({
         level: "info",
         tone: "brand",
-        title: this.text("Session handed back to autopilot", "会话已交回项目托管"),
-        message: this.text(
-          `Batch ${item.batch} reattached session ${sessionId} for ${item.issueId}`,
-          `第 ${item.batch} 批已将会话 ${sessionId} 交回项目托管（${item.issueId}）`,
-        ),
+        title: t("session.reattachedTitle"),
+        message: t("session.reattachedMessage", {
+          batch: item.batch,
+          sessionId,
+          issueId: item.issueId,
+        }),
         navigate: { kind: "session", sessionId },
         details: {
           cwd: state.record.cwd,
@@ -6358,14 +6446,12 @@ export class AutopilotService {
       state.lastEmittedQueueHoldKey = undefined;
       await this.persistRun(state);
       this.syncQueueHoldTimer();
+      const t = this.t();
       this.logActivity({
         level: "info",
         tone: "brand",
-        title: this.text("Autopilot finishing up", "项目托管开始收尾"),
-        message: this.text(
-          `Project ${cwd}: no new issues will be started; stops once current work is done`,
-          `项目 ${cwd}：不再接新需求，当前需求做完后自动停止`,
-        ),
+        title: t("drain.finishingTitle"),
+        message: t("drain.finishingMessage", { cwd }),
         details: { cwd, event: "draining" },
         read: true,
       });
@@ -6391,10 +6477,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_NOT_RUNNING",
           -32050,
-          this.text(
-            "Project autopilot is not currently enabled for this project.",
-            "当前项目尚未开启项目托管。",
-          ),
+          this.t()("errors.notRunning"),
         );
       }
       this.assertDriverEpoch(state, input);
@@ -6402,14 +6485,12 @@ export class AutopilotService {
       const { draining: _draining, ...rest } = state.record;
       state.record = { ...rest, updatedAt: this.now() };
       await this.persistRun(state);
+      const t = this.t();
       this.logActivity({
         level: "info",
         tone: "brand",
-        title: this.text("Autopilot picking up issues again", "项目托管继续接单"),
-        message: this.text(
-          `Project ${cwd}: finishing up was cancelled`,
-          `项目 ${cwd}：已取消收尾，继续接手新需求`,
-        ),
+        title: t("drain.resumedTitle"),
+        message: t("drain.resumedMessage", { cwd }),
         details: { cwd, event: "drain_cancelled" },
         read: true,
       });
@@ -6463,7 +6544,13 @@ export class AutopilotService {
       }
       const hadPersistedWait = item.userWaitRecord !== undefined;
       this.clearItemUserWait(item);
-      if (hadPersistedWait) {
+      if (item.state === "running") {
+        // Nothing manages the item once the run stops (a new run starts with fresh items), so
+        // settle it as stopped instead of leaving it "running" forever or counting it as done.
+        item.state = "stopped";
+        item.finishedAt = this.now();
+        itemsToPersist.push(item);
+      } else if (hadPersistedWait) {
         itemsToPersist.push(item);
       }
     }
@@ -6501,14 +6588,16 @@ export class AutopilotService {
       } catch (err) {
         console.error(`[autopilot] driver "${driver.id}" onDetach failed:`, err);
         const errMsg = err instanceof Error ? err.message : String(err);
+        const t = this.t();
         this.logActivity({
           level: "error",
           tone: "danger",
-          title: this.text("Autopilot driver detach failed", "项目托管驾驶员卸载异常"),
-          message: this.text(
-            `Driver "${driver.id}" onDetach failed for ${cwd}: ${truncateLogText(errMsg, 180)}`,
-            `驾驶员 "${driver.id}" 卸载项目 ${cwd} 失败：${truncateLogText(errMsg, 180)}`,
-          ),
+          title: t("driver.detachFailedTitle"),
+          message: t("driver.detachFailedMessage", {
+            driverId: driver.id,
+            cwd,
+            error: truncateLogText(errMsg, 180),
+          }),
           details: {
             cwd,
             driverId: driver.id,
@@ -6558,24 +6647,14 @@ export class AutopilotService {
         providers = await this.listProjectIssueProviders(cwd);
       }
       if (providers.length === 0) {
-        throw new Error(
-          this.text(
-            "No issue source is available for this project. Configure an issue source or pass provider:key ids.",
-            "当前项目没有可用的需求来源，请先配置需求来源，或使用「来源:编号」格式指定需求。",
-          ),
-        );
+        throw new Error(this.t()("errors.noIssueSource"));
       }
       if (providers.length > 1) {
         const names = providers
           .map((provider) => provider.id)
           .sort()
           .join(", ");
-        throw new Error(
-          this.text(
-            `Multiple issue sources are available (${names}). Use provider:key ids.`,
-            `当前项目有多个需求来源（${names}），请使用「来源:编号」格式指定需求。`,
-          ),
-        );
+        throw new Error(this.t()("errors.multipleIssueSources", { names }));
       }
       const resolvedId = `${providers[0]!.id}:${raw}`;
       if (!resolved.includes(resolvedId)) resolved.push(resolvedId);
@@ -6697,14 +6776,16 @@ export class AutopilotService {
         console.error(
           `[autopilot] invalid source config for "${descriptor.id}": ${msg}`,
         );
+        const t = this.t();
         this.logActivity({
           level: "error",
           tone: "danger",
-          title: this.text("Autopilot source config invalid", "项目托管需求源配置无效"),
-          message: this.text(
-            `Invalid config for source "${descriptor.id}" in ${cwd}: ${truncateLogText(msg, 180)}`,
-            `项目 ${cwd} 的需求源 "${descriptor.id}" 配置校验失败：${truncateLogText(msg, 180)}`,
-          ),
+          title: t("source.configInvalidTitle"),
+          message: t("source.configInvalidMessage", {
+            sourceId: descriptor.id,
+            cwd,
+            error: truncateLogText(msg, 180),
+          }),
           details: {
             cwd,
             sourceId: descriptor.id,
@@ -6734,14 +6815,16 @@ export class AutopilotService {
       if (state.pollFailing) return { eligible: [], excluded: [], failed: true };
       state.pollFailing = true;
       const errMsg = err instanceof Error ? err.message : String(err);
+      const t = this.t();
       this.logActivity({
         level: "error",
         tone: "danger",
-        title: this.text("Autopilot issue poll failed", "项目托管拉取候选需求失败"),
-        message: this.text(
-          `Failed to poll "${descriptor.id}" for ${cwd}: ${truncateLogText(errMsg, 180)}`,
-          `项目 ${cwd} 从 "${descriptor.id}" 拉取候选需求失败：${truncateLogText(errMsg, 180)}`,
-        ),
+        title: t("source.pollFailedTitle"),
+        message: t("source.pollFailedMessage", {
+          sourceId: descriptor.id,
+          cwd,
+          error: truncateLogText(errMsg, 180),
+        }),
         details: {
           cwd,
           sourceId: descriptor.id,
@@ -6806,6 +6889,7 @@ export class AutopilotService {
           ? (data.detail as Readonly<Record<string, unknown>>)
           : undefined;
       const action = this.parseExcludedAction(data?.action);
+      const preparePrompt = data?.preparePrompt;
       excluded.push({
         issueId,
         title,
@@ -6814,6 +6898,7 @@ export class AutopilotService {
         message: item.message,
         ...(detail ? { detail } : {}),
         ...(action ? { action } : {}),
+        ...(typeof preparePrompt === "string" && preparePrompt ? { preparePrompt } : {}),
       });
     }
 
@@ -6832,6 +6917,7 @@ export class AutopilotService {
       .map(({ issueId, title }) => ({ issueId, title, fromBoard: true }));
     state.remainingCandidates = polled.eligible.slice(limit);
     state.excludedCandidates = polled.excluded;
+    await this.dispatchPreparation(state);
     return selected;
   }
 
@@ -6960,14 +7046,15 @@ export class AutopilotService {
     };
     await this.persistRun(state);
     this.syncQueueHoldTimer();
+    const t = this.t();
     this.logActivity({
       level: "info",
       tone: "default",
-      title: this.text("Autopilot waiting for session slot", "项目托管等待会话槽位"),
-      message: this.text(
-        `Project ${state.record.cwd}: batch ${state.record.currentBatch} waiting for active sessions to settle`,
-        `项目 ${state.record.cwd}：第 ${state.record.currentBatch} 批暂挂，等待占用中的会话结束后自动继续`,
-      ),
+      title: t("dispatch.waitingTitle"),
+      message: t("dispatch.waitingMessage", {
+        cwd: state.record.cwd,
+        batch: state.record.currentBatch,
+      }),
       details: {
         cwd: state.record.cwd,
         batch: state.record.currentBatch,
@@ -6988,14 +7075,15 @@ export class AutopilotService {
       updatedAt: this.now(),
     };
     await this.persistRun(state);
+    const t = this.t();
     this.logActivity({
       level: "info",
       tone: "brand",
-      title: this.text("Autopilot resumed from waiting", "项目托管已恢复派发"),
-      message: this.text(
-        `Project ${state.record.cwd}: resuming batch ${state.record.currentBatch}`,
-        `项目 ${state.record.cwd}：槽位已释放，继续推进第 ${state.record.currentBatch} 批`,
-      ),
+      title: t("dispatch.resumedFromWaitingTitle"),
+      message: t("dispatch.resumedFromWaitingMessage", {
+        cwd: state.record.cwd,
+        batch: state.record.currentBatch,
+      }),
       details: {
         cwd: state.record.cwd,
         batch: state.record.currentBatch,
@@ -7162,14 +7250,17 @@ export class AutopilotService {
           err,
         );
         const errMsg = err instanceof Error ? err.message : String(err);
+        const t = this.t();
         this.logActivity({
           level: "error",
           tone: "danger",
-          title: this.text("Autopilot session attach failed", "项目托管绑定会话失败"),
-          message: this.text(
-            `Driver "${driver.id}" failed to attach session ${sessionId} (${item.issueId}): ${truncateLogText(errMsg, 180)}`,
-            `驾驶员 "${driver.id}" 绑定会话 ${sessionId}（${item.issueId}）失败：${truncateLogText(errMsg, 180)}`,
-          ),
+          title: t("session.attachFailedTitle"),
+          message: t("session.attachFailedMessage", {
+            driverId: driver.id,
+            sessionId,
+            issueId: item.issueId,
+            error: truncateLogText(errMsg, 180),
+          }),
           navigate: { kind: "session", sessionId },
           details: {
             cwd: state.record.cwd,
@@ -7240,14 +7331,16 @@ export class AutopilotService {
     item.sessionId = summary.id;
     item.title = sessionTitleForIssue(summary, item.issueId);
     await this.attachSession(state, item, summary.id, summary);
+    const t = this.t();
     this.logActivity({
       level: "info",
       tone: "default",
-      title: this.text("Autopilot adopted existing session", "项目托管接管已有会话"),
-      message: this.text(
-        `Batch ${item.batch} adopted session ${summary.id} for ${item.issueId}`,
-        `第 ${item.batch} 批已将现有会话 ${summary.id} 纳入托管（${item.issueId}）`,
-      ),
+      title: t("session.adoptedExistingTitle"),
+      message: t("session.adoptedExistingMessage", {
+        batch: item.batch,
+        sessionId: summary.id,
+        issueId: item.issueId,
+      }),
       navigate: { kind: "session", sessionId: summary.id },
       details: {
         cwd: state.record.cwd,
@@ -7284,14 +7377,16 @@ export class AutopilotService {
       item.state = "failed";
       item.finishedAt = this.now();
       await this.persistItem(item);
+      const t = this.t();
       this.logActivity({
         level: "error",
         tone: "danger",
-        title: this.text("Autopilot issue dispatch failed", "项目托管派发需求失败"),
-        message: this.text(
-          `Batch ${item.batch} failed to start ${item.issueId}: ${truncateLogText(errMsg, 180)}`,
-          `第 ${item.batch} 批开工 ${item.issueId} 失败：${truncateLogText(errMsg, 180)}`,
-        ),
+        title: t("dispatch.failedTitle"),
+        message: t("dispatch.failedMessage", {
+          batch: item.batch,
+          issueId: item.issueId,
+          error: truncateLogText(errMsg, 180),
+        }),
         details: {
           cwd: state.record.cwd,
           batch: item.batch,
@@ -7317,14 +7412,21 @@ export class AutopilotService {
       }
       item.finishedAt = this.now();
       await this.persistItem(item);
+      const t = this.t();
       this.logActivity({
         level: "info",
         tone: "warning",
-        title: this.text("Autopilot issue skipped", "项目托管已跳过需求"),
-        message: this.text(
-          `Batch ${item.batch} skipped ${item.issueId}${skipped.skipReason ? ` (${skipped.skipReason})` : ""}`,
-          `第 ${item.batch} 批跳过 ${item.issueId}${skipped.skipReason ? `（原因：${skipped.skipReason}）` : ""}`,
-        ),
+        title: t("dispatch.skippedTitle"),
+        message: skipped.skipReason
+          ? t("dispatch.skippedMessageWithReason", {
+              batch: item.batch,
+              issueId: item.issueId,
+              reason: skipped.skipReason,
+            })
+          : t("dispatch.skippedMessage", {
+              batch: item.batch,
+              issueId: item.issueId,
+            }),
         details: {
           cwd: state.record.cwd,
           batch: item.batch,
@@ -7345,14 +7447,15 @@ export class AutopilotService {
       item.state = "failed";
       item.finishedAt = this.now();
       await this.persistItem(item);
+      const t = this.t();
       this.logActivity({
         level: "error",
         tone: "danger",
-        title: this.text("Autopilot dispatch returned no session", "项目托管开工未返回会话"),
-        message: this.text(
-          `Batch ${item.batch} issue.start returned no session for ${item.issueId}`,
-          `第 ${item.batch} 批对 ${item.issueId} 调用 issue.start 后未返回有效会话 ID`,
-        ),
+        title: t("dispatch.noSessionTitle"),
+        message: t("dispatch.noSessionMessage", {
+          batch: item.batch,
+          issueId: item.issueId,
+        }),
         details: {
           cwd: state.record.cwd,
           batch: item.batch,
@@ -7610,14 +7713,17 @@ export class AutopilotService {
       const inUse = snapshot?.inUse ?? 0;
       const limit = snapshot?.limit ?? null;
       const occupancy = limit !== null ? `${inUse}/${limit}` : `${inUse}`;
+      const t = this.t();
       this.logActivity({
         level: "info",
         tone: "warning",
-        title: this.text("Autopilot dispatch held", "项目托管因队员排队暂缓开工"),
-        message: this.text(
-          `Project ${state.record.cwd}: holding new issues (${queued} teammates queued, ${occupancy} in use; resumes at <= ${resumeAt})`,
-          `项目 ${state.record.cwd}：因队员排队暂缓开工（排队 ${queued} 人，占用 ${occupancy}，降到 ${resumeAt} 人后自动继续）`,
-        ),
+        title: t("queueHold.heldTitle"),
+        message: t("queueHold.heldMessage", {
+          cwd: state.record.cwd,
+          queued,
+          occupancy,
+          resumeAt,
+        }),
         details: {
           cwd: state.record.cwd,
           batch: state.record.currentBatch,
@@ -7668,25 +7774,29 @@ export class AutopilotService {
       const inUse = snapshot?.inUse ?? 0;
       const limit = snapshot?.limit ?? null;
       const occupancy = limit !== null ? `${inUse}/${limit}` : `${inUse}`;
+      const t = this.t();
       const title =
         reason === "nothing_to_start"
-          ? this.text("Autopilot queue hold cleared", "项目托管已解除排队暂缓")
-          : this.text("Autopilot dispatch resumed", "项目托管已恢复开工");
+          ? t("queueHold.clearedTitle")
+          : t("queueHold.resumedTitle");
       const message =
         reason === "disabled"
-          ? this.text(
-              `Project ${state.record.cwd}: queue hold disabled by configuration (${queued} queued, ${occupancy} in use), resuming dispatch`,
-              `项目 ${state.record.cwd}：已关闭排队暂缓配置（排队 ${queued} 人，占用 ${occupancy}），继续自动开工`,
-            )
+          ? t("queueHold.resumedDisabledMessage", {
+              cwd: state.record.cwd,
+              queued,
+              occupancy,
+            })
           : reason === "nothing_to_start"
-            ? this.text(
-                `Project ${state.record.cwd}: queue hold cleared — nothing left to start (${queued} queued, ${occupancy} in use)`,
-                `项目 ${state.record.cwd}：已解除排队暂缓——当前暂无可开工任务（排队 ${queued} 人，占用 ${occupancy}）`,
-              )
-            : this.text(
-                `Project ${state.record.cwd}: teammate queue eased (${queued} queued, ${occupancy} in use), resuming dispatch`,
-                `项目 ${state.record.cwd}：队员排队已缓解（排队 ${queued} 人，占用 ${occupancy}），继续自动开工`,
-              );
+            ? t("queueHold.clearedNothingToStartMessage", {
+                cwd: state.record.cwd,
+                queued,
+                occupancy,
+              })
+            : t("queueHold.resumedEasedMessage", {
+                cwd: state.record.cwd,
+                queued,
+                occupancy,
+              });
       this.logActivity({
         level: "info",
         tone: "brand",
@@ -7830,7 +7940,10 @@ export class AutopilotService {
     if (!state.record.enabled || state.record.mode !== "rolling") return false;
     const windowSize = Math.min(MAX_FAILURE_WINDOW, Math.max(4, state.record.batchSize * 2));
     const settled = state.items
-      .filter((item) => item.state !== "running" && item.state !== "skipped")
+      .filter(
+        (item) =>
+          item.state !== "running" && item.state !== "skipped" && item.state !== "stopped",
+      )
       .map((item, idx) => ({ item, idx }))
       .sort((a, b) => (a.item.finishedAt ?? 0) - (b.item.finishedAt ?? 0) || a.idx - b.idx);
     if (settled.length < windowSize) return false;
@@ -8516,10 +8629,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_NOT_RUNNING",
           -32050,
-          this.text(
-            "Project autopilot is not currently enabled for this project.",
-            "当前项目尚未开启项目托管。",
-          ),
+          this.t()("errors.notRunning"),
         );
       }
       this.assertDriverEpoch(state, input);
@@ -8528,10 +8638,7 @@ export class AutopilotService {
         throw new AppError(
           "AUTOPILOT_NO_PENDING_BATCH",
           -32051,
-          this.text(
-            "No next batch is currently waiting for approval.",
-            "当前没有等待确认的下一批任务。",
-          ),
+          this.t()("errors.noPendingBatch"),
         );
       }
       const explicitIds = requestedIds
@@ -8560,14 +8667,16 @@ export class AutopilotService {
       };
       await this.persistRun(state);
       state.dispatching = true;
+      const t = this.t();
       this.logActivity({
         level: "info",
         tone: "brand",
-        title: this.text("Autopilot batch approved", "项目托管批间确认已放行"),
-        message: this.text(
-          `Project ${cwd}: advancing to batch ${nextBatch} (${explicitIds.length} issues)`,
-          `项目 ${cwd}：已确认放行第 ${nextBatch} 批（${explicitIds.length} 个需求）`,
-        ),
+        title: t("dispatch.batchApprovedTitle"),
+        message: t("dispatch.batchApprovedMessage", {
+          cwd,
+          nextBatch,
+          count: explicitIds.length,
+        }),
         details: {
           cwd,
           nextBatch,
@@ -9019,14 +9128,15 @@ export class AutopilotService {
       item.retries = 1;
       binding.retrying = true;
       await this.persistItem(item);
+      const t = this.t();
       this.logActivity({
         level: "info",
         tone: "warning",
-        title: this.text("Autopilot retrying failed item", "项目托管正在自动重试失败需求"),
-        message: this.text(
-          `Batch ${item.batch} retrying ${item.issueId} (attempt #1)`,
-          `第 ${item.batch} 批 ${item.issueId} 触发自动重试（第 1 次）`,
-        ),
+        title: t("retry.retryingTitle"),
+        message: t("retry.retryingMessage", {
+          batch: item.batch,
+          issueId: item.issueId,
+        }),
         navigate: { kind: "session", sessionId },
         details: {
           cwd: state.record.cwd,
@@ -9066,21 +9176,23 @@ export class AutopilotService {
       promptResult = Promise.resolve(
         this.options.sessions.prompt(
           sessionId,
-          { text: this.text(AUTOPILOT_RETRY_PROMPT, AUTOPILOT_RETRY_PROMPT_ZH) },
+          { text: this.t()("prompts.retry") },
           { programmatic: true },
         ),
       );
     } catch (err) {
       console.error(`[autopilot] retry prompt failed for ${sessionId}:`, err);
       const errMsg = err instanceof Error ? err.message : String(err);
+      const t = this.t();
       this.logActivity({
         level: "error",
         tone: "danger",
-        title: this.text("Autopilot retry prompt failed", "项目托管自动重试发送失败"),
-        message: this.text(
-          `Retry prompt failed for ${item.issueId} (${sessionId}): ${truncateLogText(errMsg, 180)}`,
-          `向 ${item.issueId}（${sessionId}）发送重试指令失败：${truncateLogText(errMsg, 180)}`,
-        ),
+        title: t("retry.sendFailedTitle"),
+        message: t("retry.sendFailedMessage", {
+          issueId: item.issueId,
+          sessionId,
+          error: truncateLogText(errMsg, 180),
+        }),
         navigate: { kind: "session", sessionId },
         details: {
           cwd: state.record.cwd,
@@ -9112,14 +9224,16 @@ export class AutopilotService {
       (err: unknown) => {
         console.error(`[autopilot] retry prompt rejected for ${sessionId}:`, err);
         const errMsg = err instanceof Error ? err.message : String(err);
+        const t = this.t();
         this.logActivity({
           level: "error",
           tone: "danger",
-          title: this.text("Autopilot retry prompt failed", "项目托管自动重试执行失败"),
-          message: this.text(
-            `Retry prompt rejected for ${item.issueId} (${sessionId}): ${truncateLogText(errMsg, 180)}`,
-            `${item.issueId}（${sessionId}）自动重试被拒绝：${truncateLogText(errMsg, 180)}`,
-          ),
+          title: t("retry.rejectedTitle"),
+          message: t("retry.rejectedMessage", {
+            issueId: item.issueId,
+            sessionId,
+            error: truncateLogText(errMsg, 180),
+          }),
           navigate: { kind: "session", sessionId },
           details: {
             cwd: state.record.cwd,
@@ -10258,7 +10372,17 @@ export class AutopilotService {
       binding.waitingForDriver = true;
       await this.persistItem(item);
       try {
-        await this.options.sessions.abort?.(sessionId, { cascade: true });
+        const t = this.t();
+        await this.options.sessions.abort?.(sessionId, {
+          cascade: true,
+          interruptedBy: {
+            kind: "system",
+            reason:
+              change.status === "closed"
+                ? t("issueOnHold.closedReason")
+                : t("issueOnHold.blockedReason"),
+          },
+        });
       } catch (err) {
         console.error(`[autopilot] failed to pause session ${sessionId}:`, err);
       }
@@ -10287,7 +10411,7 @@ export class AutopilotService {
       void Promise.resolve(
         this.options.sessions.prompt(
           sessionId,
-          { text: this.text(AUTOPILOT_ISSUE_RESUMED_PROMPT, AUTOPILOT_ISSUE_RESUMED_PROMPT_ZH) },
+          { text: this.t()("prompts.issueResumed") },
           { programmatic: true },
         ),
       ).catch((err: unknown) => {
@@ -10484,6 +10608,7 @@ export class AutopilotService {
           currentBinding.idleSince = undefined;
           return;
         }
+        const stoppedBy = latest?.interruptedBy;
         await this.recordEvent(currentState, {
           kind: "session_stalled",
           actionable: true,
@@ -10496,9 +10621,12 @@ export class AutopilotService {
             ...(latest?.activity ? { activity: latest.activity } : {}),
             ...(latest?.outcome ? { outcome: latest.outcome } : {}),
             ...(latest?.lastError ? { lastError: latest.lastError } : {}),
+            ...(stoppedBy ? { interruptedBy: stoppedBy } : {}),
             hint: isUnattendedDriver
               ? `Session idle for ${Math.round(idleMs / 1000)}s without progress (unattended driver handles continuation automatically).`
-              : `Session idle for ${Math.round(idleMs / 1000)}s without progress; nudge via \`mira autopilot prompt ${sessionId} "..."\`.`,
+              : stoppedBy
+                ? `${describeInterruptedBy(stoppedBy, "en")}. It was stopped on purpose: resolve the cause or ask the user before resuming via \`mira autopilot prompt ${sessionId} "..."\`.`
+                : `Session idle for ${Math.round(idleMs / 1000)}s without progress; nudge via \`mira autopilot prompt ${sessionId} "..."\`.`,
           },
         });
       });
@@ -10568,6 +10696,7 @@ export class AutopilotService {
       let hasRestoredUserWait = false;
 
       for (const item of state.items) {
+        let needsPersist = false;
         if (item.userWaitRecord) {
           if (
             !run.enabled ||
@@ -10575,11 +10704,22 @@ export class AutopilotService {
             this.isStaleUserWaitRecord(item.userWaitRecord)
           ) {
             this.clearItemUserWait(item);
-            itemsToPersistAfterHydrate.push(item);
+            needsPersist = true;
           } else {
             item.userWaitRestoredFromStore = true;
             hasRestoredUserWait = true;
           }
+        }
+        if (!run.enabled && item.state === "running") {
+          // Runs stopped before stopping settled their items: nothing manages them anymore.
+          item.state = "stopped";
+          item.finishedAt = item.finishedAt ?? run.updatedAt;
+          needsPersist = true;
+          itemsToPersistAfterHydrate.push(item);
+          continue;
+        }
+        if (needsPersist) {
+          itemsToPersistAfterHydrate.push(item);
         }
         if ((item.state === "running" || item.state === "pr_open") && item.sessionId) {
           const summary = this.options.sessions.getSession(item.sessionId);
@@ -11295,10 +11435,9 @@ export class AutopilotService {
       }
       await Promise.all(toRemind.map((entry) => this.persistItem(entry.item)));
 
-      const isEn = this.options.isEnglish();
       const { title, message } = this.formatUserWaitReminderNotification(
         reminderSnapshots,
-        isEn,
+        this.t(),
       );
       const primaryTarget = reminderSnapshots[0]!;
       await this.notify({
@@ -11338,26 +11477,25 @@ export class AutopilotService {
       readonly wait: AutopilotItemUserWait;
       readonly waitedMs: number;
     }>,
-    isEn: boolean,
+    t: AutopilotTranslator,
   ): { readonly title: string; readonly message: string } {
-    const title = isEn ? "Waiting for your action" : "有任务等你处理";
+    const title = t("userWait.title");
     const projectName = (cwd: string): string => path.basename(cwd) || cwd;
 
     if (entries.length === 1) {
       const entry = entries[0]!;
       const kind =
         entry.wait.reason === "approval"
-          ? isEn
-            ? "approval"
-            : "审批"
-          : isEn
-            ? "question"
-            : "提问";
-      const waitText = formatUserWaitDuration(entry.waitedMs, isEn);
+          ? t("userWait.kindApproval")
+          : t("userWait.kindQuestion");
+      const wait = formatUserWaitDuration(entry.waitedMs, t);
       const proj = projectName(entry.cwd);
-      const message = isEn
-        ? `[${proj}] "${entry.title}" is waiting for your ${kind} (waiting ${waitText}).`
-        : `[${proj}]「${entry.title}」正在等你处理${kind}（已等待 ${waitText}）。`;
+      const message = t("userWait.singleMessage", {
+        proj,
+        title: entry.title,
+        kind,
+        wait,
+      });
       return { title, message };
     }
 
@@ -11365,41 +11503,42 @@ export class AutopilotService {
     const maxListed = 4;
     const shown = entries.slice(0, maxListed);
     const overflow = entries.length - shown.length;
+    const separator = t("userWait.listSeparator");
+    const suffix =
+      overflow > 0
+        ? t("userWait.overflowSuffix", { overflow, total: entries.length })
+        : "";
 
     if (distinctProjects.size === 1) {
       const proj = projectName(entries[0]!.cwd);
-      const summaryItems = shown.map((e) => {
-        const waitText = formatUserWaitDuration(e.waitedMs, isEn);
-        return isEn ? `"${e.title}" (${waitText})` : `「${e.title}」（已等待 ${waitText}）`;
+      const summaryItems = shown.map((e) =>
+        t("userWait.sameProjectItem", {
+          title: e.title,
+          wait: formatUserWaitDuration(e.waitedMs, t),
+        }),
+      );
+      const message = t("userWait.sameProjectMessage", {
+        proj,
+        count: entries.length,
+        items: summaryItems.join(separator),
+        suffix,
       });
-      const suffix =
-        overflow > 0
-          ? isEn
-            ? `, +${overflow} more`
-            : `等共 ${entries.length} 项`
-          : "";
-      const message = isEn
-        ? `[${proj}] ${entries.length} tasks are waiting for you: ${summaryItems.join(", ")}${suffix}.`
-        : `[${proj}] 有 ${entries.length} 个任务正在等你处理：${summaryItems.join("、")}${suffix}。`;
       return { title, message };
     }
 
-    const summaryItems = shown.map((e) => {
-      const waitText = formatUserWaitDuration(e.waitedMs, isEn);
-      const proj = projectName(e.cwd);
-      return isEn
-        ? `[${proj}] "${e.title}" (${waitText})`
-        : `[${proj}]「${e.title}」（已等待 ${waitText}）`;
+    const summaryItems = shown.map((e) =>
+      t("userWait.multiProjectItem", {
+        proj: projectName(e.cwd),
+        title: e.title,
+        wait: formatUserWaitDuration(e.waitedMs, t),
+      }),
+    );
+    const message = t("userWait.multiProjectMessage", {
+      count: entries.length,
+      projects: distinctProjects.size,
+      items: summaryItems.join(separator),
+      suffix,
     });
-    const suffix =
-      overflow > 0
-        ? isEn
-          ? `, +${overflow} more`
-          : `等共 ${entries.length} 项`
-        : "";
-    const message = isEn
-      ? `${entries.length} tasks across ${distinctProjects.size} projects are waiting for you: ${summaryItems.join(", ")}${suffix}.`
-      : `${distinctProjects.size} 个项目共有 ${entries.length} 个任务正在等你处理：${summaryItems.join("、")}${suffix}。`;
     return { title, message };
   }
 
@@ -11424,27 +11563,25 @@ export class AutopilotService {
       },
     });
     const isRolling = state.record.mode === "rolling";
+    const t = this.t();
     await this.notify({
-      title: this.text("Project Autopilot", "项目托管"),
-      message: progress.target !== undefined
-        ? this.text(
-            `Project ${state.record.cwd}: autopilot started ${count} issue(s), target ${progress.target}`,
-            `项目 ${state.record.cwd}：已开工 ${count} 个需求，本次目标 ${progress.target} 个`,
-          )
-        : isRolling
-        ? progress.total > count
-          ? this.text(
-              `Project ${state.record.cwd}: rolling autopilot started (${count} running, ${progress.total} total issues)`,
-              `项目 ${state.record.cwd}：已启动滚动托管（当前并发 ${count} 个，共 ${progress.total} 个需求）`,
-            )
-          : this.text(
-              `Project ${state.record.cwd}: rolling autopilot started (${count} issues)`,
-              `项目 ${state.record.cwd}：已启动滚动托管（${count} 个需求）`,
-            )
-        : this.text(
-            `Project ${state.record.cwd}: batch ${batch} started (${count} issues)`,
-            `项目 ${state.record.cwd}：第 ${batch} 批已开始（${count} 个需求）`,
-          ),
+      title: t("title.projectAutopilot"),
+      message:
+        progress.target !== undefined
+          ? t("batch.startedWithTarget", {
+              cwd: state.record.cwd,
+              count,
+              target: progress.target,
+            })
+          : isRolling
+            ? progress.total > count
+              ? t("batch.startedRollingWithTotal", {
+                  cwd: state.record.cwd,
+                  count,
+                  total: progress.total,
+                })
+              : t("batch.startedRolling", { cwd: state.record.cwd, count })
+            : t("batch.startedBatch", { cwd: state.record.cwd, batch, count }),
       tone: "brand",
       level: "info",
       details: {
@@ -11488,12 +11625,10 @@ export class AutopilotService {
         : counts.merged > 0 || counts.completed > 0
           ? "success"
           : "default";
+    const t = this.t();
     await this.notify({
-      title: this.text("Project Autopilot", "项目托管"),
-      message: this.text(
-        `Batch ${batch} finished: ${counts.merged} merged, ${counts.completed} completed, ${counts.prOpen} PR open, ${counts.failed} failed, ${counts.takenOver} taken over, ${counts.skipped} skipped`,
-        `第 ${batch} 批已完成：合并 ${counts.merged}，已完成 ${counts.completed}，PR 待合并 ${counts.prOpen}，失败 ${counts.failed}，接手 ${counts.takenOver}，跳过 ${counts.skipped}`,
-      ),
+      title: t("title.projectAutopilot"),
+      message: t("batch.completedMessage", { batch, ...counts }),
       tone,
       level: counts.failed > 0 ? "error" : "info",
       details: {
@@ -11514,36 +11649,28 @@ export class AutopilotService {
   ): Promise<void> {
     const rollingFailure = state.record.mode === "rolling";
     const { progress } = this.computePoolProgress(state);
-    const reasonText = this.text(
+    const t = this.t();
+    const reasonText =
       reason === "user"
-        ? "stopped by user"
+        ? t("stop.reasonUser")
         : reason === "target_reached"
-          ? `target reached, ${progress.done} delivered`
+          ? t("stop.reasonTargetReached", { done: progress.done })
           : reason === "drained"
-            ? `current work finished, ${progress.done} delivered`
+            ? t("stop.reasonDrained", { done: progress.done })
             : reason === "no_items"
-              ? "no more issues available"
+              ? t("stop.reasonNoItems")
               : rollingFailure
-                ? "failure rate above 50% in recent completed issues"
-                : "failure rate above 50% for two consecutive batches",
-      reason === "user"
-        ? "已由用户停止"
-        : reason === "target_reached"
-          ? `目标已达成，共完成 ${progress.done} 个`
-          : reason === "drained"
-            ? `当前需求已做完，共完成 ${progress.done} 个`
-            : reason === "no_items"
-              ? "没有可选择的需求"
-              : rollingFailure
-                ? "近期已完成需求失败占比超过 50%"
-                : "连续两批失败占比超过 50%",
-    );
+                ? t("stop.reasonFailureRateRolling")
+                : t("stop.reasonFailureRateBatch");
     await this.notify({
-      title: this.text("Project Autopilot", "项目托管"),
-      message: this.text(
-        `Project ${state.record.cwd}: autopilot stopped (${reasonText})${heldText ? `. ${heldText}` : ""}`,
-        `项目 ${state.record.cwd}：项目托管已停止（${reasonText}）${heldText ? `。${heldText}` : ""}`,
-      ),
+      title: t("title.projectAutopilot"),
+      message: heldText
+        ? t("stop.messageWithHeld", {
+            cwd: state.record.cwd,
+            reason: reasonText,
+            held: heldText,
+          })
+        : t("stop.message", { cwd: state.record.cwd, reason: reasonText }),
       tone:
         reason === "user"
           ? "default"

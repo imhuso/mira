@@ -21,7 +21,8 @@ import {
 } from "@mira/ui-api";
 import type { ChannelService } from "./channel-service.ts";
 import { buildDeepLinkUri } from "./deeplink-service.ts";
-import { isEnglishUiLanguage, type MiraConfigStore } from "./mira-config.ts";
+import { createCoreTranslator } from "./i18n/index.ts";
+import type { MiraConfigStore } from "./mira-config.ts";
 import {
   registerRuntimeEventLoggers,
   type RecordActivityEventInput,
@@ -754,9 +755,9 @@ export class NotificationService {
     }));
   }
 
-  private isEnglishLanguage(): boolean {
+  private getLanguage(): unknown {
     const store = this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
-    return isEnglishUiLanguage(store?.read().language);
+    return store?.read().language;
   }
 
   private formatExternalText(
@@ -767,7 +768,7 @@ export class NotificationService {
     const linkTarget =
       deepLink ??
       (input.navigate?.kind === "url" ? input.navigate.url : undefined);
-    const openLabel = this.isEnglishLanguage() ? "Open in Mira" : "在 Mira 中打开";
+    const openLabel = createCoreTranslator(this.getLanguage())("notification.openInMira");
 
     if (custom) {
       const trimmed = truncateExternalSummary(custom, EXTERNAL_SUMMARY_MAX_CHARS, 4);
@@ -1009,7 +1010,7 @@ export class NotificationService {
     this.unsubs.push(
       ...registerRuntimeEventLoggers({
         kernel: this.kernel,
-        isEnglishLanguage: () => this.isEnglishLanguage(),
+        getLanguage: () => this.getLanguage(),
         recordEvent: (input) => {
           this.recordEvent(input);
         },
@@ -1058,10 +1059,8 @@ export class NotificationService {
     if (items.length === 0) return;
 
     const totalCount = items.reduce((sum, item) => sum + item.count, 0);
-    const isEn = this.isEnglishLanguage();
-    const header = isEn
-      ? `Summary (${totalCount} updates)`
-      : `汇总通知（共 ${totalCount} 条）`;
+    const t = createCoreTranslator(this.getLanguage());
+    const header = t("notification.summaryHeader", { count: totalCount });
     const lines: string[] = [`**${header}**`];
     for (const item of items.slice(0, 6)) {
       const label = item.title ? `${item.title}: ${item.message}` : item.message;
@@ -1071,11 +1070,7 @@ export class NotificationService {
       lines.push(`• ${summary}${countSuffix}${linkSuffix}`);
     }
     if (items.length > 6) {
-      lines.push(
-        isEn
-          ? `• … and ${items.length - 6} more`
-          : `• ……另有 ${items.length - 6} 条更新`,
-      );
+      lines.push(t("notification.summaryMore", { count: items.length - 6 }));
     }
     const digestText = lines.join("\n");
     const deliveries = await this.deliverToChannels(win.targetChannels, digestText, digestText, {

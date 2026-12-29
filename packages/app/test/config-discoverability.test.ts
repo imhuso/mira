@@ -46,6 +46,43 @@ describe("config discoverability", () => {
     expect(undocumented).toEqual([]);
   });
 
+  it("lists every readable config key, including those outside the unified schema", async () => {
+    const snapshot = (await router.dispatch("config.get", {})) as Record<string, unknown>;
+    const documented = listConfigKeyMetadata().map((k) => k.key);
+    const missing = Object.keys(snapshot).filter(
+      (key) =>
+        key !== "languageConfigured" &&
+        !documented.some((d) => d === key || d === `models.${key}` || d.startsWith(`${key}.`)),
+    );
+    expect(missing).toEqual([]);
+  });
+
+  it("reads the current value of every listed key", async () => {
+    const unreadable: string[] = [];
+    for (const { key } of listConfigKeyMetadata()) {
+      const command = key.startsWith("memory.") ? "config.explain" : "config.get";
+      await router.dispatch(command, { key }).catch(() => unreadable.push(key));
+    }
+    expect(unreadable).toEqual([]);
+  });
+
+  it("notification.channel.set switches one channel and leaves the others alone", async () => {
+    const read = async () =>
+      ((await router.dispatch("config.get", { key: "notifications" })) as {
+        value: { enabled: boolean; desktop: boolean; channels: string[] };
+      }).value;
+    await router.dispatch("config.set", { key: "notifications.channels", value: ["telegram", "weixin"] });
+    await router.dispatch("notification.channel.set", { channel: "desktop", enabled: false });
+    expect(await read()).toMatchObject({ enabled: true, desktop: false, channels: ["telegram", "weixin"] });
+    await router.dispatch("notification.channel.set", { channel: "telegram", enabled: false });
+    expect(await read()).toMatchObject({ desktop: false, channels: ["weixin"] });
+    await router.dispatch("notification.channel.set", { channel: "desktop", enabled: true });
+    expect(await read()).toMatchObject({ desktop: true, channels: ["weixin"] });
+    await expect(
+      router.dispatch("notification.channel.set", { channel: "nope", enabled: true }),
+    ).rejects.toThrow(/Unknown notification channel/);
+  });
+
   it("config.keys filters by prefix and returns meaning, values and the set command", async () => {
     const res = (await router.dispatch("config.keys", { prefix: "team.rigor" })) as {
       keys: Array<{ key: string; description: { zh: string; en: string }; values?: unknown[]; setCommand: string }>;

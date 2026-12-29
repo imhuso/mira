@@ -3,10 +3,10 @@ import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { createCoreTranslator } from "./i18n/index.ts";
 import {
   expandHomePath,
   externalProjectConfigPath,
-  isEnglishUiLanguage,
   legacyProjectLocalConfigPath,
   normalizeProjectConfigKey,
   parseMiraConfig,
@@ -16,6 +16,7 @@ import {
   type StoredProjectConfig,
 } from "./mira-config.ts";
 import { AppError } from "./errors.ts";
+import { trimDashes } from "./trim-dashes.ts";
 
 export interface GitStatusResult {
   readonly isRepo: boolean;
@@ -101,12 +102,27 @@ export interface GitWorktreeRemoveOptions {
   readonly branch?: string;
   readonly inspected?: GitWorktreeInspectResult;
   readonly defaultBranch?: { readonly ref: string; readonly localName: string };
+  /**
+   * When true, takes a fresh git inspection right before the synchronous
+   * `recheck` and removal (as the last async step before removal starts).
+   * If the fresh inspection cannot be read or shows dirty/untracked/unpushed
+   * content, removal is aborted with the matching retain reason. If HEAD moved
+   * since `inspected`, the stale branch-deletion decision is not used.
+   */
+  readonly verifyCleanBeforeRemove?: boolean;
+  /**
+   * Synchronous final safety check invoked after any async preparation and
+   * immediately before worktree removal starts, with no `await` in between (S2).
+   * Returning a non-empty reason aborts removal without deleting the worktree.
+   */
+  readonly recheck?: () => string | undefined;
 }
 
 export interface GitWorktreeRemoveResult {
   readonly removed: boolean;
   readonly branchDeleted: boolean;
   readonly branch?: string;
+  readonly skippedReason?: string;
   readonly error?: string;
 }
 
@@ -534,10 +550,7 @@ export interface GitDirtyFilesSnapshot {
 }
 
 function sanitizeWorktreeDirSlug(branch: string): string {
-  return branch
-    .trim()
-    .replace(/[^a-zA-Z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "worktree";
+  return trimDashes(branch.trim().replace(/[^a-zA-Z0-9._-]+/g, "-")) || "worktree";
 }
 
 function resolveConfiguredBaseDir(raw: string, relativeAnchor: string): string {
@@ -1117,34 +1130,17 @@ export class GitService {
     cwd: string,
     requestedBranch: string,
   ): Promise<GitWorktreeCreateResult> {
-    const isEn = isEnglishUiLanguage(this.getConfigStore()?.read()?.language);
+    const t = createCoreTranslator(this.getConfigStore()?.read()?.language);
     if (!cwd || typeof cwd !== "string") {
-      throw new AppError(
-        "GIT_NOT_REPO",
-        -32004,
-        isEn
-          ? "Working directory is not a git repository"
-          : "工作目录不是 Git 仓库",
-      );
+      throw new AppError("GIT_NOT_REPO", -32004, t("git.notRepo"));
     }
     const { isRepo, repoRoot: mainRepoRoot } = await this.resolveRepoRoot(cwd);
     if (!isRepo) {
-      throw new AppError(
-        "GIT_NOT_REPO",
-        -32004,
-        isEn
-          ? `"${cwd}" is not inside a git repository`
-          : `「${cwd}」不在 Git 仓库内`,
-        { cwd },
-      );
+      throw new AppError("GIT_NOT_REPO", -32004, t("git.pathNotInRepo", { cwd }), { cwd });
     }
     const branch = requestedBranch.trim();
     if (!branch) {
-      throw new AppError(
-        "INVALID_WORKTREE_BRANCH",
-        -32602,
-        isEn ? "Worktree branch name cannot be empty" : "工作副本分支名不能为空",
-      );
+      throw new AppError("INVALID_WORKTREE_BRANCH", -32602, t("git.emptyBranch"));
     }
     const checkRef = await runGit(mainRepoRoot, [
       "check-ref-format",
@@ -1155,9 +1151,7 @@ export class GitService {
       throw new AppError(
         "INVALID_WORKTREE_BRANCH",
         -32602,
-        isEn
-          ? `Invalid git branch name "${branch}"`
-          : `无效的 Git 分支名「${branch}」`,
+        t("git.invalidBranch", { branch }),
         { branch },
       );
     }
@@ -1170,9 +1164,7 @@ export class GitService {
       throw new AppError(
         "WORKTREE_BRANCH_IN_MAIN",
         -32004,
-        isEn
-          ? `Branch "${branch}" is already checked out in the main repository checkout "${mainMatch.path}"; choose a separate branch name.`
-          : `分支「${branch}」已在仓库主检出「${mainMatch.path}」中检出，请使用独立的工作副本分支名。`,
+        t("git.branchInMain", { branch, path: mainMatch.path }),
         { branch, path: mainMatch.path },
       );
     }
@@ -1203,27 +1195,14 @@ export class GitService {
     requestedBranch?: string,
     baseDirOverride?: string,
   ): Promise<GitWorktreeCreateResult> {
-    const isEn = isEnglishUiLanguage(this.getConfigStore()?.read()?.language);
+    const t = createCoreTranslator(this.getConfigStore()?.read()?.language);
     if (!cwd || typeof cwd !== "string") {
-      throw new AppError(
-        "GIT_NOT_REPO",
-        -32004,
-        isEn
-          ? "Working directory is not a git repository"
-          : "工作目录不是 Git 仓库",
-      );
+      throw new AppError("GIT_NOT_REPO", -32004, t("git.notRepo"));
     }
 
     const { isRepo, repoRoot: mainRepoRoot } = await this.resolveRepoRoot(cwd);
     if (!isRepo) {
-      throw new AppError(
-        "GIT_NOT_REPO",
-        -32004,
-        isEn
-          ? `"${cwd}" is not inside a git repository`
-          : `「${cwd}」不在 Git 仓库内`,
-        { cwd },
-      );
+      throw new AppError("GIT_NOT_REPO", -32004, t("git.pathNotInRepo", { cwd }), { cwd });
     }
 
     const branch =
@@ -1245,9 +1224,7 @@ export class GitService {
       throw new AppError(
         "INVALID_WORKTREE_BRANCH",
         -32602,
-        isEn
-          ? `Invalid git branch name "${branch}"`
-          : `无效的 Git 分支名「${branch}」`,
+        t("git.invalidBranch", { branch }),
         { branch },
       );
     }
@@ -1266,9 +1243,7 @@ export class GitService {
       throw new AppError(
         "WORKTREE_EXISTS",
         -32004,
-        isEn
-          ? `Worktree directory already exists: ${targetPath}`
-          : `工作副本目录已存在：${targetPath}`,
+        t("git.worktreeExists", { path: targetPath }),
         { path: targetPath, branch },
       );
     }
@@ -1284,10 +1259,7 @@ export class GitService {
       throw new AppError(
         "GIT_WORKTREE_FAILED",
         -32004,
-        addRes.stderr ||
-          (isEn
-            ? `Failed to create git worktree at "${targetPath}"`
-            : `无法在「${targetPath}」创建 Git 工作副本`),
+        addRes.stderr || t("git.worktreeCreateFailed", { path: targetPath }),
         { cwd, path: targetPath, branch },
       );
     }
@@ -3269,7 +3241,67 @@ export class GitService {
       | { readonly ref: string; readonly localName: string }
       | undefined;
 
-    if (options?.deleteBranch) {
+    if (options?.verifyCleanBeforeRemove) {
+      defaultBranch =
+        options.defaultBranch ?? (await this.resolveDefaultBranchRef(repoRoot));
+      const fresh = await this.worktreeInspect(
+        worktreePath,
+        defaultBranch ? { defaultBranch } : undefined,
+      );
+      if (!targetBranch && fresh.branch) {
+        targetBranch = fresh.branch;
+      }
+      if (!fresh.exists || fresh.gitError) {
+        return {
+          removed: false,
+          branchDeleted: false,
+          ...(targetBranch ? { branch: targetBranch } : {}),
+          skippedReason: "remove_failed",
+          ...(fresh.gitError ? { error: fresh.gitError } : {}),
+        };
+      }
+      if (fresh.dirty) {
+        return {
+          removed: false,
+          branchDeleted: false,
+          ...(targetBranch ? { branch: targetBranch } : {}),
+          skippedReason: "dirty",
+        };
+      }
+      if (fresh.untracked) {
+        return {
+          removed: false,
+          branchDeleted: false,
+          ...(targetBranch ? { branch: targetBranch } : {}),
+          skippedReason: "untracked",
+        };
+      }
+      if (
+        fresh.unpushedCommits > 0 &&
+        !(await this.isSquashMerged(worktreePath, fresh))
+      ) {
+        return {
+          removed: false,
+          branchDeleted: false,
+          ...(targetBranch ? { branch: targetBranch } : {}),
+          skippedReason: "unpushed",
+        };
+      }
+      const headMoved =
+        options.inspected?.headSha !== undefined &&
+        fresh.headSha !== options.inspected.headSha;
+      if (
+        options.deleteBranch &&
+        !headMoved &&
+        targetBranch &&
+        targetBranch !== defaultBranch?.localName
+      ) {
+        canDeleteBranch =
+          fresh.merged ||
+          fresh.noOwnCommits === true ||
+          (fresh.remoteExists && fresh.unpushedCommits === 0);
+      }
+    } else if (options?.deleteBranch) {
       defaultBranch =
         options.defaultBranch ?? (await this.resolveDefaultBranchRef(repoRoot));
       const inspected =
@@ -3291,6 +3323,17 @@ export class GitService {
           );
         }
       }
+    }
+
+    // Final synchronous recheck right before removal starts (zero awaits until renameSync/runGit).
+    const skippedReason = options?.recheck?.();
+    if (skippedReason) {
+      return {
+        removed: false,
+        branchDeleted: false,
+        ...(targetBranch ? { branch: targetBranch } : {}),
+        skippedReason,
+      };
     }
 
     if (this.canUseFastTrashRemove(repoRoot, worktreePath)) {

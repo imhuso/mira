@@ -43,6 +43,7 @@ const KNOWN_SKIP_REASONS: Record<string, true> = {
   already_claimed: true,
   branch_or_pr_exists: true,
   parent_issue: true,
+  missing_required_comment: true,
   path_overlap: true,
   not_ready: true,
   skipped: true,

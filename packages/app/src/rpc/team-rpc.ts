@@ -516,6 +516,7 @@ export function registerTeamRpcCommands(ctx: RpcContext): void {
     domain: "team",
     action: "profile.reset",
     kind: "command",
+    destructive: true,
     description: "Remove team profile override in global, local, or project scope to restore inheritance",
     inputSchema: {
       type: "object",
@@ -1173,6 +1174,7 @@ export function registerTeamRpcCommands(ctx: RpcContext): void {
     domain: "team",
     action: "plan.clear",
     kind: "command",
+    destructive: true,
     cwdFromShell: true,
     description: "Clear the session-scoped team outcome plan (`mira team plan clear`)",
     inputSchema: {
@@ -1587,6 +1589,7 @@ export function registerTeamRpcCommands(ctx: RpcContext): void {
     domain: "team",
     action: "import",
     kind: "command",
+    destructive: true,
     description:
       "Idempotently import external team configuration (model roles, budgets, guard, watch) into Mira config",
     inputSchema: {
@@ -1748,6 +1751,7 @@ export function registerTeamRpcCommands(ctx: RpcContext): void {
     domain: "team",
     action: "rigor.raise",
     kind: "command",
+    destructive: true,
     description: "Raise session rigor floor (upward only; defaults to strict) / 上调会话严谨度下限（只升不降，默认 strict）",
     cwdFromShell: true,
     inputSchema: {

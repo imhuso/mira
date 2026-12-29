@@ -12,6 +12,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   useSessionStore,
+  type DesktopRuntimeEntry,
   type ProviderCatalogItem,
   type ValidateProviderResult,
 } from "../../store/session-store.ts";
@@ -69,6 +70,7 @@ export function AddProviderDialog({
   const setModelTier = useSessionStore((s) => s.setModelTier);
   const fetchProviderCatalog = useSessionStore((s) => s.fetchProviderCatalog);
   const attachProvider = useSessionStore((s) => s.attachProvider);
+  const installRuntime = useSessionStore((s) => s.installRuntime);
   const openPluginCategory = useSettingsStore((s) => s.openPluginCategory);
 
   const apiOptions = supportedApis.length > 0 ? supportedApis : FALLBACK_APIS;
@@ -108,6 +110,16 @@ export function AddProviderDialog({
   const [runtimeApiKey, setRuntimeApiKey] = useState("");
   const [showRuntimeApiKey, setShowRuntimeApiKey] = useState(false);
   const validationSeqRef = useRef(0);
+  // Changes whenever the dialog opens or closes: a long install must not act on a later one.
+  const openSeqRef = useRef(0);
+  useEffect(() => {
+    openSeqRef.current += 1;
+  }, [open]);
+  // An engine that becomes ready while the dialog is open brings new catalog entries.
+  const readyRuntimeIds = runtimes
+    .filter((rt) => rt.state === "ready")
+    .map((rt) => rt.id)
+    .join(",");
   const busy = validating || saving || Boolean(attachingKey);
 
   // Reset wizard every time the dialog opens.
@@ -161,7 +173,7 @@ export function AddProviderDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, fetchProviderCatalog, t]);
+  }, [open, fetchProviderCatalog, readyRuntimeIds, t]);
 
   const existingProviderIds = useMemo(
     () => new Set(providers.map((p) => p.id)),
@@ -262,6 +274,30 @@ export function AddProviderDialog({
       ...(autoLogin ? { autoLogin: true } : {}),
     });
     onClose();
+  };
+
+  /** Installs the engine, then adds its account provider and starts signing in. */
+  const handleInstallRuntime = async (runtime: DesktopRuntimeEntry) => {
+    const seq = openSeqRef.current;
+    setCatalogActionError(null);
+    try {
+      await installRuntime(runtime.id);
+      const items = await fetchProviderCatalog();
+      if (seq !== openSeqRef.current) return;
+      setCatalogItems(items);
+      const item = items.find(
+        (entry) => entry.runtimeId === runtime.id && entry.accountSignIn,
+      );
+      if (item?.added) {
+        completeCatalogAttach(item, true);
+      } else if (item) {
+        await handleChooseCatalogItem(item);
+      }
+    } catch (err) {
+      if (seq === openSeqRef.current) {
+        setCatalogActionError(formatUserError(err, t));
+      }
+    }
   };
 
   const handleChooseCatalogItem = async (item: ProviderCatalogItem) => {
@@ -606,6 +642,7 @@ export function AddProviderDialog({
               actionError={catalogActionError}
               selectedPresetId={selectedPresetId}
               onChooseCatalogItem={(item) => void handleChooseCatalogItem(item)}
+              onInstallRuntime={(runtime) => void handleInstallRuntime(runtime)}
               onChoosePreset={handleChoosePreset}
               onChooseCustom={handleChooseCustom}
               onChoosePlugins={handleChoosePlugins}

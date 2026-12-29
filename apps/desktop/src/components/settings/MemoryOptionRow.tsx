@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { pickLocalizedText } from "../../i18n/index.ts";
 import type { MemoryProviderOptionView } from "../../lib/memory-client.ts";
 import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
@@ -29,8 +30,7 @@ export function MemoryOptionRow({
   readonly onSave: (value: string) => Promise<boolean>;
 }) {
   const { t, i18n } = useTranslation();
-  const lang = i18n.language.startsWith("zh") ? "zh" : "en";
-  const label = option.label[lang];
+  const label = pickLocalizedText(option.label, i18n.language);
   // null = untouched, follow the stored value.
   const [draft, setDraft] = useState<string | null>(null);
   const shown = draft ?? option.value;
@@ -54,7 +54,7 @@ export function MemoryOptionRow({
           </div>
           {option.description && (
             <p className="mt-0.5 text-[11.5px] text-[var(--fg-subtle)]">
-              {option.description[lang]}
+              {pickLocalizedText(option.description, i18n.language)}
             </p>
           )}
         </div>

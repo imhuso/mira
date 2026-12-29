@@ -31,6 +31,7 @@ import {
   formatMiraClientUserAgent,
   resolveMiraProductVersionFromEnv,
 } from "@mira/model-api";
+import { MCP_SIGN_IN_TOOL_NAME } from "@mira/runtime-api";
 import type {
   AgentRuntime,
   ApprovalRequestId,
@@ -43,6 +44,8 @@ import type {
   OutboundPrivacyFilter,
   PermissionMode,
   PromptCacheRetention,
+  RuntimeAddToTurnOptions,
+  RuntimeAddToTurnResult,
   RuntimeBuiltinProviderInfo,
   RuntimeCapabilities,
   RuntimeCompletionRequest,
@@ -78,6 +81,7 @@ import type {
   UserInput,
   UserShellExecutionRecord,
 } from "@mira/runtime-api";
+import type { StorageArea } from "@mira/storage-api";
 import { AsyncEventQueue } from "./async-queue.ts";
 import {
   extractOutboundUsageCounts,
@@ -95,6 +99,8 @@ import {
   type CacheWarmerStreamLike,
 } from "./cache-warmer.ts";
 import {
+  collectAddedToTurnEntryIds,
+  PI_ADDED_TO_TURN_CUSTOM_TYPE,
   shakePiSession,
   type PiShakeAgentLike,
   type PiShakeSessionManager,
@@ -116,7 +122,13 @@ import {
   PiMcpCredentialStore,
   probePiMcpServer,
 } from "./pi-mcp-oauth.ts";
+import {
+  createMcpSignInGuidanceExtension,
+  McpSignInTracker,
+  waitForMcpTools,
+} from "./pi-mcp-sign-in.ts";
 import { PiSharedStdioMcpPool } from "./pi-mcp-pool.ts";
+import { createPiStorageArea, readPiSessionHeader } from "./storage-area.ts";
 
 export function defaultMiraPiAgentDir(): string {
   const miraHome = process.env.MIRA_HOME?.trim() || path.join(os.homedir(), ".mira");
@@ -143,6 +155,52 @@ export function deriveEphemeralSessionId(affinityKey: string): string {
 // (e.g. Google AI Ultra plan) and Bedrock work in packaged builds as well as from source.
 registerBunOAuthFlows();
 setBedrockProviderModule(bedrockProviderModule);
+
+/**
+ * Scans `sessionsDir` flat for a `*.jsonl` transcript whose session header ID
+ * matches `sessionId`. Tries filenames containing `sessionId` first as a cheap
+ * shortcut, then falls back to scanning the remaining headers. Unreadable or
+ * corrupt files are skipped.
+ */
+async function findSessionFileByHeaderId(
+  sessionsDir: string,
+  sessionId: string,
+): Promise<string | undefined> {
+  let entries: string[];
+  try {
+    entries = await fs.promises.readdir(sessionsDir);
+  } catch {
+    return undefined;
+  }
+
+  const preferred: string[] = [];
+  const rest: string[] = [];
+  for (const name of entries) {
+    if (!name.endsWith(".jsonl")) {
+      continue;
+    }
+    const fullPath = path.join(sessionsDir, name);
+    if (name.includes(sessionId)) {
+      preferred.push(fullPath);
+    } else {
+      rest.push(fullPath);
+    }
+  }
+
+  for (const fullPath of preferred) {
+    const header = await readPiSessionHeader(fullPath);
+    if (header?.id === sessionId) {
+      return fullPath;
+    }
+  }
+  for (const fullPath of rest) {
+    const header = await readPiSessionHeader(fullPath);
+    if (header?.id === sessionId) {
+      return fullPath;
+    }
+  }
+  return undefined;
+}
 
 const SANITIZE_TAIL_WINDOWS = [64 * 1024, 256 * 1024, 1024 * 1024] as const;
 
@@ -340,6 +398,16 @@ export interface PiSessionLike {
       readonly streamingBehavior?: "steer" | "followUp";
     },
   ): Promise<unknown>;
+  steer?(
+    text: string,
+    images?: readonly PiPromptImage[],
+    options?: { readonly source?: string },
+  ): Promise<"handled" | "queued">;
+  clearQueue?(): {
+    readonly steering: readonly string[];
+    readonly followUp: readonly string[];
+  };
+  getFollowUpMessages?(): readonly string[];
   abort(): Promise<void>;
   abortRetry?(): void;
   setModel(model: unknown): Promise<void>;
@@ -421,6 +489,7 @@ const PI_CAPABILITIES: RuntimeCapabilities = {
   sessionResume: true,
   thinkingStream: true,
   approvalCallback: true,
+  approvalDenyReason: true,
   mcp: true,
   modelSwitching: true,
   modelProviders: true,
@@ -430,6 +499,8 @@ const PI_CAPABILITIES: RuntimeCapabilities = {
   listModels: true,
   modelRefresh: true,
   modelSwitchInTurn: true,
+  addToTurn: true,
+  addToTurnAttachments: true,
   permissionModes: ["review", "default", "auto", "turbo"],
   inProcessTools: true,
   builtinToolsOverridable: true,
@@ -1860,6 +1931,7 @@ class PiRuntimeSession implements RuntimeSession {
   private readonly onMarkExpectedPrefixReset?: (
     reason: ExpectedPrefixResetReason,
   ) => void;
+  private readonly onReconnectMcpServer?: (name: string) => Promise<readonly string[]>;
   private readonly onUpdatePromptCache?: (
     config: SessionPromptCacheConfig,
   ) => void;
@@ -1875,6 +1947,15 @@ class PiRuntimeSession implements RuntimeSession {
   private readonly sessionAllowedTools = new Set<string>();
   private readonly pendingApprovals = new Map<ApprovalRequestId, PendingApproval>();
   private activeQueue?: AsyncEventQueue<RuntimeEvent>;
+  private activeTurnToken?: object;
+  private addToTurnSeq = 0;
+  private readonly pendingMarkerFlushers: Array<() => void> = [];
+  private readonly pendingAddedMessages: Array<{
+    readonly messageId: string;
+    readonly piText: string;
+    readonly turnToken: object;
+    state: "pending" | "consumed" | "cleared";
+  }> = [];
   private activeModelId?: string;
   private fallbackPersistedTurnContextBlock?: string;
   private nextApprovalSeq = 0;
@@ -1903,6 +1984,7 @@ class PiRuntimeSession implements RuntimeSession {
       patch: RuntimePromptContextUpdate,
     ) => Promise<void> | void,
     onMarkExpectedPrefixReset?: (reason: ExpectedPrefixResetReason) => void,
+    onReconnectMcpServer?: (name: string) => Promise<readonly string[]>,
   ) {
     this.session = session;
     this.cwd = cwd;
@@ -1915,6 +1997,7 @@ class PiRuntimeSession implements RuntimeSession {
     this.onUpdateMcpServers = onUpdateMcpServers;
     this.onUpdatePromptContext = onUpdatePromptContext;
     this.onMarkExpectedPrefixReset = onMarkExpectedPrefixReset;
+    this.onReconnectMcpServer = onReconnectMcpServer;
     this.onUpdatePromptCache = onUpdatePromptCache;
     this.getBackgroundHoldUntil = getBackgroundHoldUntil;
     this.onPromptFinished = onPromptFinished;
@@ -2061,20 +2144,266 @@ class PiRuntimeSession implements RuntimeSession {
     }
   }
 
+  private clearPiSteeringQueue(): void {
+    const followUps = this.session.getFollowUpMessages?.();
+    if ((!followUps || followUps.length === 0) && typeof this.session.clearQueue === "function") {
+      this.session.clearQueue();
+      return;
+    }
+    const agent = this.session.agent as
+      | { clearSteeringQueue?(): void }
+      | undefined;
+    agent?.clearSteeringQueue?.();
+  }
+
+  private extractPiMessageText(content: unknown): string {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    const parts: string[] = [];
+    for (const block of content) {
+      if (
+        block &&
+        typeof block === "object" &&
+        (block as { type?: unknown }).type === "text" &&
+        typeof (block as { text?: unknown }).text === "string"
+      ) {
+        parts.push((block as { text: string }).text);
+      }
+    }
+    return parts.join("");
+  }
+
+  private flushPendingAddedMarkers(): void {
+    while (this.pendingMarkerFlushers.length > 0) {
+      const flush = this.pendingMarkerFlushers.shift()!;
+      flush();
+    }
+  }
+
+  private recordAddedToTurnMarker(consumedId: string, msg: object): void {
+    const sessionManager = this.session.sessionManager;
+    if (
+      !sessionManager ||
+      typeof sessionManager.appendCustomEntry !== "function"
+    ) {
+      return;
+    }
+    const writeMarker = (allowRoleFallback: boolean): boolean => {
+      const branch = sessionManager.getBranch();
+      const alreadyMarked = collectAddedToTurnEntryIds(branch);
+      let targetId: string | undefined;
+      // Match by message object identity first so identical texts never collide.
+      for (let i = branch.length - 1; i >= 0; i--) {
+        const entry = branch[i]!;
+        if (
+          entry.type === "message" &&
+          entry.message === msg &&
+          !alreadyMarked.has(entry.id)
+        ) {
+          targetId = entry.id;
+          break;
+        }
+      }
+      if (!targetId && allowRoleFallback) {
+        const firstUserId = branch.find(
+          (entry) => entry.type === "message" && entry.message?.role === "user",
+        )?.id;
+        for (let i = branch.length - 1; i >= 0; i--) {
+          const entry = branch[i]!;
+          if (
+            entry.type === "message" &&
+            entry.message?.role === "user" &&
+            entry.id !== firstUserId &&
+            !alreadyMarked.has(entry.id)
+          ) {
+            targetId = entry.id;
+            break;
+          }
+        }
+      }
+      if (!targetId) return false;
+      sessionManager.appendCustomEntry!(PI_ADDED_TO_TURN_CUSTOM_TYPE, {
+        messageId: consumedId,
+        targetEntryId: targetId,
+      });
+      return true;
+    };
+
+    // Real AgentSession appends the message synchronously right after emitting `message_end`.
+    // Only allow role-based fallback after the microtask so an unappended stub cannot match turn 0.
+    if (!writeMarker(false)) {
+      let done = false;
+      const flush = () => {
+        if (done) return;
+        done = true;
+        writeMarker(true);
+        const idx = this.pendingMarkerFlushers.indexOf(flush);
+        if (idx >= 0) this.pendingMarkerFlushers.splice(idx, 1);
+      };
+      this.pendingMarkerFlushers.push(flush);
+      queueMicrotask(flush);
+    }
+  }
+
+  private consumeMatchingAddedMessage(
+    turnToken: object,
+    content: unknown,
+  ): string | undefined {
+    const messageText = this.extractPiMessageText(content);
+    let idx = this.pendingAddedMessages.findIndex(
+      (entry) =>
+        entry.turnToken === turnToken &&
+        entry.state === "pending" &&
+        entry.piText === messageText,
+    );
+    if (idx === -1 && messageText.includes("\n\n")) {
+      idx = this.pendingAddedMessages.findIndex(
+        (entry) =>
+          entry.turnToken === turnToken &&
+          entry.state === "pending" &&
+          messageText.startsWith(`${entry.piText}\n\n`),
+      );
+    }
+    if (idx === -1) return undefined;
+    const [entry] = this.pendingAddedMessages.splice(idx, 1);
+    if (!entry) return undefined;
+    entry.state = "consumed";
+    return entry.messageId;
+  }
+
+  async addToTurn(
+    input: UserInput,
+    options?: RuntimeAddToTurnOptions,
+  ): Promise<RuntimeAddToTurnResult> {
+    if (this.disposed) {
+      throw new Error(`Session "${this.ref.sessionId}" is already disposed`);
+    }
+    if (typeof this.session.steer !== "function") {
+      throw new Error(`Runtime session "${this.ref.sessionId}" does not support addToTurn`);
+    }
+    const turnToken = this.activeTurnToken;
+    if (
+      !turnToken ||
+      !this.isPiStreamingNow() ||
+      this.isPiEmittingSettled() ||
+      Boolean(this.session.isCompacting)
+    ) {
+      return { status: "not_running" };
+    }
+    const prepared = await preparePiPromptInput(
+      input,
+      this.cwd,
+      this.skillNames,
+    );
+    if (this.disposed) {
+      throw new Error(`Session "${this.ref.sessionId}" is already disposed`);
+    }
+    if (
+      this.activeTurnToken !== turnToken ||
+      !this.isPiStreamingNow() ||
+      this.isPiEmittingSettled() ||
+      Boolean(this.session.isCompacting)
+    ) {
+      return { status: "not_running" };
+    }
+    const messageId =
+      options?.messageId ?? `pi-add-${++this.addToTurnSeq}-${Date.now()}`;
+    const entry = {
+      messageId,
+      piText: prepared.text,
+      turnToken,
+      state: "pending" as "pending" | "consumed" | "cleared",
+    };
+    this.pendingAddedMessages.push(entry);
+    try {
+      const outcome = await this.session.steer(
+        prepared.text,
+        prepared.images,
+        { source: "interactive" },
+      );
+      if (outcome === "handled") {
+        entry.state = "consumed";
+        const idx = this.pendingAddedMessages.indexOf(entry);
+        if (idx >= 0) this.pendingAddedMessages.splice(idx, 1);
+        return { status: "handled" };
+      }
+      if (entry.state === "consumed") {
+        return { status: "queued", messageId, emitsConsumedEvent: true };
+      }
+      if (
+        entry.state === "cleared" ||
+        this.activeTurnToken !== turnToken ||
+        !this.isPiStreamingNow()
+      ) {
+        const idx = this.pendingAddedMessages.indexOf(entry);
+        if (idx >= 0) this.pendingAddedMessages.splice(idx, 1);
+        entry.state = "cleared";
+        if (!this.isPiStreamingNow()) {
+          this.clearPiSteeringQueue();
+        }
+        return { status: "not_running" };
+      }
+      return { status: "queued", messageId, emitsConsumedEvent: true };
+    } catch (err: unknown) {
+      if (entry.state === "pending") {
+        const idx = this.pendingAddedMessages.indexOf(entry);
+        if (idx >= 0) this.pendingAddedMessages.splice(idx, 1);
+        entry.state = "cleared";
+      }
+      throw err;
+    }
+  }
+
   prompt(input: UserInput): AsyncIterable<RuntimeEvent> {
     if (this.disposed) {
       throw new Error(`Session "${this.ref.sessionId}" is already disposed`);
     }
 
     const queue = new AsyncEventQueue<RuntimeEvent>();
+    const turnToken = {};
     this.activeQueue = queue;
+    this.activeTurnToken = turnToken;
     const mapperState = createEventMapperState();
     let sawTurnEnd = false;
+    let initialUserMessageSeen = false;
+    let initialUserMessageRef: object | undefined;
+    const consumedUserMessages = new WeakMap<object, string>();
+    const pendingConsumedForEnd: string[] = [];
     let shortCircuitedRetryError: string | undefined;
     let emittedRetryStart = false;
 
     const unsubscribe = this.session.subscribe((rawEvent) => {
       const rawRec = rawEvent as unknown as Record<string, unknown>;
+      if (rawRec?.type === "message_start") {
+        const msg = rawRec.message as Record<string, unknown> | undefined;
+        if (msg?.role === "user") {
+          if (!initialUserMessageSeen) {
+            initialUserMessageSeen = true;
+            initialUserMessageRef = msg;
+          } else {
+            const consumedId = this.consumeMatchingAddedMessage(
+              turnToken,
+              msg.content,
+            );
+            if (consumedId) {
+              consumedUserMessages.set(msg, consumedId);
+              pendingConsumedForEnd.push(consumedId);
+              queue.push({ type: "input.consumed", messageId: consumedId });
+            }
+          }
+        }
+      }
+      if (rawRec?.type === "message_end") {
+        const msg = rawRec.message as Record<string, unknown> | undefined;
+        if (msg?.role === "user" && msg !== initialUserMessageRef) {
+          const consumedId =
+            consumedUserMessages.get(msg) ?? pendingConsumedForEnd.shift();
+          if (consumedId) {
+            consumedUserMessages.delete(msg);
+            this.recordAddedToTurnMarker(consumedId, msg);
+          }
+        }
+      }
       if (rawRec?.type === "auto_retry_start") {
         const retryMsg =
           typeof rawRec.errorMessage === "string"
@@ -2228,6 +2557,24 @@ class PiRuntimeSession implements RuntimeSession {
         if (this.activeQueue === queue) {
           this.activeQueue = undefined;
         }
+        if (this.activeTurnToken === turnToken) {
+          this.activeTurnToken = undefined;
+        }
+        let clearedAnyAdded = false;
+        for (let i = this.pendingAddedMessages.length - 1; i >= 0; i--) {
+          const entry = this.pendingAddedMessages[i]!;
+          if (entry.turnToken === turnToken) {
+            if (entry.state === "pending") {
+              entry.state = "cleared";
+              clearedAnyAdded = true;
+            }
+            this.pendingAddedMessages.splice(i, 1);
+          }
+        }
+        if (clearedAnyAdded && !this.isPiStreamingNow()) {
+          this.clearPiSteeringQueue();
+        }
+        this.flushPendingAddedMarkers();
         try {
           this.onPromptFinished?.();
         } catch {
@@ -2317,6 +2664,13 @@ class PiRuntimeSession implements RuntimeSession {
     await this.session.updateMcpServers?.(mcpServers);
   }
 
+  async reconnectMcpServer(name: string): Promise<readonly string[]> {
+    if (this.disposed) {
+      throw new Error(`Session "${this.ref.sessionId}" is already disposed`);
+    }
+    return (await this.onReconnectMcpServer?.(name)) ?? [];
+  }
+
   async updatePromptContext(patch: RuntimePromptContextUpdate): Promise<void> {
     if (this.disposed) {
       throw new Error(`Session "${this.ref.sessionId}" is already disposed`);
@@ -2343,17 +2697,30 @@ class PiRuntimeSession implements RuntimeSession {
     }
     const normalizedKeep = Math.max(0, Math.floor(keepTurns));
     this.fallbackPersistedTurnContextBlock = undefined;
-    if (typeof this.session.rewindToTurn === "function") {
+    this.flushPendingAddedMarkers();
+    const branch = this.session.sessionManager?.getBranch?.();
+    const addedEntryIds = branch
+      ? collectAddedToTurnEntryIds(branch)
+      : new Set<string>();
+    // If added-to-turn entries exist on the branch, navigate directly using Mira's persisted
+    // markers so a generic `session.rewindToTurn` cannot miscount them as new turns.
+    if (
+      typeof this.session.rewindToTurn === "function" &&
+      !(
+        addedEntryIds.size > 0 &&
+        branch &&
+        typeof this.session.navigateTree === "function"
+      )
+    ) {
       await this.session.rewindToTurn(normalizedKeep);
       return;
     }
-    if (
-      this.session.sessionManager &&
-      typeof this.session.navigateTree === "function"
-    ) {
-      const branch = this.session.sessionManager.getBranch();
+    if (branch && typeof this.session.navigateTree === "function") {
       const userEntries = branch.filter(
-        (entry) => entry.type === "message" && entry.message?.role === "user",
+        (entry) =>
+          entry.type === "message" &&
+          entry.message?.role === "user" &&
+          !addedEntryIds.has(entry.id),
       );
       if (normalizedKeep < userEntries.length) {
         const target = userEntries[normalizedKeep]!;
@@ -2568,6 +2935,39 @@ export class PiRuntime implements AgentRuntime {
       source: "bundled",
       state: "ready",
     };
+  }
+
+  storageArea(): StorageArea {
+    return createPiStorageArea({
+      runtimeId: this.id,
+      agentDir: this.agentDir,
+      isActiveSession: (sessionId, fullPath, realPath) => {
+        if (this.activeSessions.has(sessionId)) {
+          return true;
+        }
+        for (const activeId of this.activeSessions.keys()) {
+          const activeFile = this.sessionFileById.get(activeId);
+          if (!activeFile) continue;
+          const resolvedActive = path.resolve(activeFile);
+          if (resolvedActive === fullPath || resolvedActive === realPath) {
+            return true;
+          }
+        }
+        return false;
+      },
+      getCachedSessionFile: (sessionId) => this.sessionFileById.get(sessionId),
+      clearSessionFileCache: (sessionId, removedPath) => {
+        this.sessionFileById.delete(sessionId);
+        if (removedPath) {
+          const normalized = path.resolve(removedPath);
+          for (const [id, cached] of this.sessionFileById) {
+            if (path.resolve(cached) === normalized) {
+              this.sessionFileById.delete(id);
+            }
+          }
+        }
+      },
+    });
   }
 
   async dispose(): Promise<void> {
@@ -3110,7 +3510,14 @@ export class PiRuntime implements AgentRuntime {
     let applyMcpServersUpdate:
       | ((nextSpecs: readonly RuntimeMcpServerSpec[]) => void)
       | undefined;
+    let reconnectMcpServer:
+      | ((name: string) => Promise<readonly string[]>)
+      | undefined;
     if (!isExplicitToolless && !opts.ephemeral) {
+      const signInTracker = new McpSignInTracker();
+      const canRequestSignIn = Boolean(
+        opts.tools?.some((t) => t.name === MCP_SIGN_IN_TOOL_NAME),
+      );
       extensionFactories.push(
         createMcpExtension({
           loadConfig: () => ({
@@ -3118,13 +3525,17 @@ export class PiRuntime implements AgentRuntime {
             autoEnableCodemode: false,
             errors: [],
           }),
-          createTransport: this.mcpStdioPool.createTransport,
+          createTransport: signInTracker.wrap(this.mcpStdioPool.createTransport),
           credentials: this.mcpCredentials.asExtensionCredentials(),
           logPath: path.join(this.agentDir, "mcp.log"),
         }),
       );
+      if (canRequestSignIn) {
+        extensionFactories.push(createMcpSignInGuidanceExtension(signInTracker));
+      }
       const miraMcpBridgeExtension: ExtensionFactory = (pi) => {
         const currentConfigs = new Map<string, string>();
+        const configs = new Map<string, PiMcpServerConfig>();
         const syncSpecs = (specs: readonly RuntimeMcpServerSpec[]) => {
           const nextEntries = new Map<string, PiMcpServerEntry>();
           for (const spec of specs) {
@@ -3137,6 +3548,8 @@ export class PiRuntime implements AgentRuntime {
             if (!nextEntries.has(prevName)) {
               pi.unregisterMcpServer(prevName);
               currentConfigs.delete(prevName);
+              configs.delete(prevName);
+              signInTracker.delete(prevName);
             }
           }
           for (const [name, entry] of nextEntries) {
@@ -3144,8 +3557,21 @@ export class PiRuntime implements AgentRuntime {
             if (currentConfigs.get(name) !== serialized) {
               pi.registerMcpServer(name, entry.config);
               currentConfigs.set(name, serialized);
+              configs.set(name, entry.config);
             }
           }
+        };
+        reconnectMcpServer = async (name) => {
+          const config = configs.get(name);
+          if (!config) return [];
+          signInTracker.delete(name);
+          pi.unregisterMcpServer(name);
+          // PI compares the registered servers when it handles the change, so
+          // the removal must be handled before the server is registered again.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          if (configs.get(name) !== config) return [];
+          pi.registerMcpServer(name, config);
+          return waitForMcpTools(pi, name, () => signInTracker.has(name));
         };
         syncSpecs(opts.mcpServers ?? []);
         applyMcpServersUpdate = syncSpecs;
@@ -3916,6 +4342,7 @@ export class PiRuntime implements AgentRuntime {
       (reason) => {
         this.cacheTracker.markExpectedReset(rawSessionId, reason);
       },
+      reconnectMcpServer,
     );
     wrappedRef = wrapped;
     this.activeSessions.set(wrapped.ref.sessionId, wrapped);
@@ -3973,13 +4400,7 @@ export class PiRuntime implements AgentRuntime {
         ? cachedFile
         : SessionManager.findById(targetCwd, ref.sessionId, sessionsDir);
     if (!sessionFile) {
-      const all = await SessionManager.listAll(sessionsDir).catch(() => []);
-      for (const entry of all) {
-        if (entry.id && entry.path) {
-          this.rememberSessionFile(entry.id, entry.path);
-        }
-      }
-      sessionFile = this.sessionFileById.get(ref.sessionId);
+      sessionFile = await findSessionFileByHeaderId(sessionsDir, ref.sessionId);
     }
     if (!sessionFile || !fs.existsSync(sessionFile)) {
       this.sessionFileById.delete(ref.sessionId);

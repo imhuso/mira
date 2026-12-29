@@ -1,3 +1,4 @@
+import type { ApprovalEffects } from "@mira/ui-api";
 import {
   classifyTool,
   extractCompactArgs,
@@ -79,6 +80,32 @@ export function assessApprovalRisk(
   return "normal";
 }
 
+export interface MergeApprovalDetail {
+  readonly prNumber: number;
+  readonly headSha: string;
+  readonly rules: readonly string[];
+  readonly htmlUrl?: string;
+  readonly summary?: string;
+}
+
+export function parseMergeApprovalDetail(detail: unknown): MergeApprovalDetail | null {
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return null;
+  const rec = detail as Record<string, unknown>;
+  if (rec.kind !== "merge-approval") return null;
+  if (typeof rec.prNumber !== "number" || typeof rec.headSha !== "string") return null;
+  return {
+    prNumber: rec.prNumber,
+    headSha: rec.headSha,
+    rules: Array.isArray(rec.rules)
+      ? rec.rules.filter((r): r is string => typeof r === "string" && r.trim() !== "")
+      : [],
+    ...(typeof rec.htmlUrl === "string" ? { htmlUrl: rec.htmlUrl } : {}),
+    ...(typeof rec.summary === "string" && rec.summary.trim()
+      ? { summary: rec.summary }
+      : {}),
+  };
+}
+
 export function intentKeyForKind(kind: ToolKind): string {
   switch (kind) {
     case "bash":
@@ -104,11 +131,43 @@ export function intentKeyForKind(kind: ToolKind): string {
   }
 }
 
+export interface ApprovalOptions {
+  readonly grant: "tool" | "request" | "site";
+  /** A session grant covers more than allowing once. */
+  readonly session: boolean;
+  /** Allowing always saves something a session grant does not. */
+  readonly always: boolean;
+  /** Denying with a note differs from a plain deny. */
+  readonly instruct: boolean;
+}
+
+/** Which approval choices have distinct effects for this request. */
+export function approvalOptions(detail: unknown): ApprovalOptions {
+  const effects: ApprovalEffects = isRecord(detail) ? detail : {};
+  const grant = effects.approvalGrant ?? "tool";
+  return {
+    grant,
+    session: grant === "tool",
+    always: grant === "site",
+    instruct: !effects.approvalNoteDropped,
+  };
+}
+
+/** `detail` without the Core markers, for showing the request itself. */
+export function stripApprovalEffects(detail: unknown): unknown {
+  if (!isRecord(detail) || !("approvalGrant" in detail || "approvalNoteDropped" in detail)) {
+    return detail;
+  }
+  const { approvalGrant: _grant, approvalNoteDropped: _note, ...rest } = detail;
+  return rest;
+}
+
 export function parseApprovalInfo(
   action: string,
-  detail: unknown,
+  requestDetail: unknown,
   cwd?: string,
 ): ParsedApprovalInfo {
+  const detail = stripApprovalEffects(requestDetail);
   let rawToolName = action.trim() || "tool";
   let rawInput: unknown = detail;
   let mode: ParsedApprovalInfo["mode"];
@@ -192,9 +251,20 @@ export type DecisionSurface = "docked" | "inline" | "sheet";
 export const APPROVAL_BLOCKING_OVERLAY_SELECTOR =
   '[data-blocking-overlay="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], .cm-panel.cm-search';
 
+const UNSENT_DRAFT_SELECTOR = '[data-has-draft="true"]';
+
+/**
+ * Whether a field on screen (the composer or a card's reply field) holds unsent text, so Escape
+ * does not deny while the user is writing.
+ */
+export function hasUnsentDraft(): boolean {
+  return document.querySelector(UNSENT_DRAFT_SELECTOR) !== null;
+}
+
 export type ApprovalShortcutResult =
   | { readonly kind: "allow"; readonly scope: "once" | "session" }
   | { readonly kind: "deny" }
+  | { readonly kind: "click-required" }
   | null;
 
 export interface ApprovalShortcutKeyEvent {
@@ -217,17 +287,40 @@ export interface ApprovalShortcutContext {
   readonly inComposer?: boolean;
   /** Whether focus is inside the main composer and it currently has no draft text or attachments. */
   readonly inEmptyComposer?: boolean;
+  /** Whether the composer or the card's reply field holds unsent text, wherever the focus is. */
+  readonly hasDraft?: boolean;
+  /** Whether this approval may only be allowed by clicking (see `approvalRequiresClick`). */
+  readonly clickRequired?: boolean;
   /** Whether focus is on a native interactive control (button/link/select) that owns Enter. */
   readonly inInteractive?: boolean;
+}
+
+/**
+ * Merges, high-risk operations and approvals reserved for the user (`detail.userOnly`, set by the
+ * hard gate in Core) are only allowed by using the button on the card, never by a global shortcut
+ * that also fires when the user meant something else.
+ */
+export function approvalRequiresClick(item: {
+  readonly action: string;
+  readonly detail: unknown;
+}): boolean {
+  const { detail } = item;
+  if (isRecord(detail) && (detail.kind === "merge-approval" || detail.userOnly === true)) {
+    return true;
+  }
+  return parseApprovalInfo(item.action, item.detail).risk === "high";
 }
 
 /**
  * Resolves keyboard shortcuts for the active pending approval card:
  * - Enter -> Approve once (when not typing in a non-empty editor or focusing a button)
  * - Shift+Enter -> Allow for session (same guard)
- * - Esc -> Deny (when no blocking overlay or non-composer input owns Esc)
+ * - Esc -> Deny (when nothing is typed and no blocking overlay or other input owns Esc)
  * - Cmd/Ctrl+Enter & Shift+Cmd/Ctrl+Enter -> Approve / Allow session (also works inside composer)
  * - Cmd/Ctrl+Backspace -> Deny (legacy alias when not in editable input)
+ *
+ * With `clickRequired` the approving chords resolve to `click-required`: callers swallow them, so
+ * they neither approve nor fall through to another action such as sending the draft.
  */
 export function resolveApprovalShortcut(
   e: ApprovalShortcutKeyEvent,
@@ -246,15 +339,16 @@ export function resolveApprovalShortcut(
   if (e.key === "Enter") {
     if (hasMod) {
       if (inEditable && !inComposer) return null;
-      return { kind: "allow", scope: e.shiftKey ? "session" : "once" };
+    } else {
+      if (inInteractive) return null;
+      if (inEditable && !inEmptyComposer) return null;
     }
-    if (inInteractive) return null;
-    if (inEditable && !inEmptyComposer) return null;
+    if (ctx.clickRequired) return { kind: "click-required" };
     return { kind: "allow", scope: e.shiftKey ? "session" : "once" };
   }
 
   if (e.key === "Escape" && !hasMod && !e.shiftKey) {
-    if (inEditable && !inComposer) return null;
+    if (ctx.hasDraft || (inEditable && !inEmptyComposer)) return null;
     return { kind: "deny" };
   }
 

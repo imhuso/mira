@@ -2,16 +2,23 @@ import { execFile } from "node:child_process";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ThinkingLevel } from "@mira/runtime-api";
+import type { CallerContext } from "@mira/ui-api";
 import {
   KEYBINDING_ACTIONS,
   MEMORY_CONFIG_KEY_METADATA,
   PROMPT_TEMPLATE_IDS,
   UNIFIED_NAMESPACE_ROOTS,
+  coerceValueForSchema,
   configKeySetCommand,
+  isStorageRetentionPolicyLoosened,
   listConfigKeyMetadata,
+  lookupFieldSchema,
+  resolveStorageConfig,
+  unifiedNamespacesSchema,
   type UnifiedNamespaceRoot,
   type WritableConfigScope,
 } from "../config/index.ts";
+import { assertUserOnlyAction } from "../unattended-attribution.ts";
 import {
   BUILTIN_CODE_FONTS,
   BUILTIN_COLOR_THEMES,
@@ -36,6 +43,7 @@ import {
   isValidPermissionMode,
   isValidProjectSortOrder,
   isValidThemeMode,
+  normalizeTopbarConfig,
   isValidThinkingLevel,
   MAX_COMPACTION_KEEP_RECENT_TOKENS,
   MAX_COMPACTION_THRESHOLD_PERCENT,
@@ -80,6 +88,64 @@ import { isRecord, requireString } from "./params.ts";
 import { RpcParamError, type RpcContext } from "./types.ts";
 
 let systemFontFamiliesCache: Promise<readonly string[]> | undefined;
+
+function assertStorageConfigWriteAllowed(
+  ctx: RpcContext,
+  action: "set" | "unset",
+  key: string,
+  rawVal: unknown,
+  caller: CallerContext | undefined,
+  invokerSessionId: string | undefined,
+): void {
+  if (key !== "storage" && !key.startsWith("storage.")) {
+    return;
+  }
+  const currentConfig = resolveStorageConfig(ctx.getConfigStore().read().storage);
+  const current = currentConfig.retention;
+  const simulated: Record<string, unknown> = structuredClone({
+    storage: currentConfig,
+  });
+  const segments = key.split(".").filter(Boolean);
+  if (action === "set") {
+    const fieldSchema = lookupFieldSchema(unifiedNamespacesSchema, key);
+    if (!fieldSchema) {
+      return;
+    }
+    const coerced = coerceValueForSchema(fieldSchema, rawVal);
+    const parsed = fieldSchema.safeParse(coerced);
+    if (!parsed.success) {
+      return;
+    }
+    let cursor = simulated;
+    for (let i = 0; i < segments.length - 1; i++) {
+      const seg = segments[i]!;
+      const next = cursor[seg];
+      if (!next || typeof next !== "object" || Array.isArray(next)) {
+        cursor[seg] = {};
+      }
+      cursor = cursor[seg] as Record<string, unknown>;
+    }
+    cursor[segments[segments.length - 1]!] = parsed.data;
+  } else {
+    let cursor: Record<string, unknown> | undefined = simulated;
+    for (let i = 0; i < segments.length - 1; i++) {
+      const seg = segments[i]!;
+      const next = cursor[seg];
+      if (!next || typeof next !== "object" || Array.isArray(next)) {
+        cursor = undefined;
+        break;
+      }
+      cursor = next as Record<string, unknown>;
+    }
+    if (cursor) {
+      delete cursor[segments[segments.length - 1]!];
+    }
+  }
+  const next = resolveStorageConfig(simulated.storage).retention;
+  if (isStorageRetentionPolicyLoosened(current, next)) {
+    assertUserOnlyAction(caller, invokerSessionId, "扩大自动清理范围");
+  }
+}
 
 function runText(file: string, args: readonly string[]): Promise<string> {
   // Executor form: tsconfig lib predates Promise.withResolvers.
@@ -221,6 +287,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
           typeof cfg.compactStream === "boolean" ? cfg.compactStream : true,
         secretaryWidth:
           normalizeSecretaryWidth(cfg.secretaryWidth) ?? DEFAULT_SECRETARY_WIDTH,
+        topbar: cfg.topbar ?? null,
         defaultUseWorktree:
           typeof cfg.defaultUseWorktree === "boolean"
             ? cfg.defaultUseWorktree
@@ -267,6 +334,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
             "promptCache.idleMaxMinutes": promptCache.idleMaxMinutes,
             notifications: notif,
             "notifications.enabled": notif.enabled,
+            "notifications.desktop": notif.desktop,
             "notifications.events.needsInput": notif.events.needsInput,
             "notifications.events.done": notif.events.done,
             "notifications.events.error": notif.events.error,
@@ -275,6 +343,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
             "notifications.suppressWhenFocused": notif.suppressWhenFocused,
             "notifications.mergeWindowSec": notif.mergeWindowSec,
             "notifications.sound": notif.sound,
+            "models.redirects": cfg.models?.redirects ?? [],
             "automations.maxTokensPerDay": cfg.automations?.maxTokensPerDay ?? null,
             "automations.budgetWeights": budgetWeights,
             "automations.budgetWeights.cacheRead": budgetWeights.cacheRead,
@@ -398,6 +467,14 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
         scope,
         caller,
         ctx.devices.getRemoteConfig().scopes,
+      );
+      assertStorageConfigWriteAllowed(
+        ctx,
+        "set",
+        key,
+        rawVal,
+        caller,
+        parseOptionalString(p.invokerSessionId),
       );
 
       if (unified) {
@@ -701,6 +778,35 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
             normalized === DEFAULT_SECRETARY_WIDTH ? undefined : normalized,
         }));
         const payload = { ok: true, key: "secretaryWidth", value: normalized };
+        ctx.kernel.events.emit("config.updated", payload);
+        return payload;
+      }
+
+      if (key === "topbar") {
+        let candidate: unknown = rawVal;
+        if (typeof rawVal === "string" && rawVal.trim()) {
+          try {
+            candidate = JSON.parse(rawVal);
+          } catch {
+            // Falls through to the shape error below.
+          }
+        }
+        const reset = candidate === null || candidate === "";
+        const normalized = reset ? undefined : normalizeTopbarConfig(candidate);
+        if (!reset && !normalized) {
+          throw new AppError(
+            "INVALID_CONFIG_VALUE",
+            -32602,
+            'Invalid topbar: expected {"bar": [ids], "menu": [ids]}, or null for the default layout',
+            { key, value: rawVal },
+          );
+        }
+        const next =
+          normalized && normalized.bar.length + normalized.menu.length > 0
+            ? normalized
+            : undefined;
+        store.update((cur) => ({ ...cur, topbar: next }));
+        const payload = { ok: true, key: "topbar", value: next ?? null };
         ctx.kernel.events.emit("config.updated", payload);
         return payload;
       }
@@ -1655,6 +1761,14 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
         caller,
         ctx.devices.getRemoteConfig().scopes,
       );
+      assertStorageConfigWriteAllowed(
+        ctx,
+        "unset",
+        key,
+        undefined,
+        caller,
+        parseOptionalString(p.invokerSessionId),
+      );
 
       if (unified) {
         try {
@@ -1697,6 +1811,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
         "showTurnMetrics",
         "compactStream",
         "secretaryWidth",
+        "topbar",
         "defaultUseWorktree",
         "worktreeDir",
         "permissionMode",
@@ -1852,6 +1967,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
           val: cfg.secretaryWidth,
           def: DEFAULT_SECRETARY_WIDTH,
         },
+        topbar: { val: cfg.topbar, def: null },
         defaultUseWorktree: { val: cfg.defaultUseWorktree, def: true },
         permissionMode: { val: cfg.permissionMode, def: "default" },
         thinkingLevel: { val: cfg.thinkingLevel, def: "medium" },
@@ -3134,6 +3250,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
     domain: "shortcut",
     action: "reset",
     kind: "command",
+    destructive: true,
     description: "Reset one or all keyboard shortcuts back to defaults",
     positionalArgs: ["action"],
     inputSchema: {
