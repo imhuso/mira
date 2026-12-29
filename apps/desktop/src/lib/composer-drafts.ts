@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import type {
   ComposerAttachmentItem,
   LineReviewComment,
+  QuoteItem,
   ReferencedSessionChip,
 } from "./draft-items.ts";
 import { readLastActiveSessionId } from "./session-drafts.ts";
@@ -16,10 +17,11 @@ export interface ComposerDraft {
   readonly attachments: readonly ComposerAttachmentItem[];
   readonly references: readonly ReferencedSessionChip[];
   readonly comments: readonly LineReviewComment[];
+  readonly quotes: readonly QuoteItem[];
   readonly updatedAt: number;
 }
 
-export type DraftListField = "attachments" | "references" | "comments";
+export type DraftListField = "attachments" | "references" | "comments" | "quotes";
 
 const DRAFTS_KEY = ["mira", "composerDrafts", "v1"].join(".");
 /** Written by earlier versions right before restarting for an update. */
@@ -33,6 +35,7 @@ const EMPTY: ComposerDraft = {
   attachments: [],
   references: [],
   comments: [],
+  quotes: [],
   updatedAt: 0,
 };
 
@@ -98,6 +101,10 @@ function parse(raw: string | null): Map<string, ComposerDraft> {
           entry.comments,
           (item) => typeof item.id === "string" && typeof item.comment === "string",
         ),
+        quotes: list<QuoteItem>(
+          entry.quotes,
+          (item) => typeof item.id === "string" && typeof item.text === "string",
+        ),
         updatedAt: typeof entry.updatedAt === "number" ? entry.updatedAt : 0,
       });
     }
@@ -140,6 +147,7 @@ function toStored(draft: ComposerDraft): object {
       ? { references: draft.references.slice(0, MAX_STORED_ITEMS) }
       : {}),
     ...(comments.length > 0 ? { comments } : {}),
+    ...(draft.quotes.length > 0 ? { quotes: draft.quotes.slice(0, MAX_STORED_ITEMS) } : {}),
   };
 }
 
@@ -181,7 +189,8 @@ function write(scope: string, patch: Partial<ComposerDraft>): void {
     !next.text &&
     next.attachments.length === 0 &&
     next.references.length === 0 &&
-    next.comments.length === 0
+    next.comments.length === 0 &&
+    next.quotes.length === 0
   ) {
     if (!drafts.delete(scope)) return;
   } else {
