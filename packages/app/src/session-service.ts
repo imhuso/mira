@@ -531,6 +531,7 @@ interface AgentServiceLike {
   }): ReadonlyArray<{
     readonly status: string;
     readonly name?: string;
+    readonly childSessionId?: string;
     readonly lastActivityAt?: number;
     readonly stalled?: boolean;
   }>;
@@ -3005,7 +3006,9 @@ export class SessionService {
     const prevTick = this.lastStallMonitorTickAt;
     this.lastStallMonitorTickAt = now;
     if (prevTick !== undefined && now - prevTick > STALL_SLEEP_GAP_MS) {
-      const sleepMs = Math.max(0, now - prevTick - STALL_CHECK_INTERVAL_MS);
+      // Pause across the entire missed interval so short stallMinutes (e.g. 1m)
+      // cannot falsely fire immediately upon waking from sleep.
+      const sleepMs = Math.max(0, now - prevTick);
       if (sleepMs > 0) {
         for (const managed of this.sessions.values()) {
           if (managed.status !== "running" || managed.isStalled) continue;
@@ -3487,35 +3490,78 @@ export class SessionService {
         }
         continue;
       }
-      if (managed.isStalled) continue;
-      let effectiveLastEventAt = managed.activity.lastEventAt;
+      const waitingHeavy = getWaitingHeavySessionIds();
+      let descendantWaitingApproval = false;
+      let descendantWaitingHeavy = false;
+      let latestProgressAt: number | undefined;
       if (agents) {
-        const childAgents = agents.listAgents({ sessionId: managed.id });
-        if (childAgents.some((a) => a.status === "waiting_approval")) {
-          continue;
-        }
-        let latestProgressAt: number | undefined;
-        for (const agent of childAgents) {
-          if (
-            agent.status === "running" &&
-            agent.stalled !== true &&
-            typeof agent.lastActivityAt === "number" &&
-            Number.isFinite(agent.lastActivityAt)
-          ) {
+        const visited = new Set<string>([managed.id]);
+        const queue: string[] = [managed.id];
+        while (queue.length > 0) {
+          const parentId = queue.shift()!;
+          const childAgents = agents.listAgents({ sessionId: parentId });
+          for (const agent of childAgents) {
+            if (agent.status === "waiting_approval") {
+              descendantWaitingApproval = true;
+              break;
+            }
             if (
-              latestProgressAt === undefined ||
-              agent.lastActivityAt > latestProgressAt
+              agent.status === "running" &&
+              agent.childSessionId &&
+              waitingHeavy?.has(agent.childSessionId)
+            ) {
+              descendantWaitingHeavy = true;
+            }
+            if (
+              agent.status === "running" &&
+              agent.stalled !== true &&
+              typeof agent.lastActivityAt === "number" &&
+              Number.isFinite(agent.lastActivityAt) &&
+              (latestProgressAt === undefined ||
+                agent.lastActivityAt > latestProgressAt)
             ) {
               latestProgressAt = agent.lastActivityAt;
             }
+            if (agent.childSessionId && !visited.has(agent.childSessionId)) {
+              visited.add(agent.childSessionId);
+              queue.push(agent.childSessionId);
+            }
           }
+          if (descendantWaitingApproval) break;
         }
-        if (latestProgressAt !== undefined) {
-          effectiveLastEventAt = Math.max(
-            effectiveLastEventAt,
-            Math.min(now, latestProgressAt),
-          );
+      }
+      if (descendantWaitingApproval) {
+        if (managed.isStalled) {
+          this.clearStallState(managed);
+          this.refreshActivity(managed, now, true);
         }
+        continue;
+      }
+      if (descendantWaitingHeavy) {
+        // A descendant waiting for a heavy-task slot does not count as stalled;
+        // clear any stale stall and pin the clock so it restarts fresh when the wait ends.
+        if (managed.isStalled) {
+          this.clearStallState(managed);
+          this.refreshActivity(managed, now, true);
+        } else if (now > managed.activity.lastEventAt) {
+          this.refreshActivity(managed, now, true);
+        }
+        continue;
+      }
+      if (managed.isStalled) {
+        const stalledAt = managed.stalledAt ?? managed.activity.lastEventAt;
+        if (latestProgressAt !== undefined && latestProgressAt > stalledAt) {
+          this.clearStallState(managed);
+          this.refreshActivity(managed, Math.min(now, latestProgressAt), true);
+        }
+        continue;
+      }
+      let effectiveLastEventAt = managed.activity.lastEventAt;
+      if (latestProgressAt !== undefined) {
+        effectiveLastEventAt = Math.max(
+          effectiveLastEventAt,
+          Math.min(now, latestProgressAt),
+        );
       }
       const idleMs = now - effectiveLastEventAt;
       if (idleMs >= stallThresholdMs) {
@@ -14090,6 +14136,7 @@ export class SessionService {
       target.archivedAt = now;
       target.interrupted = undefined;
       target.interruptReason = undefined;
+      this.clearStallState(target);
       if (target.parentSessionId) {
         const droppedKey =
           target.prefixSnapshotBlobKey ??
@@ -16792,6 +16839,9 @@ export class SessionService {
 
           if (event.type === "compaction.end") {
             managed.runtimeCompacting = false;
+            if (managed.activity.state === "stalled") {
+              this.refreshActivity(managed, eventNow, true);
+            }
           }
 
           if (event.type === "compaction.end" && !event.error) {
@@ -21429,6 +21479,7 @@ export class SessionService {
     }
     managed.status = "disposed";
     managed.pendingHandoffSettlement = undefined;
+    this.clearStallState(managed);
     this.clearCoreApprovalsForSession(sessionId, "Session disposed");
     this.clearApprovalTimeoutsForSession(sessionId);
     if (!options?.keepPersisted) {

@@ -11,7 +11,11 @@ import type {
   UserInput,
 } from "@mira/runtime-api";
 import type { Store, StoredEvent } from "@mira/store-api";
-import type { AttentionChangedPayload } from "@mira/ui-api";
+import type {
+  AttentionChangedPayload,
+  SecretaryConfigView,
+  SecretaryDispatchReportedPayload,
+} from "@mira/ui-api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ATTENTION_CHANGED_TOPIC,
@@ -20,8 +24,12 @@ import {
   SessionService,
   type AgentService,
   type AutomationService,
+  type NotificationService,
+  type SessionInboxService,
   type UnattendedService,
 } from "../src/index.ts";
+import { DispatchService } from "../src/secretary/dispatch-service.ts";
+import { ReportBridge } from "../src/secretary/report-bridge.ts";
 
 function createMemoryStore(): Store {
   const kv = new Map<string, unknown>();
@@ -205,8 +213,11 @@ interface CapturedNotification {
 
 function createHarness(options: {
   readonly language?: "en" | "zh-CN";
+  readonly stallMinutes?: number;
   readonly agents?: ReadonlyArray<{
     readonly status: string;
+    readonly parentSessionId?: string;
+    readonly childSessionId?: string;
     readonly lastActivityAt?: number;
     readonly stalled?: boolean;
   }>;
@@ -220,18 +231,36 @@ function createHarness(options: {
   configStore.update((cur) => ({
     ...cur,
     language: options.language ?? "en",
-    session: { ...cur.session, stallMinutes: 10 },
+    session: { ...cur.session, stallMinutes: options.stallMinutes ?? 10 },
   }));
 
   const controlled = createControlledRuntime();
   const notified: CapturedNotification[] = [];
-  const childAgents = {
+  const childAgents: {
+    items: Array<{
+      readonly status: string;
+      readonly parentSessionId?: string;
+      readonly childSessionId?: string;
+      readonly lastActivityAt?: number;
+      readonly stalled?: boolean;
+    }>;
+  } = {
     items: options.agents ? [...options.agents] : [],
   };
+  const heavyWaiting: {
+    items: Array<{ readonly sessionId: string }>;
+  } = { items: [] };
 
   kernel.services.register("runtime", controlled.runtime);
   kernel.services.register("store", store);
   kernel.services.register("mira.config.store", configStore);
+  kernel.services.register(
+    "heavyTasks",
+    {
+      snapshot: () => ({ waiting: heavyWaiting.items }),
+    },
+    "core",
+  );
   kernel.services.register(
     "notifications",
     {
@@ -246,7 +275,14 @@ function createHarness(options: {
   kernel.services.register(
     "agents",
     {
-      listAgents: () => childAgents.items,
+      listAgents: (query?: { readonly sessionId?: string }) =>
+        childAgents.items.filter((a) =>
+          query?.sessionId
+            ? a.parentSessionId !== undefined
+              ? a.parentSessionId === query.sessionId
+              : true
+            : true,
+        ),
       countActiveSubagents: () =>
         childAgents.items.filter((a) => a.status === "running").length,
     },
@@ -283,6 +319,7 @@ function createHarness(options: {
     notified,
     changed,
     childAgents,
+    heavyWaiting,
     nextTurn: controlled.nextTurn,
     async dispose() {
       attention.dispose();
@@ -459,6 +496,10 @@ describe("stalled root session attention", () => {
       );
       expect(await h.attention.list({ kind: "stalled" })).toHaveLength(0);
 
+      // Unarchiving after archive must not resurrect a stale stalled item.
+      h.sessions.unarchiveSession(created.id);
+      expect(await h.attention.list({ kind: "stalled" })).toHaveLength(0);
+
       turn.end();
       await running.catch(() => {});
     } finally {
@@ -466,7 +507,44 @@ describe("stalled root session attention", () => {
     }
   });
 
-  it("excludes pending approvals, progressing teammates, compaction, and host sleep from stall detection", async () => {
+  it("stops the stalled turn via the abort action and removes the item", async () => {
+    const t0 = Date.parse("2026-12-29T10:00:00.000Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t0);
+
+    const dir = makeDir();
+    const h = createHarness({ dir, cwd: dir });
+    try {
+      const created = await h.sessions.createSession({ cwd: dir });
+      const turn = h.nextTurn();
+      const running = h.sessions.beginPrompt(created.id, { text: "stuck" });
+      turn.push({ type: "tool.start", id: "t1", name: "bash", input: { command: "hang" } });
+      await waitFor(
+        () => h.sessions.getSessionStatus(created.id).activity.state === "tool",
+      );
+
+      const tStall = t0 + 11 * 60_000;
+      vi.setSystemTime(tStall);
+      expect(h.sessions.checkStalledSessions(tStall)).toEqual([created.id]);
+      const items = await h.attention.list({ kind: "stalled" });
+      expect(items).toHaveLength(1);
+      await h.attention.refreshAndEmit();
+
+      const stop = items[0]!.actions.find((a) => a.id === "stop")!;
+      expect(stop).toMatchObject({ command: "session.abort", destructive: true });
+      await h.sessions.abort(String(stop.params.sessionId));
+      await running.catch(() => {});
+
+      await waitFor(() =>
+        h.changed.some((e) => e.removedIds.includes(items[0]!.id)),
+      );
+      expect(await h.attention.list({ kind: "stalled" })).toHaveLength(0);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it("excludes pending approvals, progressing descendants, compaction, retry waits, and host sleep from stall detection", async () => {
     const t0 = Date.parse("2026-12-29T10:00:00.000Z");
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(t0);
@@ -489,16 +567,38 @@ describe("stalled root session attention", () => {
       const tWake = t0 + 20 * 60_000 + 30_000;
       vi.setSystemTime(tWake);
       expect(h.sessions.handleStallMonitorTick(tWake)).toEqual([]);
-      // 9m30s total awake quiet time (30s before sleep + 9m after wake) -> still not stalled.
-      const tAwake9m30 = tWake + 9 * 60_000;
-      vi.setSystemTime(tAwake9m30);
-      expect(h.sessions.handleStallMonitorTick(tAwake9m30)).toEqual([]);
+      // 9m30s awake quiet time in real 30s ticks (30s before sleep + 9m after wake) -> still not stalled.
+      let tTick = tWake;
+      for (let i = 0; i < 18; i++) {
+        tTick += 30_000;
+        vi.setSystemTime(tTick);
+        expect(h.sessions.handleStallMonitorTick(tTick)).toEqual([]);
+      }
 
-      // 2. Active teammate making progress prevents parent stall.
+      // 2. Active descendant (grandchild) making progress prevents parent stall.
       h.childAgents.items = [
-        { status: "running", lastActivityAt: tAwake9m30, stalled: false },
+        {
+          status: "waiting_approval",
+          parentSessionId: "grand-parent-not-used",
+          lastActivityAt: tTick,
+          stalled: false,
+        },
+        {
+          status: "running",
+          parentSessionId: created.id,
+          childSessionId: "child-1",
+          lastActivityAt: t0,
+          stalled: true,
+        },
+        {
+          status: "running",
+          parentSessionId: "child-1",
+          childSessionId: "grandchild-1",
+          lastActivityAt: tTick,
+          stalled: false,
+        },
       ];
-      const tWithProgress = tAwake9m30 + 2 * 60_000;
+      const tWithProgress = tTick + 2 * 60_000;
       vi.setSystemTime(tWithProgress);
       expect(h.sessions.checkStalledSessions(tWithProgress)).toEqual([]);
 
@@ -540,12 +640,20 @@ describe("stalled root session attention", () => {
         vi.setSystemTime(tDuringApproval);
         expect(h.sessions.checkStalledSessions(tDuringApproval)).toEqual([]);
 
-        // Resolve approval via tool.end; once quiet for >= 10m with no progressing teammate, it stalls.
+        // Resolve approval via tool.end; a stalled-only teammate must NOT mask parent stall.
         await h.sessions.respond(created.id, "ap-1", { kind: "allow", scope: "once" });
         turn.push({ type: "tool.end", id: "ap-1", output: "hi" });
         await waitFor(
           () => h.sessions.getSessionStatus(created.id).activity.state === "thinking",
         );
+        h.childAgents.items = [
+          {
+            status: "running",
+            parentSessionId: created.id,
+            lastActivityAt: tDuringApproval + 10 * 60_000,
+            stalled: true,
+          },
+        ];
         const tStall = tDuringApproval + 11 * 60_000;
         vi.setSystemTime(tStall);
         expect(h.sessions.checkStalledSessions(tStall)).toEqual([created.id]);
@@ -556,6 +664,351 @@ describe("stalled root session attention", () => {
       turn.push({ type: "turn.end", reason: "done" });
       turn.end();
       await running;
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it("does not falsely stall on wake even with stallMinutes=1 or during rate-limit retry wait", async () => {
+    const t0 = Date.parse("2026-12-29T10:00:00.000Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t0);
+
+    const dir = makeDir();
+    const h = createHarness({ dir, cwd: dir, stallMinutes: 1 });
+    try {
+      const created = await h.sessions.createSession({ cwd: dir });
+      const turn1 = h.nextTurn();
+      const running1 = h.sessions.beginPrompt(created.id, { text: "short threshold" });
+      turn1.push({ type: "thinking.delta", text: "working" });
+      await waitFor(
+        () => h.sessions.getSessionStatus(created.id).activity.state === "thinking",
+      );
+
+      expect(h.sessions.handleStallMonitorTick(t0)).toEqual([]);
+      expect(h.sessions.handleStallMonitorTick(t0 + 30_000)).toEqual([]);
+      // Sleep for 20 minutes right after the 30s tick.
+      const tWake = t0 + 20 * 60_000 + 30_000;
+      vi.setSystemTime(tWake);
+      expect(h.sessions.handleStallMonitorTick(tWake)).toEqual([]);
+      // 30s awake before sleep + 15s awake after wake = 45s < 60s -> still not stalled.
+      vi.setSystemTime(tWake + 15_000);
+      expect(h.sessions.handleStallMonitorTick(tWake + 15_000)).toEqual([]);
+      // 30s awake before sleep + 30s awake after wake = 60s -> stalls cleanly.
+      vi.setSystemTime(tWake + 30_000);
+      expect(h.sessions.handleStallMonitorTick(tWake + 30_000)).toEqual([created.id]);
+
+      // Finish turn with a 429 rate-limit error to enter retry wait; must not stall while waiting.
+      turn1.push({
+        type: "turn.end",
+        reason: "error",
+        error: "429 Too Many Requests; retry after 120s",
+      });
+      turn1.end();
+      await running1;
+      await waitFor(() => h.sessions.hasPendingAutoContinuation(created.id));
+      const tRetryWait = tWake + 4 * 60_000;
+      vi.setSystemTime(tRetryWait);
+      expect(h.sessions.checkStalledSessions(tRetryWait)).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it("deduplicates secretary ReportBridge stalled alerts with SessionService", async () => {
+    const t0 = Date.parse("2026-12-29T10:00:00.000Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t0);
+
+    const dir = makeDir();
+    const h = createHarness({ dir, cwd: dir });
+    const dispatch = new DispatchService({
+      kernel: h.kernel,
+      sessions: h.sessions,
+      inbox: {} as unknown as SessionInboxService,
+      automations: { list: () => [], listRuns: async () => [] } as unknown as AutomationService,
+      notifications: {
+        notify: async (input: CapturedNotification) => {
+          h.notified.push(input);
+        },
+      } as unknown as NotificationService,
+      listWorkspaces: async () => [],
+      getConfig: () => ({}) as unknown as SecretaryConfigView,
+      resolveTargetSecretarySessionId: async () => "sec-1",
+      getProfileFilePath: () => path.join(dir, "PROFILE.md"),
+      onStateChanged: () => {},
+      clock: () => Date.now(),
+    });
+    const bridge = new ReportBridge({
+      kernel: h.kernel,
+      sessions: h.sessions,
+      inbox: {} as unknown as SessionInboxService,
+      unattended: { hasInFlightBackgroundWork: () => false } as unknown as UnattendedService,
+      notifications: {
+        notify: async (input: CapturedNotification) => {
+          h.notified.push(input);
+        },
+      } as unknown as NotificationService,
+      dispatch,
+      resolveTargetSecretarySessionId: async () => "sec-1",
+      stallPollIntervalMs: 0,
+      clock: () => Date.now(),
+    });
+    const reported: SecretaryDispatchReportedPayload[] = [];
+    const offReported = h.kernel.events.on<SecretaryDispatchReportedPayload>(
+      "secretary.dispatch.reported",
+      (ev) => reported.push(ev),
+    );
+    try {
+      const created = await h.sessions.createSession({ cwd: dir });
+      await dispatch.getStore().upsertDispatch({
+        sessionId: created.id,
+        secretaryId: "default",
+        origin: "dispatch",
+        projectName: "demo",
+        cwd: dir,
+        goal: "Ship feature",
+        status: "running",
+        autoContinueCount: 0,
+        maxContinues: 0,
+        createdAt: t0,
+        updatedAt: t0,
+      });
+      const turn = h.nextTurn();
+      const running = h.sessions.beginPrompt(created.id, { text: "ship it" });
+      turn.push({ type: "thinking.delta", text: "working" });
+      await waitFor(
+        () => h.sessions.getSessionStatus(created.id).activity.state === "thinking",
+      );
+
+      // Before SessionService marks the session stalled (e.g. during compaction/sleep),
+      // ReportBridge must not emit a premature stalled notification.
+      vi.setSystemTime(t0 + 12 * 60_000);
+      await bridge.checkStalledDispatches();
+      expect(reported).toHaveLength(0);
+      expect(h.notified).toHaveLength(0);
+
+      // Once SessionService marks it stalled: 1 external notice from SessionService,
+      // 0 duplicate notices from ReportBridge, and secretary dispatch still reports stalled.
+      expect(h.sessions.checkStalledSessions(t0 + 12 * 60_000)).toEqual([created.id]);
+      await bridge.checkStalledDispatches();
+      expect(h.notified).toHaveLength(1);
+      expect(h.notified[0]?.source).toBe("session");
+      expect(reported).toHaveLength(1);
+      expect(reported[0]?.reportKind).toBe("stalled");
+      expect((await dispatch.getStore().getDispatch(created.id))?.status).toBe("stalled");
+
+      turn.end();
+      await running.catch(() => {});
+    } finally {
+      offReported();
+      bridge.dispose();
+      await h.dispose();
+    }
+  });
+
+  it("clears an active stalled item when a descendant resumes progress or enters waiting_approval without flapping", async () => {
+    const t0 = Date.parse("2026-12-29T10:00:00.000Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t0);
+
+    const dir = makeDir();
+    const h = createHarness({ dir, cwd: dir });
+    try {
+      const created = await h.sessions.createSession({ cwd: dir });
+      const turn = h.nextTurn();
+      const running = h.sessions.beginPrompt(created.id, { text: "lead work" });
+      turn.push({ type: "thinking.delta", text: "delegating" });
+      await waitFor(
+        () => h.sessions.getSessionStatus(created.id).activity.state === "thinking",
+      );
+
+      // Initial stall at +11m.
+      const tStall1 = t0 + 11 * 60_000;
+      vi.setSystemTime(tStall1);
+      expect(h.sessions.checkStalledSessions(tStall1)).toEqual([created.id]);
+      expect(h.notified).toHaveLength(1);
+      const firstItems = await h.attention.list({ kind: "stalled" });
+      expect(firstItems).toHaveLength(1);
+      const id1 = firstItems[0]!.id;
+      await h.attention.refreshAndEmit();
+
+      // Old progress (<= stalledAt) and stalled teammate (> stalledAt) must NOT clear stall or flap.
+      h.childAgents.items = [
+        {
+          status: "running",
+          parentSessionId: created.id,
+          childSessionId: "child-1",
+          lastActivityAt: tStall1,
+          stalled: false,
+        },
+        {
+          status: "running",
+          parentSessionId: "child-1",
+          childSessionId: "grandchild-1",
+          lastActivityAt: tStall1 + 2 * 60_000,
+          stalled: true,
+        },
+      ];
+      vi.setSystemTime(tStall1 + 2 * 60_000);
+      expect(h.sessions.checkStalledSessions(tStall1 + 2 * 60_000)).toEqual([]);
+      expect(await h.attention.list({ kind: "stalled" })).toHaveLength(1);
+      expect(h.notified).toHaveLength(1);
+
+      // New progress from descendant after stalledAt clears the stalled item.
+      const tProgress = tStall1 + 2 * 60_000;
+      h.childAgents.items = [
+        {
+          status: "running",
+          parentSessionId: created.id,
+          childSessionId: "child-1",
+          lastActivityAt: tProgress,
+          stalled: false,
+        },
+      ];
+      vi.setSystemTime(tProgress + 30_000);
+      expect(h.sessions.checkStalledSessions(tProgress + 30_000)).toEqual([]);
+      await waitFor(() => h.changed.some((e) => e.removedIds.includes(id1)));
+      expect(await h.attention.list({ kind: "stalled" })).toHaveLength(0);
+      expect(h.notified).toHaveLength(1);
+
+      // Still un-stalled at +9m after descendant progress; stalls again as a NEW episode at +10m.
+      vi.setSystemTime(tProgress + 9 * 60_000);
+      expect(h.sessions.checkStalledSessions(tProgress + 9 * 60_000)).toEqual([]);
+      const tStall2 = tProgress + 10 * 60_000;
+      vi.setSystemTime(tStall2);
+      expect(h.sessions.checkStalledSessions(tStall2)).toEqual([created.id]);
+      expect(h.notified).toHaveLength(2);
+      const secondItems = await h.attention.list({ kind: "stalled" });
+      expect(secondItems).toHaveLength(1);
+      const id2 = secondItems[0]!.id;
+      expect(id2).not.toBe(id1);
+      await h.attention.refreshAndEmit();
+
+      // Grandchild entering waiting_approval clears the stalled item and keeps it suppressed.
+      h.childAgents.items = [
+        {
+          status: "running",
+          parentSessionId: created.id,
+          childSessionId: "child-1",
+          lastActivityAt: tProgress,
+          stalled: false,
+        },
+        {
+          status: "waiting_approval",
+          parentSessionId: "child-1",
+          childSessionId: "grandchild-1",
+          lastActivityAt: tStall2 + 60_000,
+          stalled: false,
+        },
+      ];
+      const tApproval = tStall2 + 60_000;
+      vi.setSystemTime(tApproval);
+      expect(h.sessions.checkStalledSessions(tApproval)).toEqual([]);
+      await waitFor(() => h.changed.some((e) => e.removedIds.includes(id2)));
+      expect(await h.attention.list({ kind: "stalled" })).toHaveLength(0);
+      expect(h.notified).toHaveLength(2);
+
+      // While still waiting approval 15m later, stays clear.
+      vi.setSystemTime(tApproval + 15 * 60_000);
+      expect(h.sessions.checkStalledSessions(tApproval + 15 * 60_000)).toEqual([]);
+      expect(await h.attention.list({ kind: "stalled" })).toHaveLength(0);
+
+      // Approval ends; after another full quiet threshold it stalls as a third distinct episode.
+      const tAfterApproval = tApproval + 15 * 60_000;
+      h.childAgents.items = [
+        {
+          status: "running",
+          parentSessionId: created.id,
+          childSessionId: "child-1",
+          lastActivityAt: tAfterApproval,
+          stalled: false,
+        },
+      ];
+      vi.setSystemTime(tAfterApproval + 9 * 60_000);
+      expect(h.sessions.checkStalledSessions(tAfterApproval + 9 * 60_000)).toEqual([]);
+      const tStall3 = tAfterApproval + 10 * 60_000;
+      vi.setSystemTime(tStall3);
+      expect(h.sessions.checkStalledSessions(tStall3)).toEqual([created.id]);
+      const thirdItems = await h.attention.list({ kind: "stalled" });
+      expect(thirdItems).toHaveLength(1);
+      expect(thirdItems[0]!.id).not.toBe(id2);
+      expect(h.notified).toHaveLength(3);
+
+      turn.end();
+      await running.catch(() => {});
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it("excludes and clears stalled state while a descendant teammate waits for a heavy-task slot", async () => {
+    const t0 = Date.parse("2026-12-29T10:00:00.000Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t0);
+
+    const dir = makeDir();
+    const h = createHarness({ dir, cwd: dir });
+    try {
+      const created = await h.sessions.createSession({ cwd: dir });
+      const turn = h.nextTurn();
+      const running = h.sessions.beginPrompt(created.id, { text: "run heavy build" });
+      turn.push({ type: "thinking.delta", text: "waiting for teammate" });
+      await waitFor(
+        () => h.sessions.getSessionStatus(created.id).activity.state === "thinking",
+      );
+
+      // Descendant teammate's lastActivityAt stays frozen at t0 while waiting on a heavy slot.
+      h.childAgents.items = [
+        {
+          status: "running",
+          parentSessionId: created.id,
+          childSessionId: "child-1",
+          lastActivityAt: t0,
+          stalled: false,
+        },
+        {
+          status: "running",
+          parentSessionId: "child-1",
+          childSessionId: "grandchild-1",
+          lastActivityAt: t0,
+          stalled: false,
+        },
+      ];
+      h.heavyWaiting.items = [{ sessionId: "grandchild-1" }];
+
+      // 15 minutes pass while grandchild waits for a heavy slot -> NOT stalled.
+      const tDuringWait = t0 + 15 * 60_000;
+      vi.setSystemTime(tDuringWait);
+      expect(h.sessions.checkStalledSessions(tDuringWait)).toEqual([]);
+      expect(await h.attention.list({ kind: "stalled" })).toHaveLength(0);
+
+      // Slot frees -> wait ends; 5m later still NOT stalled because clock restarted at tDuringWait.
+      h.heavyWaiting.items = [];
+      const tAfterWaitShort = tDuringWait + 5 * 60_000;
+      vi.setSystemTime(tAfterWaitShort);
+      expect(h.sessions.checkStalledSessions(tAfterWaitShort)).toEqual([]);
+
+      // 11m after wait ended -> stalls cleanly.
+      const tStall = tDuringWait + 11 * 60_000;
+      vi.setSystemTime(tStall);
+      expect(h.sessions.checkStalledSessions(tStall)).toEqual([created.id]);
+      const items = await h.attention.list({ kind: "stalled" });
+      expect(items).toHaveLength(1);
+      await h.attention.refreshAndEmit();
+
+      // Entering heavy-task wait again clears the stale stalled item.
+      const tRewait = tStall + 60_000;
+      h.heavyWaiting.items = [{ sessionId: "grandchild-1" }];
+      vi.setSystemTime(tRewait);
+      expect(h.sessions.checkStalledSessions(tRewait)).toEqual([]);
+      await waitFor(() =>
+        h.changed.some((e) => e.removedIds.includes(items[0]!.id)),
+      );
+      expect(await h.attention.list({ kind: "stalled" })).toHaveLength(0);
+
+      turn.end();
+      await running.catch(() => {});
     } finally {
       await h.dispose();
     }
