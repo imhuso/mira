@@ -350,7 +350,12 @@ describe("silence-watch & verifier termination", () => {
       const inboxItems = await inbox.list(parent.id, { includeDelivered: true });
       const notice = inboxItems.find((i) => i.sourceId === `verifier-terminated:${qaId}`);
       expect(notice).toBeDefined();
-      expect(String(notice!.payload.message)).toContain("补派");
+      expect(String(notice!.payload.message)).toContain("dispatch a qualified verifier");
+      expect(notice!.payload.notice).toMatchObject({
+        code: "verifierTerminated",
+        agents: [{ id: qaId, name: "测试-鉴权", role: "qa" }],
+        params: { missingKind: "gate" },
+      });
 
       await agents.dispose();
     } finally {
