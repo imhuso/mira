@@ -9,17 +9,7 @@ import {
 import { cn } from "../../lib/cn.ts";
 import { openImageLightbox } from "../ImageLightbox.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
-
-export interface ComposerAttachmentItem {
-  readonly id: string;
-  readonly status: "saving" | "ready" | "error";
-  readonly name: string;
-  readonly path?: string;
-  readonly mimeType?: string;
-  readonly size?: number;
-  readonly previewUrl?: string;
-  readonly error?: string;
-}
+import type { ComposerAttachmentItem } from "../../lib/draft-items.ts";
 
 function ThumbnailTile({
   item,

@@ -696,6 +696,7 @@
     "missingFile": "Original image file was moved or deleted",
     "missingShort": "Image file missing",
     "previewUnavailable": "Image unavailable",
+    "unavailable": "This file can no longer be found, so it will not be sent",
     "copyImage": "Copy image",
     "copyPath": "Copy image path",
     "zoomIn": "Zoom in",

@@ -26,6 +26,7 @@ import {
   type UnarchiveManyResult,
 } from "../lib/delivery.ts";
 import { saveLastActiveSessionId } from "../lib/session-drafts.ts";
+import { discardSessionDrafts } from "../lib/composer-drafts.ts";
 import {
   registerCoreProjectSortOrderBridge,
   registerCoreWorkspaceBridge,
@@ -1587,6 +1588,7 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
           name: "session.archive",
           payload: { sessionId, ...(options?.force ? { force: true } : {}) },
         });
+        discardSessionDrafts([sessionId]);
         let nextActiveToPrefetch: string | null = null;
         set((s) => {
           const nextSessions = mergeSessionSummaryWithArchiveCascade(
@@ -1796,6 +1798,7 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
           if (!isSessionNotFoundError(err)) throw err;
         }
       }
+      discardSessionDrafts([sessionId]);
       pendingDeltas.delete(sessionId);
       streamingMessageIdBySession.delete(sessionId);
       abortedDraftIds.delete(sessionId);
@@ -1891,6 +1894,7 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
           },
         });
         const cleanedIds = Array.isArray(res?.sessionIds) ? res.sessionIds : [];
+        discardSessionDrafts(cleanedIds);
         if (cleanedIds.length > 0) {
           const now = Date.now();
           set((s) => {
