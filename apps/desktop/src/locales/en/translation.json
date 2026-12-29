@@ -6216,7 +6216,6 @@
       "resumeEverywhereHint": "Resumes scheduled and event triggers in every project and global",
       "emptyProject": "No automations for this project",
       "emptyGlobal": "No global automations",
-      "emptyOtherProjects": "No automations in other projects",
       "openLastSession": "Open last run session",
       "openRunningSession": "Open running session",
       "cancelRun": "Stop run"

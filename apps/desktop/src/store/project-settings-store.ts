@@ -22,6 +22,8 @@ export interface ProjectSettingsState {
   readonly open: boolean;
   readonly target: ProjectConfigTarget | null;
   readonly activeTab: ProjectConfigTab;
+  /** Opened for a specific tab: compact layouts skip the category list. */
+  readonly landOnTab: boolean;
   readonly openProjectSettings: (
     target: ProjectConfigTarget,
     tab?: ProjectConfigTab,
@@ -34,8 +36,14 @@ export const useProjectSettingsStore = create<ProjectSettingsState>((set) => ({
   open: false,
   target: null,
   activeTab: "instructions",
-  openProjectSettings(target, tab = "instructions") {
-    set({ open: true, target, activeTab: tab });
+  landOnTab: false,
+  openProjectSettings(target, tab) {
+    set({
+      open: true,
+      target,
+      activeTab: tab ?? "instructions",
+      landOnTab: tab !== undefined,
+    });
   },
   setActiveTab(tab) {
     set({ activeTab: tab });
