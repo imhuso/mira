@@ -70,6 +70,7 @@ describe("SqliteAutomationStore (automations / automation_runs / automation_seen
       expect(runsAfter.map((r) => r.id)).toEqual(["run_05", "run_04", "run_03"]);
 
       expect(await store.automations.countRunsSince(auto.id, 1350, ["ok"])).toBe(1);
+      expect(await store.automations.countRunsSince(auto.id, 1350, ["ok"], ["schedule"])).toBe(0);
 
       await store.automations.markSeen({
         automationId: auto.id,
