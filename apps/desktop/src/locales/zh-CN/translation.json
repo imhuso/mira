@@ -400,6 +400,7 @@
     "openBoundIssue": "查看关联 Issue {{label}}",
     "openBoundPr": "打开 PR #{{number}}",
     "renameThread": "重命名",
+    "newThreadSameSettings": "用相同设置新建对话",
     "pin": "置顶",
     "unpin": "取消置顶",
     "moreActions": "更多操作",
@@ -501,7 +502,36 @@
     "pathPrompt": "输入项目文件夹的绝对路径",
     "dropHintIdle": "也可以把文件夹拖到窗口里"
   },
+  "newThread": {
+    "unavailable": "以下设置已不可用，改用默认值：{{settings}}",
+    "settingSeparator": "、",
+    "setting": {
+      "model": "模型",
+      "thinking": "思考强度",
+      "permission": "权限模式"
+    }
+  },
   "composer": {
+    "sendOptions": {
+      "label": "发送方式",
+      "send": "发送",
+      "queue": "加入队列",
+      "steer": "打断并立即发送",
+      "newThread": "发到新对话",
+      "sent": "已发到新对话",
+      "open": "打开",
+      "blocked": {
+        "disconnected": "尚未连接",
+        "runtimeUnavailable": "此对话目前无法接收消息",
+        "savingAttachments": "附件还在添加中",
+        "empty": "先输入内容",
+        "noProject": "先选择一个项目",
+        "sending": "正在发送消息",
+        "steerUnsupported": "此对话不支持",
+        "creatingThread": "正在新建对话",
+        "localCommand": "这条命令只能在当前对话使用"
+      }
+    },
     "privacyUnsupported": "不支持脱敏",
     "privacyUnsupportedTitle": "此模型不支持隐私脱敏",
     "privacyUnsupportedHint": "它由外部程序直接连接服务商，消息和读取的文件会按原文发送。",
@@ -6883,6 +6913,7 @@
       "archiveThread": "归档当前会话",
       "sendOrNewline": "发送 / 换行",
       "steerRunning": "运行中插队引导",
+      "sendToNewThread": "发到新对话",
       "scrollToBottom": "回到底部（输入框为空时）",
       "abortRunning": "中止当前回复",
       "recallHistory": "空输入框回溯历史",

@@ -400,6 +400,7 @@
     "openBoundIssue": "View linked Issue {{label}}",
     "openBoundPr": "Open PR #{{number}}",
     "renameThread": "Rename",
+    "newThreadSameSettings": "New thread with same settings",
     "pin": "Pin",
     "unpin": "Unpin",
     "moreActions": "More actions",
@@ -501,7 +502,36 @@
     "pathPrompt": "Enter the absolute path of the project folder",
     "dropHintIdle": "Or drag a folder onto the window"
   },
+  "newThread": {
+    "unavailable": "Not available any more, using the default instead: {{settings}}",
+    "settingSeparator": ", ",
+    "setting": {
+      "model": "model",
+      "thinking": "thinking level",
+      "permission": "permission mode"
+    }
+  },
   "composer": {
+    "sendOptions": {
+      "label": "Ways to send",
+      "send": "Send",
+      "queue": "Add to queue",
+      "steer": "Interrupt and send now",
+      "newThread": "Send to a new thread",
+      "sent": "Sent to a new thread",
+      "open": "Open",
+      "blocked": {
+        "disconnected": "Not connected",
+        "runtimeUnavailable": "This thread cannot take messages right now",
+        "savingAttachments": "Attachments are still being added",
+        "empty": "Type a message first",
+        "noProject": "Choose a project first",
+        "sending": "A message is being sent",
+        "steerUnsupported": "Not supported for this thread",
+        "creatingThread": "A new thread is being created",
+        "localCommand": "This command only works in the current thread"
+      }
+    },
     "privacyUnsupported": "No masking",
     "privacyUnsupportedTitle": "This model does not support masking",
     "privacyUnsupportedHint": "An external program connects it to its provider directly. Messages and the files it reads are sent as they are.",
@@ -6883,6 +6913,7 @@
       "archiveThread": "Archive current thread",
       "sendOrNewline": "Send / new line",
       "steerRunning": "Steer running reply",
+      "sendToNewThread": "Send to a new thread",
       "scrollToBottom": "Scroll to bottom (empty input)",
       "abortRunning": "Abort running reply",
       "recallHistory": "Recall prompt history",

@@ -25,6 +25,10 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "../store/toast-store.ts";
+import { promptWithReferences } from "../lib/referenced-sessions-hydrate.ts";
+import { sendOptions } from "../lib/send-options.ts";
+import { sendToNewThread, useNewThreadSendStore } from "../lib/send-to-new-thread.ts";
+import { SendOptionsMenu } from "./composer/SendOptionsMenu.tsx";
 import {
   APPROVAL_BLOCKING_OVERLAY_SELECTOR,
   approvalRequiresClick,
@@ -94,16 +98,11 @@ import {
 } from "../lib/word-completion.ts";
 import { takeComposerExtras, trackComposerExtras } from "../lib/update-relaunch.ts";
 import {
-  formatReferencedSessionsPrompt,
   onComposerSessionReferenceRequest,
   subscribeSessionDragPreview,
   type ActiveSessionDragPreview,
   type ReferencedSessionChip,
 } from "../lib/session-drag.ts";
-import {
-  reconstructFromHistoryEvents,
-  type PersistedHistoryEvent,
-} from "../store/session/stream-reducers.ts";
 import {
   getCoreClient,
   isDraftSessionId,
@@ -1489,6 +1488,116 @@ export const Composer = memo(function Composer() {
   const connectionDotTone =
     connectionState === "connecting" ? "running" : "waiting";
 
+  const outgoingAttachments = useMemo(
+    () =>
+      readyAttachments.map((item) =>
+        toUserImageAttachment({
+          path: item.path!,
+          name: item.name,
+          ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+          ...(item.size !== undefined ? { size: item.size } : {}),
+        }),
+      ),
+    [readyAttachments],
+  );
+
+  const clearComposer = () => {
+    clearComposerDraft(draftScopeKey);
+    setText("");
+    setPromptSubmitSeq((n) => n + 1);
+    setAttachments([]);
+    setReferencedSessions([]);
+    setCursorPos(0);
+    setDismissedTriggerKey(null);
+    requestAnimationFrame(() => editorRef.current?.focus());
+  };
+
+  const sourceThread = useSessionStore((s) =>
+    s.activeSessionId && !isDraftSessionId(s.activeSessionId)
+      ? s.sessions.find((x) => x.id === s.activeSessionId)
+      : undefined,
+  );
+  const creatingThread = useNewThreadSendStore((s) => s.sending);
+  const commandText = text.trim();
+  const localCommand =
+    readyAttachments.length === 0 &&
+    referencedSessions.length === 0 &&
+    (commandText === "." ||
+      Boolean(
+        parseComposerPrefixCommand(commandText, prefixConfig) ||
+          (supportsContextShake && parseShakeSlashCommand(commandText)) ||
+          parseMoveSlashCommand(commandText) ||
+          parseCompactSlashCommand(commandText),
+      ));
+  const waysToSend = sendOptions({
+    isRunning,
+    connected,
+    runtimeAvailable: sessionRuntimeAvailable,
+    hasContent: hasOutgoingContent,
+    savingAttachments: hasSavingAttachments,
+    hasTarget: Boolean(activeSessionId || activeProject),
+    submitting,
+    supportsSteer,
+    hasSourceThread: Boolean(sourceThread),
+    creatingThread,
+    localCommand,
+  });
+
+  const submitToNewThread = () => {
+    const option = waysToSend.find((o) => o.id === "newThread");
+    // Read the store too: a repeated key can arrive before this component renders again.
+    if (!sourceThread || !option || option.blocker || useNewThreadSendStore.getState().sending) {
+      return;
+    }
+    const textBackup = text;
+    const attachmentsBackup = attachments;
+    const refsBackup = referencedSessions;
+    const scope = draftScopeKey;
+    const trimmed = text.trim();
+    const sent = sendToNewThread({
+      source: sourceThread,
+      title: trimmed || (readyAttachments[0]?.name ?? ""),
+      buildText: () => promptWithReferences(trimmed, refsBackup),
+      attachments: outgoingAttachments,
+    });
+    clearComposer();
+    void sent.then(
+      (id) => {
+        if (!id) return;
+        refreshPromptHistory();
+        toast.success(t("composer.sendOptions.sent"), {
+          action: {
+            label: t("composer.sendOptions.open"),
+            onClick: () => useSessionStore.getState().selectSession(id),
+          },
+        });
+      },
+      (err: unknown) => {
+        // Put it back in the thread it was typed in, ahead of anything typed since.
+        const withBackup = (current: string) =>
+          current.trim() ? `${textBackup}\n\n${current}` : textBackup;
+        if (draftScopeRef.current === scope) {
+          setText(withBackup);
+          setCursorPos(textBackup.length);
+        } else {
+          saveComposerDraft(scope, withBackup(readComposerDraft(scope)));
+        }
+        setAttachments((prev) => [
+          ...attachmentsBackup.filter((a) => !prev.includes(a)),
+          ...prev,
+        ]);
+        setReferencedSessions((prev) => [
+          ...refsBackup.filter((r) => !prev.some((p) => p.sessionId === r.sessionId)),
+          ...prev,
+        ]);
+        const detail = formatUserError(err, t);
+        toast.error(
+          detail ? `${t("composer.sendFailed")} · ${detail}` : t("composer.sendFailed"),
+        );
+      },
+    );
+  };
+
   const submit = (delivery: "auto" | "queue" | "steer" = "auto") => {
     const mode =
       delivery === "auto" ? (isRunning ? "queue" : "normal") : delivery;
@@ -1500,23 +1609,9 @@ export const Composer = memo(function Composer() {
     const draftTextBackup = text;
     const draftAttachmentsBackup = attachments;
     const draftRefsBackup = referencedSessions;
-    const outgoing = readyAttachments.map((item) =>
-      toUserImageAttachment({
-        path: item.path!,
-        name: item.name,
-        ...(item.mimeType ? { mimeType: item.mimeType } : {}),
-        ...(item.size !== undefined ? { size: item.size } : {}),
-      }),
-    );
+    const outgoing = outgoingAttachments;
     const refsToSend = referencedSessions;
-    clearComposerDraft(draftScopeKey);
-    setText("");
-    setPromptSubmitSeq((n) => n + 1);
-    setAttachments([]);
-    setReferencedSessions([]);
-    setCursorPos(0);
-    setDismissedTriggerKey(null);
-    requestAnimationFrame(() => editorRef.current?.focus());
+    clearComposer();
 
     const dispatchPrompt = async () => {
       // E11 / E15 / E9 prefix & slash shortcuts
@@ -1797,38 +1892,7 @@ export const Composer = memo(function Composer() {
       }
 
       // E8: Core expands slash commands (`session.prompt`) identically for CLI & UI
-      let finalPrompt = trimmed;
-      if (refsToSend.length > 0) {
-        const stateMessages = useSessionStore.getState().messagesBySession;
-        const hydrated = await Promise.all(
-          refsToSend.map(async (ref) => {
-            const cached = stateMessages[ref.sessionId];
-            if (cached && cached.length > 0) {
-              return { ...ref, messages: cached };
-            }
-            try {
-              const res = await getCoreClient().query<
-                { sessionId: string },
-                { sessionId: string; events: PersistedHistoryEvent[] }
-              >({
-                name: "session.history",
-                params: { sessionId: ref.sessionId },
-              });
-              if (res?.events && res.events.length > 0) {
-                const { messages } = reconstructFromHistoryEvents(
-                  ref.sessionId,
-                  res.events,
-                );
-                return { ...ref, messages };
-              }
-            } catch {
-              // Fall back to empty context summary if history unavailable.
-            }
-            return { ...ref, messages: [] };
-          }),
-        );
-        finalPrompt = formatReferencedSessionsPrompt(trimmed, hydrated);
-      }
+      const finalPrompt = await promptWithReferences(trimmed, refsToSend);
       const nextAttachments = outgoing.length > 0 ? outgoing : undefined;
       // T9: When viewing a child subagent session, route message via `agents.message`
       const currentSession = useSessionStore
@@ -2135,6 +2199,19 @@ export const Composer = memo(function Composer() {
     }
 
     const composerBlank = text.trim().length === 0 && attachments.length === 0;
+    if (
+      !composerBlank &&
+      sourceThread &&
+      (e.metaKey || e.ctrlKey) &&
+      !e.altKey &&
+      e.shiftKey &&
+      e.key === "Enter"
+    ) {
+      e.preventDefault();
+      submitToNewThread();
+      return true;
+    }
+
     if (
       (e.metaKey || e.ctrlKey) &&
       !e.altKey &&
@@ -2929,6 +3006,14 @@ export const Composer = memo(function Composer() {
                     <ArrowUp strokeWidth={2} className="!size-4" />
                   </IconButton>
                 )}
+                <SendOptionsMenu
+                  options={waysToSend}
+                  shortcutsTaken={dockedApproval ? ["steer", "newThread"] : []}
+                  onSelect={(id) => {
+                    if (id === "newThread") submitToNewThread();
+                    else submit(id === "send" ? "auto" : id);
+                  }}
+                />
               </div>
             </div>
           </div>

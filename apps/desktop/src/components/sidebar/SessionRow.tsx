@@ -15,6 +15,7 @@ import {
   Pin,
   PinOff,
   Square,
+  SquarePen,
   StickyNote,
   Trash2,
   Users,
@@ -38,7 +39,10 @@ import { isRemoteShell } from "../../lib/core-client.ts";
 import { formatKeybindingDisplay } from "../../lib/keybindings.ts";
 import { copySessionDeepLink } from "../../lib/app-navigator.ts";
 import { useLayoutMode } from "../../lib/layout-mode.ts";
-import { openExternalUrl } from "../../lib/project-actions.ts";
+import {
+  openExternalUrl,
+  startThreadWithSameSettings,
+} from "../../lib/project-actions.ts";
 import {
   getSessionPullRequestLinks,
   getSessionSourceBindings,
@@ -812,6 +816,10 @@ export const SessionRow = memo(function SessionRow({
                 sideOffset={4}
                 className="w-48"
               >
+                <DropdownMenuItem onSelect={() => startThreadWithSameSettings(session)}>
+                  <SquarePen className="size-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
+                  <span className="flex-1">{t("sidebar.newThreadSameSettings")}</span>
+                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => setRenaming(true)}>
                   <Pencil className="size-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
                   <span className="flex-1">{t("sidebar.renameThread")}</span>
@@ -982,6 +990,10 @@ export const SessionRow = memo(function SessionRow({
         </li>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-48">
+        <ContextMenuItem onSelect={() => startThreadWithSameSettings(session)}>
+          <SquarePen strokeWidth={1.5} />
+          <span className="flex-1">{t("sidebar.newThreadSameSettings")}</span>
+        </ContextMenuItem>
         <ContextMenuItem onSelect={() => setRenaming(true)}>
           <Pencil strokeWidth={1.5} />
           <span className="flex-1">{t("sidebar.renameThread")}</span>

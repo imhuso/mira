@@ -5,6 +5,8 @@ import {
   type Project,
 } from "../store/projects-store.ts";
 import { getCoreClient, useSessionStore } from "../store/session-store.ts";
+import type { SessionSummary } from "../store/session/types.ts";
+import { takeOverThreadSettings } from "./new-thread-settings.ts";
 import { classifyDroppedPaths } from "./attachment-client.ts";
 import {
   requestComposerAttachPaths,
@@ -41,6 +43,20 @@ export async function startThreadInProject(project: Project): Promise<void> {
   if (project.collapsed) projects.toggleProjectCollapsed(project.id);
   useSessionStore.getState().startNewThread(project.path);
   requestComposerFocus();
+}
+
+/**
+ * Opens a draft that takes over `session`'s project, model, thinking level and permission mode.
+ * Nothing is created until the first message is sent.
+ */
+export function startThreadWithSameSettings(session: SessionSummary): void {
+  const settings = takeOverThreadSettings(session);
+  void startThreadInProject(useProjectsStore.getState().addProject(settings.cwd));
+  useSessionStore.setState({
+    selectedModel: settings.model,
+    pendingThinkingLevel: settings.thinkingLevel,
+    pendingPermissionMode: settings.permissionMode,
+  });
 }
 
 /**
