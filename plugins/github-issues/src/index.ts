@@ -3672,39 +3672,43 @@ export function createGithubIssuesPlugin(
           };
         }
 
-        let commentsRes: Response;
-        try {
-          commentsRes = await fetchFn(`${base}/comments?per_page=100`, {
-            method: "GET",
-            headers,
-          });
-        } catch (err) {
-          return {
-            ok: false,
-            issue: current,
-            message: formatFetchError(err, apiBaseUrl),
-          };
-        }
-        if (!commentsRes.ok) {
-          return {
-            ok: false,
-            issue: current,
-            message: `同步 #${issueNumber} 评论失败（HTTP ${commentsRes.status}）`,
-          };
-        }
-        const rawComments = (await commentsRes.json()) as GithubApiCommentResponse[];
-        const commentsList: SyncedGithubComment[] = Array.isArray(rawComments)
-          ? rawComments.map((c) => ({
+        // GitHub returns the oldest comments first, so the newest ones are on the last page.
+        const commentsList: SyncedGithubComment[] = [];
+        for (let page = 1, more = true; more; page++) {
+          let commentsRes: Response;
+          try {
+            commentsRes = await fetchFn(`${base}/comments?per_page=100&page=${page}`, {
+              method: "GET",
+              headers,
+            });
+          } catch (err) {
+            return {
+              ok: false,
+              issue: current,
+              message: formatFetchError(err, apiBaseUrl),
+            };
+          }
+          if (!commentsRes.ok) {
+            return {
+              ok: false,
+              issue: current,
+              message: `同步 #${issueNumber} 评论失败（HTTP ${commentsRes.status}）`,
+            };
+          }
+          const rawComments = (await commentsRes.json()) as GithubApiCommentResponse[];
+          if (!Array.isArray(rawComments)) break;
+          for (const c of rawComments) {
+            commentsList.push({
               id: String(c.id),
               author: c.user?.login ?? "unknown",
-              ...(c.author_association
-                ? { authorAssociation: c.author_association }
-                : {}),
+              ...(c.author_association ? { authorAssociation: c.author_association } : {}),
               body: c.body ?? "",
               createdAt: c.created_at ?? new Date().toISOString(),
               ...(c.html_url ? { url: c.html_url } : {}),
-            }))
-          : [];
+            });
+          }
+          more = rawComments.length === 100;
+        }
 
         const fetchedPr = await fetchPullRequestForIssue(parsed, current);
         const nextPr = fetchedPr ?? current.pullRequest;

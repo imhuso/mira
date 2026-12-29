@@ -2252,16 +2252,20 @@ describe("shared claim leases, start gating, and collision pause", () => {
     ) {
       const gh = makeGithubMock({ issues: [issueJson(51)] });
       const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-        if (new URL(String(input)).pathname.endsWith("/issues/51/comments")) {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/issues/51/comments")) {
+          const end = Number(url.searchParams.get("page") ?? 1) * 100;
           return comments === "unreadable"
             ? new Response("error", { status: 500 })
             : Response.json(
-                comments.map((c, id) => ({
-                  id,
-                  user: { login: "alice" },
-                  created_at: "2026-12-05T03:00:00Z",
-                  ...c,
-                })),
+                comments
+                  .map((c, id) => ({
+                    id,
+                    user: { login: "alice" },
+                    created_at: "2026-12-05T03:00:00Z",
+                    ...c,
+                  }))
+                  .slice(end - 100, end),
               );
         }
         return gh.fetchImpl(input, init);
@@ -2316,6 +2320,15 @@ describe("shared claim leases, start gating, and collision pause", () => {
       ]);
       await env.getCmd("github.start").handler({ number: 51 });
       expect(env.startedSessions).toHaveLength(starts ? 1 : 0);
+    });
+
+    it("finds the comment after the first 100", async () => {
+      const env = await commentEnv([
+        ...Array.from({ length: 100 }, () => ({ body: "Noted", author_association: "OWNER" })),
+        { body: "## Design notes", author_association: "OWNER" },
+      ]);
+      await env.getCmd("github.start").handler({ number: 51 });
+      expect(env.startedSessions).toHaveLength(1);
     });
 
     it("does not start, nor report the comment as missing, when comments cannot be read", async () => {
