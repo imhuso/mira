@@ -610,6 +610,8 @@ export const InboxReportCard = memo(function InboxReportCard({
                 const secondaryCount = group.secondaryItems.length;
                 const allSecondaryNotices =
                   secondaryCount > 0 && group.noticeCount === secondaryCount;
+                // Its warning-coloured badge already says "notice", so the status word is left out.
+                const showsMoreNotices = notice && allSecondaryNotices;
                 const toggleGroup = () => groupRows.toggle(group.key);
 
                 return (
@@ -671,7 +673,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                           >
                             {!allSecondaryNotices
                               ? t("stream.inboxReport.totalItemsBadge", { count: group.items.length })
-                              : notice
+                              : showsMoreNotices
                                 ? t("stream.inboxReport.moreNoticesBadge", { count: secondaryCount })
                                 : t("stream.inboxReport.noticeCountBadge", { count: secondaryCount })}
                           </span>
@@ -681,7 +683,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                             {durationText}
                           </span>
                         )}
-                        {statusLabel && (
+                        {statusLabel && !(showsMoreNotices && status === "notice") && (
                           <span
                             className={cn(
                               "shrink-0 text-right text-[11px] font-medium",

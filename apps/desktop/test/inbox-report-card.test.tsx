@@ -378,6 +378,21 @@ describe("InboxReportCard", () => {
         expect(renderCard(notices.slice(0, 2))).toContain(isZh ? "另有 1 条提醒" : "1 more notice");
         expect(renderCard(notices)).toContain(isZh ? "另有 2 条提醒" : "2 more notices");
 
+        const rowStatus = (items: readonly InboxDeliveryItemMeta[], word: string) => {
+          renderCard(items);
+          const row = screen.getByRole("button", { name: "worker-1" }).closest(".group\\/row");
+          return within(row as HTMLElement).queryByText(word);
+        };
+        const noticeWord = isZh ? "提醒" : "Notice";
+        const other = item({ id: "r2", sourceId: "agent_2", agentId: "agent_2", name: "worker-2" });
+        expect(rowStatus(notices.slice(0, 2), noticeWord)).toBeNull();
+        expect(rowStatus([notices[0]!, other], noticeWord)).not.toBeNull();
+        const stalled = { ...notices[1]!, stalled: true };
+        expect(rowStatus([notices[0]!, stalled], isZh ? "已停滞" : "Stalled")).not.toBeNull();
+        expect(
+          rowStatus([notices[0]!, { ...report, status: "completed" }], isZh ? "已完成" : "Completed"),
+        ).not.toBeNull();
+
         const t = i18n.getFixedT(lang);
         const words = (key: string) =>
           [1, 2].map((n) => t(`stream.inboxReport.${key}`, { count: n }));
