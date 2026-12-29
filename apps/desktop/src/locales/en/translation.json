@@ -1641,9 +1641,62 @@
       "changeGate": "Change Gate",
       "privacy": "Privacy",
       "remote": "Remote Access & Devices",
+      "usage": "Usage",
       "storage": "Storage",
       "plugins": "Plugins",
       "about": "About"
+    },
+    "usage": {
+      "overview": {
+        "title": "Usage",
+        "hint": "Tokens and known cost across threads, stored locally on this computer."
+      },
+      "offline": "Not connected to the Mira background service. Usage can be viewed once it is back.",
+      "rangeLabel": "Time range",
+      "range": {
+        "today": "Today",
+        "7d": "7 days",
+        "30d": "30 days"
+      },
+      "refresh": "Refresh",
+      "tokensUnit": "tokens",
+      "costLabel": "Cost",
+      "unpricedBadge": "Partial price",
+      "noPriceBadge": "No price",
+      "unpricedTokens": "{{count}} tokens without price",
+      "unpricedEvents": "{{count}} events without price",
+      "empty": "No usage recorded in this period.",
+      "completeSince": "Complete since {{completeDay}}",
+      "completeSinceWithHistory": "Complete since {{completeDay}} (includes retained history from {{earliestDay}})",
+      "timezoneNote": "Time zone: {{timezone}}",
+      "localOnly": "Stored locally only",
+      "backfillRunning": "Indexing earlier history ({{percent}}%). Totals update as it finishes.",
+      "showingTop": "Top {{shown}} of {{total}}",
+      "deletedThread": "Deleted thread",
+      "deletedBadge": "Deleted",
+      "breakdown": {
+        "input": "Input {{count}}",
+        "output": "Output {{count}}",
+        "cacheRead": "Cache read {{count}}",
+        "cacheWrite": "Cache write {{count}}",
+        "reasoning": "Reasoning {{count}}",
+        "background": "Background {{count}}"
+      },
+      "daily": {
+        "title": "By day",
+        "noActivity": "No usage",
+        "unpricedLegend": "Includes usage without a known price"
+      },
+      "projects": {
+        "title": "Top projects",
+        "none": "No project"
+      },
+      "models": {
+        "title": "Top models"
+      },
+      "sessions": {
+        "title": "Top threads"
+      }
     },
     "storage": {
       "showAll": "Show all",

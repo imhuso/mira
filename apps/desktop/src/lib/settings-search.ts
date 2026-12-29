@@ -85,6 +85,43 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     hintKey: "settings.privacy.lists.allowHint",
     keywords: ["allow", "whitelist", "放行", "白名单"],
   },
+  // ── Usage ─────────────────────────────────────────────────────────────────
+  {
+    id: "usage.overview",
+    tab: "usage",
+    sectionKey: "settings.tabs.usage",
+    labelKey: "settings.usage.overview.title",
+    hintKey: "settings.usage.overview.hint",
+    keywords: ["usage", "tokens", "cost", "spend", "price", "money", "用量", "费用", "花费", "消费", "统计", "价格"],
+  },
+  {
+    id: "usage.days",
+    tab: "usage",
+    sectionKey: "settings.tabs.usage",
+    labelKey: "settings.usage.daily.title",
+    keywords: ["daily", "day", "chart", "history", "按天", "每日", "趋势", "图表"],
+  },
+  {
+    id: "usage.projects",
+    tab: "usage",
+    sectionKey: "settings.tabs.usage",
+    labelKey: "settings.usage.projects.title",
+    keywords: ["project", "top", "rank", "项目", "排行"],
+  },
+  {
+    id: "usage.models",
+    tab: "usage",
+    sectionKey: "settings.tabs.usage",
+    labelKey: "settings.usage.models.title",
+    keywords: ["model", "provider", "source", "top", "模型", "来源", "排行"],
+  },
+  {
+    id: "usage.sessions",
+    tab: "usage",
+    sectionKey: "settings.tabs.usage",
+    labelKey: "settings.usage.sessions.title",
+    keywords: ["thread", "session", "top", "deleted", "会话", "对话", "排行"],
+  },
   // ── Storage ───────────────────────────────────────────────────────────────
   {
     id: "storage.overview",

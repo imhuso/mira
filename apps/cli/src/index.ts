@@ -358,6 +358,7 @@ export async function startCore(
     router.daemon.startLifecycleChecks();
     router.update.start();
     sessions.triggerAutoResume();
+    void router.usage.startBackfillInBackground();
     if (store?.pruneStaleData) {
       pruneStartupTimer = setTimeout(() => {
         pruneStartupTimer = undefined;

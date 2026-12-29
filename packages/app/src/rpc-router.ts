@@ -133,6 +133,7 @@ import { registerReminderRpcCommands } from "./rpc/reminder-rpc.ts";
 import { registerPrivacyRpcCommands } from "./rpc/privacy-rpc.ts";
 import { registerStatusRpcCommands } from "./rpc/status-rpc.ts";
 import { registerStorageRpcCommands } from "./rpc/storage-rpc.ts";
+import { registerUsageRpcCommands } from "./rpc/usage-rpc.ts";
 import { registerTeamRpcCommands } from "./rpc/team-rpc.ts";
 import { registerToolsRpcCommands } from "./rpc/tools-rpc.ts";
 import { registerUnattendedRpcCommands } from "./rpc/unattended-rpc.ts";
@@ -166,6 +167,7 @@ import { AppError, SessionService } from "./session-service.ts";
 import { SlashCommandRegistry } from "./slash-command-registry.ts";
 import { StatusService } from "./status-service.ts";
 import { STORAGE_SERVICE_NAME, StorageService } from "./storage/index.ts";
+import { USAGE_SERVICE_NAME, UsageService } from "./usage/index.ts";
 import { TeamModeService } from "./team-mode-service.ts";
 import { PlanModeService } from "./plan-mode-service.ts";
 import { TeamService } from "./team-service.ts";
@@ -258,6 +260,7 @@ export class CoreRpcRouter {
   readonly configService: LayeredConfigService;
   readonly privacy: PrivacyService;
   readonly storage: StorageService;
+  readonly usage: UsageService;
   readonly prompts: PromptTemplateRegistry;
   readonly keybindings: KeybindingRegistry;
   readonly promptHistory: PromptHistoryService;
@@ -887,6 +890,12 @@ export class CoreRpcRouter {
         console.error("[rpc-router] storage.hydrateFromStore failed:", err);
       }),
     );
+    this.usage =
+      kernel.services.tryGet<UsageService>(USAGE_SERVICE_NAME) ??
+      new UsageService({ kernel });
+    if (!kernel.services.has(USAGE_SERVICE_NAME)) {
+      kernel.services.register(USAGE_SERVICE_NAME, this.usage, "core");
+    }
     this.secretary =
       kernel.services.tryGet<SecretaryService>(SECRETARY_SERVICE_NAME) ??
       new SecretaryService({
@@ -1096,6 +1105,7 @@ export class CoreRpcRouter {
       configService: this.configService,
       privacy: this.privacy,
       storage: this.storage,
+      usage: this.usage,
       prompts: this.prompts,
       keybindings: this.keybindings,
       promptHistory: this.promptHistory,
@@ -1193,6 +1203,7 @@ export class CoreRpcRouter {
     registerReminderRpcCommands(ctx);
     registerPrivacyRpcCommands(ctx);
     registerStorageRpcCommands(ctx);
+    registerUsageRpcCommands(ctx);
     registerGitRpcCommands(ctx);
     registerModelRpcCommands(ctx);
     registerConfigRpcCommands(ctx);
@@ -1594,6 +1605,7 @@ export class CoreRpcRouter {
     this.appHost.disposeAll();
     this.remoteControl.dispose();
     this.storage.dispose();
+    this.usage.dispose();
     this.privacy.dispose();
     this.unsubAutopilotDrivers();
     this.secretary.dispose();

@@ -1641,9 +1641,62 @@
       "changeGate": "改动闸门",
       "privacy": "隐私",
       "remote": "远程访问与设备",
+      "usage": "用量",
       "storage": "存储",
       "plugins": "插件",
       "about": "关于"
+    },
+    "usage": {
+      "overview": {
+        "title": "用量",
+        "hint": "汇总所有会话的 token 和已知费用，仅保存在本机。"
+      },
+      "offline": "未连接到 Mira 后台服务，恢复连接后可查看用量。",
+      "rangeLabel": "时间范围",
+      "range": {
+        "today": "今天",
+        "7d": "7 天",
+        "30d": "30 天"
+      },
+      "refresh": "刷新",
+      "tokensUnit": "token",
+      "costLabel": "费用",
+      "unpricedBadge": "含无价格用量",
+      "noPriceBadge": "无价格",
+      "unpricedTokens": "{{count}} token 无价格",
+      "unpricedEvents": "{{count}} 次调用无价格",
+      "empty": "该时间段内没有用量记录。",
+      "completeSince": "自 {{completeDay}} 起完整",
+      "completeSinceWithHistory": "自 {{completeDay}} 起完整（含自 {{earliestDay}} 起保留的历史）",
+      "timezoneNote": "时区：{{timezone}}",
+      "localOnly": "仅本机统计",
+      "backfillRunning": "正在整理历史用量（{{percent}}%），完成后会自动更新。",
+      "showingTop": "前 {{shown}} / 共 {{total}}",
+      "deletedThread": "已删除的会话",
+      "deletedBadge": "已删除",
+      "breakdown": {
+        "input": "输入 {{count}}",
+        "output": "输出 {{count}}",
+        "cacheRead": "缓存读取 {{count}}",
+        "cacheWrite": "缓存写入 {{count}}",
+        "reasoning": "推理 {{count}}",
+        "background": "后台 {{count}}"
+      },
+      "daily": {
+        "title": "按天统计",
+        "noActivity": "无用量",
+        "unpricedLegend": "包含没有价格的用量"
+      },
+      "projects": {
+        "title": "项目排行",
+        "none": "未绑定项目"
+      },
+      "models": {
+        "title": "模型排行"
+      },
+      "sessions": {
+        "title": "会话排行"
+      }
     },
     "storage": {
       "showAll": "显示全部",

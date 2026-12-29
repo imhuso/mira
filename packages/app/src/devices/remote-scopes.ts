@@ -157,6 +157,7 @@ const OPERATE_ALLOWED_EXACT: ReadonlySet<string> = new Set([
   // `"operate"` device may read and update them.
   "status.get",
   "status.configure",
+  "usage.overview",
   "git.status",
   "git.diff",
   "git.log",
