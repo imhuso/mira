@@ -2857,6 +2857,18 @@ function matchDomainCommand(
   domainCmds: readonly CommandMetadata[],
   restArgs: readonly string[],
 ): { cmd: CommandMetadata; consumed: number } | undefined {
+  return (
+    matchAction(domainCmds, restArgs, (word) => word) ??
+    // `resume-all` and `resumeall` also find `resumeAll`; an exact spelling always wins.
+    matchAction(domainCmds, restArgs, (word) => word.replaceAll("-", "").toLowerCase())
+  );
+}
+
+function matchAction(
+  domainCmds: readonly CommandMetadata[],
+  restArgs: readonly string[],
+  normalize: (word: string) => string,
+): { cmd: CommandMetadata; consumed: number } | undefined {
   let best: { cmd: CommandMetadata; consumed: number; score: number } | undefined;
 
   for (const cmd of domainCmds) {
@@ -2867,7 +2879,7 @@ function matchDomainCommand(
       if (parts.length <= restArgs.length) {
         let matches = true;
         for (let i = 0; i < parts.length; i++) {
-          if (restArgs[i] !== parts[i]) {
+          if (normalize(restArgs[i]!) !== normalize(parts[i]!)) {
             matches = false;
             break;
           }
@@ -2877,7 +2889,7 @@ function matchDomainCommand(
         }
       }
       // 2. Dot-separated alias form (e.g. `mira model provider.add`)
-      if (parts.length > 1 && restArgs[0] === candidate) {
+      if (parts.length > 1 && normalize(restArgs[0] ?? "") === normalize(candidate)) {
         if (!best || parts.length > best.score) {
           best = { cmd, consumed: 1, score: parts.length };
         }

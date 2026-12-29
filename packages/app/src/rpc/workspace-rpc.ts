@@ -134,6 +134,16 @@ async function inspectManagedWorktrees(
 }
 
 export function registerWorkspaceRpcCommands(ctx: RpcContext): void {
+  // Each write rewrites the whole record, so overlapping ones would undo each other.
+  let lastWrite: Promise<unknown> = Promise.resolve();
+  const serialized =
+    <T>(handler: (p: Record<string, unknown>) => Promise<T>) =>
+    (p: Record<string, unknown>): Promise<T> => {
+      const run = lastWrite.then(() => handler(p));
+      lastWrite = run.catch(() => {});
+      return run;
+    };
+
   ctx.commands.register({
     id: "workspace.list",
     domain: "workspace",
@@ -163,7 +173,7 @@ export function registerWorkspaceRpcCommands(ctx: RpcContext): void {
         },
       },
     },
-    handler: async (p) => {
+    handler: serialized(async (p) => {
       const rawPath = requireString(p, "path").trim();
       const resolvedPath = path.resolve(expandHomePath(rawPath));
       const explicitName =
@@ -212,7 +222,7 @@ export function registerWorkspaceRpcCommands(ctx: RpcContext): void {
       }
       await ctx.emitWorkspacesUpdated();
       return entry;
-    },
+    }),
   });
 
   ctx.commands.register({
@@ -237,7 +247,7 @@ export function registerWorkspaceRpcCommands(ctx: RpcContext): void {
         },
       },
     },
-    handler: async (p) => {
+    handler: serialized(async (p) => {
       const target = requireString(p, "target").trim();
       const name = requireString(p, "name").trim();
       if (!name) {
@@ -314,7 +324,7 @@ export function registerWorkspaceRpcCommands(ctx: RpcContext): void {
       ctx.fallbackWorkspaces.set(updated.id, updated);
       await ctx.emitWorkspacesUpdated();
       return updated;
-    },
+    }),
   });
 
   ctx.commands.register({
@@ -339,7 +349,7 @@ export function registerWorkspaceRpcCommands(ctx: RpcContext): void {
         },
       },
     },
-    handler: async (p) => {
+    handler: serialized(async (p) => {
       const target = requireString(p, "target").trim();
       const explicitPinned =
         typeof p.pinned === "boolean" ? p.pinned : undefined;
@@ -416,7 +426,7 @@ export function registerWorkspaceRpcCommands(ctx: RpcContext): void {
       ctx.fallbackWorkspaces.set(updated.id, updated);
       await ctx.emitWorkspacesUpdated();
       return updated;
-    },
+    }),
   });
 
   ctx.commands.register({
