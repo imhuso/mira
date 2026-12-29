@@ -1,6 +1,7 @@
 import type { AutomationRecord, AutomationRunRecord } from "@mira/store-api";
 import type { LegacyScheduledTask } from "../automation-service.ts";
 import { AppError } from "../session-service.ts";
+import { ENABLED_CHANGE_SCHEMA_PROPERTIES, enabledChangeOrigin } from "./automation-rpc.ts";
 import { requireString } from "./params.ts";
 import { RpcParamError, type RpcContext } from "./types.ts";
 
@@ -157,11 +158,14 @@ export function registerScheduleRpcCommands(ctx: RpcContext): void {
     inputSchema: {
       type: "object",
       required: ["id"],
-      properties: { id: { type: "string", description: "Schedule ID" } },
+      properties: {
+        id: { type: "string", description: "Schedule ID" },
+        ...ENABLED_CHANGE_SCHEMA_PROPERTIES,
+      },
     },
-    handler: async (p) => {
+    handler: async (p, caller) => {
       const id = requireString(p, "id");
-      const updated = await ctx.automations.setEnabled(id, true);
+      const updated = await ctx.automations.setEnabled(id, true, enabledChangeOrigin(p, caller));
       const runs = await ctx.automations.listRuns(id, { limit: 1 });
       return toLegacyView(ctx, updated, runs[0]);
     },
@@ -177,11 +181,14 @@ export function registerScheduleRpcCommands(ctx: RpcContext): void {
     inputSchema: {
       type: "object",
       required: ["id"],
-      properties: { id: { type: "string", description: "Schedule ID" } },
+      properties: {
+        id: { type: "string", description: "Schedule ID" },
+        ...ENABLED_CHANGE_SCHEMA_PROPERTIES,
+      },
     },
-    handler: async (p) => {
+    handler: async (p, caller) => {
       const id = requireString(p, "id");
-      const updated = await ctx.automations.setEnabled(id, false);
+      const updated = await ctx.automations.setEnabled(id, false, enabledChangeOrigin(p, caller));
       const runs = await ctx.automations.listRuns(id, { limit: 1 });
       return toLegacyView(ctx, updated, runs[0]);
     },

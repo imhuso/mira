@@ -1226,7 +1226,7 @@ describe("AutopilotService", () => {
     await harness.flush();
 
     expect(harness.automationsSetEnabled).toHaveBeenCalledTimes(1);
-    expect(harness.automationsSetEnabled).toHaveBeenCalledWith("gh-start", false, "autopilot");
+    expect(harness.automationsSetEnabled).toHaveBeenCalledWith("gh-start", false, { source: "autopilot" });
     expect(harness.pollConfigs[0]).toEqual({ labels: ["bug"], assignee: "@me" });
     let status = (await service.status({ cwd })) as AutopilotStatus;
     expect(status.pausedAutomationIds).toEqual(["gh-start"]);
@@ -1234,7 +1234,7 @@ describe("AutopilotService", () => {
     await service.stop({ cwd });
     await harness.flush();
 
-    expect(harness.automationsSetEnabled).toHaveBeenCalledWith("gh-start", true);
+    expect(harness.automationsSetEnabled).toHaveBeenCalledWith("gh-start", true, { source: "autopilot" });
     status = (await service.status({ cwd })) as AutopilotStatus;
     expect(status.enabled).toBe(false);
     expect(status.stoppedReason).toBe("user");
@@ -1709,7 +1709,7 @@ describe("AutopilotService finish current work then stop", () => {
       await harness.service.start({ cwd, batchSize: 2, mode, target: 5 });
       const draining = await harness.service.stop({ cwd, afterCurrent: true });
       expect(draining).toMatchObject({ enabled: true, draining: { remaining: 2 } });
-      expect(harness.automationsSetEnabled).not.toHaveBeenCalledWith("auto-1", true);
+      expect(harness.automationsSetEnabled).not.toHaveBeenCalledWith("auto-1", true, expect.anything());
 
       await fail(harness, 1);
       expect(await read(harness)).toMatchObject({ enabled: true, draining: { remaining: 1 } });
@@ -1719,7 +1719,7 @@ describe("AutopilotService finish current work then stop", () => {
       expect(status.draining).toBeUndefined();
       expect(status.progress).toMatchObject({ done: 1, failed: 1 });
       expect(startedIds(harness)).toEqual(["local:1", "local:2"]);
-      expect(harness.automationsSetEnabled).toHaveBeenCalledWith("auto-1", true);
+      expect(harness.automationsSetEnabled).toHaveBeenCalledWith("auto-1", true, { source: "autopilot" });
       harness.service.dispose();
     },
   );

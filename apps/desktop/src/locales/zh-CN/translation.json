@@ -6730,7 +6730,23 @@
       "resetAllConfirmDesc": "「{{name}}」的全部去重记录都会清除。来源中仍然匹配的条目会从下一轮起重新处理，每轮最多 {{max}} 个，可能再次创建会话并消耗额度。此操作无法撤销。",
       "resetAllConfirmDescItems": "「{{name}}」的全部去重记录都会清除，不限于最近运行中显示的 {{items}} 个条目。来源中仍然匹配的条目会从下一轮起重新处理，每轮最多 {{max}} 个，可能再次创建会话并消耗额度。此操作无法撤销。",
       "runTokens": "{{tokens}} tokens",
-      "runCacheRead": "（缓存读取 {{tokens}}）"
+      "runCacheRead": "（缓存读取 {{tokens}}）",
+      "changesTitle": "启停记录",
+      "changeEnabled": "已启用",
+      "changeDisabled": "已停用"
+    },
+    "changeSource": {
+      "desktop": "桌面端",
+      "mobile": "移动端",
+      "attention": "待处理卡片",
+      "cli": "命令行",
+      "chat": "聊天渠道",
+      "agent": "智能体",
+      "autopilot": "自动驾驶",
+      "failures": "连续失败",
+      "budget": "每日 token 预算",
+      "once": "一次性任务",
+      "system": "Mira"
     },
     "templates": {
       "githubAutoStart": {

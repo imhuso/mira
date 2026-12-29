@@ -997,11 +997,42 @@ export interface AutomationPolicy {
 
 export type AutomationPausedReason = "failures" | "budget" | "manual" | "autopilot";
 
+/** What switched an automation on or off. `system` is an in-process caller with no better label. */
+export type AutomationEnabledChangeSource =
+  | "desktop"
+  | "mobile"
+  | "attention"
+  | "cli"
+  | "chat"
+  | "agent"
+  | "autopilot"
+  | "failures"
+  | "budget"
+  | "once"
+  | "system";
+
+export interface AutomationEnabledChangeOrigin {
+  readonly source: AutomationEnabledChangeSource;
+  /** Device or chat channel the change came from. */
+  readonly actor?: string;
+  /** Agent session that made the change. */
+  readonly sessionId?: string;
+  readonly reason?: string;
+}
+
+export interface AutomationEnabledChange extends AutomationEnabledChangeOrigin {
+  readonly at: number;
+  /** Whether the automation could run after the change; a budget pause counts as disabled. */
+  readonly enabled: boolean;
+}
+
 export interface AutomationState {
   readonly nextRunAt?: number;
   readonly lastRunId?: string;
   readonly consecutiveFailures: number;
   readonly pausedReason?: AutomationPausedReason;
+  /** Most recent enable/disable changes, newest first. Absent until the first recorded change. */
+  readonly enabledChanges?: readonly AutomationEnabledChange[];
   readonly sourceCursor?: unknown;
   readonly baselineDone: boolean;
   /** Timestamp (ms) when a one-shot automation completed successfully; drives collapse & TTL cleanup. */

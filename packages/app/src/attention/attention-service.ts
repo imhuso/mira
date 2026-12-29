@@ -1004,7 +1004,7 @@ export class AttentionService {
           id: "enable",
           label: "重新启用",
           command: "automation.enable",
-          params: { id: auto.id },
+          params: { id: auto.id, origin: "attention" },
           primary: true,
         });
       }

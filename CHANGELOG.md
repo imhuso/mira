@@ -12,6 +12,7 @@ This is the first public version of Mira. Changes made before it are not listed.
 
 - Antigravity: when the `agy` command is missing, Mira can download, verify and install it, from **Add provider** or the runtime settings.
 - Antigravity: the model settings show which account is signed in.
+- Automations: the run history also shows when an automation was turned on or off, and by what. `mira automation get` includes the same record.
 
 ### Changed
 
