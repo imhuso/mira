@@ -5896,7 +5896,7 @@
   },
   "autopilot": {
     "driverStatus": {
-      "lastActivity": "外部驾驶员上次活动：{{time}}",
+      "lastActivity": "上次活动 {{time}}",
       "takeover": "秘书已自动接手（{{time}}）：{{driver}} 超过 {{minutes}} 分钟无响应，待处理 {{count}} 项。",
       "needsSecretary": "超时自动接手需要启用秘书插件。"
     },
@@ -6118,6 +6118,7 @@
       "intake": "接新任务",
       "settings": "运行设置",
       "settingsSummaryAll": "同时 {{size}} 个 · 全部做完",
+      "settingsSummaryScoped": "同时 {{size}} 个 · 仅指定任务",
       "settingsSummaryTarget": "同时 {{size}} 个 · 目标 {{target}} 个",
       "intakeOnHint": "关闭后，做完当前任务就结束",
       "intakeOffHint": "不再接新任务，做完当前的就结束",

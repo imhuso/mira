@@ -421,7 +421,14 @@ export function HostingControl({ showWhenIdle = false }: { readonly showWhenIdle
     <div
       data-testid="hosting-panel"
       // Fixed height: switching tabs or live updates must not resize the surface.
-      className={cn("flex flex-col select-none", compact ? "h-full" : "h-[min(70vh,480px)]")}
+      className={cn(
+        "flex flex-col select-none",
+        compact
+          ? "h-full"
+          : full
+            ? "h-[min(640px,var(--radix-popover-content-available-height,80vh))]"
+            : "h-[min(70vh,480px)]",
+      )}
     >
       {full && standard && (
         <div className="border-b border-[var(--border)] px-3.5 py-2">

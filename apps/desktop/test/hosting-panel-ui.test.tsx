@@ -259,6 +259,7 @@ describe("driver in the panel", () => {
     });
     const live = status({
       driver: external,
+      driverLastActivityAt: Date.now() - 5 * MINUTE,
       driverTakeovers: [
         takeover(Date.now() - 60 * MINUTE, "Old driver"),
         takeover(Date.now() - MINUTE, "Claude Code"),
@@ -292,6 +293,7 @@ describe("driver in the panel", () => {
     fireEvent.click(within(takeovers).getByRole("button", { expanded: false }));
     expect(takeovers.textContent).toContain("Old driver");
 
+    expect(screen.getByTestId("autopilot-driver-activity").textContent).toContain("上次活动");
     const entry = screen.getByTestId("autopilot-change-driver");
     expect(entry.textContent).toContain("Claude Code");
     fireEvent.click(entry);
