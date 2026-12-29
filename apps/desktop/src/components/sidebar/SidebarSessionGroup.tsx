@@ -11,7 +11,6 @@ import { DisclosurePresence } from "../ui/disclosure.tsx";
 import { SessionRunningBackdrop, StatusDot } from "../ui/status-dot.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
 import { SessionRow, type PinnedMoveActions } from "./SessionRow.tsx";
-import { SessionWaitLine } from "./SessionWaitLine.tsx";
 
 /** Shared by the pinned section and every project list, so a thread behaves the same in both. */
 export interface SidebarSessionListProps {
@@ -153,6 +152,9 @@ export function SidebarSessionGroup({
                       attentionBySession?.get(child.id) ?? [],
                       t,
                     );
+                    const childTitleLine = (
+                      <span className="relative z-[1] min-w-0 flex-1 truncate">{childTitle}</span>
+                    );
                     return (
                       <li
                         key={child.id}
@@ -166,8 +168,7 @@ export function SidebarSessionGroup({
                           }
                           onClick={() => onSelectSession(child.id)}
                           className={cn(
-                            "ui-row relative flex w-full cursor-pointer items-center gap-1.5 rounded-[6px] px-2 text-left text-[11.5px] transition-colors duration-[120ms]",
-                            childReason ? "min-h-[40px] py-1" : "h-[26px]",
+                            "ui-row relative flex h-[26px] w-full cursor-pointer items-center gap-1.5 rounded-[6px] px-2 text-left text-[11.5px] transition-colors duration-[120ms]",
                             childActive
                               ? "bg-[var(--selected)] font-medium text-[var(--fg)]"
                               : childItemWaiting
@@ -187,16 +188,12 @@ export function SidebarSessionGroup({
                           />
                           {childReason ? (
                             <Tooltip content={childReason} side="right">
-                              <span className="relative z-[1] flex min-w-0 flex-1 flex-col">
-                                <span className="truncate">{childTitle}</span>
-                                <SessionWaitLine text={childReason} />
-                              </span>
+                              {childTitleLine}
                             </Tooltip>
                           ) : (
-                            <span className="relative z-[1] min-w-0 flex-1 truncate">
-                              {childTitle}
-                            </span>
+                            childTitleLine
                           )}
+                          {childReason && <span className="sr-only">{childReason}</span>}
                           {(childRunning || childItemWaiting || childError) && (
                             <StatusDot
                               size="sm"

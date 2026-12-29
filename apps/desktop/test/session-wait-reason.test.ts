@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { AttentionItem, AttentionKind } from "@mira/ui-api";
 import type { TFunction } from "i18next";
 import { createElement } from "react";
@@ -128,5 +129,20 @@ describe("collapsed subagents", () => {
   it("counts a collapsed subagent's items on the parent row only", () => {
     expect(render(false, items)).toContain(merged);
     expect(render(true, items)).not.toContain(merged);
+  });
+
+  it("keeps rows with a reason on one line, naming it for screen readers only", () => {
+    const html = render(true, items);
+    const root = document.createElement("div");
+    root.innerHTML = html;
+    for (const [id, own] of [["parent", items[0]!], ["child", items[1]!]] as const) {
+      const row = root.querySelector(`[data-sidebar-session-id="${id}"]`)!;
+      const reason = describeWaitReason([own], t)!;
+      const hidden = [...row.querySelectorAll(".sr-only")].find((el) => el.textContent === reason);
+      expect(hidden).toBeDefined();
+      hidden!.remove();
+      expect(row.textContent).not.toContain(reason);
+    }
+    expect(html).not.toMatch(/min-h-\[4\dpx\]/);
   });
 });
