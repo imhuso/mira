@@ -2948,6 +2948,21 @@ export interface BrowserCursorEvent {
   readonly timestamp: number;
 }
 
+/**
+ * What deciding a pending approval will do, set by Core on the approval `detail`.
+ * Absent fields mean an ordinary tool call: a session grant covers later calls of
+ * the same tool, and a deny note reaches the agent.
+ */
+export interface ApprovalEffects {
+  /**
+   * `request`: nothing is remembered beyond this request. `site`: a browser origin,
+   * remembered while that browser stays open, or saved when allowed always.
+   */
+  readonly approvalGrant?: "request" | "site";
+  /** A note sent with a deny is discarded. */
+  readonly approvalNoteDropped?: true;
+}
+
 export interface BrowserActuationRule {
   readonly pattern: string;
   readonly policy: BrowserRulePolicy;

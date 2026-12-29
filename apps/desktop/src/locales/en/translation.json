@@ -4509,7 +4509,24 @@
     "allowOnce": "Allow once",
     "allowSession": "Allow {{name}} for this session",
     "allowSessionShort": "Allow session",
-    "allowAlways": "Always allow {{name}}",
+    "allowAlways": "Always allow this site",
+    "allowSiteForNow": "Allow this site for now",
+    "effect": {
+      "once": {
+        "tool": "This call only",
+        "request": "This request only",
+        "site": "This site, until the agent's browser closes"
+      },
+      "session": "Stops asking about {{name}} in this session, at most until restart; risky calls still ask",
+      "agentSession": "Stops asking this sub-agent about {{name}}, at most until restart; risky calls still ask",
+      "always": "Saved for every project until you remove it",
+      "deny": {
+        "tool": "Blocks this call only",
+        "request": "Rejects this request only",
+        "site": "Blocks this site until the agent's browser closes"
+      },
+      "instruct": "Blocks this call and tells the agent what to do instead"
+    },
     "instructInstead": "Instruct",
     "reasonPlaceholder": "Tell the agent what to do instead (Enter to send)…",
     "sendInstruction": "Send",
@@ -4537,8 +4554,7 @@
       "subagent": "Run subagent",
       "mcp": "Call {{name}}",
       "other": "Run {{name}}"
-    },
-    "rememberForRepo": "Don't ask again for this rule in this repo"
+    }
   },
   "errorBoundary": {
     "title": "Something went wrong",
