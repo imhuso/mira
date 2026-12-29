@@ -3034,7 +3034,12 @@ export class AutomationService {
       trigger === "schedule" || trigger === "catchup" || trigger === "event";
 
     // Gate 1: Global pause (only blocks non-manual triggers)
-    if (isScheduledTrigger && this.isPausedAll() && !auto.metadata?.ownerSessionId) {
+    if (
+      isScheduledTrigger &&
+      this.isPausedAll() &&
+      !auto.metadata?.ownerSessionId &&
+      !auto.metadata?.alwaysRun
+    ) {
       return this.recordSkippedRun(auto, trigger, "paused");
     }
 
@@ -3091,7 +3096,7 @@ export class AutomationService {
     }
 
     // Gate 1d: Daily token budget (both scheduled and manual triggers; auto-recovers after midnight)
-    if (!options.dryRun) {
+    if (!options.dryRun && !auto.metadata?.alwaysRun) {
       await this.usageQueue;
       const today = formatLocalDateYmd(now);
       this.pruneDailyMemorySets(today);

@@ -8,7 +8,50 @@ export const SECRETARY_PRODUCT_TOOL_NAMES = [
   "mira_help",
   "mira_setting_set",
   "mira_notification_channel_set",
+  "mira_run",
 ] as const;
+
+interface RunnableCommand {
+  /** Arguments the secretary may pass; anything else is refused. */
+  readonly args: readonly string[];
+  /** Status lookups are allowed in any turn; everything else needs a direct user request. */
+  readonly readOnly?: true;
+  /** Argument naming a session or project that must be visible to the secretary. */
+  readonly session?: string;
+  readonly project?: string;
+}
+
+/**
+ * Commands the secretary may run besides its own tools: status lookups and changes the user can
+ * undo. Deleting, enabling automations, permissions, plugins, secrets and installing updates stay
+ * with the user.
+ */
+export const SECRETARY_RUNNABLE_COMMANDS: Readonly<Record<string, RunnableCommand>> = {
+  "notification.channels": { args: [], readOnly: true },
+  "automation.status": { args: [], readOnly: true },
+  "automation.budget": { args: [], readOnly: true },
+  "model.health.list": { args: [], readOnly: true },
+  "privacy.status": { args: [], readOnly: true },
+  "storage.overview": { args: [], readOnly: true },
+  "unattended.status": { args: [], readOnly: true },
+  "update.status": { args: [], readOnly: true },
+  "update.check": { args: [] },
+  "update.autoCheck": { args: ["enabled"] },
+  "attention.dismiss": { args: ["id"] },
+  "attention.dismissMany": { args: ["kind", "ids"] },
+  "attention.restore": { args: ["ids"] },
+  "session.update": { args: ["sessionId", "title", "pinned"], session: "sessionId" },
+  "session.archive": { args: ["sessionId"], session: "sessionId" },
+  "session.unarchive": { args: ["sessionId"], session: "sessionId" },
+  "workspace.pin": { args: ["target", "pinned"], project: "target" },
+  "workspace.rename": { args: ["target", "name"], project: "target" },
+  "automation.pauseAll": { args: [] },
+  "automation.resumeAll": { args: [] },
+  "autopilot.set-batch-size": { args: ["cwd", "batchSize"], project: "cwd" },
+  "autopilot.set-target": { args: ["cwd", "target", "all"], project: "cwd" },
+};
+
+const MAX_RUN_OUTPUT_CHARS = 8000;
 
 /**
  * Settings the secretary may change when the user asks: notification and display preferences.
@@ -39,6 +82,12 @@ export const SECRETARY_WRITABLE_CONFIG_KEYS: readonly string[] = [
 ];
 
 const WRITABLE: ReadonlySet<string> = new Set(SECRETARY_WRITABLE_CONFIG_KEYS);
+/** Settings changed through another tool rather than written directly. */
+const CHANGE_WITH: ReadonlyMap<string, string> = new Map([
+  ["notifications.desktop", "mira_notification_channel_set"],
+  ["notifications.channels", "mira_notification_channel_set"],
+  ["updates.autoCheck", "mira_run update.autoCheck"],
+]);
 const MAX_SETTINGS = 30;
 const MAX_COMMANDS = 20;
 const MAX_PLUGINS = 5;
@@ -59,8 +108,55 @@ export interface SecretaryProductDeps {
   readonly recordChange: (
     sessionId: string | undefined,
     key: string,
-    detail: { readonly previous: unknown; readonly value: unknown },
+    detail: { readonly previous: unknown; readonly value: unknown; readonly restoreAt?: number },
   ) => Promise<void>;
+  /** Throws unless the secretary may see this session. */
+  readonly assertSessionVisible: (sessionId: string) => Promise<void>;
+  /** Path of a project the secretary may see; throws otherwise. */
+  readonly resolveProjectPath: (ref: string) => Promise<string>;
+  readonly recordRun: (
+    sessionId: string | undefined,
+    command: string,
+    args: Readonly<Record<string, unknown>>,
+  ) => Promise<void>;
+  /**
+   * Replaces the pending restore for the same target. With `afterMinutes`, schedules `restore`
+   * (or the value an earlier pending restore was going to bring back) and returns when it runs.
+   */
+  readonly scheduleRestore: (
+    restore: SettingRestore,
+    afterMinutes: number | undefined,
+  ) => Promise<number | undefined>;
+}
+
+/** Command that puts a setting back; `target` names the argument that identifies the setting. */
+export interface SettingRestore {
+  readonly command: "config.set" | "notification.channel.set";
+  readonly target: "key" | "channel";
+  readonly args: Readonly<Record<string, unknown>>;
+}
+
+const MAX_RESTORE_MINUTES = 30 * 24 * 60;
+
+const RESTORE_PROPERTY = {
+  type: "integer",
+  minimum: 1,
+  maximum: MAX_RESTORE_MINUTES,
+  description:
+    "For a temporary change: minutes until Mira puts the previous value back by itself. Omit for a lasting change.",
+} as const;
+
+function parseRestoreMinutes(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const minutes = Number(raw);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_RESTORE_MINUTES) {
+    throw new Error(`restoreAfterMinutes must be a whole number from 1 to ${MAX_RESTORE_MINUTES}`);
+  }
+  return minutes;
+}
+
+function restoreInfo(restoreAt: number | undefined): Record<string, unknown> {
+  return restoreAt === undefined ? {} : { restoresAt: new Date(restoreAt).toString() };
 }
 
 function result(data: unknown, isError = false): RuntimeSessionToolResult {
@@ -113,11 +209,11 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
 
   /** Current value for the model; privacy word lists stay out and embedded secrets are masked. */
   const describeValue = async (key: string): Promise<Record<string, unknown>> => {
-    if (key.startsWith("privacy.")) return {};
     const value = await readValue(key);
     if (value === null || typeof value === "boolean" || typeof value === "number") {
       return { currentValue: value };
     }
+    if (key.startsWith("privacy.")) return {};
     return {
       currentValue: redactSecrets(typeof value === "string" ? value : JSON.stringify(value)),
     };
@@ -210,6 +306,8 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
               ...(meta.values ? { values: meta.values } : {}),
               ...(WRITABLE.has(meta.key)
                 ? { youCanChange: true }
+                : CHANGE_WITH.has(meta.key)
+                  ? { youCanChange: true, changeWith: CHANGE_WITH.get(meta.key) }
                 : { youCanChange: false, userCommand: configKeySetCommand(meta) }),
               ...(await describeValue(meta.key)),
             })),
@@ -217,9 +315,17 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
           commands: foundCommands.slice(0, MAX_COMMANDS).map((command) => ({
             usage: `mira ${command.domain} ${command.action.replaceAll(".", " ")}`,
             description: command.description,
-            parameters: Object.keys(
-              (command.inputSchema.properties as Record<string, unknown> | undefined) ?? {},
-            ),
+            ...(Object.hasOwn(SECRETARY_RUNNABLE_COMMANDS, command.id)
+              ? {
+                  runWith: "mira_run",
+                  id: command.id,
+                  parameters: SECRETARY_RUNNABLE_COMMANDS[command.id]!.args,
+                }
+              : {
+                  parameters: Object.keys(
+                    (command.inputSchema.properties as Record<string, unknown> | undefined) ?? {},
+                  ),
+                }),
           })),
           plugins: await Promise.all(foundPlugins.slice(0, MAX_PLUGINS).map(describePlugin)),
           omitted: {
@@ -246,6 +352,7 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
             type: "string",
             description: "New value, e.g. 'false', '60', 'dark', or a JSON array for lists",
           },
+          restoreAfterMinutes: RESTORE_PROPERTY,
         },
         additionalProperties: false,
       },
@@ -261,6 +368,7 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
             );
           }
           deps.assertUserRequest(ctx?.sessionId);
+          const restoreAfter = parseRestoreMinutes(call.arguments.restoreAfterMinutes);
           let value: unknown = call.arguments.value;
           if (typeof value === "string") {
             try {
@@ -272,8 +380,16 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
           const previous = await readValue(key);
           await deps.dispatchCommand("config.set", { key, value, scope: "global" });
           const current = await readValue(key);
-          await deps.recordChange(ctx?.sessionId, key, { previous, value: current });
-          return result({ key, previous, value: current });
+          const restoreAt = await deps.scheduleRestore(
+            {
+              command: "config.set",
+              target: "key",
+              args: { key, value: previous, scope: "global" },
+            },
+            restoreAfter,
+          );
+          await deps.recordChange(ctx?.sessionId, key, { previous, value: current, restoreAt });
+          return result({ key, previous, value: current, ...restoreInfo(restoreAt) });
         } catch (err) {
           return result({ error: err instanceof Error ? err.message : String(err) }, true);
         }
@@ -292,12 +408,14 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
         properties: {
           channel: { type: "string", description: "`desktop` or an external channel ID" },
           enabled: { type: "boolean" },
+          restoreAfterMinutes: RESTORE_PROPERTY,
         },
         additionalProperties: false,
       },
       execute: async (call, ctx) => {
         try {
           deps.assertUserRequest(ctx?.sessionId);
+          const restoreAfter = parseRestoreMinutes(call.arguments.restoreAfterMinutes);
           const channel = String(call.arguments.channel ?? "").trim();
           const key = channel === "desktop" ? "notifications.desktop" : "notifications.channels";
           const previous = await readValue(key);
@@ -305,11 +423,77 @@ export function buildSecretaryProductTools(deps: SecretaryProductDeps): RuntimeS
             channel,
             enabled: call.arguments.enabled,
           });
-          await deps.recordChange(ctx?.sessionId, key, { previous, value: await readValue(key) });
+          const wasEnabled = Array.isArray(previous) ? previous.includes(channel) : previous === true;
+          const restoreAt = await deps.scheduleRestore(
+            {
+              command: "notification.channel.set",
+              target: "channel",
+              args: { channel, enabled: wasEnabled },
+            },
+            restoreAfter,
+          );
+          await deps.recordChange(ctx?.sessionId, key, {
+            previous,
+            value: await readValue(key),
+            restoreAt,
+          });
           return result({
             channel,
             enabled: call.arguments.enabled,
+            ...restoreInfo(restoreAt),
             allNotificationsEnabled: await readValue("notifications.enabled"),
+          });
+        } catch (err) {
+          return result({ error: err instanceof Error ? err.message : String(err) }, true);
+        }
+      },
+    },
+    {
+      name: "mira_run",
+      label: "Run Mira Command",
+      description:
+        "Run a status lookup or a reversible Mira command: rename, pin, archive or restore a session; pin or rename a project; dismiss or restore attention items; pause or resume all automations; change how many issues a running autopilot handles; check for updates. Changes need a direct user request in this message. Look up arguments with `mira_help`, and say how to undo the change.",
+      readOnlyHint: true,
+      toolClass: "read-only",
+      inputSchema: {
+        type: "object",
+        required: ["command"],
+        properties: {
+          command: { type: "string", enum: Object.keys(SECRETARY_RUNNABLE_COMMANDS) },
+          args: { type: "object", description: "Command arguments by name" },
+        },
+        additionalProperties: false,
+      },
+      execute: async (call, ctx) => {
+        try {
+          const command = String(call.arguments.command ?? "");
+          const spec = Object.hasOwn(SECRETARY_RUNNABLE_COMMANDS, command)
+            ? SECRETARY_RUNNABLE_COMMANDS[command]
+            : undefined;
+          const args = { ...((call.arguments.args ?? {}) as Record<string, unknown>) };
+          const refused = Object.keys(args).filter((name) => !spec?.args.includes(name));
+          if (!spec || refused.length > 0) {
+            throw new AppError(
+              "SECRETARY_SETTING_NOT_ALLOWED",
+              -32010,
+              spec
+                ? `The secretary cannot pass ${refused.join(", ")} to "${command}".`
+                : `The secretary cannot run "${command}"; the user has to run it.`,
+              { command },
+            );
+          }
+          if (!spec.readOnly) deps.assertUserRequest(ctx?.sessionId);
+          if (spec.session) await deps.assertSessionVisible(String(args[spec.session] ?? ""));
+          if (spec.project) {
+            args[spec.project] = await deps.resolveProjectPath(String(args[spec.project] ?? ""));
+          }
+          const output = await deps.dispatchCommand(command, args);
+          if (!spec.readOnly) await deps.recordRun(ctx?.sessionId, command, args);
+          const text = redactSecrets(JSON.stringify(output ?? null));
+          return result({
+            command,
+            output: text.slice(0, MAX_RUN_OUTPUT_CHARS),
+            ...(text.length > MAX_RUN_OUTPUT_CHARS ? { truncated: true } : {}),
           });
         } catch (err) {
           return result({ error: err instanceof Error ? err.message : String(err) }, true);
