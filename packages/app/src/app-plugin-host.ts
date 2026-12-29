@@ -5,7 +5,7 @@ import type {
   PermissionMode,
   ThinkingLevel,
 } from "@mira/runtime-api";
-import type { Store } from "@mira/store-api";
+import type { SessionLaunchOptions, Store } from "@mira/store-api";
 import {
   PLUGIN_NOTIFICATION_TOPIC,
   PLUGIN_VIEW_UPDATED_TOPIC,
@@ -47,6 +47,7 @@ import {
   AUX_MODEL_SERVICE_NAME,
   AuxModelService,
 } from "./aux-model-service.ts";
+import { parseSessionLaunchOptions } from "./session-launch-options.ts";
 import {
   CHANGE_GATE_SERVICE_NAME,
   ChangeGateService,
@@ -88,16 +89,13 @@ export interface PluginScopedSecrets {
   delete(key: string): Promise<void>;
 }
 
-export interface StartPluginSessionOptions {
+export interface StartPluginSessionOptions extends SessionLaunchOptions {
   readonly cwd: string;
   readonly prompt: string;
   readonly title?: string;
   readonly model?: { readonly provider: string; readonly id: string };
   readonly thinkingLevel?: ThinkingLevel;
   readonly permissionMode?: PermissionMode;
-  readonly teamMode?: boolean;
-  readonly rigor?: "strict";
-  readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
   /** Optional deterministic opening rigor prediction inputs. */
   readonly rigorPredictionInput?: {
     readonly text?: string;
@@ -488,11 +486,11 @@ export class AppPluginHost {
           ...(opts.worktree && opts.worktreeBranch?.trim()
             ? { worktreeBranch: opts.worktreeBranch.trim() }
             : {}),
-          ...(typeof opts.teamMode === "boolean"
-            ? { teamMode: opts.teamMode }
-            : {}),
-          ...(opts.rigor ? { rigor: opts.rigor } : {}),
-          ...(opts.shape ? { shape: opts.shape } : {}),
+          ...parseSessionLaunchOptions({
+            teamMode: opts.teamMode,
+            rigor: opts.rigor,
+            shape: opts.shape,
+          }),
           rigorPredictionInput: opts.rigorPredictionInput ?? {
             text: [opts.title, opts.prompt].filter(Boolean).join("\n"),
             source: "opening",
