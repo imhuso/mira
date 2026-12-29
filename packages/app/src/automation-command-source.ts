@@ -162,8 +162,12 @@ function resolveAndReadCommandScript(
   return { realPath, bytes, sha256 };
 }
 
+function isRunningUnderBun(): boolean {
+  return typeof (globalThis as { Bun?: unknown }).Bun !== "undefined";
+}
+
 function resolveBunRuntimeBinary(): string {
-  if (typeof (globalThis as { Bun?: unknown }).Bun !== "undefined") {
+  if (isRunningUnderBun()) {
     return process.execPath;
   }
   return "bun";
@@ -172,13 +176,26 @@ function resolveBunRuntimeBinary(): string {
 function resolveDirectInvocation(
   realScriptPath: string,
   args: readonly string[],
-): { readonly bin: string; readonly argv: readonly string[] } {
+): { readonly bin: string; readonly argv: readonly string[]; readonly bunBeBun?: boolean } {
   const ext = path.extname(realScriptPath).toLowerCase();
   if (TS_SCRIPT_EXTENSIONS.has(ext)) {
-    return { bin: resolveBunRuntimeBinary(), argv: [realScriptPath, ...args] };
+    const bun = isRunningUnderBun();
+    return {
+      bin: resolveBunRuntimeBinary(),
+      argv: [realScriptPath, ...args],
+      // In compiled Bun single-file binaries (e.g. mira-core), process.execPath
+      // is the compiled app itself; BUN_BE_BUN=1 makes it run as the embedded
+      // Bun runtime instead of relaunching mira-core.
+      ...(bun ? { bunBeBun: true } : {}),
+    };
   }
   if (JS_SCRIPT_EXTENSIONS.has(ext)) {
-    return { bin: process.execPath, argv: [realScriptPath, ...args] };
+    const bun = isRunningUnderBun();
+    return {
+      bin: process.execPath,
+      argv: [realScriptPath, ...args],
+      ...(bun ? { bunBeBun: true } : {}),
+    };
   }
   try {
     fs.accessSync(realScriptPath, fs.constants.X_OK);
@@ -415,7 +432,9 @@ export class CommandApprovalRequestStore {
   }
 }
 
-export function buildMinimalCommandEnv(): NodeJS.ProcessEnv {
+export function buildMinimalCommandEnv(
+  options?: { readonly bunBeBun?: boolean },
+): NodeJS.ProcessEnv {
   return {
     PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
     HOME: "/tmp",
@@ -423,6 +442,7 @@ export function buildMinimalCommandEnv(): NodeJS.ProcessEnv {
     LANG: process.env.LANG ?? "en_US.UTF-8",
     LC_ALL: process.env.LC_ALL ?? "en_US.UTF-8",
     NO_COLOR: "1",
+    ...(options?.bunBeBun ? { BUN_BE_BUN: "1" } : {}),
   };
 }
 
@@ -641,7 +661,7 @@ export function createCommandAutomationSource(
           shell: false,
           detached: process.platform !== "win32",
           stdio: ["ignore", "pipe", "pipe"],
-          env: buildMinimalCommandEnv(),
+          env: buildMinimalCommandEnv({ bunBeBun: direct.bunBeBun }),
         });
 
         const stdoutChunks: Buffer[] = [];
