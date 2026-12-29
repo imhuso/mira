@@ -394,11 +394,15 @@ export class CoreRpcRouter {
     if (!kernel.services.has("inbox")) {
       kernel.services.register("inbox", this.inbox, "core");
     }
-    this.hydrationPromises.push(
-      this.inbox.hydratePending().catch((err: unknown) => {
-        console.error("[rpc-router] inbox.hydratePending failed:", err);
-      }),
-    );
+    // Work started here would die with a one-shot process; the next Core picks it up.
+    if (options?.probe) this.sessions.setDraining(true);
+    if (!options?.headless) {
+      this.hydrationPromises.push(
+        this.inbox.hydratePending().catch((err: unknown) => {
+          console.error("[rpc-router] inbox.hydratePending failed:", err);
+        }),
+      );
+    }
     bashJobs.onNotification(({ sessionId, job, reason, matchedLine }) => {
       if (!sessionId || sessionId === "default") return;
       const title =
@@ -556,9 +560,11 @@ export class CoreRpcRouter {
     if (!kernel.services.has("agents")) {
       kernel.services.register("agents", this.agents, "core");
     }
-    const agentsHydrated = this.agents.hydrateFromStore().catch((err: unknown) => {
-      console.error("[rpc-router] agents.hydrateFromStore failed:", err);
-    });
+    const agentsHydrated = this.agents
+      .hydrateFromStore({ resumeWork: !options?.headless })
+      .catch((err: unknown) => {
+        console.error("[rpc-router] agents.hydrateFromStore failed:", err);
+      });
     this.hydrationPromises.push(agentsHydrated);
     this.hydrationPromises.push(
       this.teams.hydrateFromStore().catch((err: unknown) => {
@@ -798,13 +804,16 @@ export class CoreRpcRouter {
     }
     // Wait for AgentService to restore its teammate queue before AutopilotService
     // evaluates any persisted queue hold on restart.
-    this.hydrationPromises.push(
-      agentsHydrated
-        .then(() => this.autopilot.hydrateFromStore())
-        .catch((err: unknown) => {
-          console.error("[rpc-router] autopilot.hydrateFromStore failed:", err);
-        }),
-    );
+    // Restoring a run continues it and may start new sessions.
+    if (!options?.probe) {
+      this.hydrationPromises.push(
+        agentsHydrated
+          .then(() => this.autopilot.hydrateFromStore())
+          .catch((err: unknown) => {
+            console.error("[rpc-router] autopilot.hydrateFromStore failed:", err);
+          }),
+      );
+    }
     this.pluginWatcher =
       kernel.services.tryGet<PluginUpdateWatcher>("plugin.watcher") ??
       new PluginUpdateWatcher(kernel);

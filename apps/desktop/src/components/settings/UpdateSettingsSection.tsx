@@ -32,6 +32,8 @@ function describeStatus(status: UpdateStatus, t: TFunction): string {
     }
     case "installing":
       return t("settings.general.updateInstalling");
+    case "verifying":
+      return t("settings.general.updateVerifying");
     case "switching":
       return t("settings.general.updateSwitching");
     case "restart-required":

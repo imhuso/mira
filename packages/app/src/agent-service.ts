@@ -9437,16 +9437,17 @@ export class AgentService {
    * Hydrates persisted agents from SQLite on Core startup and recovers any
    * `running` or `queued` agents according to `team.restoreOnRestart` (T6).
    */
-  async hydrateFromStore(): Promise<void> {
+  /** With `resumeWork: false`, records are only loaded: teammates stay as persisted for the next Core. */
+  async hydrateFromStore(options: { readonly resumeWork?: boolean } = {}): Promise<void> {
     this.hydrating = true;
     try {
-      await this.hydrateFromStoreInner();
+      await this.hydrateFromStoreInner(options.resumeWork !== false);
     } finally {
       this.hydrating = false;
     }
   }
 
-  private async hydrateFromStoreInner(): Promise<void> {
+  private async hydrateFromStoreInner(resumeWork: boolean): Promise<void> {
     const rows = await this.getAgentStore().list();
     const storeForKv = this.kernel.services.tryGet<Store>("store");
     const persistedSched = await storeForKv?.kv
@@ -9631,6 +9632,7 @@ export class AgentService {
     for (const rec of missingQueued) {
       this.queueOrder.push(rec.id);
     }
+    if (!resumeWork) return;
 
     // Reconcile historical failed teammates whose unarchived root session already
     // executed subsequent turn(s) cleanly without leaving the failure unresolved.

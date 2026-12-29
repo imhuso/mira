@@ -548,6 +548,8 @@ export type UpdateErrorCode =
   | "downgrade"
   | "verification-failed"
   | "install-failed"
+  | "self-check-failed"
+  | "self-check-timeout"
   | "rolled-back";
 
 /** The release an update check found, when it differs from the running version. */
@@ -571,6 +573,9 @@ export interface UpdateStatus {
     | "checking"
     | "downloading"
     | "installing"
+    /** Checking that the new version starts; the current one keeps working. */
+    | "verifying"
+    /** The new version is ready; Core restarts once running turns finish or time out. */
     | "switching"
     | "restart-required";
   /** Download progress in bytes. */

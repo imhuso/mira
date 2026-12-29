@@ -15,6 +15,8 @@ import type { NotificationInput, NotificationService } from "../notification-ser
 import { SESSION_ACTIVITY_TOPIC, type SessionService } from "../session-service.ts";
 import {
   DaemonService,
+  runSelfCheck,
+  selfCheckDirPrefix,
   type DaemonClock,
 } from "./daemon-service.ts";
 import {
@@ -352,6 +354,22 @@ describe("DaemonService self-upgrade & auto-rollback", () => {
     clock.advance(500);
     await wait;
     expect(drainCalls).toEqual([true, false]);
+  });
+
+  it.skipIf(process.platform === "win32")("stops a hanging self-check and removes its copy of the data", async () => {
+    const { homeDir, makeFakeBin } = makeEnv();
+    const record = path.join(homeDir, "scratch-path");
+    const prefix = path.join(os.tmpdir(), selfCheckDirPrefix(12345)).split("12345").join('"$$"');
+    const bin = makeFakeBin(
+      "hanging-core",
+      `#!/bin/sh\ndir="${prefix}x"\nmkdir "$dir" && printf %s "$dir" > "${record}"\necho unrelated log >&2\nexec sleep 30\n`,
+    );
+    const result = await runSelfCheck(bin, process.env, 1_000);
+    expect(result).toMatchObject({ ok: false, timedOut: true });
+    expect(result.error).not.toContain("unrelated log");
+    const scratch = fs.readFileSync(record, "utf8");
+    expect(path.basename(scratch)).toMatch(/^mira-selfcheck-\d+-x$/);
+    expect(fs.existsSync(scratch)).toBe(false);
   });
 
   it("aborts upgrade and keeps current untouched when --self-check fails", async () => {

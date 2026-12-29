@@ -106,6 +106,8 @@ export interface CoreRpcRouterOptions {
   readonly attachmentsDir?: string;
   /** When true (one-shot headless CLI), skip background schedulers & file watchers. */
   readonly headless?: boolean;
+  /** Startup check on a copy of the data: loads everything but never starts or continues work. */
+  readonly probe?: boolean;
   /** Hosting mode of the current Core process (`launchd` | `sidecar` | `foreground`). */
   readonly daemonMode?: import("@mira/ui-api").DaemonMode;
   /** ISO timestamp when this Core instance started. */
