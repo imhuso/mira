@@ -337,10 +337,11 @@
     },
     "plugins/word-completion": {
       "name": "@mira/plugin-word-completion",
-      "version": "0.1.0",
+      "version": "0.3.0",
       "dependencies": {
         "@mira/kernel": "workspace:*",
         "@mira/ui-api": "workspace:*",
+        "zod": "^4.0.0",
       },
     },
   },

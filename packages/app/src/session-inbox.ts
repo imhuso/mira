@@ -267,6 +267,11 @@ function extractSummaryLine(body: string): string {
   return (firstLine ?? "").slice(0, 160);
 }
 
+/** Whether a text was written by {@link formatInboxDelivery} rather than by the user. */
+export function isInboxDelivery(text: string): boolean {
+  return /^#{2,3} [^\n]+\n\n- Kind: \S+\n- Source: |^## CC Summary \(\d+\)\n/m.test(text);
+}
+
 /**
  * Formats one or more pending inbox records into a single clean Markdown message.
  * Never uses pseudo-XML tags. Truncates individual items exceeding `maxItemChars`

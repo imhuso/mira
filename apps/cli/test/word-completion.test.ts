@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import { CoreRpcRouter } from "@mira/app";
 import { createKernel, definePlugin } from "@mira/kernel";
 import { builtinPlugins } from "@mira/plugins-all";
@@ -14,7 +17,7 @@ async function start(enabled?: boolean) {
   const router = new CoreRpcRouter(kernel);
   await kernel.reconcile();
   const complete = (before: string) => router.dispatch("prompt.complete", { before });
-  return { router, complete };
+  return { kernel, router, complete };
 }
 
 describe("prompt.complete with the word completion plugin", () => {
@@ -68,5 +71,42 @@ describe("prompt.complete with the word completion plugin", () => {
     }
     await router.dispatch("prompt.complete", { before: "p" });
     expect(learned).toEqual(["prompt 0", "prompt 1", "prompt 2"]);
+  });
+
+  it("does not learn background deliveries that an older version recorded as prompts", async () => {
+    const { router, complete } = await start(true);
+    const delivery =
+      "## Background Delivery\n\nCheck the zqorbit value\n\n## Report: Done\n\n- Kind: agent.result\n- Source: coder-1\n\nok";
+    const old = (id: string, text: string) => ({ id, text, count: 2, createdAt: 1, updatedAt: 1 });
+    vi.spyOn(router.promptHistory, "search").mockResolvedValue([
+      old("1", delivery),
+      old("2", "open the xwidget page"),
+    ]);
+    expect(await complete("the zq")).toEqual({ suffix: null });
+    expect(await complete("the xw")).toEqual({ suffix: "idget" });
+    expect(await router.promptHistory.recordPrompt(delivery)).toMatchObject({ recorded: false });
+  });
+
+  it("learns from Claude Code only while the setting is on", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-word-completion-"));
+    const line = JSON.stringify({ display: "please check the zqorbit value" });
+    fs.writeFileSync(path.join(dir, "history.jsonl"), `${line}\n${line}\n`);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+    vi.stubEnv("CODEX_HOME", path.join(dir, "none"));
+    try {
+      const { kernel, complete } = await start(true);
+      expect(await complete("the zq")).toEqual({ suffix: null });
+      const use = (learnFromOtherTools: boolean) =>
+        kernel.setPluginsConfig({
+          plugins: [{ id: plugin.id, enabled: true, config: { learnFromOtherTools } }],
+        });
+      use(true);
+      expect(await complete("the zq")).toEqual({ suffix: "orbit" });
+      use(false);
+      expect(await complete("the zq")).toEqual({ suffix: null });
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
