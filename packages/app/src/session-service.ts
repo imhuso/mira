@@ -528,7 +528,12 @@ interface RoleRegistryLike {
 interface AgentServiceLike {
   listAgents(options?: {
     readonly sessionId?: string;
-  }): ReadonlyArray<{ readonly status: string; readonly name?: string }>;
+  }): ReadonlyArray<{
+    readonly status: string;
+    readonly name?: string;
+    readonly lastActivityAt?: number;
+    readonly stalled?: boolean;
+  }>;
   collectDescendantAgents?(
     parentSessionId?: string,
   ): ReadonlyArray<{ readonly childSessionId?: string }>;
@@ -2119,6 +2124,10 @@ interface ManagedSession {
   lastAskTitle?: string;
   isStalled?: boolean;
   stallDetail?: string;
+  stalledAt?: number;
+  lastStalledAt?: number;
+  stallMinutes?: number;
+  stallToolName?: string;
   needsContextRebuild?: boolean;
   /** Set when team mode, model, or tool config changes so the runtime tool surface refreshes. */
   toolsDirty?: boolean;
@@ -2182,6 +2191,7 @@ interface ManagedSession {
   committedAddToTurnIds?: Set<string>;
   addToTurnCommitHook?: (entry: PendingTurnAddition) => Promise<void>;
   runtimeCompacting?: boolean;
+  activeCompactionCount?: number;
   checkpointsLoaded?: boolean;
   readonly checkpoints: ManagedCheckpointRecord[];
   rollbackUndo?: RollbackUndoStash;
@@ -2421,6 +2431,11 @@ const PROMPT_BLOB_KV_PREFIX = "prompt_blob:";
 const DELTA_FLUSH_INTERVAL_MS = 1200;
 const DELTA_FLUSH_CHAR_THRESHOLD = 2048;
 const STALL_CHECK_INTERVAL_MS = 30_000;
+/**
+ * Wall-clock gap larger than this between consecutive stall-monitor ticks
+ * indicates the host slept (timers pause while wall clock advances).
+ */
+const STALL_SLEEP_GAP_MS = Math.max(2 * STALL_CHECK_INTERVAL_MS, 90_000);
 
 const DEFAULT_HARD_GATE_ONCE_TTL_MS = 10 * 60_000;
 /** Default approval timeout for scheduled (automation) or unattended sessions before auto-deny-and-continue. */
@@ -2548,6 +2563,7 @@ export class SessionService {
   private readonly pendingAutoResumeIds = new Set<string>();
   private readonly eventUnsubs: Unsubscribe[] = [];
   private stallCheckTimer?: ReturnType<typeof setInterval>;
+  private lastStallMonitorTickAt?: number;
   private readonly forwardedApprovals = new Map<
     ApprovalRequestId,
     {
@@ -2962,12 +2978,48 @@ export class SessionService {
 
   private startStallMonitor(): void {
     if (this.stallCheckTimer) return;
+    this.lastStallMonitorTickAt = Date.now();
     this.stallCheckTimer = setInterval(() => {
-      this.checkStalledSessions(Date.now());
+      this.handleStallMonitorTick(Date.now());
     }, STALL_CHECK_INTERVAL_MS);
     if (typeof this.stallCheckTimer.unref === "function") {
       this.stallCheckTimer.unref();
     }
+  }
+
+  private clearStallState(managed: ManagedSession): void {
+    managed.isStalled = false;
+    managed.stallDetail = undefined;
+    managed.stalledAt = undefined;
+    managed.stallMinutes = undefined;
+    managed.stallToolName = undefined;
+  }
+
+  /**
+   * Advances the stall monitor by one tick. If wall-clock time jumped far
+   * beyond the interval (computer sleep/wake), shifts active sessions'
+   * `lastEventAt` forward so time spent asleep does not count toward stalling.
+   * Public so unit tests can simulate sleep/wake deterministically.
+   */
+  handleStallMonitorTick(now = Date.now()): readonly string[] {
+    const prevTick = this.lastStallMonitorTickAt;
+    this.lastStallMonitorTickAt = now;
+    if (prevTick !== undefined && now - prevTick > STALL_SLEEP_GAP_MS) {
+      const sleepMs = Math.max(0, now - prevTick - STALL_CHECK_INTERVAL_MS);
+      if (sleepMs > 0) {
+        for (const managed of this.sessions.values()) {
+          if (managed.status !== "running" || managed.isStalled) continue;
+          const shifted = Math.min(now, managed.activity.lastEventAt + sleepMs);
+          if (shifted > managed.activity.lastEventAt) {
+            managed.activity = {
+              ...managed.activity,
+              lastEventAt: shifted,
+            };
+          }
+        }
+      }
+    }
+    return this.checkStalledSessions(now);
   }
 
   private getLayeredConfig(): LayeredConfigService | undefined {
@@ -3139,7 +3191,7 @@ export class SessionService {
     title: string,
     message: string,
     attention?: {
-      readonly kind: "approval" | "ask" | "outcome";
+      readonly kind: "approval" | "ask" | "outcome" | "stalled";
       readonly id?: string;
     },
     options?: {
@@ -3408,6 +3460,7 @@ export class SessionService {
         : null;
       return waitingHeavySessionIds;
     };
+    const agents = this.kernel.services.tryGet<AgentServiceLike>("agents");
 
     for (const managed of this.sessions.values()) {
       if (managed.status !== "running") continue;
@@ -3416,12 +3469,18 @@ export class SessionService {
       const stallThresholdMs = stallMinutes * 60_000;
       if (
         managed.pendingApprovals.size > 0 ||
-        this.countPendingAsks(managed) > 0
+        this.countPendingAsks(managed) > 0 ||
+        this.listTeammateApprovals(managed.id).length > 0
       ) {
         continue;
       }
-      if (getWaitingHeavySessionIds()?.has(managed.id)) {
-        // Waiting for a machine-wide heavy-task slot does not count as stalled;
+      if (
+        managed.runtimeCompacting ||
+        (managed.activeCompactionCount ?? 0) > 0 ||
+        this.hasPendingAutoContinuation(managed.id) ||
+        getWaitingHeavySessionIds()?.has(managed.id)
+      ) {
+        // Compaction, retry waits, and heavy-task slot waits do not count as stalled;
         // keep the stall clock pinned to `now` so it restarts fresh when the wait ends.
         if (now > managed.activity.lastEventAt) {
           this.refreshActivity(managed, now, true);
@@ -3429,20 +3488,73 @@ export class SessionService {
         continue;
       }
       if (managed.isStalled) continue;
-      const idleMs = now - managed.activity.lastEventAt;
+      let effectiveLastEventAt = managed.activity.lastEventAt;
+      if (agents) {
+        const childAgents = agents.listAgents({ sessionId: managed.id });
+        if (childAgents.some((a) => a.status === "waiting_approval")) {
+          continue;
+        }
+        let latestProgressAt: number | undefined;
+        for (const agent of childAgents) {
+          if (
+            agent.status === "running" &&
+            agent.stalled !== true &&
+            typeof agent.lastActivityAt === "number" &&
+            Number.isFinite(agent.lastActivityAt)
+          ) {
+            if (
+              latestProgressAt === undefined ||
+              agent.lastActivityAt > latestProgressAt
+            ) {
+              latestProgressAt = agent.lastActivityAt;
+            }
+          }
+        }
+        if (latestProgressAt !== undefined) {
+          effectiveLastEventAt = Math.max(
+            effectiveLastEventAt,
+            Math.min(now, latestProgressAt),
+          );
+        }
+      }
+      const idleMs = now - effectiveLastEventAt;
       if (idleMs >= stallThresholdMs) {
+        const quietMinutes =
+          idleMs >= 60_000
+            ? Math.floor(idleMs / 60_000)
+            : Math.round(stallMinutes * 10) / 10;
+        const stalledAt = Math.max(now, (managed.lastStalledAt ?? 0) + 1);
+        const t = createScopedTranslator(
+          SESSION_LOCALE_CATALOGS,
+          this.getConfigStore()?.read().language,
+        );
+        const runningToolName = managed.runningToolName?.trim() || undefined;
         managed.isStalled = true;
-        managed.stallDetail = managed.runningToolName
-          ? `No progress for ${stallMinutes}m while running ${managed.runningToolName}`
-          : `No progress for ${stallMinutes}m`;
+        managed.stalledAt = stalledAt;
+        managed.lastStalledAt = stalledAt;
+        managed.stallMinutes = quietMinutes;
+        managed.stallToolName = runningToolName;
+        managed.stallDetail = runningToolName
+          ? t("notification.stalledDetailWithTool", {
+              minutes: quietMinutes,
+              tool: runningToolName,
+            })
+          : t("notification.stalledDetail", { minutes: quietMinutes });
         this.refreshActivity(managed, now, false);
         newlyStalled.push(managed.id);
         if (!managed.parentSessionId) {
           this.notifySessionAttention(
             managed,
             "warning",
-            "会话可能已停滞",
-            `会话「${managed.title || managed.id}」：${managed.stallDetail}`,
+            t("notification.stalledTitle"),
+            t("notification.stalledMessage", {
+              session: managed.title || managed.id,
+              detail: managed.stallDetail,
+            }),
+            {
+              kind: "stalled",
+              id: `stalled:${managed.id}:${stalledAt}`,
+            },
           );
         }
       }
@@ -12258,6 +12370,11 @@ export class SessionService {
     readonly lastActiveAt?: number;
     readonly createdAt: number;
     readonly metadata?: SessionSummary["metadata"];
+    readonly stallInfo?: {
+      readonly stalledAt: number;
+      readonly minutes?: number;
+      readonly toolName?: string;
+    };
   } | undefined {
     const managed = this.sessions.get(sessionId);
     if (!managed) return undefined;
@@ -12276,14 +12393,28 @@ export class SessionService {
       ...(managed.lastActiveAt !== undefined ? { lastActiveAt: managed.lastActiveAt } : {}),
       createdAt: managed.createdAt,
       ...(managed.metadata ? { metadata: managed.metadata } : {}),
+      ...(managed.isStalled && managed.stalledAt !== undefined
+        ? {
+            stallInfo: {
+              stalledAt: managed.stalledAt,
+              ...(managed.stallMinutes !== undefined
+                ? { minutes: managed.stallMinutes }
+                : {}),
+              ...(managed.stallToolName
+                ? { toolName: managed.stallToolName }
+                : {}),
+            },
+          }
+        : {}),
     };
   }
 
   /**
    * Zero-FS fast candidate scan for `AttentionService`: returns only active root
-   * sessions that currently need user outcome attention (`needs_user` / `blocked`)
-   * or failed (`error` / `lastError` without interruption), skipping archived/child
-   * sessions and avoiding 1,000+ `toSummary()` / `TeamModeService.getStatus` calls.
+   * sessions that currently need user outcome attention (`needs_user` / `blocked`),
+   * failed (`error` / `lastError` without interruption), or stalled while running,
+   * skipping archived/child sessions and avoiding 1,000+ `toSummary()` /
+   * `TeamModeService.getStatus` calls.
    */
   listAttentionSessionCandidates(): ReadonlyArray<
     NonNullable<ReturnType<SessionService["getAttentionSessionMeta"]>>
@@ -12295,9 +12426,14 @@ export class SessionService {
       if (
         managed.archived ||
         managed.parentSessionId ||
-        managed.status === "disposed" ||
-        managed.status === "running"
+        managed.status === "disposed"
       ) {
+        continue;
+      }
+      if (managed.status === "running") {
+        if (!managed.isStalled) continue;
+        const meta = this.getAttentionSessionMeta(managed.id);
+        if (meta) out.push(meta);
         continue;
       }
       const needsOutcome =
@@ -15433,8 +15569,7 @@ export class SessionService {
     managed.interruptReason = undefined;
     managed.runningToolName = undefined;
     managed.lastApprovalAction = undefined;
-    managed.isStalled = false;
-    managed.stallDetail = undefined;
+    this.clearStallState(managed);
     managed.promptSuggestionSeq = (managed.promptSuggestionSeq ?? 0) + 1;
     if (managed.promptSuggestion !== undefined) {
       managed.promptSuggestion = undefined;
@@ -16378,8 +16513,7 @@ export class SessionService {
           }
           const eventNow = Date.now();
           if (managed.isStalled) {
-            managed.isStalled = false;
-            managed.stallDetail = undefined;
+            this.clearStallState(managed);
           }
           if (event.type === "text.delta") {
             commitPendingPrefixNotice();
@@ -16644,10 +16778,16 @@ export class SessionService {
               latestContextTokens = contextTokens;
               managed.lastObservedContextTokens = contextTokens;
             }
+            if (managed.activity.state === "stalled") {
+              this.refreshActivity(managed, eventNow, true);
+            }
           }
 
           if (event.type === "compaction.start") {
             managed.runtimeCompacting = true;
+            if (managed.activity.state === "stalled") {
+              this.refreshActivity(managed, eventNow, true);
+            }
           }
 
           if (event.type === "compaction.end") {
@@ -16704,8 +16844,7 @@ export class SessionService {
         await this.detectWorktreeForTurn(managed, rootForWorktree, baselineWorktrees, true);
         if (managed.status !== "disposed") {
           managed.runningToolName = undefined;
-          managed.isStalled = false;
-          managed.stallDetail = undefined;
+          this.clearStallState(managed);
           this.clearPendingApprovalsForSession(managed, "Turn ended");
           managed.lastActiveAt = Date.now();
           if (assistantTurnText.trim().length > 0) {
@@ -16933,8 +17072,7 @@ export class SessionService {
             }
           }
           managed.runningToolName = undefined;
-          managed.isStalled = false;
-          managed.stallDetail = undefined;
+          this.clearStallState(managed);
           this.clearPendingApprovalsForSession(managed, message);
           managed.lastActiveAt = Date.now();
 
@@ -17874,8 +18012,7 @@ export class SessionService {
     ) {
       managed.status = "idle";
     }
-    managed.isStalled = false;
-    managed.stallDetail = undefined;
+    this.clearStallState(managed);
     this.clearPendingApprovalsForSession(managed, "Session aborted");
     this.cancelPendingAsksForSession(sessionId, {
       includeSubagentAsks: options?.cascade === true,
@@ -19070,8 +19207,7 @@ export class SessionService {
     managed.manualAbort = false;
     managed.status = "running";
     managed.lastError = undefined;
-    managed.isStalled = false;
-    managed.stallDetail = undefined;
+    this.clearStallState(managed);
     const now = Date.now();
     managed.lastActiveAt = Math.max(managed.lastActiveAt ?? 0, now);
     this.refreshActivity(managed, now, true);
@@ -19525,7 +19661,16 @@ export class SessionService {
         .flushBufferedTurns(managed.id, managed.projectCwd)
         .catch(ignoreError("memory.flushBufferedTurns"));
     }
-    const res = await runtimeSession.compact(instructions);
+    managed.activeCompactionCount = (managed.activeCompactionCount ?? 0) + 1;
+    let res: Awaited<ReturnType<NonNullable<RuntimeSession["compact"]>>>;
+    try {
+      res = await runtimeSession.compact(instructions);
+    } finally {
+      managed.activeCompactionCount = Math.max(
+        0,
+        (managed.activeCompactionCount ?? 1) - 1,
+      );
+    }
     if (typeof res?.tokensAfter === "number") {
       managed.lastObservedContextTokens = res.tokensAfter;
     }
@@ -22276,6 +22421,7 @@ export class SessionService {
       clearInterval(this.stallCheckTimer);
       this.stallCheckTimer = undefined;
     }
+    this.lastStallMonitorTickAt = undefined;
     if (this.idleRuntimeSweepTimer) {
       clearInterval(this.idleRuntimeSweepTimer);
       this.idleRuntimeSweepTimer = undefined;

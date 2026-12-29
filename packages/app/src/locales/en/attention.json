@@ -25,6 +25,12 @@
       "summary": "Teammate reached the request cap and the lead has stopped without taking over."
     }
   },
+  "stalled": {
+    "title": "Session stalled · {{who}}",
+    "summary": "No progress for {{minutes}} min",
+    "summaryWithTool": "No progress for {{minutes}} min while running {{tool}}",
+    "summaryFallback": "No progress received for a while"
+  },
   "actions": {
     "tellLead": "Hand to lead",
     "dismiss": "Dismiss",
@@ -32,6 +38,7 @@
     "discardChanges": "Discard changes",
     "mergeChanges": "Merge changes",
     "stopSubagent": "Stop subagent",
+    "stopTurn": "Stop turn",
     "continue": "Continue",
     "archive": "Archive"
   },
