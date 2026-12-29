@@ -2,8 +2,8 @@ import { useTranslation } from "react-i18next";
 import { ConfirmDialog } from "../ui/confirm-dialog.tsx";
 
 /**
- * Confirmation before a cleanup. With `permanentCount` it is the destructive dialog for
- * session content, the only place that may approve a permanent deletion.
+ * Confirmation of a cleanup that was requested outside this page. With `permanentCount` it
+ * is the destructive dialog for session content.
  * `onCancel` must be stable: the dialog moves focus back to Cancel when it changes.
  */
 export function StorageConfirmDialog({

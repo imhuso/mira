@@ -1,4 +1,5 @@
 import type { ModelRef, ThinkingLevel } from "@mira/runtime-api";
+import type { SessionLaunchOptions } from "@mira/store-api";
 import type { TFunction } from "i18next";
 import type {
   AutomationActionView,
@@ -42,6 +43,8 @@ export interface AutomationFormState {
   readonly effortValue: ThinkingLevel | null;
   readonly permissionMode: AutomationPermissionModeView;
   readonly worktree: boolean;
+  /** Team options for the new session; unset fields keep the project default. */
+  readonly launch: SessionLaunchOptions;
   readonly commandName: string;
   /** Command args edited by the schema-driven form; source of truth unless `commandRawMode`. */
   readonly commandArgs: Readonly<Record<string, unknown>>;
@@ -162,6 +165,7 @@ export function createBlankFormState(): AutomationFormState {
     effortValue: null,
     permissionMode: "turbo",
     worktree: false,
+    launch: {},
     commandName: "github.start",
     commandArgs: DEFAULT_COMMAND_ARGS,
     commandRawMode: false,
@@ -194,6 +198,7 @@ export function createFormStateFromRecord(
   let promptText = base.promptText;
   let modelRef: ModelRef | null = null;
   let effortValue: ThinkingLevel | null = null;
+  let launch: SessionLaunchOptions = {};
   let permissionMode: AutomationPermissionModeView = "turbo";
   let worktree = false;
   let commandName = base.commandName;
@@ -213,6 +218,7 @@ export function createFormStateFromRecord(
         ? seedRecord.action.permissionMode
         : "turbo";
     worktree = Boolean(seedRecord.action.worktree);
+    launch = seedRecord.action.launch ?? {};
   } else if (seedRecord.action.kind === "command") {
     commandName = seedRecord.action.command;
     commandArgs = { ...seedRecord.action.args };
@@ -245,6 +251,7 @@ export function createFormStateFromRecord(
     effortValue,
     permissionMode,
     worktree,
+    launch,
     commandName,
     commandArgs,
     commandArgsJson,
@@ -435,6 +442,7 @@ export function buildAutomationSavePayload(
       ...(modelStr ? { model: modelStr } : {}),
       permissionMode: form.permissionMode,
       worktree: form.worktree,
+      ...(Object.keys(form.launch).length > 0 ? { launch: form.launch } : {}),
     };
   } else if (form.actionKind === "command") {
     if (!form.commandName.trim()) {

@@ -16,8 +16,27 @@ import {
   DAEMON_CHANGED_TOPIC,
   DaemonError,
   DaemonService,
+  trimLogFile,
   type DaemonClock,
 } from "./daemon-service.ts";
+
+describe("trimLogFile", () => {
+  it("keeps the newest whole lines and later output of a process that has the log open", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-log-trim-"));
+    const logPath = path.join(dir, "core.out.log");
+    const fd = fs.openSync(logPath, "a");
+    try {
+      for (let i = 0; i < 100; i++) fs.writeSync(fd, `line ${i}\n`);
+      expect(trimLogFile(logPath, 10_000, 20)).toBe(false);
+      expect(trimLogFile(logPath, 500, 20)).toBe(true);
+      fs.writeSync(fd, "after\n");
+      expect(fs.readFileSync(logPath, "utf8")).toBe("line 98\nline 99\nafter\n");
+    } finally {
+      fs.closeSync(fd);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 class FakeClock implements DaemonClock {
   currentMs = 1_700_000_000_000;

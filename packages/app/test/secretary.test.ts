@@ -20,7 +20,7 @@ import {
   secretaryAttentionCount,
   secretaryDispatchBucket,
 } from "@mira/ui-api";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CoreRpcRouter,
   extractMentionedSessionIds,
@@ -421,7 +421,7 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
       expect(propAttn?.kind).toBe("secretary-report");
       expect(propAttn?.actions[0]?.command).toBe("secretary.proposal.accept");
 
-      // Team mode is decided automatically; the proposal never carries it
+      // Without explicit launch options the proposal carries none, so the project default applies
       const pendingProposal = (
         (await router.dispatch("secretary.proposal.list", {})) as Array<{
           id: string;
@@ -430,6 +430,42 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
       ).find((x) => x.id === proposalJson.proposalId);
       expect(pendingProposal?.payload).not.toHaveProperty("teamMode");
       expect(pendingProposal?.payload).not.toHaveProperty("teamTier");
+      expect(pendingProposal?.payload).not.toHaveProperty("launch");
+
+      // Explicit launch options are shown on the proposal and reach the session once accepted
+      const teamRes = await createTool.execute(
+        {
+          id: "call_team",
+          arguments: {
+            projectId: wsAlpha.id,
+            title: "Team run",
+            prompt: "Split the work",
+            model: "test/m1",
+            teamMode: false,
+            shape: "solo",
+          },
+        },
+        { sessionId: opened.sessionId },
+      );
+      const teamJson = JSON.parse(
+        (teamRes.content[0] as { type: "text"; text: string }).text,
+      ) as { proposalId: string; summary: string };
+      expect(teamJson.summary).toBe("Team run (teamMode: false, shape: solo)");
+      const createSession = vi.spyOn(sessions, "createSession");
+      await router.dispatch("secretary.proposal.accept", { id: teamJson.proposalId });
+      expect(createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ teamMode: false, shape: "solo" }),
+      );
+      createSession.mockRestore();
+
+      const invalid = await createTool.execute(
+        {
+          id: "call_bad",
+          arguments: { projectId: wsAlpha.id, prompt: "x", shape: "crowd" },
+        },
+        { sessionId: opened.sessionId },
+      );
+      expect(invalid.isError).toBe(true);
 
       // 4. Desktop & iOS click Confirm simultaneously -> executes strictly ONCE!
       type AcceptOut = {

@@ -116,7 +116,7 @@ export function registerUpdateRpcCommands(ctx: RpcContext): void {
     domain: "update",
     action: "autoCheck",
     kind: "command",
-    description: "Turn the daily check for a new version on or off; it notifies and never installs",
+    description: "Turn the automatic check for a new version on or off (daily, hourly on the beta channel); it notifies and never installs",
     positionalArgs: ["enabled"],
     inputSchema: {
       type: "object",

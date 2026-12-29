@@ -59,6 +59,8 @@ export interface PendingAskView {
   readonly userOnly?: boolean;
   /** Answers are delivered only to the waiting tool: nothing lands in session events/transcripts. */
   readonly secretAnswers?: boolean;
+  /** Set when the decision is signing in to an MCP server, so clients can run `mcp.login` in place. */
+  readonly mcpSignIn?: { readonly server: string; readonly cwd?: string };
   readonly createdAt: number;
   readonly timeoutSeconds?: number;
   readonly expiresAt?: number;

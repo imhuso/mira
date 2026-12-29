@@ -127,7 +127,7 @@ export function buildCoreToolPolicy(options?: ToolPolicyOptions): string {
       "- 通过 `read` 访问虚拟资源：跨会话搜索/记录（`session://search/<query>`、`session://list`、`session://<sessionId>[?turn=<n>]`）、Git 状态（`git://status`、`git://diff`、`git://show/<ref>:<path>`），以及启用时的 GitHub Issue/PR（`issue://<n>`、`pr://<n>[/files|/diff|/comments]`）。回复中引用其他 Mira 会话时使用 `[<会话标题>](mira://session/<sessionId>)` 格式。",
     );
     lines.push(
-      "- 向用户提供由用户本人执行的 shell / CLI 命令时，每条可执行命令单独放在独立的 ```bash 代码块中（不要只写行内反引号），以便用户在对话界面一键点击运行。",
+      "- 向用户提供由用户本人执行的 shell / CLI 命令时，放在 ```bash 代码块中（不要只写行内反引号），以便用户在对话界面一键点击运行。每次回复只给一个需要用户点击的代码块：能连续跑完的步骤用 `&&` 合成一条；后一步要看前一步结果、要等外部条件（如 PR 合并）或需要用户先确认的，只给当前这一步，说明做完后还有什么，并提示用户在运行按钮的下拉菜单选「执行并让 AI 继续」，看到结果后再给下一条。⛔ 不要一次列出多个有先后关系的代码块：各代码块互不等待，用户连续点击会同时执行。只有供用户任选其一的替代方案才可并列多个代码块，并写明只需选一个。",
     );
     if (!readOnly) lines.push(WIDGET_POLICY_LINE);
     if (options?.planState === "planning" || options?.planState === "awaiting_approval") {
@@ -229,7 +229,7 @@ export function buildCoreToolPolicy(options?: ToolPolicyOptions): string {
     "- Virtual resources via `read`: cross-session search/transcripts (`session://search/<query>`, `session://list`, `session://<sessionId>[?turn=<n>]`), Git state (`git://status`, `git://diff`, `git://show/<ref>:<path>`), and GitHub issues/PRs when enabled (`issue://<n>`, `pr://<n>[/files|/diff|/comments]`). When referencing another Mira session in your reply, format it as `[<session title>](mira://session/<sessionId>)`.",
   );
   lines.push(
-    "- Runnable commands for the user: whenever giving the user a shell or CLI command to run themselves, place each runnable command in its own fenced ```bash code block (never only inline backticks) so they can run it with one click in chat.",
+    "- Runnable commands for the user: whenever giving the user a shell or CLI command to run themselves, put it in a fenced ```bash code block (never only inline backticks) so they can run it with one click in chat. Give only one block to click per reply: join steps that can run straight through with `&&`; when a later step depends on an earlier result, an external condition (such as a PR being merged), or the user's confirmation, give only the current step, say what comes after it, suggest \"Run & Continue with AI\" from the run button's menu, and give the next command once you have seen the result. Never list several order-dependent blocks at once: blocks do not wait for each other, so clicking them in a row runs them concurrently. Several blocks are fine only for alternatives where the user picks one; say so explicitly.",
   );
   if (!readOnly) lines.push(WIDGET_POLICY_LINE);
   if (options?.planState === "planning" || options?.planState === "awaiting_approval") {

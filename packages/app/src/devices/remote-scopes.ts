@@ -77,6 +77,7 @@ export const REMOTE_PREFERENCE_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "autoScroll",
   "projectSortOrder",
   "secretaryWidth",
+  "topbar",
   "defaultCwd",
   "systemPrompt",
   "thinkingLevel",

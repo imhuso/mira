@@ -27,9 +27,8 @@ import {
   resolveDefaultReasoningLevel,
   resolveModelRefIdentity,
   resolveServedModelTriggerDisplay,
-  upstreamOf,
 } from "./models/model-display.ts";
-import { ModelIcon } from "./models/ModelIcon.tsx";
+import { ModelDisplay } from "./models/ModelDisplay.tsx";
 import { ConnectedModelIdentityCard } from "./models/ModelIdentityCard.tsx";
 import { findModelHealthEntry } from "./models/model-health-format.ts";
 import { matchDirectModelRedirect } from "./models/model-redirect-match.ts";
@@ -300,12 +299,8 @@ export const ModelPicker = memo(function ModelPicker({
         ? findModelHealthEntry(modelHealthEntries, resolvedEntry.provider, resolvedEntry.id)
         : undefined;
       const resolvedProvider = resolvedEntry ? providerById.get(resolvedEntry.provider) : undefined;
-      const upstream = resolvedEntry
-        ? upstreamOf(resolvedEntry, {
-            providerLabel: resolvedProvider?.label ?? resolvedEntry.providerLabel,
-          })
-        : leadCandidatesLabel;
-      const displayName = resolvedEntry ? getModelDisplayName(resolvedEntry) : modelRef || c.model;
+      const displayName = resolvedEntry ? getModelDisplayName(resolvedEntry)
+        : (resolveModelRefIdentity(modelRef || c.model, modelEntries, providers)?.name ?? c.model);
       const effortBadge = effort ? getLocalizedReasoningLabel(effort, t, true) : null;
       const fallbackEntry: EnrichedModelEntry = resolvedEntry ?? {
         id: modelRef || c.model,
@@ -341,28 +336,6 @@ export const ModelPicker = memo(function ModelPicker({
         reasoningLevels: [],
         entry: fallbackEntry,
         ...(health ? { health } : {}),
-        avatar: resolvedEntry ? (
-          <ModelAvatar
-            modelId={resolvedEntry.id}
-            modelName={resolvedEntry.name}
-            displayName={resolvedEntry.displayName}
-            owner={resolvedEntry.owner}
-            providerId={resolvedEntry.provider}
-            providerLabel={resolvedProvider?.label ?? resolvedEntry.providerLabel}
-            providerApi={resolvedProvider?.api ?? resolvedEntry.api}
-            providerBaseUrl={resolvedProvider?.baseUrl}
-            upstream={upstream}
-            colorKey={upstream}
-            size={18}
-          />
-        ) : (
-          <ModelIcon
-            model={modelRef || c.model}
-            displayName={displayName}
-            size={18}
-            boxed
-          />
-        ),
       });
     }
     return items;
@@ -376,10 +349,6 @@ export const ModelPicker = memo(function ModelPicker({
           item.entry.provider,
           item.entry.id,
         );
-        const isGenericRoutingGroup =
-          isRoutingBucketLabel(item.section) &&
-          !matchModelVendorIconKey(item.entry.id) &&
-          !matchModelVendorIconKey(item.title);
         const redirectMatch =
           modelRedirects.length > 0
             ? matchDirectModelRedirect(
@@ -394,33 +363,9 @@ export const ModelPicker = memo(function ModelPicker({
           ...item,
           ...(health ? { health } : {}),
           ...(redirectMatch ? { redirectMatch } : {}),
-          avatar: isGenericRoutingGroup ? (
-            <span
-              aria-hidden="true"
-              className="inline-grid size-[18px] shrink-0 place-items-center text-[var(--fg-muted)]"
-            >
-              <Layers className="size-3.5" strokeWidth={1.5} />
-            </span>
-          ) : (
-            <ModelAvatar
-              modelId={item.entry.id}
-              modelName={item.entry.name}
-              displayName={item.entry.displayName}
-              owner={item.owner}
-              ownerIcon={item.ownerIcon}
-              providerId={item.providerId}
-              providerLabel={item.providerLabel}
-              providerApi={item.providerApi}
-              providerBaseUrl={item.providerBaseUrl}
-              upstream={item.section}
-              colorKey={item.section}
-              size={18}
-              showUpstreamTooltip
-            />
-          ),
         };
       }),
-    [rawItems, modelRedirects, modelEntries, providers, modelHealthEntries, t],
+    [rawItems, modelRedirects, modelEntries, providers, modelHealthEntries],
   );
 
   const items = useMemo<PickItem[]>(
@@ -563,11 +508,13 @@ export const ModelPicker = memo(function ModelPicker({
       : undefined;
 
   const selectedProviderId = selectedEntry?.provider ?? selected?.provider ?? undefined;
-  const selectedUpstream = selectedEntry
-    ? upstreamOf(selectedEntry, {
-        providerLabel: selectedProvider?.label ?? selectedEntry.providerLabel,
-      })
-    : (selectedProvider?.label ?? selectedProviderId ?? "");
+  const selectedUpstream =
+    selectedEntry?.group?.trim() ||
+    selectedEntry?.family?.trim() ||
+    selectedProvider?.label ||
+    selectedEntry?.providerLabel ||
+    selectedProviderId ||
+    "";
   const selectedRefIdentity = useMemo(
     () =>
       selected && !selectedEntry
@@ -614,7 +561,7 @@ export const ModelPicker = memo(function ModelPicker({
   const configuredTriggerLabel = selected
     ? selectedEntry
       ? getModelDisplayName(selectedEntry)
-      : selected.id
+      : (selectedRefIdentity?.name ?? selected.id)
     : autoLabel;
   const triggerLabel = servedTriggerDisplay ? servedTriggerDisplay.label : configuredTriggerLabel;
   const triggerVendor = servedTriggerDisplay ? servedTriggerDisplay.vendor : selectedVendor;
@@ -622,9 +569,6 @@ export const ModelPicker = memo(function ModelPicker({
   const triggerOwner = servedTriggerDisplay
     ? (servedTriggerDisplay.owner ?? servedTriggerDisplay.entry?.owner)
     : (selectedEntry?.owner ?? selectedRefIdentity?.owner);
-  const triggerOwnerIcon = servedTriggerDisplay
-    ? (servedTriggerDisplay.ownerIcon ?? servedTriggerDisplay.entry?.ownerIcon)
-    : (selectedEntry?.ownerIcon ?? selectedRefIdentity?.ownerIcon);
   const triggerProvider = triggerEntry
     ? providerById.get(triggerEntry.provider)
     : servedTriggerDisplay?.providerId
@@ -853,6 +797,16 @@ export const ModelPicker = memo(function ModelPicker({
   const effectiveIdentityVia = servedTriggerDisplay
     ? configuredTriggerLabel
     : routedFromRef;
+  const triggerDetailFooter =
+    servedModelHint && !effectiveIdentityVia ? (
+      <div className="border-t border-[var(--border)] pt-1.5 text-[11px] text-[var(--fg-muted)]">
+        {servedModelHint}
+      </div>
+    ) : leadRoutingReason ? (
+      <div className="border-t border-[var(--border)] pt-1.5 text-[11px] text-[var(--fg-muted)]">
+        {t("models.leadRoutingTooltip", { reason: leadRoutingReason })}
+      </div>
+    ) : undefined;
   const triggerTooltipContent = selected ? (
     <ConnectedModelIdentityCard
       entry={triggerEntry}
@@ -861,17 +815,7 @@ export const ModelPicker = memo(function ModelPicker({
       brand={triggerModelBrand}
       {...(servedTriggerDisplay ? { title: t("models.identity.lastServed") } : {})}
       {...(effectiveIdentityVia ? { via: effectiveIdentityVia } : {})}
-      footer={
-        servedModelHint && !effectiveIdentityVia ? (
-          <div className="border-t border-[var(--border)] pt-1.5 text-[11px] text-[var(--fg-muted)]">
-            {servedModelHint}
-          </div>
-        ) : leadRoutingReason ? (
-          <div className="border-t border-[var(--border)] pt-1.5 text-[11px] text-[var(--fg-muted)]">
-            {t("models.leadRoutingTooltip", { reason: leadRoutingReason })}
-          </div>
-        ) : undefined
-      }
+      footer={triggerDetailFooter}
     />
   ) : null;
 
@@ -891,22 +835,19 @@ export const ModelPicker = memo(function ModelPicker({
     </span>
   );
 
-  const hasTriggerTooltip =
-    Boolean(triggerTooltipContent) || Boolean(resolvedAutoName) || triggerTooltipParts.length > 1;
-  const triggerLabelContent =
-    !open && hasTriggerTooltip ? (
+  const hasAutoTooltip = Boolean(resolvedAutoName) || triggerTooltipParts.length > 1;
+  const autoLabelContent =
+    !open && hasAutoTooltip ? (
       <Tooltip
         delayDuration={700}
-        rich={Boolean(triggerTooltipContent) || triggerTooltipParts.length > 1}
+        rich={triggerTooltipParts.length > 1}
         contentClassName={
-          triggerTooltipContent || triggerTooltipParts.length > 1
+          triggerTooltipParts.length > 1
             ? "max-w-[calc(100vw-24px)] px-2.5 py-2"
             : undefined
         }
         content={
-          triggerTooltipContent ? (
-            triggerTooltipContent
-          ) : triggerTooltipParts.length > 1 ? (
+          triggerTooltipParts.length > 1 ? (
             <div className="space-y-1">
               {triggerTooltipParts.map((part, idx) => (
                 <div
@@ -934,6 +875,17 @@ export const ModelPicker = memo(function ModelPicker({
       triggerLabelNode
     );
 
+  const triggerProviderLookup = triggerProvider
+    ? {
+        id: triggerProvider.id,
+        label: triggerProvider.label,
+        api: triggerProvider.api,
+        baseUrl: triggerProvider.baseUrl,
+      }
+    : triggerProviderId
+      ? { id: triggerProviderId }
+      : undefined;
+
   const triggerButton = (
     <button
       type="button"
@@ -960,41 +912,47 @@ export const ModelPicker = memo(function ModelPicker({
       )}
     >
       {selected ? (
-        isUnresolvedGenericRoutingGroup ? (
-          <Layers
-            className={cn(
-              "shrink-0 text-[var(--fg-muted)]",
-              compact ? "size-3.5" : "size-[15px]",
-            )}
-            strokeWidth={1.5}
-          />
-        ) : (
-          <ModelAvatar
-            modelId={triggerModelId}
-            modelName={triggerEntry?.name}
-            displayName={triggerDisplayName}
-            owner={triggerOwner}
-            ownerIcon={triggerOwnerIcon}
-            providerId={triggerProvider?.id ?? triggerProviderId}
-            providerLabel={triggerProvider?.label ?? triggerEntry?.providerLabel}
-            providerApi={triggerProvider?.api ?? triggerEntry?.api}
-            providerBaseUrl={triggerProvider?.baseUrl}
-            upstream={triggerUpstream}
-            colorKey={triggerUpstream}
-            size={compact ? 14 : 15}
-          />
-        )
+        <ModelDisplay
+          mode="trigger"
+          entry={triggerEntry}
+          model={triggerIdentityRef ?? triggerEntry?.ref ?? selectedValue}
+          name={triggerLabel}
+          provider={triggerProviderLookup}
+          iconSize={compact ? 14 : 15}
+          effort={
+            !hideTriggerEffort &&
+            activeReasoningLevel &&
+            (selectedReasoningLevels.length >= 2 || effortValue !== undefined)
+              ? activeReasoningLevel
+              : undefined
+          }
+          detail={
+            !open
+              ? {
+                  title: servedTriggerDisplay
+                    ? t("models.identity.lastServed")
+                    : undefined,
+                  via: effectiveIdentityVia,
+                  footer: triggerDetailFooter,
+                  delayDuration: 700,
+                  touchPopover: false,
+                }
+              : false
+          }
+          className={cn(
+            "min-w-0 font-medium",
+            triggerVariant === "select"
+              ? "flex-1 text-[var(--fg)]"
+              : "text-[var(--fg-muted)] group-hover/trigger:text-[var(--fg)] group-data-[state=open]/trigger:text-[var(--fg)]",
+          )}
+          nameClassName="min-w-0 truncate"
+        />
       ) : (
-        <Layers className="size-3.5 shrink-0 text-[var(--fg-subtle)]" strokeWidth={1.5} />
+        <>
+          <Layers className="size-3.5 shrink-0 text-[var(--fg-subtle)]" strokeWidth={1.5} />
+          {autoLabelContent}
+        </>
       )}
-      {triggerLabelContent}
-      {activeReasoningLevel &&
-        (selectedReasoningLevels.length >= 2 || effortValue !== undefined) &&
-        !hideTriggerEffort && (
-          <span className="shrink-0 font-normal text-[var(--fg-subtle)]">
-            {getLocalizedReasoningLabel(activeReasoningLevel, t, true)}
-          </span>
-        )}
       <ChevronDown
         className="size-3 shrink-0 text-[var(--fg-subtle)] transition-transform duration-[160ms] group-data-[state=open]/trigger:rotate-180"
         strokeWidth={1.5}

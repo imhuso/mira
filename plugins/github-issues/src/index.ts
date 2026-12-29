@@ -61,6 +61,9 @@ import {
   type SessionPullRequestLink,
   type SessionPullRequestState,
   type SessionSourceBinding,
+  isValidTeamShape,
+  type TeamShape,
+  VALID_TEAM_SHAPES,
 } from "@mira/ui-api";
 import { z } from "zod";
 import {
@@ -164,6 +167,7 @@ import {
   type ParsedSpecBlock,
   type StoredIssueReviewState,
 } from "./external-review.ts";
+import { hasRequiredComment } from "./required-comment.ts";
 import {
   createGithubIssuesToolProvider,
   GITHUB_CLAIM_TOOL_DEFINITION,
@@ -316,7 +320,9 @@ type IssueStartSkipReason =
   | "pending_review"
   | "already_claimed"
   | "branch_or_pr_exists"
-  | "parent_issue";
+  | "parent_issue"
+  | "missing_required_comment"
+  | "not_ready";
 export const DEFAULT_TRIAGE_LABELS = ["来源:反馈", "待确认"] as const;
 export const DEFAULT_TRIAGE_ASK_TIMEOUT_SECONDS = 60;
 
@@ -434,6 +440,14 @@ export const githubIssuesSettingsSchema = z.object({
     .boolean()
     .default(true)
     .describe("自动开工跳过仍有未关闭原生子 Issue 的总纲；手动开工默认拒绝，需带理由显式放行"),
+  requiredCommentHeading: z
+    .string()
+    .default("")
+    .describe("开工前 Issue 必须有的评论标题：可信作者发过标题包含该文字的评论才开工（留空则不检查）"),
+  requiredCommentPrompt: z
+    .string()
+    .default("")
+    .describe("缺少上述评论时，自动驾驶用这段说明派一个只读会话去补（留空则只跳过、不派会话）"),
   blockingLabels: z
     .string()
     .default(DEFAULT_BLOCKING_LABELS_CSV)
@@ -766,7 +780,7 @@ interface ScopedAppLike {
       readonly permissionMode?: string;
       readonly teamMode?: boolean;
       readonly rigor?: "strict";
-      readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+      readonly shape?: TeamShape;
       readonly rigorPredictionInput?: {
         readonly text?: string;
         readonly files?: readonly string[];
@@ -1511,7 +1525,7 @@ export function buildTriageStartCommand(
     readonly modelSpec?: string;
     readonly teamMode?: boolean;
     readonly rigor?: "strict";
-    readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+    readonly shape?: TeamShape;
     /** Triage session ID: on start, its triage lock is upgraded to a work lock in place. */
     readonly fromTriage?: string;
   },
@@ -3661,39 +3675,43 @@ export function createGithubIssuesPlugin(
           };
         }
 
-        let commentsRes: Response;
-        try {
-          commentsRes = await fetchFn(`${base}/comments?per_page=100`, {
-            method: "GET",
-            headers,
-          });
-        } catch (err) {
-          return {
-            ok: false,
-            issue: current,
-            message: formatFetchError(err, apiBaseUrl),
-          };
-        }
-        if (!commentsRes.ok) {
-          return {
-            ok: false,
-            issue: current,
-            message: `同步 #${issueNumber} 评论失败（HTTP ${commentsRes.status}）`,
-          };
-        }
-        const rawComments = (await commentsRes.json()) as GithubApiCommentResponse[];
-        const commentsList: SyncedGithubComment[] = Array.isArray(rawComments)
-          ? rawComments.map((c) => ({
+        // GitHub returns the oldest comments first, so the newest ones are on the last page.
+        const commentsList: SyncedGithubComment[] = [];
+        for (let page = 1, more = true; more; page++) {
+          let commentsRes: Response;
+          try {
+            commentsRes = await fetchFn(`${base}/comments?per_page=100&page=${page}`, {
+              method: "GET",
+              headers,
+            });
+          } catch (err) {
+            return {
+              ok: false,
+              issue: current,
+              message: formatFetchError(err, apiBaseUrl),
+            };
+          }
+          if (!commentsRes.ok) {
+            return {
+              ok: false,
+              issue: current,
+              message: `同步 #${issueNumber} 评论失败（HTTP ${commentsRes.status}）`,
+            };
+          }
+          const rawComments = (await commentsRes.json()) as GithubApiCommentResponse[];
+          if (!Array.isArray(rawComments)) break;
+          for (const c of rawComments) {
+            commentsList.push({
               id: String(c.id),
               author: c.user?.login ?? "unknown",
-              ...(c.author_association
-                ? { authorAssociation: c.author_association }
-                : {}),
+              ...(c.author_association ? { authorAssociation: c.author_association } : {}),
               body: c.body ?? "",
               createdAt: c.created_at ?? new Date().toISOString(),
               ...(c.html_url ? { url: c.html_url } : {}),
-            }))
-          : [];
+            });
+          }
+          more = rawComments.length === 100;
+        }
 
         const fetchedPr = await fetchPullRequestForIssue(parsed, current);
         const nextPr = fetchedPr ?? current.pullRequest;
@@ -3734,6 +3752,54 @@ export function createGithubIssuesPlugin(
           issue: enriched,
           message: `已同步 #${issueNumber} 详情（${commentsList.length} 条评论）`,
         };
+      };
+
+      /** Returns why the issue may not start yet, or undefined once it has the required comment. */
+      const findMissingComment = async (
+        target: SyncedGithubIssue,
+        policy: GithubIssueWorkflowPolicy,
+        repoSlug: string,
+        cwd?: string,
+      ): Promise<
+        | { readonly code: "missing_required_comment" | "not_ready"; readonly message: string }
+        | undefined
+      > => {
+        const heading = policy.requiredCommentHeading;
+        if (!heading) return undefined;
+        const botLogins = await resolveEffectiveBotLogins(repoSlug);
+        if (hasRequiredComment(target, policy, botLogins)) return undefined;
+        // The cached comments may predate the required one; read them again before refusing.
+        const synced = await syncIssueDetail(target.number, cwd).catch(() => undefined);
+        if (!synced?.ok || !synced.issue) {
+          return {
+            code: "not_ready",
+            message: `Issue #${target.number} 的评论读取失败，无法确认是否有「${heading}」评论，暂不开工`,
+          };
+        }
+        if (hasRequiredComment(synced.issue, policy, botLogins)) return undefined;
+        return {
+          code: "missing_required_comment",
+          message: `Issue #${target.number} 缺少本项目开工前要求的评论：需由可信作者发一条标题包含「${heading}」的评论`,
+        };
+      };
+
+      const excludeMissingComment = async (
+        parsed: ParsedRepo | null | undefined,
+        policy: GithubIssueWorkflowPolicy,
+        candidates: readonly SyncedGithubIssue[],
+        cwd?: string,
+      ): Promise<{ readonly kept: SyncedGithubIssue[]; readonly skipped: string[] }> => {
+        if (!parsed || !policy.requiredCommentHeading) {
+          return { kept: [...candidates], skipped: [] };
+        }
+        const kept: SyncedGithubIssue[] = [];
+        const skipped: string[] = [];
+        for (const item of candidates) {
+          const missing = await findMissingComment(item, policy, parsed.slug, cwd);
+          if (missing) skipped.push(missing.message);
+          else kept.push(item);
+        }
+        return { kept, skipped };
       };
 
       const resolveDefaultUseWorktree = async (
@@ -3884,7 +3950,7 @@ export function createGithubIssuesPlugin(
           readonly thinkingLevel?: string;
           readonly teamMode?: boolean;
           readonly rigor?: "strict";
-          readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+          readonly shape?: TeamShape;
           readonly worktree?: boolean;
           readonly worktreeBranch?: string;
           readonly permissionMode?: string;
@@ -3972,6 +4038,19 @@ export function createGithubIssuesPlugin(
               tone: "warning" as const,
             };
           }
+        }
+
+        const missingComment = parsed
+          ? await findMissingComment(target, policy, parsed.slug, cwd)
+          : undefined;
+        if (missingComment) {
+          return {
+            ok: false,
+            skipped: true,
+            skipReason: missingComment.code,
+            message: missingComment.message,
+            tone: "warning" as const,
+          };
         }
 
         if (shouldCheckBeforeStart && parsed) {
@@ -4460,7 +4539,7 @@ export function createGithubIssuesPlugin(
           readonly thinkingLevel?: string;
           readonly teamMode?: boolean;
           readonly rigor?: "strict";
-          readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+          readonly shape?: TeamShape;
           readonly permissionMode?: string;
           readonly extraPrompt?: string;
           readonly promptFile?: string;
@@ -4952,7 +5031,7 @@ export function createGithubIssuesPlugin(
           readonly thinkingLevel?: string;
           readonly teamMode?: boolean;
           readonly rigor?: "strict";
-          readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+          readonly shape?: TeamShape;
           readonly worktree?: boolean;
           readonly worktreeBranch?: string;
           readonly permissionMode?: string;
@@ -4983,7 +5062,22 @@ export function createGithubIssuesPlugin(
           autoPolicy,
           unclaimedIssues,
         );
-        const readyIssues = parentFilter.kept;
+        const commentFilter = await excludeMissingComment(
+          parsed,
+          autoPolicy,
+          parentFilter.kept,
+          workspaceOverride,
+        );
+        const readyIssues = commentFilter.kept;
+        if (commentFilter.skipped.length > 0 && readyIssues.length === 0) {
+          return {
+            ok: false,
+            skipped: true,
+            skipReason: "missing_required_comment" as const,
+            message: `没有可开工的 Issue，已跳过智能开工：${commentFilter.skipped.join("；")}`,
+            tone: "warning" as const,
+          };
+        }
         if (unclaimedIssues.length > 0 && readyIssues.length === 0) {
           return {
             ok: false,
@@ -5192,7 +5286,7 @@ export function createGithubIssuesPlugin(
           readonly thinkingLevel?: string;
           readonly teamMode?: boolean;
           readonly rigor?: "strict";
-          readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+          readonly shape?: TeamShape;
           readonly worktree?: boolean;
           readonly worktreeBranch?: string;
           readonly permissionMode?: string;
@@ -5248,7 +5342,13 @@ export function createGithubIssuesPlugin(
             autoPickPolicy,
             readyCandidates,
           );
-          const pickable = parentFilter.kept;
+          const commentFilter = await excludeMissingComment(
+            parsed,
+            autoPickPolicy,
+            parentFilter.kept,
+            workspaceOverride,
+          );
+          const pickable = commentFilter.kept;
           const limit =
             typeof launch?.limit === "number" &&
             Number.isInteger(launch.limit) &&
@@ -5256,6 +5356,15 @@ export function createGithubIssuesPlugin(
               ? launch.limit
               : pickable.length;
           targetIssues = pickable.slice(0, limit);
+          if (targetIssues.length === 0 && commentFilter.skipped.length > 0) {
+            return {
+              ok: false,
+              skipped: true,
+              skipReason: "missing_required_comment" as const,
+              message: `没有可开工的 Issue，已跳过批量开工：${commentFilter.skipped.join("；")}`,
+              tone: "warning" as const,
+            };
+          }
           if (targetIssues.length === 0 && parentFilter.skipped.length > 0) {
             return {
               ok: false,
@@ -5387,6 +5496,16 @@ export function createGithubIssuesPlugin(
             : ctx.config.promptMode;
 
         const batchPolicy = await getEffectivePolicy(parsed?.slug);
+        const batchCommentFilter = await excludeMissingComment(parsed, batchPolicy, targetIssues, cwd);
+        if (batchCommentFilter.skipped.length > 0) {
+          return {
+            ok: false,
+            skipped: true,
+            skipReason: "missing_required_comment" as const,
+            message: `已跳过批量开工：${batchCommentFilter.skipped.join("；")}`,
+            tone: "warning" as const,
+          };
+        }
         const effectiveDeliveryTarget: DeliveryTarget =
           launch?.deliveryTarget ?? batchPolicy.deliveryTarget;
         const promptLanguage = app.uiLanguage?.();
@@ -5722,7 +5841,7 @@ export function createGithubIssuesPlugin(
           readonly thinkingLevel?: string;
           readonly teamMode?: boolean;
           readonly rigor?: "strict";
-          readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+          readonly shape?: TeamShape;
           readonly worktree?: boolean;
           readonly permissionMode?: string;
           /** Desktop configure payload marker; CLI never sets it. */
@@ -8425,7 +8544,7 @@ export function createGithubIssuesPlugin(
             },
             shape: {
               type: "string",
-              enum: ["solo", "delegate", "boost", "swarm", "milestone"],
+              enum: VALID_TEAM_SHAPES,
               description: "Optional explicit team shape (solo | delegate | boost | swarm | milestone)",
             },
             worktree: {
@@ -8516,14 +8635,7 @@ export function createGithubIssuesPlugin(
                   : undefined;
           const rigor = p.rigor === "strict" ? ("strict" as const) : undefined;
           const rawShape = typeof p.shape === "string" ? p.shape.trim() : undefined;
-          const shape =
-            rawShape === "solo" ||
-            rawShape === "delegate" ||
-            rawShape === "boost" ||
-            rawShape === "swarm" ||
-            rawShape === "milestone"
-              ? rawShape
-              : undefined;
+          const shape = isValidTeamShape(rawShape) ? rawShape : undefined;
           const worktree =
             typeof p.worktree === "boolean"
               ? p.worktree
@@ -8657,7 +8769,7 @@ export function createGithubIssuesPlugin(
             },
             shape: {
               type: "string",
-              enum: ["solo", "delegate", "boost", "swarm", "milestone"],
+              enum: VALID_TEAM_SHAPES,
               description: "Optional explicit team shape (solo | delegate | boost | swarm | milestone)",
             },
             permission: {
@@ -8713,14 +8825,7 @@ export function createGithubIssuesPlugin(
                   : undefined;
           const rigor = p.rigor === "strict" ? ("strict" as const) : undefined;
           const rawShape = typeof p.shape === "string" ? p.shape.trim() : undefined;
-          const shape =
-            rawShape === "solo" ||
-            rawShape === "delegate" ||
-            rawShape === "boost" ||
-            rawShape === "swarm" ||
-            rawShape === "milestone"
-              ? rawShape
-              : undefined;
+          const shape = isValidTeamShape(rawShape) ? rawShape : undefined;
           const rawPromptFile = p.promptFile ?? p["prompt-file"];
           const promptFile =
             typeof rawPromptFile === "string" && rawPromptFile.trim()
@@ -8982,7 +9087,7 @@ export function createGithubIssuesPlugin(
             },
             shape: {
               type: "string",
-              enum: ["solo", "delegate", "boost", "swarm", "milestone"],
+              enum: VALID_TEAM_SHAPES,
               description: "Optional explicit team shape",
             },
             worktree: {
@@ -9058,14 +9163,7 @@ export function createGithubIssuesPlugin(
             p.deliveryTarget ?? p["delivery-target"] ?? p.delivery,
           );
           const rigor = p.rigor === "strict" ? ("strict" as const) : undefined;
-          const shape =
-            p.shape === "solo" ||
-            p.shape === "delegate" ||
-            p.shape === "boost" ||
-            p.shape === "swarm" ||
-            p.shape === "milestone"
-              ? p.shape
-              : undefined;
+          const shape = isValidTeamShape(p.shape) ? p.shape : undefined;
           if (!rigor && !shape) {
             const workspace = await forwardGithubWorkspace(cwd);
             if (workspace) {
@@ -10270,6 +10368,17 @@ export function createGithubIssuesPlugin(
               type: "boolean",
               description: "Check GitHub native blockedBy dependencies before claiming",
             },
+            requiredCommentHeading: {
+              type: "string",
+              description:
+                "Refuse to start issues until a trusted author posts a comment with a heading containing this text (empty: no check)",
+            },
+            requiredCommentPrompt: {
+              type: "string",
+              format: "multiline",
+              description:
+                "Instructions for the read-only session Autopilot starts to write a missing required comment (empty: only skip)",
+            },
             skipParentIssues: {
               type: "boolean",
               description:
@@ -10394,6 +10503,16 @@ export function createGithubIssuesPlugin(
             p.skipParentIssues ?? p["skip-parent-issues"],
           );
           if (parentBool !== undefined) patch.skipParentIssues = parentBool;
+          const commentHeadingRaw =
+            p.requiredCommentHeading ?? p["required-comment-heading"];
+          if (typeof commentHeadingRaw === "string") {
+            patch.requiredCommentHeading = commentHeadingRaw.trim();
+          }
+          const commentPromptRaw =
+            p.requiredCommentPrompt ?? p["required-comment-prompt"];
+          if (typeof commentPromptRaw === "string") {
+            patch.requiredCommentPrompt = commentPromptRaw.trim();
+          }
           const blockingRaw = p.blockingLabels ?? p["blocking-labels"];
           if (typeof blockingRaw === "string") {
             patch.blockingLabels = blockingRaw;
@@ -11954,6 +12073,28 @@ export function createGithubIssuesPlugin(
       ctx.contribute(
         ISSUE_PROVIDER_POINT,
         createGithubIssueProvider({
+          async checkRequiredComment({ repo, issueNumber, cwd }) {
+            const policy = await getEffectivePolicy(repo.slug);
+            if (!policy.requiredCommentHeading) return undefined;
+            const known = (await loadIssues(repo.slug)).find((i) => i.number === issueNumber);
+            const target = known ?? (await syncIssueDetail(issueNumber, cwd)).issue;
+            if (!target) {
+              return {
+                ok: false,
+                code: "not_ready",
+                message: `Issue #${issueNumber} 读取失败，无法确认开工前要求的评论，暂不开工`,
+              };
+            }
+            const missing = await findMissingComment(target, policy, repo.slug, cwd);
+            if (!missing) return undefined;
+            return {
+              ok: false,
+              ...missing,
+              ...(missing.code === "missing_required_comment" && policy.requiredCommentPrompt
+                ? { preparePrompt: policy.requiredCommentPrompt }
+                : {}),
+            };
+          },
           resolveRepo(cwd) {
             const parsed = resolveRepoForCwd(cwd);
             return parsed

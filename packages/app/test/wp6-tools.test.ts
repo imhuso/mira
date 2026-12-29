@@ -15,7 +15,12 @@ import {
   executeAstEditTool,
   registerCoreAstEditTool,
 } from "../src/tools/ast-edit-tool.ts";
-import { executeLspTool } from "../src/tools/lsp-tool.ts";
+import {
+  CORE_LSP_TOOL_PROVIDER_ID,
+  executeLspTool,
+  registerCoreLspTool,
+} from "../src/tools/lsp-tool.ts";
+import { resolveTypeScriptLibDir } from "../src/tools/ts-lsp-worker.ts";
 import {
   registerCoreWebSearchTool,
   WEB_SEARCH_PROVIDER_EXTENSION_POINT,
@@ -116,6 +121,60 @@ describe("WP-6 Core lsp, ast_edit, and web_search tools", () => {
       renamePreview.content[0]?.type === "text" && renamePreview.content[0].text,
     ).toContain("Rename preview");
   }, 20_000);
+
+  it("rejects directory and glob paths in lsp with actionable errors and advertises available extensions", async () => {
+    const dirRes = await executeLspTool(
+      { action: "diagnostics", path: "packages/app/src/tools" },
+      { cwd: repoRoot },
+    );
+    expect(dirRes.isError).toBe(true);
+    const dirText = textOf(dirRes);
+    expect(dirText).not.toContain('""');
+    expect(dirText).toMatch(/directory|目录/);
+
+    const globRes = await executeLspTool(
+      { action: "diagnostics", path: "*" },
+      { cwd: repoRoot },
+    );
+    expect(globRes.isError).toBe(true);
+    const globText = textOf(globRes);
+    expect(globText).toContain("`glob`");
+    expect(globText).toContain("`grep`");
+
+    const kernel = new Kernel();
+    registerCoreLspTool(kernel);
+    const provider = kernel.contributions
+      .getAll<ToolProvider>(TOOL_EXTENSION_POINT)
+      .find((p) => p.id === CORE_LSP_TOOL_PROVIDER_ID);
+    expect(provider).toBeDefined();
+    const defs = await provider!.listTools({ cwd: repoRoot });
+    expect(defs).toHaveLength(1);
+    expect(defs[0]!.description).toContain(".ts");
+    expect(defs[0]!.description).toContain("Never pass a directory, glob");
+  });
+
+  it("resolves workspace node_modules/typescript/lib when defaultLibFilePath is missing (e.g. $bunfs)", () => {
+    const resolved = resolveTypeScriptLibDir(
+      [path.join(repoRoot, "packages/app/src/tools")],
+      "/$bunfs/root/lib.esnext.full.d.ts",
+    );
+    expect(resolved).toBeDefined();
+    expect(fs.existsSync(path.join(resolved!, "lib.d.ts"))).toBe(true);
+    expect(resolved).toContain(path.join("node_modules", "typescript", "lib"));
+
+    // Falls back to existing defaultLibFilePath when no workspace node_modules is present
+    const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-ts-lib-"));
+    try {
+      const fakeLib = path.join(isolatedDir, "lib.esnext.full.d.ts");
+      fs.writeFileSync(fakeLib, "", "utf8");
+      expect(resolveTypeScriptLibDir([isolatedDir], fakeLib)).toBe(isolatedDir);
+      expect(
+        resolveTypeScriptLibDir([isolatedDir], "/$bunfs/root/missing.d.ts"),
+      ).toBeUndefined();
+    } finally {
+      fs.rmSync(isolatedDir, { recursive: true, force: true });
+    }
+  });
 
   it("does not expose ast_edit when no runnable ast-grep is on PATH", async () => {
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-no-sg-"));

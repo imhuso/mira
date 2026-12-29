@@ -112,7 +112,7 @@ export function ProjectSettingsModal() {
   useEffect(() => {
     window.clearTimeout(compactLeaveTimerRef.current);
     if (isOpen) {
-      setCompactPage("list");
+      setCompactPage(useProjectSettingsStore.getState().landOnTab ? "content" : "list");
     }
   }, [isOpen]);
   useEffect(() => () => window.clearTimeout(compactLeaveTimerRef.current), []);

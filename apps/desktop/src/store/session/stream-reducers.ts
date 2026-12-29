@@ -1558,6 +1558,31 @@ export function reconstructFromHistoryEvents(
       continue;
     }
 
+    if (ev.type === "usage") {
+      inputTokensTotal += ev.tokens.inputTokens ?? 0;
+      outputTokensTotal += ev.tokens.outputTokens ?? 0;
+      costTotal += ev.cost ?? 0;
+      if (ev.background) {
+        continue;
+      }
+      // Attach to an open assistant turn, or open one when a user prompt is awaiting
+      // a response. Standalone usage after a completed turn (e.g. legacy untagged
+      // prompt-cache keep-alive) must not synthesize a dangling turn that looks interrupted.
+      const b =
+        currentBuilder ??
+        (lastUserPromptTs !== undefined ? ensureAssistant(row.timestamp) : null);
+      if (b) {
+        b.turnMetrics = accumulateTurnUsage(
+          b.turnMetrics,
+          ev.tokens,
+          ev.cost,
+          undefined,
+          ev.thinkingLevel,
+        );
+      }
+      continue;
+    }
+
     const b = ensureAssistant(row.timestamp);
 
     switch (ev.type) {
@@ -1716,19 +1741,6 @@ export function reconstructFromHistoryEvents(
           b.changedFiles.push(ev.path);
         }
         break;
-      case "usage": {
-        inputTokensTotal += ev.tokens.inputTokens ?? 0;
-        outputTokensTotal += ev.tokens.outputTokens ?? 0;
-        costTotal += ev.cost ?? 0;
-        b.turnMetrics = accumulateTurnUsage(
-          b.turnMetrics,
-          ev.tokens,
-          ev.cost,
-          undefined,
-          ev.thinkingLevel,
-        );
-        break;
-      }
       case "turn.end": {
         const isInterrupted = ev.reason === "interrupted";
         if (b.hasSegments) {

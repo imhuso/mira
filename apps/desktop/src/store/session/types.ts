@@ -14,6 +14,7 @@ import type {
 } from "@mira/runtime-api";
 import type {
   SessionActivity,
+  SessionInterruptedBy,
   SessionNote,
   SessionOutcome,
   SessionPendingWork,
@@ -122,6 +123,7 @@ export interface SessionSummary {
   readonly lastError?: string;
   readonly interrupted?: boolean;
   readonly interruptReason?: "user" | "restart" | "system";
+  readonly interruptedBy?: SessionInterruptedBy;
   readonly activity?: SessionActivity;
   readonly outcome?: SessionOutcome;
   readonly delivery?: SessionDelivery;

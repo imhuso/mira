@@ -74,6 +74,7 @@ export type IssueSkipReason =
   | "blocking_label"
   | "branch_or_pr_exists"
   | "parent_issue"
+  | "missing_required_comment"
   | "pending_review"
   | "unauthorized"
   | "issue_done"
@@ -132,6 +133,8 @@ function mapCheckStartCodeToSkipReason(code: string | undefined): IssueSkipReaso
   if (code === "path_overlap") return "path_overlap";
   if (code === "branch_or_pr_exists") return "branch_or_pr_exists";
   if (code === "parent_issue") return "parent_issue";
+  if (code === "missing_required_comment") return "missing_required_comment";
+  if (code === "not_ready") return "not_ready";
   if (code === "pending_review" || code === "external_review") return "pending_review";
   if (code === "unauthorized") return "unauthorized";
   if (code === "active_session" || code === "already_claimed") return "already_claimed";
@@ -701,6 +704,8 @@ export interface ScopedIssueApp {
     readonly title?: string;
     readonly message: string;
     readonly tone?: "success" | "info" | "warning" | "danger";
+    readonly alertKey?: string;
+    readonly skipInboxAlert?: boolean;
   }): void;
 }
 
@@ -1391,16 +1396,27 @@ export async function startIssues(
   const data: IssueStartData = { mode: options.mode, started, skipped };
   if (started.length === 0) {
     const detailedSkip = firstSkip?.skipReason ?? "no_items";
+    const allIssueDone =
+      skipped.length > 0 && skipped.every((item) => item.skipReason === "issue_done");
     const skipReason = detailedSkip === "issue_done" ? "no_items" : detailedSkip;
     const message =
       skipped.length === 1 && firstSkip
         ? firstSkip.message
         : `没有新开工的会话（跳过 ${skipped.length} 项）`;
+    const tone: "danger" | "warning" | "info" =
+      skipReason === "claim_bind_failed"
+        ? "danger"
+        : allIssueDone
+          ? "info"
+          : "warning";
     if (options.mode === "single" && firstSkip) {
       context.app.notify?.({
-        title: "无法开工",
+        title: allIssueDone ? "无需开工" : "无法开工",
         message,
-        tone: skipReason === "claim_bind_failed" ? "danger" : "warning",
+        tone,
+        ...(allIssueDone
+          ? { skipInboxAlert: true }
+          : { alertKey: `start-blocked:${firstSkip.id}:${detailedSkip}` }),
       });
     }
     return {
@@ -1411,7 +1427,7 @@ export async function startIssues(
         ? { blockers: firstSkip.blockers }
         : {}),
       message,
-      tone: skipReason === "claim_bind_failed" ? "danger" : "warning",
+      tone,
       data,
     };
   }
@@ -1635,6 +1651,8 @@ async function startTeamSessionBatch(
     if (pending.length === 0) {
       const firstSkip = skipped[0];
       const detailedSkip = firstSkip?.skipReason ?? "no_items";
+      const allIssueDone =
+        skipped.length > 0 && skipped.every((item) => item.skipReason === "issue_done");
       const skipReason = detailedSkip === "issue_done" ? "no_items" : detailedSkip;
       return {
         ok: false,
@@ -1647,7 +1665,7 @@ async function startTeamSessionBatch(
           skipped.length === 1 && firstSkip
             ? firstSkip.message
             : `没有新开工的会话（跳过 ${skipped.length} 项）`,
-        tone: "warning",
+        tone: allIssueDone ? "info" : "warning",
         data: { mode: "batch", started: [], skipped },
       };
     }

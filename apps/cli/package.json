@@ -1,6 +1,6 @@
 {
   "name": "@mira/cli",
-  "version": "0.1.15",
+  "version": "0.1.33",
   "private": true,
   "type": "module",
   "bin": {

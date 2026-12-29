@@ -118,117 +118,171 @@ const CJK_OR_FULLWIDTH_RE = /[\u3000-\u303F\u3040-\u30FF\u3400-\u9FFF\uF900-\uFA
 const UNICODE_PUNCT_RE = /[\p{P}\p{S}]/u;
 
 /**
+ * Zero-width character placed outside a `**` marker. Micromark classifies characters with
+ * `/\s/`, which matches U+FEFF but not U+200B, so only the former counts as the space that
+ * CommonMark's flanking rule asks for.
+ */
+const EMPHASIS_GUARD = "\uFEFF";
+
+/** A line that starts a new block, so an unclosed `**` above it cannot continue into it. */
+const BLOCK_START_RE = /^ {0,3}(?:#{1,6}\s|>|\||[-*+]\s|\d+[.)]\s)/;
+const LINK_DESTINATION_RE = /\]\((?:<[^>\n]*>|(?:[^\s()]|\([^\s()]*\))*)/y;
+
+/**
  * Works around CommonMark's flanking delimiter rule for CJK text where `**`
- * wraps text starting or ending with punctuation (e.g. `**会话流（foo）**：`
- * or `这是**「重点」**内容`) without ASCII spaces around the markers.
- * Leaves fenced code blocks and inline code spans completely untouched.
+ * wraps text starting or ending with punctuation (e.g. `**会话流（foo）**说明`,
+ * `这是**「重点」**内容` or bold file references such as "见**`a.ts:1`**处理")
+ * without ASCII spaces around the markers. Leaves fenced code blocks, inline
+ * code spans and link destinations untouched.
+ * `remarkStripEmphasisGuards` removes the inserted characters after parsing.
  */
 export function normalizeCjkEmphasis(content: string): string {
   if (!content?.includes("**")) {
     return content;
   }
 
-  const lines = content.split("\n");
+  const out: string[] = [];
+  let paragraph: string[] = [];
   let openFenceChar: "`" | "~" | null = null;
   let openFenceLen = 0;
 
-  const processed = lines.map((line) => {
-    if (openFenceChar === null) {
-      const m = FENCE_OPEN_RE.exec(line);
-      if (m?.[1]) {
-        const marker = m[1];
-        const info = m[2] ?? "";
-        if (!(marker[0] === "`" && info.includes("`"))) {
-          openFenceChar = marker[0] as "`" | "~";
-          openFenceLen = marker.length;
-          return line;
-        }
-      }
-    } else {
+  const flushParagraph = () => {
+    if (paragraph.length === 0) return;
+    const text = paragraph.join("\n");
+    out.push(text.includes("**") ? normalizeCjkEmphasisParagraph(text) : text);
+    paragraph = [];
+  };
+
+  for (const line of content.split("\n")) {
+    if (openFenceChar !== null) {
       if (isClosingFenceLine(line, openFenceChar, openFenceLen)) {
         openFenceChar = null;
         openFenceLen = 0;
       }
-      return line;
+      out.push(line);
+      continue;
     }
-
-    if (!line.includes("**")) {
-      return line;
+    const m = FENCE_OPEN_RE.exec(line);
+    const marker = m?.[1];
+    if (marker && !(marker[0] === "`" && (m?.[2] ?? "").includes("`"))) {
+      flushParagraph();
+      openFenceChar = marker[0] as "`" | "~";
+      openFenceLen = marker.length;
+      out.push(line);
+      continue;
     }
+    if (line.trim() === "") {
+      flushParagraph();
+      out.push(line);
+      continue;
+    }
+    if (BLOCK_START_RE.test(line)) flushParagraph();
+    paragraph.push(line);
+  }
+  flushParagraph();
 
-    return normalizeCjkEmphasisLine(line);
-  });
-
-  return processed.join("\n");
+  return out.join("\n");
 }
 
-function normalizeCjkEmphasisLine(line: string): string {
+/** Index just past the code span opened by `run` backticks at `start`, or -1 when it never closes. */
+function findCodeSpanEnd(text: string, start: number, run: number): number {
+  let i = start + run;
+  while (i < text.length) {
+    if (text[i] !== "`") {
+      i++;
+      continue;
+    }
+    const from = i;
+    while (text[i] === "`") i++;
+    if (i - from === run) return i;
+  }
+  return -1;
+}
+
+function normalizeCjkEmphasisParagraph(text: string): string {
+  const isTableRow = text.trimStart().startsWith("|");
   let out = "";
   let i = 0;
-  let codeDelimLen = 0;
+  let strongOpen = false;
 
-  while (i < line.length) {
-    if (line[i] === "\\" && codeDelimLen === 0 && i + 1 < line.length) {
-      out += line.slice(i, i + 2);
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === "\\" && i + 1 < text.length) {
+      out += text.slice(i, i + 2);
       i += 2;
       continue;
     }
 
-    if (line[i] === "`") {
-      let run = 0;
-      while (i + run < line.length && line[i + run] === "`") {
-        run++;
-      }
-      out += line.slice(i, i + run);
-      if (codeDelimLen === 0) {
-        codeDelimLen = run;
-      } else if (run === codeDelimLen) {
-        codeDelimLen = 0;
-      }
-      i += run;
+    if (ch === "`") {
+      let run = 1;
+      while (text[i + run] === "`") run++;
+      const end = findCodeSpanEnd(text, i, run);
+      const next = end === -1 ? i + run : end;
+      out += text.slice(i, next);
+      i = next;
       continue;
     }
 
-    if (codeDelimLen === 0 && line[i] === "*" && line[i + 1] === "*") {
+    if (ch === "]" && text[i + 1] === "(") {
+      LINK_DESTINATION_RE.lastIndex = i;
+      const destination = LINK_DESTINATION_RE.exec(text)?.[0] ?? ch;
+      out += destination;
+      i += destination.length;
+      continue;
+    }
+
+    if (ch === "*" && text[i + 1] === "*") {
       let run = 2;
-      while (i + run < line.length && line[i + run] === "*") {
-        run++;
-      }
-      const prev = i > 0 ? line[i - 1]! : "";
-      const next = i + run < line.length ? line[i + run]! : "";
-      const stars = line.slice(i, i + run);
-
-      const needSpaceBefore =
-        run === 2 &&
-        prev !== "" &&
-        !/\s/.test(prev) &&
-        next !== "" &&
-        UNICODE_PUNCT_RE.test(next) &&
-        (CJK_OR_FULLWIDTH_RE.test(prev) || CJK_OR_FULLWIDTH_RE.test(next));
-      const needSpaceAfter =
-        run === 2 &&
-        prev !== "" &&
-        UNICODE_PUNCT_RE.test(prev) &&
-        next !== "" &&
-        !/\s/.test(next) &&
-        (CJK_OR_FULLWIDTH_RE.test(prev) || CJK_OR_FULLWIDTH_RE.test(next));
-
-      if (needSpaceBefore) {
-        out += "\u200B";
-      }
-      out += stars;
-      if (needSpaceAfter) {
-        out += "\u200B";
-      }
+      while (text[i + run] === "*") run++;
+      const stars = text.slice(i, i + run);
+      const prev = i > 0 ? text[i - 1]! : "";
+      const next = text[i + run] ?? "";
       i += run;
+      if (run !== 2) {
+        out += stars;
+        continue;
+      }
+
+      const spaceBefore = prev === "" || /\s/.test(prev);
+      const spaceAfter = next === "" || /\s/.test(next);
+      const punctBefore = UNICODE_PUNCT_RE.test(prev);
+      const punctAfter = UNICODE_PUNCT_RE.test(next);
+      const nearCjk = CJK_OR_FULLWIDTH_RE.test(prev) || CJK_OR_FULLWIDTH_RE.test(next);
+
+      // Pair markers the way CommonMark does: close an open run first, open one otherwise.
+      if (strongOpen && !spaceBefore) {
+        const blocked = punctBefore && !punctAfter && !spaceAfter;
+        if (!blocked || nearCjk) strongOpen = false;
+        out += blocked && nearCjk ? stars + EMPHASIS_GUARD : stars;
+      } else if (!spaceAfter) {
+        const blocked = punctAfter && !punctBefore && !spaceBefore;
+        if (!blocked || nearCjk) strongOpen = true;
+        out += blocked && nearCjk ? EMPHASIS_GUARD + stars : stars;
+      } else {
+        out += stars;
+      }
       continue;
     }
 
-    out += line[i]!;
+    // Table cells are parsed separately, so bold never spans a cell border.
+    if (ch === "|" && isTableRow) strongOpen = false;
+    out += ch;
     i++;
   }
 
   return out;
+}
+
+/** Remark plugin dropping the characters `normalizeCjkEmphasis` added, so copied text stays clean. */
+export function remarkStripEmphasisGuards() {
+  const visit = (node: MdastParentLike): void => {
+    // Any literal node: indented code is not recognized before parsing.
+    if (node.value?.includes(EMPHASIS_GUARD)) {
+      node.value = node.value.replaceAll(EMPHASIS_GUARD, "");
+    }
+    node.children?.forEach(visit);
+  };
+  return visit;
 }
 
 function getUnclosedInlineCodeDelimiter(line: string): string | null {

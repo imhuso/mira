@@ -9,16 +9,11 @@ import {
   useSessionStore,
 } from "../../store/session-store.ts";
 import { toast } from "../../store/toast-store.ts";
-import { findModelEntryByRef } from "../models/model-display.ts";
-import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import {
   extractPatternProviderId,
   redirectRuleTargets,
 } from "../models/model-redirect-match.ts";
-import {
-  ProviderIcon,
-  resolveProviderBrandIcon,
-} from "../models/ProviderIcon.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { Button } from "../ui/button.tsx";
 import { Switch } from "../ui/switch.tsx";
@@ -29,7 +24,6 @@ import { ModelRedirectTestDialog } from "./ModelRedirectTestDialog.tsx";
 export function ModelRedirectsSection() {
   const { t } = useTranslation();
   const providers = useSessionStore((s) => s.providers);
-  const modelEntries = useSessionStore((s) => s.modelEntries);
   const rules = useSessionStore((s) => s.modelRedirects);
   const refreshModels = useSessionStore((s) => s.refreshModels);
 
@@ -80,34 +74,15 @@ export function ModelRedirectsSection() {
     }
   };
 
-  const renderEndpoint = (pattern: string) => {
-    if (!pattern.endsWith("*")) {
-      const entry = findModelEntryByRef(pattern, modelEntries);
-      return (
-        <ModelIdentityLabel
-          entry={entry ?? null}
-          model={pattern}
-          iconSize={13}
-          detailOnHover
-          className="min-w-0 text-[12px] font-medium"
-        />
-      );
-    }
-    const pid = extractPatternProviderId(pattern);
-    const prov = pid ? providerById.get(pid) : undefined;
-    const brand = resolveProviderBrandIcon({
-      id: pid ?? pattern,
-      label: prov?.label,
-      api: prov?.api,
-      baseUrl: prov?.baseUrl,
-    });
-    return (
-      <span className="inline-flex min-w-0 items-center gap-1.5">
-        <ProviderIcon brand={brand} size={13} className="shrink-0" />
-        <span className="truncate font-mono text-[12px]">{pattern}</span>
-      </span>
-    );
-  };
+  const renderEndpoint = (pattern: string) => (
+    <ModelDisplay
+      model={pattern}
+      qualifier={pattern.endsWith("*") ? undefined : "provider"}
+      iconSize={13}
+      detail={!pattern.endsWith("*")}
+      className="min-w-0 text-[12px] font-medium"
+    />
+  );
 
   const activeRuleCount = rules.filter((r) => r.enabled !== false).length;
 

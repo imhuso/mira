@@ -1031,6 +1031,9 @@ describe("R2 Agent & Session Reliability", () => {
     await new Promise((r) => setTimeout(r, 15));
 
     // User clicks abort; Core exits BEFORE the turn finishes settling
+    const interruptedBy = { kind: "external", label: "Antigravity", reason: "Wrong model" } as const;
+    await sessions1.abort(s.id, { interruptedBy });
+    // A second abort without a source keeps the first one
     await sessions1.abort(s.id);
     // Snapshot persisted KV before releaseTurn() settles the in-memory session
     const kvSnapshot = await sharedStore.kv.get<Record<string, unknown>>(`session:${s.id}`);
@@ -1052,6 +1055,7 @@ describe("R2 Agent & Session Reliability", () => {
     const hydrated = sessions2.getSession(s.id);
     expect(hydrated?.interrupted).toBe(true);
     expect(hydrated?.interruptReason).toBe("user");
+    expect(hydrated?.interruptedBy).toEqual(interruptedBy);
 
     const resumedIds = sessions2.triggerAutoResume();
     expect(resumedIds).not.toContain(s.id);

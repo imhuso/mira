@@ -67,6 +67,7 @@ const SYSTEM_TOOL_ORDER: readonly string[] = [
   "todo",
   "ask",
   "report_outcome",
+  "mcp_sign_in",
   "select_model",
   "unattended_mode",
   "unattended_log",

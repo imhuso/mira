@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { AgentModelSwitchView } from "../../lib/agent-reasons.ts";
 import { cn } from "../../lib/cn.ts";
 import { humanizeVendorLabel } from "../models/model-display.ts";
-import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import { matchBrandIconKey, ProviderIcon } from "../models/ProviderIcon.tsx";
 
 /**
@@ -36,7 +36,7 @@ export function ModelSwitchNote({
           <span className="font-medium text-[var(--fg)]">{t("agentHub.modelSwitch.title")}</span>
           {from && (
             <>
-              <ModelIdentityLabel model={from} hideVendor className="max-w-full" />
+              <ModelDisplay model={from} className="max-w-full" />
               <ArrowRight
                 className="size-3 shrink-0 text-[var(--fg-subtle)]"
                 strokeWidth={1.5}
@@ -44,7 +44,7 @@ export function ModelSwitchNote({
               />
             </>
           )}
-          <ModelIdentityLabel model={to} hideVendor className="max-w-full" />
+          <ModelDisplay model={to} className="max-w-full" />
         </div>
         <p className="break-words">{t("agentHub.modelSwitch.crossVendor")}</p>
         {modelSwitch.conflicts.map(({ vendor, authors }) => {

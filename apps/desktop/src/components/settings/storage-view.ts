@@ -4,12 +4,6 @@ import { i18n } from "../../i18n/index.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import { formatBytesCompact } from "../perf/perf-format.ts";
 
-export const STORAGE_CARD =
-  "rounded-[12px] border border-[var(--border)] bg-[var(--surface-raised)] shadow-[var(--shadow-card)]";
-export const STORAGE_LABEL = "text-[11.5px] font-medium text-[var(--fg-subtle)]";
-export const STORAGE_ROW =
-  "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--border)] px-4 py-3 first:border-t-0";
-
 const KEEP_REASONS: Readonly<Record<StorageKeepReason, true>> = {
   running: true,
   waiting: true,
@@ -42,6 +36,26 @@ export function storageLabel(label: StorageLabel, language: string): string {
 
 export function storageBytes(bytes: number | null, t: TFunction): string {
   return bytes === null ? t("settings.storage.sizeUnknown") : formatBytesCompact(bytes);
+}
+
+/** What a cleanup did in one line. Zero counts are left out. */
+export function storageRunSummary(
+  result: Pick<StorageRun, "removed" | "skipped" | "failed" | "freedBytes">,
+  t: TFunction,
+  language: string,
+): string {
+  const parts = (["removed", "skipped", "failed"] as const)
+    .filter((key) => result[key] > 0)
+    .map((key) =>
+      t(`settings.storage.run.${key}`, {
+        count: result[key],
+        value: result[key].toLocaleString(language),
+      }),
+    );
+  if (result.freedBytes > 0) {
+    parts.unshift(t("settings.storage.run.freed", { size: formatBytesCompact(result.freedBytes) }));
+  }
+  return parts.length > 0 ? parts.join(" · ") : t("settings.storage.run.nothing");
 }
 
 /** Why an item was kept, skipped or not removed. Raw failure text never reaches the page. */

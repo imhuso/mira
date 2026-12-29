@@ -702,12 +702,12 @@ export function createPiStorageArea(options: PiStorageAreaOptions): StorageArea 
   const category: StorageCategory = {
     id: PI_ORPHAN_SESSIONS_CATEGORY_ID,
     label: {
-      en: "Runtime session files without a session",
-      zh: "无关联会话的运行时会话文件",
+      en: "PI files of deleted sessions",
+      zh: "已删除会话的 PI 文件",
     },
     description: {
-      en: "PI runtime session files on disk that are no longer linked to any Mira session. Permanent deletion.",
-      zh: "磁盘上不再关联任何 Mira 会话的 PI 运行时会话文件。删除后不可恢复。",
+      en: "Conversations that no longer belong to any session in Mira. Cannot be undone.",
+      zh: "不再属于任何 Mira 会话的对话内容，删除后无法恢复",
     },
     content: true,
     ageApplies: true,

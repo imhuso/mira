@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createKernel, RUNTIME_POINT } from "@mira/kernel";
+import { createKernel, type Kernel, RUNTIME_POINT } from "@mira/kernel";
 import {
   COMMAND_CONTRIBUTION_POINT,
   PLUGIN_NOTIFICATION_TOPIC,
@@ -43,6 +43,125 @@ import {
   SESSION_UPDATED_TOPIC,
   SessionService,
 } from "../src/index.ts";
+import { createCoreAutomationToolProvider } from "../src/tools/automation-tool.ts";
+
+describe("automation launch options", () => {
+  async function withRouter(
+    capabilities: Partial<RuntimeCapabilities>,
+    run: (h: {
+      readonly kernel: Kernel;
+      readonly router: CoreRpcRouter;
+      readonly sessions: SessionService;
+      readonly cwd: string;
+    }) => Promise<void>,
+  ): Promise<void> {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "mira-auto-launch-"));
+    const store = createMemoryStore();
+    const kernel = createKernel();
+    const stub = createStubRuntime({ capabilities });
+    kernel.services.register("store", store);
+    kernel.contributions.add(RUNTIME_POINT, stub, "stub");
+    kernel.services.register("runtime", stub);
+    const configStore = new MiraConfigStore(path.join(cwd, "config.yml"));
+    configStore.write({ runtime: "stub" });
+    const sessions = new SessionService(kernel);
+    const router = new CoreRpcRouter(kernel, sessions, new ModelService(kernel, { configStore }));
+    try {
+      await run({ kernel, router, sessions, cwd });
+    } finally {
+      router.automations.dispose();
+      await sessions.disposeAll();
+      await kernel.dispose();
+      await store.close();
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  }
+
+  const base = { name: "Launch", manual: true, prompt: "go", model: "stub/stub-model" };
+
+  it("stores, merges and passes launch options to the new session", async () => {
+    await withRouter({}, async ({ router, sessions, cwd }) => {
+      const { id } = (await router.dispatch("automation.create", {
+        ...base,
+        cwd,
+        teamMode: true,
+      })) as { id: string };
+      await router.dispatch("automation.update", { id, shape: "delegate" });
+      expect(router.automations.get(id)?.action).toMatchObject({
+        prompt: "go",
+        launch: { teamMode: true, shape: "delegate" },
+      });
+
+      const createSession = vi.spyOn(sessions, "createSession");
+      const run = await router.automations.runNow(id, { wait: true });
+      expect(run.status).toBe("ok");
+      expect(createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ teamMode: true, shape: "delegate" }),
+      );
+
+      // Without launch options nothing is passed, so the project default applies.
+      const plain = (await router.dispatch("automation.create", { ...base, cwd })) as {
+        id: string;
+      };
+      await router.automations.runNow(plain.id, { wait: true });
+      expect(createSession.mock.lastCall?.[0]).not.toHaveProperty("teamMode");
+    });
+  });
+
+  it("rejects invalid launch options and launch options on a reused session", async () => {
+    await withRouter({}, async ({ router, cwd }) => {
+      const cases: readonly (readonly [Record<string, unknown>, RegExp])[] = [
+        [{ teamMode: "yes" }, /teamMode/],
+        [{ rigor: "low" }, /rigor/],
+        [{ shape: "crowd" }, /shape/],
+        [{ teamMode: true, reuseSession: "s1" }, /only apply to a new session/],
+        [{ action: { kind: "prompt", prompt: "go", launch: { shape: "crowd" } } }, /shape/],
+      ];
+      for (const [bad, message] of cases) {
+        await expect(
+          router.dispatch("automation.create", { ...base, cwd, ...bad }),
+        ).rejects.toThrow(message);
+      }
+      expect(router.automations.list()).toHaveLength(0);
+    });
+  });
+
+  it("fails the run instead of dropping team mode when the runtime cannot lead a team", async () => {
+    await withRouter({ inProcessTools: false, mcp: false }, async ({ router, sessions, cwd }) => {
+      const { id } = (await router.dispatch("automation.create", {
+        ...base,
+        cwd,
+        teamMode: true,
+      })) as { id: string };
+      const run = await router.automations.runNow(id, { wait: true });
+      expect(run.status).toBe("error");
+      expect(run.error).toContain("cannot run team mode");
+      expect(sessions.listSessions()).toHaveLength(0);
+    });
+  });
+
+  it("shows launch options on the approval card for the model tool", async () => {
+    await withRouter({}, async ({ kernel, router, sessions, cwd }) => {
+      const session = await sessions.createSession({ cwd });
+      const approve = vi
+        .spyOn(sessions, "requestInteractiveApproval")
+        .mockResolvedValue({ kind: "allow" });
+      const { id } = (await router.dispatch("automation.create", { ...base, cwd })) as {
+        id: string;
+      };
+      const result = await createCoreAutomationToolProvider(kernel).callTool(
+        { id: "call", name: "automation", arguments: { action: "update", id, teamMode: true } },
+        { metadata: { sessionId: session.id } },
+      );
+      expect(result.isError).toBeFalsy();
+      expect(approve.mock.lastCall?.[1].detail).toMatchObject({ teamMode: "on" });
+      expect(router.automations.get(id)?.action).toMatchObject({
+        prompt: "go",
+        launch: { teamMode: true },
+      });
+    });
+  });
+});
 
 /** Registers a project-scoped automation source as a plugin would (no built-in id fallback). */
 function registerProjectSource(
@@ -118,6 +237,7 @@ class FakeClock implements AutomationClock {
 }
 
 interface StubRuntimeOptions {
+  readonly capabilities?: Partial<RuntimeCapabilities>;
   readonly mode?: "ok" | "fail" | "hang";
   readonly onAbort?: () => void;
   readonly onPrompt?: (text: string) => void;
@@ -140,6 +260,7 @@ function createStubRuntime(options: StubRuntimeOptions = {}): AgentRuntime {
     permissionModes: ["review", "default", "auto", "turbo"],
     inProcessTools: true,
     builtinToolsOverridable: true,
+    ...options.capabilities,
   };
   let n = 0;
   return {

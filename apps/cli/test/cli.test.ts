@@ -101,8 +101,11 @@ describe("@mira/cli", () => {
           "privacy-model",
           "privacy-rules",
           "web-search",
+          "word-completion",
         ]);
-        expect(plugins.every((p) => p.builtin && p.enabled && p.state === "active")).toBe(true);
+        expect(plugins.every((p) => p.builtin)).toBe(true);
+        expect(plugins.filter((p) => !p.enabled).map((p) => p.id)).toEqual(["word-completion"]);
+        expect(plugins.every((p) => !p.enabled || p.state === "active")).toBe(true);
         expect(core.kernel.services.has("runtime")).toBe(true);
         expect(core.kernel.services.has("models")).toBe(true);
 

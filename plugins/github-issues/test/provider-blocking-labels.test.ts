@@ -2,6 +2,40 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_BLOCKING_LABELS_CSV, parseCsvLabels } from "../src/policy.ts";
 import { createGithubIssueProvider, type GithubProviderIssue } from "../src/provider.ts";
 
+describe("createGithubIssueProvider required comment", () => {
+  it.each(["remote", "off"] as const)(
+    "refuses to start but still allows triage when the check fails (claims %s)",
+    async (claimMode) => {
+      const provider = createGithubIssueProvider({
+        resolveRepo: () => ({ slug: "acme/demo", owner: "acme", repo: "demo" }),
+        getApiBaseUrl: () => "https://api.github.com",
+        buildHeaders: () => ({}),
+        fetchImpl: (async () => new Response("{}")) as unknown as typeof fetch,
+        loadIssues: async () => [],
+        syncIssues: async () => ({ ok: true, message: "ok" }),
+        syncIssueDetail: async () => ({ ok: false, message: "offline" }),
+        markIssueStatus: async () => ({ ok: true }),
+        patchLocalIssue: async () => {},
+        getPolicy: async () => ({ blockingLabels: [], claimMode }),
+        precheckStart: async () => {
+          throw new Error("offline");
+        },
+        checkRequiredComment: async () => {
+          throw new Error("offline");
+        },
+      });
+      const check = (action: "start" | "triage") =>
+        provider.checkStart!({ cwd: "/tmp/demo" }, "acme/demo#1", {
+          action,
+          cwd: "/tmp/demo",
+          sessionId: "s1",
+        });
+      expect(await check("start")).toMatchObject({ ok: false, code: "not_ready" });
+      expect(await check("triage")).toMatchObject({ ok: true });
+    },
+  );
+});
+
 describe("createGithubIssueProvider blocking label matching", () => {
   it("blocks on hold labels (e.g. 阻塞:观察期, 阻塞:推迟) but not on where an issue came from", async () => {
     const blockingLabels = parseCsvLabels(DEFAULT_BLOCKING_LABELS_CSV);

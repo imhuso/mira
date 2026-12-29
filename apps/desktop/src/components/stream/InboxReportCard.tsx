@@ -11,8 +11,7 @@ import { memo, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 import { cn } from "../../lib/cn.ts";
-import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
-import { ConnectedModelIdentityCard } from "../models/ModelIdentityCard.tsx";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import {
   getLocalizedRoleLabel,
   stripRedundantRolePrefix,
@@ -333,23 +332,12 @@ function ReportBodyContent({
         >
           <div className="flex flex-wrap items-center gap-2.5">
             {shortModel && (
-              <Tooltip
-                rich
-                touchPopover
-                contentClassName="px-2.5 py-2"
-                content={<ConnectedModelIdentityCard model={model ?? shortModel} />}
-                side="top"
-              >
-                <ModelIdentityLabel
-                  model={model ?? shortModel}
-                  iconSize={12}
-                  hideVendor
-                  mono
-                  className="min-w-0"
-                  nameClassName="truncate"
-                  vendorClassName="max-w-[80px] truncate"
-                />
-              </Tooltip>
+              <ModelDisplay
+                model={model ?? shortModel}
+                iconSize={12}
+                detail
+                className="min-w-0"
+              />
             )}
             {durationText && (
               <span className="inline-flex items-center gap-1 font-mono tabular-nums">

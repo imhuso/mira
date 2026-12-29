@@ -33,6 +33,7 @@ import {
   type Store,
 } from "@mira/store-api";
 import {
+  detectReadOnlyBriefDemands,
   findCapableRoles,
   formatCapableRoleCandidates,
   formatFailureReasonLabel,
@@ -660,6 +661,10 @@ interface AgentTurnRuntimeState {
   yieldAttempted: boolean;
   /** Reviewer subagent dispatched or escalated a peer direct-fix (`agent://<author>/fix`) during this turn. */
   dispatchedDirectFix?: boolean;
+  /** True when the current turn was started automatically by Core restart recovery. */
+  isRestartResume?: boolean;
+  /** True once the current turn has received any runtime progress event. */
+  sawRuntimeProgress?: boolean;
   lastContextTokens: number;
   lastStreamActivityEmitAt: number;
   checkoutBaseline?: CheckoutDiffBaseline;
@@ -3422,6 +3427,21 @@ export class AgentService {
         );
       }
 
+      if (resolved.role.readOnly) {
+        const demanded = detectReadOnlyBriefDemands(assignment);
+        if (demanded.length > 0) {
+          const capableCandidates = findCapableRoles(
+            discoveredRoles,
+            demanded,
+            parentAgent ? parentRoleSpawns : undefined,
+          );
+          const capableList = formatCapableRoleCandidates(capableCandidates, true);
+          warnings.push(
+            `Role "${resolved.role.name}" (teammate "${name}") is read-only (no bash/shell and cannot write workspace files), but the brief appears to request [${demanded.join(", ")}]. If workspace writes or shell commands are required, dispatch a capable role instead (${capableList}) or declare capabilities: [${demanded.map((c) => JSON.stringify(c)).join(", ")}].`,
+          );
+        }
+      }
+
       // Non-transient failure guard: block re-dispatching the exact same role + normalized
       // assignment when a prior attempt failed for capability / permission / task_failed.
       // Transient failures (`quota_model`, `timeout`) remain retryable as-is.
@@ -4654,6 +4674,8 @@ export class AgentService {
     st.lastTurnEndFailureReason = undefined;
     st.yieldRemindersSent = 0;
     st.schemaRetries = 0;
+    st.isRestartResume = notice?.noticeKind === "restart-resume";
+    st.sawRuntimeProgress = false;
 
     void this.monitorTurnLifecycle(
       agentId,
@@ -4813,6 +4835,8 @@ export class AgentService {
     st.lastTurnEndFailureReason = undefined;
     st.yieldRemindersSent = 0;
     st.schemaRetries = 0;
+    st.isRestartResume = false;
+    st.sawRuntimeProgress = false;
 
     const wasEnded =
       rec.status === "idle" ||
@@ -4924,6 +4948,56 @@ export class AgentService {
         return;
       }
       const msg = err instanceof Error ? err.message : String(err);
+      if (
+        st.isRestartResume &&
+        !st.sawRuntimeProgress &&
+        this.inspectChildSessionResumability(latest).ok
+      ) {
+        console.error(
+          "[agent-service] Restart resume failed before turn started; leaving agent aborted/recoverable:",
+          {
+            agentId: latest.id,
+            childSessionId: latest.childSessionId,
+            error: msg,
+          },
+        );
+        const now = Date.now();
+        const abortedReason = resolveAgentOutcomeReason(
+          { status: "aborted" },
+          { abortReason: "restart" },
+        );
+        const abortedRec: AgentRecord = {
+          ...latest,
+          status: "aborted",
+          error: undefined,
+          failureReason: undefined,
+          termination: {
+            by: "system",
+            trigger: "restart",
+            reason: "Core restarted",
+            at: now,
+          },
+          ...abortedReason,
+          ...CLEARED_STALL_FIELDS,
+          endedAt: now,
+          lastActivityAt: now,
+          lastActivity: "Interrupted by Core restart",
+        };
+        this.waitingOnLead.delete(abortedRec.id);
+        this.deferredAuthorDeliveries.delete(abortedRec.id);
+        await this.persist(abortedRec, true);
+        if (abortedRec.childSessionId && !this.isAgentInPlaceRecoverable(abortedRec)) {
+          await this.sessions
+            .releaseRuntimeSession(abortedRec.childSessionId)
+            .catch(() => {});
+        }
+        this.notifyWaiters(abortedRec);
+        await this.flushDeferredAuthorsForReviewer(abortedRec);
+        await this.deliverResultToParent(abortedRec);
+        await this.promoteQueuedAgents();
+        this.scheduleSilenceWatchForParent(abortedRec.parentSessionId);
+        return;
+      }
       const errFailureReason =
         err &&
         typeof err === "object" &&
@@ -5032,6 +5106,8 @@ export class AgentService {
       st.lastTurnEndReason = undefined;
       st.lastTurnEndError = undefined;
       st.yieldRemindersSent = 0;
+      st.isRestartResume = false;
+      st.sawRuntimeProgress = false;
       void (async () => {
         try {
           const { turn } = await this.sessions.steerSession(childSessionId, {
@@ -7002,9 +7078,51 @@ export class AgentService {
       );
     }
     if (TERMINAL_AGENT_STATUSES.has(rec.status)) {
-      throw new Error(
-        `Agent "${rec.name}" (${rec.id}) is in terminal state "${rec.status}" and cannot be continued. Spawn a new agent instead; transcript remains readable via history://${rec.id}.`,
-      );
+      if (rec.status !== "failed" || !this.isAgentInPlaceRecoverable(rec)) {
+        if (rec.status === "failed") {
+          if (!rec.childSessionId) {
+            throw new Error(
+              `Agent "${rec.name}" (${rec.id}) is in terminal state "failed" and cannot be continued in-place because it has no child session. Run \`mira agents redispatch ${rec.id}\` or spawn a new agent instead; transcript remains readable via history://${rec.id}.`,
+            );
+          }
+          const failedChildCheck = this.inspectChildSessionResumability(rec);
+          if (!failedChildCheck.ok) {
+            throw new Error(
+              failedChildCheck.reason === "incomplete_metadata"
+                ? isEn
+                  ? `Agent "${rec.name}" (${rec.id}) cannot be continued in-place because its child session is missing role and permission restrictions (history remains readable via history://${rec.id}). Check for partial changes, then run \`mira agents redispatch ${rec.id}\` to start fresh.`
+                  : `队员 "${rec.name}"（${rec.id}）的子会话缺少角色与权限限制，无法原地继续（历史仍可通过 history://${rec.id} 查看）。请先检查工作区是否已有部分改动，再运行 \`mira agents redispatch ${rec.id}\` 从头重新派发。`
+                : isEn
+                  ? `Agent "${rec.name}" (${rec.id}) is in terminal state "failed" and cannot be continued in-place because its child session is missing or disposed (history remains readable via history://${rec.id}). Run \`mira agents redispatch ${rec.id}\` or spawn a new agent to start fresh.`
+                  : `队员 "${rec.name}"（${rec.id}）已失败且子会话缺失或已释放，无法原地继续（历史仍可通过 history://${rec.id} 查看）。请运行 \`mira agents redispatch ${rec.id}\` 或重新派发新队员。`,
+            );
+          }
+          if (isAgentIsolationInfo(rec.isolation)) {
+            if (rec.isolation.status === "discarded") {
+              throw new Error(
+                isEn
+                  ? "Separate working copy changes were discarded; please dispatch a new teammate."
+                  : "独立工作副本改动已放弃，请重新派发。",
+              );
+            }
+            if (!fs.existsSync(rec.isolation.worktreePath)) {
+              throw new Error(
+                isEn
+                  ? "Separate working copy has been cleaned up; please dispatch a new teammate."
+                  : "工作副本已清理，请重新派发。",
+              );
+            }
+          }
+          throw new Error(
+            isEn
+              ? `Agent "${rec.name}" (${rec.id}) is in terminal state "failed" and cannot be continued in-place on its runtime (history remains readable via history://${rec.id}). Run \`mira agents redispatch ${rec.id}\` or spawn a new agent to start fresh.`
+              : `队员 "${rec.name}"（${rec.id}）当前运行时不支持失败后原地继续（历史仍可通过 history://${rec.id} 查看）。请运行 \`mira agents redispatch ${rec.id}\` 或重新派发新队员。`,
+          );
+        }
+        throw new Error(
+          `Agent "${rec.name}" (${rec.id}) is in terminal state "${rec.status}" and cannot be continued. Run \`mira agents redispatch ${rec.id}\` or spawn a new agent instead; transcript remains readable via history://${rec.id}.`,
+        );
+      }
     }
 
     const cleanText = text.trim();
@@ -7096,9 +7214,13 @@ export class AgentService {
     const childCheck = this.inspectChildSessionResumability(rec);
     if (!childCheck.ok) {
       throw new Error(
-        isEn
-          ? `Agent "${rec.name}" (${rec.id}) cannot be continued in-place because its child session is missing role and permission restrictions (history remains readable via history://${rec.id}). Check for partial changes, then run \`mira agents redispatch ${rec.id}\` to start fresh.`
-          : `队员 "${rec.name}"（${rec.id}）的子会话缺少角色与权限限制，无法原地继续（历史仍可通过 history://${rec.id} 查看）。请先检查工作区是否已有部分改动，再运行 \`mira agents redispatch ${rec.id}\` 从头重新派发。`,
+        childCheck.reason === "incomplete_metadata"
+          ? isEn
+            ? `Agent "${rec.name}" (${rec.id}) cannot be continued in-place because its child session is missing role and permission restrictions (history remains readable via history://${rec.id}). Check for partial changes, then run \`mira agents redispatch ${rec.id}\` to start fresh.`
+            : `队员 "${rec.name}"（${rec.id}）的子会话缺少角色与权限限制，无法原地继续（历史仍可通过 history://${rec.id} 查看）。请先检查工作区是否已有部分改动，再运行 \`mira agents redispatch ${rec.id}\` 从头重新派发。`
+          : isEn
+            ? `Agent "${rec.name}" (${rec.id}) cannot be continued in-place because its child session is missing or disposed (history remains readable via history://${rec.id}). Run \`mira agents redispatch ${rec.id}\` or spawn a new agent to start fresh.`
+            : `队员 "${rec.name}"（${rec.id}）的子会话缺失或已释放，无法原地继续（历史仍可通过 history://${rec.id} 查看）。请运行 \`mira agents redispatch ${rec.id}\` 或重新派发新队员。`,
       );
     }
 
@@ -7140,7 +7262,7 @@ export class AgentService {
       }
     }
 
-    // idle or aborted -> resume running!
+    // idle, aborted, or in-place recoverable failed -> resume running!
     // Note: ordinary `message()` follow-ups from lead or peers preserve `directFix`
     // and `reviewedTargets`; clearing happens only in `redispatch()` and new dispatches.
     if (!options?.fromAgentId) {
@@ -7159,6 +7281,7 @@ export class AgentService {
       reasonCode: undefined,
       reasonParams: undefined,
       dismissedAt: undefined,
+      ...CLEARED_STALL_FIELDS,
       continuationCount: nextCount,
       lastActivityAt: Date.now(),
       lastActivity: "Continuing task",
@@ -10382,6 +10505,15 @@ export class AgentService {
     }
     const ev = payload.event;
     const st = this.ensureTurnState(rec.id);
+    if (
+      ev.type === "thinking.delta" ||
+      ev.type === "text.delta" ||
+      ev.type === "tool.start" ||
+      ev.type === "tool.end" ||
+      ev.type === "usage"
+    ) {
+      st.sawRuntimeProgress = true;
+    }
 
     if (ev.type === "thinking.delta") {
       const now = Date.now();

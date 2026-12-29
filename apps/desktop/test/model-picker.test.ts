@@ -10,7 +10,6 @@ import {
 import {
   buildProviderModelRows,
   cycleReasoningLevel,
-  formatAgentModelLabel,
   formatModelPrice,
   formatReasoningLevel,
   getEffectiveReasoningLevels,
@@ -184,7 +183,7 @@ describe("model-display helpers", () => {
 
   it("resolves raw model refs to name + vendor for served, fallback, and agent surfaces", () => {
     expect(resolveModelRefIdentity("cursor/composer-2.5")).toEqual({
-      name: "composer-2.5",
+      name: "Composer 2.5",
       vendor: "Cursor",
       owner: "cursor",
       shortId: "composer-2.5",
@@ -1136,24 +1135,22 @@ describe("i18n system language resolution and picker storage", () => {
     }
   });
 
-  it("formats agent model labels generically from catalog displayName or provider-stripped id", () => {
-    const catalog: EnrichedModelEntry[] = [
-      {
-        ref: "magpie/group/team-coder-medium",
-        id: "group/team-coder-medium",
-        name: "编码·常规",
-        displayName: "编码·常规",
-        provider: "magpie",
-        providerLabel: "Magpie Gateway",
-        source: "plugin",
-        available: true,
-      },
-    ];
-    expect(formatAgentModelLabel("magpie/group/team-coder-medium", catalog)).toBe("编码·常规");
-    expect(formatAgentModelLabel("magpie/group/team-scout", catalog)).toBe("group/team-scout");
-    expect(formatAgentModelLabel("openrouter/anthropic/claude-sonnet-4", catalog)).toBe(
-      "anthropic/claude-sonnet-4",
-    );
+  it("gives models that left the catalogue a readable name", () => {
+    const name = (ref: string, entries: readonly EnrichedModelEntry[] = []) =>
+      resolveModelRefIdentity(ref, entries)?.name;
+    expect(name("sub2api/claude-opus-5-5")).toBe("Claude Opus 5.5");
+    expect(name("devin/swe-2-1")).toBe("SWE-2.1");
+    expect(name("mistral-vibe/deepseek-v4-1-flash-1017")).toBe("DeepSeek V4.1 Flash 1017");
+    expect(name("anthropic/claude-sonnet-4-20250514")).toBe("Claude Sonnet 4 20250514");
+    expect(name("openai/gpt-oss-120b")).toBe("GPT OSS 120B");
+    expect(name("magpie/group/team-coder-2")).toBe("team-coder-2");
+    expect(name("local/my-model")).toBe("my-model");
+    expect(
+      name("sub2api/claude-opus-5-5", [
+        makeEntry({ id: "group/claude-opus-5-5", displayName: "My group" }),
+        makeEntry({ id: "claude-opus-5.5", displayName: "Opus from catalogue" }),
+      ]),
+    ).toBe("Opus from catalogue");
   });
 
   it("groups provider detail model rows by model.group while keeping ungrouped providers flat", () => {
@@ -1334,7 +1331,7 @@ describe("i18n system language resolution and picker storage", () => {
     expect(dynamicLanded).toMatchObject({
       entry: null,
       modelId: "antigravity-ultra/gemini-4-neon",
-      label: "gemini-4-neon",
+      label: "Gemini 4 Neon",
       vendor: "Antigravity Ultra",
     });
 
@@ -1380,7 +1377,6 @@ describe("effort-suffixed routing group refs", () => {
       } as EnrichedModelEntry,
     ];
     expect(resolveModelRefIdentity("magpie/group/team-coder-medium", entries)?.name).toBe("编码·逻辑");
-    expect(formatAgentModelLabel("magpie/group/team-coder-medium", entries)).toBe("编码·逻辑");
     expect(resolveModelRefIdentity("magpie/group/team-coder-ui", entries)?.name).toBe("team-coder-ui");
   });
 });

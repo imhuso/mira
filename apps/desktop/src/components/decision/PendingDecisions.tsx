@@ -28,6 +28,7 @@ import { AskFormCard } from "../stream/AskFormCard.tsx";
 import { Dialog, DialogHeader } from "../ui/dialog.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { StatusDot } from "../ui/status-dot.tsx";
+import { McpSignInCard } from "./McpSignInCard.tsx";
 
 function describeDecision(decision: PendingDecision, t: TFunction): string {
   if (isPendingAsk(decision)) {
@@ -73,6 +74,17 @@ export function DecisionCard({
     [respondApproval],
   );
 
+  if (isPendingAsk(decision) && decision.mcpSignIn) {
+    return (
+      <McpSignInCard
+        key={decision.askId}
+        target={decision.mcpSignIn}
+        description={decision.description}
+        surface={surface}
+        onDismiss={() => reply(decision, { cancelled: true })}
+      />
+    );
+  }
   if (isPendingAsk(decision)) {
     return (
       <AskFormCard

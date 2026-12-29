@@ -178,6 +178,10 @@ export interface GithubIssueWorkflowPolicy {
   readonly checkBlockedDependencies: boolean;
   /** Skip issues that still have open native sub-issues (tracking parents). */
   readonly skipParentIssues: boolean;
+  /** Heading text a trusted comment must have before an issue starts; empty turns the check off. */
+  readonly requiredCommentHeading: string;
+  /** Instructions for the read-only session that writes a missing required comment; empty for none. */
+  readonly requiredCommentPrompt: string;
   readonly blockingLabels: readonly string[];
   readonly overlapBaseBranch: string;
   readonly syncStatusLabels: boolean;
@@ -207,6 +211,8 @@ export const repoPolicyOverrideSchema = z
     enforceClaimGuard: z.boolean().optional(),
     checkBlockedDependencies: z.boolean().optional(),
     skipParentIssues: z.boolean().optional(),
+    requiredCommentHeading: z.string().optional(),
+    requiredCommentPrompt: z.string().optional(),
     blockingLabels: z.string().optional(),
     overlapBaseBranch: z.string().optional(),
     syncStatusLabels: z.boolean().optional(),
@@ -234,6 +240,8 @@ export const REPO_POLICY_KEYS: readonly RepoPolicyOverrideKey[] = [
   "enforceClaimGuard",
   "checkBlockedDependencies",
   "skipParentIssues",
+  "requiredCommentHeading",
+  "requiredCommentPrompt",
   "blockingLabels",
   "overlapBaseBranch",
   "syncStatusLabels",
@@ -257,6 +265,8 @@ export interface GlobalPolicySettingsInput {
   readonly enforceClaimGuard: boolean;
   readonly checkBlockedDependencies: boolean;
   readonly skipParentIssues?: boolean;
+  readonly requiredCommentHeading?: string;
+  readonly requiredCommentPrompt?: string;
   readonly blockingLabels: string;
   readonly overlapBaseBranch: string;
   readonly syncStatusLabels: boolean;
@@ -385,6 +395,12 @@ export function synthesizeWorkflowPolicy(
     ov.checkBlockedDependencies ?? globalCfg.checkBlockedDependencies;
   const skipParentIssues =
     ov.skipParentIssues ?? globalCfg.skipParentIssues ?? true;
+  const requiredCommentHeading = (
+    ov.requiredCommentHeading ?? globalCfg.requiredCommentHeading ?? ""
+  ).trim();
+  const requiredCommentPrompt = (
+    ov.requiredCommentPrompt ?? globalCfg.requiredCommentPrompt ?? ""
+  ).trim();
   const blockingLabelsRaw = ov.blockingLabels ?? globalCfg.blockingLabels;
   const overlapBaseBranch = (
     ov.overlapBaseBranch ?? globalCfg.overlapBaseBranch
@@ -418,6 +434,8 @@ export function synthesizeWorkflowPolicy(
       enforceClaimGuard,
       checkBlockedDependencies,
       skipParentIssues,
+      requiredCommentHeading,
+      requiredCommentPrompt,
       blockingLabels: parseCsvLabels(blockingLabelsRaw),
       overlapBaseBranch,
       syncStatusLabels,

@@ -8,6 +8,7 @@ import { useCommandAllowed } from "../../lib/use-command-allowed.ts";
 import { getCoreClient, useSessionStore } from "../../store/session-store.ts";
 import { useSettingsStore } from "../../store/settings-store.ts";
 import { toast } from "../../store/toast-store.ts";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { DisclosurePresence } from "../ui/disclosure.tsx";
@@ -186,9 +187,24 @@ export function PrivacyRecordsSection({ kindLabels, providers }: Props) {
               </span>
               {record.held && <Badge variant="danger">{t("settings.privacy.records.held")}</Badge>}
             </span>
-            <span className="block truncate text-[11.5px] text-[var(--fg-subtle)]">
-              {formatFullTimestamp(Date.parse(record.time), i18n.language)} · {provider} ·{" "}
-              {record.model}
+            <span className="flex min-w-0 items-center gap-1 text-[11.5px] text-[var(--fg-subtle)]">
+              <span className="shrink-0">
+                {formatFullTimestamp(Date.parse(record.time), i18n.language)}
+              </span>
+              <span aria-hidden="true" className="shrink-0 opacity-60">
+                ·
+              </span>
+              <ModelDisplay
+                model={
+                  record.provider && !record.model.startsWith(`${record.provider}/`)
+                    ? `${record.provider}/${record.model}`
+                    : record.model
+                }
+                providerId={record.provider}
+                provider={{ id: record.provider, label: provider }}
+                iconSize={12}
+                className="min-w-0"
+              />
             </span>
           </span>
           <ChevronRight

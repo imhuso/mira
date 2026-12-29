@@ -25,6 +25,7 @@ import {
   type OverviewTouchedFile,
   type SessionOverviewModel,
 } from "../../lib/session-overview.ts";
+import { stoppedLabel } from "../../lib/stopped-label.ts";
 import type { TaskUsage } from "../../lib/task-usage.ts";
 import { formatDuration, type ToolKind } from "../../lib/tool-display.ts";
 import { resolveToolPresentation } from "../../lib/tool-presentation.ts";
@@ -185,7 +186,7 @@ export function SessionOverview({
             : activeSession.interruptReason === "system"
               ? t("inspector.overviewInterruptedSystem")
               : activeSession.interruptReason === "user"
-                ? t("inspector.overviewInterruptedUser")
+                ? stoppedLabel(activeSession.interruptedBy, t)
                 : t("inspector.overviewInterrupted")
           : t("inspector.overviewReady")
     : t("inspector.overviewDraft");

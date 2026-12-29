@@ -24,6 +24,7 @@ const REASONS: readonly string[] = [
   "external_author",
   "blocked_dependency",
   "parent_issue",
+  "missing_required_comment",
   "active_session",
   "label_mismatch",
   "blocking_label",

@@ -12,6 +12,7 @@ import {
   Puzzle,
   Send,
   Sparkles,
+  TextCursorInput,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
@@ -67,6 +68,9 @@ function resolvePluginGlyph(
   }
   if (id === "issue-local") {
     return { Icon: NotebookText, toneVar: "var(--tone-read)" };
+  }
+  if (extensionPoints?.includes("composer.completion")) {
+    return { Icon: TextCursorInput, toneVar: "var(--brand)" };
   }
   if (extensionPoints?.includes("channel")) {
     return { Icon: Send, toneVar: "var(--tone-web)" };
