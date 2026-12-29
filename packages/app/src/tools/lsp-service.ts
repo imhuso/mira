@@ -1004,8 +1004,8 @@ export class LspWorkspaceService {
       }
       return {
         text: isEn
-          ? `Unsupported file extension "${ext}" for lsp. Configure \`tools.lsp.servers\` or install a language server plugin.`
-          : `lsp 不支持文件扩展名 "${ext}"。请配置 \`tools.lsp.servers\` 或安装语言服务器插件。`,
+          ? `Unsupported file extension "${ext}" for lsp. Use \`grep\`/\`glob\` for this file type, or configure \`tools.lsp.servers\` / install a language server plugin.`
+          : `lsp 不支持文件扩展名 "${ext}"。请对该类型文件改用 \`grep\`/\`glob\`，或配置 \`tools.lsp.servers\` / 安装语言服务器插件。`,
         isError: true,
       };
     }
