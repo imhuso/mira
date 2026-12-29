@@ -124,6 +124,34 @@ const NOTICES: readonly {
   },
 ];
 
+/** Rule, plain line (zh, en) and the line with numbers where the rule has one. */
+const WATCH_RULES: readonly (readonly [string, string, string, string?, string?])[] = [
+  [
+    "hardCap",
+    "请求次数已达上限",
+    "Request limit reached",
+    "请求次数已达上限（已用 82 次，上限 80 次）",
+    "Request limit reached: 82 made, limit 80",
+  ],
+  [
+    "repeatLimit",
+    "重复执行同一命令次数过多",
+    "Same command repeated too often",
+    "同一命令重复执行 82 次（上限 80 次）",
+    "Same command repeated 82 times, limit 80",
+  ],
+  ["sleepPoll", "用 sleep 轮询等待", "Waiting by polling with sleep"],
+  ["scriptGuard", "用脚本修改源代码", "Source code edited through a script"],
+  ["memberCommands", "执行项目禁止的命令", "Command forbidden by the project"],
+  ["memberDelivery", "交付内容缺少必填字段", "Delivery is missing required fields"],
+  ["memberWritePaths", "写入项目限制的路径", "Write to a path restricted by the project"],
+  ["replyMaxChars", "回复超出长度上限", "Reply longer than the limit"],
+  ["handoffNoticeAt", "上下文占用已达提醒阈值", "Context usage reached the reminder threshold"],
+  ["stall", "长时间无活动", "No activity for a long time"],
+  ["externalWait", "等待审批或输入时间过长", "Waiting a long time for approval or input"],
+  ["futureRule", "触发了看护规则", "Watch rule triggered"],
+];
+
 describe("InboxReportCard", () => {
   beforeEach(() => {
     Object.assign(useSettingsStore.getInitialState(), { compactStream: false });
@@ -179,18 +207,60 @@ describe("InboxReportCard", () => {
         expect(count(text, isZh ? "严格" : "Strict")).toBe(1);
       });
 
-      it("falls back to generic rendering for unknown codes and unusable params", () => {
-        const text = renderCard([
-          noticeItem({ code: "somethingNew", agents: [], params: { a: 1 } }),
-        ]);
-        expect(text).toContain("English body for the model.");
-        expect(text).not.toContain("Suggestion");
-        expect(text).not.toContain("somethingNew");
-        for (const params of [undefined, {}, { minutes: "x" }]) {
-          expect(renderCard([noticeItem({ code: "agentStalled", agents: [], params })])).toContain(
-            "English body",
-          );
+      it("shows a localized generic line for unknown codes and unusable params", () => {
+        const generic = isZh ? "收到一条系统提醒" : "System notice received";
+        for (const notice of [
+          { code: "somethingNew", agents: [], params: { a: 1 } },
+          { code: "agentStalled", agents: [] },
+          { code: "agentStalled", agents: [], params: { minutes: "x" } },
+        ]) {
+          const text = renderCard([noticeItem(notice)]);
+          expect(text).toContain("worker-1");
+          expect(text).toContain(generic);
+          expect(text).not.toMatch(/English body|Suggestion|somethingNew|Watch alert/);
         }
+      });
+
+      it("renders each watch rule with and without enforcement, numbers and a notice", () => {
+        const numbers = { count: 82, limit: 80 };
+        const blocked = isZh ? "，已拦截" : " (blocked)";
+        const reminder = isZh ? "，仅提醒" : " (reminder only)";
+        for (const [rule, zh, en, zhCounted, enCounted] of WATCH_RULES) {
+          const plain = isZh ? zh : en;
+          const counted = (isZh ? zhCounted : enCounted) ?? plain;
+          const sourceId = `watch:agent_1:${rule}`;
+          const cases: readonly [Record<string, unknown> | undefined, string][] = [
+            [{ rule, enforced: true }, plain + blocked],
+            [{ rule, enforced: false }, plain + reminder],
+            [{ rule, enforced: true, ...numbers }, counted + blocked],
+            [{ rule, enforced: false, ...numbers }, counted + reminder],
+            [undefined, plain],
+          ];
+          for (const [params, line] of cases) {
+            const notice = params && { code: "watchAlert", agents: [AGENT], params };
+            const sub = noticeItem(notice, { sourceId });
+            expect(extractReportPreview(sub, "", isZh)).toBe(line);
+            for (const items of [[sub], [sub, item({ id: "i2", body: "42" })]]) {
+              const text = renderCard(items);
+              expect(text).toContain("worker-1");
+              expect(text).toContain(line);
+              expect(text).not.toMatch(/English body|Suggestion|Watch alert/);
+              if (!isZh) expect(text).not.toMatch(CJK_RE);
+            }
+          }
+        }
+      });
+
+      it("names the teammate of an old watch record from its title", () => {
+        const text = renderCard([
+          noticeItem(undefined, {
+            sourceId: "watch:agent_1:scriptGuard",
+            name: undefined,
+            title: "Watch alert (scriptGuard): worker-9",
+          }),
+        ]);
+        expect(text).toContain("worker-9");
+        expect(text).not.toContain("Watch alert");
       });
 
       it("shows a truncated payload as prose with one footer line", () => {

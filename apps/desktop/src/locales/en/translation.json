@@ -1321,7 +1321,41 @@
         "silenceWatchPr": "Verification incomplete before pull request delivery",
         "verifierTerminatedTitle": "Verifier terminated",
         "verifierTerminated": "Verifier terminated, still missing: {{kind}}",
-        "verifierTerminatedNoKind": "Verifier terminated, its verdict is still missing"
+        "verifierTerminatedNoKind": "Verifier terminated, its verdict is still missing",
+        "unknownTitle": "System notice",
+        "unknown": "System notice received; see the raw view for details",
+        "watchBlocked": "{{line}} (blocked)",
+        "watchReminder": "{{line}} (reminder only)",
+        "watchRuleUnknown": "Watch rule triggered",
+        "watchRules": {
+          "hardCap": "Request limit reached",
+          "sleepPoll": "Waiting by polling with sleep",
+          "repeatLimit": "Same command repeated too often",
+          "replyMaxChars": "Reply longer than the limit",
+          "handoffNoticeAt": "Context usage reached the reminder threshold",
+          "stall": "No activity for a long time",
+          "externalWait": "Waiting a long time for approval or input",
+          "memberCommands": "Command forbidden by the project",
+          "memberDelivery": "Delivery is missing required fields",
+          "memberWritePaths": "Write to a path restricted by the project",
+          "scriptGuard": "Source code edited through a script"
+        },
+        "watchRulesCounted": {
+          "hardCap": "Request limit reached: {{used}} made, limit {{limit}}",
+          "repeatLimit": "Same command repeated {{used}} times, limit {{limit}}"
+        }
+      },
+      "legacyText": {
+        "sleepBlocked": "Blocked sleep polling ({{command}})",
+        "replyTooLong": "Reply too long ({{actual}} chars, limit {{limit}})",
+        "turnInterrupted": "Turn interrupted",
+        "turnInterruptedReason": "Turn interrupted ({{reason}})",
+        "restartResumed": "Resumed after restart",
+        "restartInterrupted": "Interrupted by restart, not resumed",
+        "restoreFailed": "Could not restore after restart; check for partial changes before re-dispatching",
+        "restoreFailedRole": "Could not restore after restart (role and permission restrictions missing); check for partial changes before re-dispatching",
+        "restoreFailedSession": "Could not restore after restart (session record missing); check for partial changes before re-dispatching",
+        "agentsResumed": "In-progress agents resumed after restart"
       }
     },
     "rewindUnsupportedHint": "Conversation rewind is not supported by this session's runtime",

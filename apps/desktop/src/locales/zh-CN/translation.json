@@ -1321,7 +1321,41 @@
         "silenceWatchPr": "PR 交付前核验结论未齐",
         "verifierTerminatedTitle": "核验员已终止",
         "verifierTerminated": "核验员已终止，仍缺少结论：{{kind}}",
-        "verifierTerminatedNoKind": "核验员已终止，仍缺少它的结论"
+        "verifierTerminatedNoKind": "核验员已终止，仍缺少它的结论",
+        "unknownTitle": "系统提醒",
+        "unknown": "收到一条系统提醒，详情见原始报文",
+        "watchBlocked": "{{line}}，已拦截",
+        "watchReminder": "{{line}}，仅提醒",
+        "watchRuleUnknown": "触发了看护规则",
+        "watchRules": {
+          "hardCap": "请求次数已达上限",
+          "sleepPoll": "用 sleep 轮询等待",
+          "repeatLimit": "重复执行同一命令次数过多",
+          "replyMaxChars": "回复超出长度上限",
+          "handoffNoticeAt": "上下文占用已达提醒阈值",
+          "stall": "长时间无活动",
+          "externalWait": "等待审批或输入时间过长",
+          "memberCommands": "执行项目禁止的命令",
+          "memberDelivery": "交付内容缺少必填字段",
+          "memberWritePaths": "写入项目限制的路径",
+          "scriptGuard": "用脚本修改源代码"
+        },
+        "watchRulesCounted": {
+          "hardCap": "请求次数已达上限（已用 {{used}} 次，上限 {{limit}} 次）",
+          "repeatLimit": "同一命令重复执行 {{used}} 次（上限 {{limit}} 次）"
+        }
+      },
+      "legacyText": {
+        "sleepBlocked": "已拦截轮询等待（{{command}}）",
+        "replyTooLong": "回复超长（{{actual}} 字，上限 {{limit}}）",
+        "turnInterrupted": "执行已中止",
+        "turnInterruptedReason": "执行已中止（{{reason}}）",
+        "restartResumed": "重启后已自动恢复，继续执行中",
+        "restartInterrupted": "已被重启中断，未自动恢复",
+        "restoreFailed": "重启后未能恢复，请先检查是否已有部分改动再重新派发",
+        "restoreFailedRole": "重启后未能恢复（缺少角色与权限限制），请先检查是否已有部分改动再重新派发",
+        "restoreFailedSession": "重启后未能恢复（会话记录缺失），请先检查是否已有部分改动再重新派发",
+        "agentsResumed": "重启后已自动恢复进行中的队员"
       }
     },
     "rewindUnsupportedHint": "当前会话使用的执行引擎不支持对话回滚",

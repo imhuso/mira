@@ -265,8 +265,10 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
   if (!trimmed) return "";
 
   // 1-3. Context handoff, stall and external wait share the structured notice wording.
+  const t = fixedT(isZh);
+  const key = "stream.inboxReport.legacyText";
   const legacyNotice = parseLegacyNoticeText(trimmed);
-  const described = legacyNotice && describeNotice(legacyNotice, { t: fixedT(isZh), isZh });
+  const described = legacyNotice && describeNotice(legacyNotice, { t, isZh });
   if (described) return described.line;
 
   // 4. Blocked sleep polling:
@@ -278,7 +280,7 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
     );
   if (sleepMatch) {
     const cmd = sleepMatch[1]!.trim();
-    return isZh ? `已拦截轮询等待（${cmd}）` : `Blocked sleep polling (${cmd})`;
+    return t(`${key}.sleepBlocked`, { command: cmd });
   }
 
   // 5. Yield reply length exceeded:
@@ -290,9 +292,7 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
   if (replyLenMatch) {
     const actual = Number(replyLenMatch[1]!.replace(/,/g, "")).toLocaleString("en-US");
     const limit = Number(replyLenMatch[2]!.replace(/,/g, "")).toLocaleString("en-US");
-    return isZh
-      ? `回复超长（${actual} 字，上限 ${limit}）`
-      : `Reply too long (${actual} chars, limit ${limit})`;
+    return t(`${key}.replyTooLong`, { actual, limit });
   }
 
   // 6. Turn aborted / interrupted:
@@ -301,17 +301,17 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
   if (abortMatch) {
     const reason = abortMatch[1]?.trim();
     if (reason && !/^request aborted$/i.test(reason)) {
-      return isZh ? `执行已中止（${reason}）` : `Turn interrupted (${reason})`;
+      return t(`${key}.turnInterruptedReason`, { reason });
     }
-    return isZh ? "执行已中止" : "Turn interrupted";
+    return t(`${key}.turnInterrupted`);
   }
 
   // 7. Core restart recovery (agent activity, errors, lead notices).
   if (/^Resuming after Core restart$/i.test(trimmed)) {
-    return isZh ? "重启后已自动恢复，继续执行中" : "Resumed after restart";
+    return t(`${key}.restartResumed`);
   }
   if (/^Interrupted by Core restart\b/i.test(trimmed)) {
-    return isZh ? "已被重启中断，未自动恢复" : "Interrupted by restart, not resumed";
+    return t(`${key}.restartInterrupted`);
   }
   const restartRestoreDetailMatch =
     /^(?:(?:执行失败|Error)[:：]\s*)?Child session could not be restored after Core restart\s*\(([^)]+)\)/i.exec(
@@ -319,30 +319,23 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
     );
   if (restartRestoreDetailMatch) {
     const detail = restartRestoreDetailMatch[1] ?? "";
-    if (/role and permission restrictions/i.test(detail)) {
-      return isZh
-        ? "重启后未能恢复（缺少角色与权限限制），请先检查是否已有部分改动再重新派发"
-        : "Could not restore after restart (role and permission restrictions missing); check for partial changes before re-dispatching";
-    }
-    return isZh
-      ? "重启后未能恢复（会话记录缺失），请先检查是否已有部分改动再重新派发"
-      : "Could not restore after restart (session record missing); check for partial changes before re-dispatching";
+    return /role and permission restrictions/i.test(detail)
+      ? t(`${key}.restoreFailedRole`)
+      : t(`${key}.restoreFailedSession`);
   }
   if (
     /^(?:(?:执行失败|Error)[:：]\s*)?(Failed to restore after restart|Child session could not be restored after Core restart)\.?$/i.test(
       trimmed,
     )
   ) {
-    return isZh
-      ? "重启后未能恢复，请先检查是否已有部分改动再重新派发"
-      : "Could not restore after restart; check for partial changes before re-dispatching";
+    return t(`${key}.restoreFailed`);
   }
   if (
     /^The following (subagents|agents) (were|have been) automatically resumed after (Core )?restart/i.test(
       trimmed,
     )
   ) {
-    return isZh ? "重启后已自动恢复进行中的队员" : "In-progress agents resumed after restart";
+    return t(`${key}.agentsResumed`);
   }
 
   // 8. Generic leading `Agent "name" ...` cleanup for other watch notices

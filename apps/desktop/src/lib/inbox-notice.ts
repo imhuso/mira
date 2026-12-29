@@ -1,5 +1,6 @@
 import { formatTokenCount } from "@mira/ui-api";
 import type { TFunction } from "i18next";
+import { i18n } from "../i18n/index.ts";
 import type { InboxDeliveryItemMeta, InboxNoticeView } from "../store/session/types.ts";
 import { formatAgentTermination } from "./agent-reasons.ts";
 import { formatEnumValue } from "./report-fields.ts";
@@ -88,6 +89,24 @@ function describeSilenceWatch(
   };
 }
 
+/** Older records do not say whether the rule was enforced; the line then leaves that out. */
+function describeWatchAlert(params: Record<string, unknown>, { t }: NoticeFormatContext): string {
+  const { rule, enforced, count, limit } = params;
+  const ruleKey = (group: string): string | undefined => {
+    const key = `${NOTICE_KEY}.${group}.${String(rule)}`;
+    return /^[a-zA-Z]+$/.test(String(rule)) && i18n.exists(key) ? key : undefined;
+  };
+  const countedKey =
+    typeof count === "number" && typeof limit === "number"
+      ? ruleKey("watchRulesCounted")
+      : undefined;
+  const line = countedKey
+    ? t(countedKey, { used: count, limit })
+    : t(ruleKey("watchRules") ?? `${NOTICE_KEY}.watchRuleUnknown`);
+  if (typeof enforced !== "boolean") return line;
+  return t(`${NOTICE_KEY}.${enforced ? "watchBlocked" : "watchReminder"}`, { line });
+}
+
 /** Localized rendering of a notice; undefined for unknown codes or unusable params. */
 export function describeNotice(
   notice: InboxNoticeView,
@@ -129,6 +148,12 @@ export function describeNotice(
                 kind: formatEnumValue(params.missingKind, t),
               })
             : t(`${NOTICE_KEY}.verifierTerminatedNoKind`),
+        details: [],
+      };
+    case "watchAlert":
+      return {
+        ...(agents[0]?.name ? {} : { title: t(`${NOTICE_KEY}.unknownTitle`) }),
+        line: describeWatchAlert(params, ctx),
         details: [],
       };
     default:
@@ -202,6 +227,18 @@ function parseLegacyNoticePayload(item: InboxDeliveryItemMeta): InboxNoticeView 
   };
 }
 
+/** Watch records stored without a notice still name the rule: `watch:<agentId>:<rule>`. */
+function parseWatchSource(item: InboxDeliveryItemMeta): InboxNoticeView | undefined {
+  const match = /^watch:(.*):([^:]+)$/.exec(item.sourceId);
+  if (!match) return undefined;
+  const name = item.name ?? /^Watch alert \([^)]*\): (.+)$/.exec(item.title)?.[1];
+  return {
+    code: "watchAlert",
+    agents: name ? [{ id: match[1]!, name }] : [],
+    params: { rule: match[2]! },
+  };
+}
+
 export interface ResolvedNotice extends NoticeDescription {
   readonly notice: InboxNoticeView;
   /** Who ended the teammate and why, for a terminated verifier. */
@@ -218,6 +255,7 @@ export function resolveItemNotice(
     item.notice,
     parseLegacyNoticePayload(item),
     parseLegacyNoticeText(stripLeadInstructions(item.body ?? "")),
+    parseWatchSource(item),
   ];
   for (const notice of candidates) {
     const description = notice && describeNotice(notice, ctx);
@@ -228,5 +266,13 @@ export function resolveItemNotice(
         : undefined;
     return { ...description, notice, ...(termination ? { termination } : {}) };
   }
-  return undefined;
+  if (!item.notice) return undefined;
+  // A newer Core may send codes this version does not know; its text is English for the lead.
+  const agents = Array.isArray(item.notice.agents) ? item.notice.agents : [];
+  return {
+    notice: { ...item.notice, agents },
+    ...(item.name || agents[0]?.name ? {} : { title: ctx.t(`${NOTICE_KEY}.unknownTitle`) }),
+    line: ctx.t(`${NOTICE_KEY}.unknown`),
+    details: [],
+  };
 }
