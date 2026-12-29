@@ -490,7 +490,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                 <span className="size-1.5 rounded-full bg-[var(--warning)]" />
                 <span>
                   {summaryCounts.notice}{" "}
-                  {t("stream.inboxReport.summaryNotice")}
+                  {t("stream.inboxReport.summaryNotice", { count: summaryCounts.notice })}
                 </span>
               </span>
             )}
@@ -499,7 +499,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                 <span className="size-1.5 rounded-full bg-[var(--danger)]" />
                 <span>
                   {summaryCounts.error}{" "}
-                  {t("stream.inboxReport.summaryError")}
+                  {t("stream.inboxReport.summaryError", { count: summaryCounts.error })}
                 </span>
               </span>
             )}
@@ -669,9 +669,11 @@ export const InboxReportCard = memo(function InboxReportCard({
                                 : "bg-[var(--surface)] text-[var(--fg-subtle)]",
                             )}
                           >
-                            {allSecondaryNotices
-                              ? t("stream.inboxReport.noticeCountBadge", { count: secondaryCount })
-                              : t("stream.inboxReport.totalItemsBadge", { count: group.items.length })}
+                            {!allSecondaryNotices
+                              ? t("stream.inboxReport.totalItemsBadge", { count: group.items.length })
+                              : notice
+                                ? t("stream.inboxReport.moreNoticesBadge", { count: secondaryCount })
+                                : t("stream.inboxReport.noticeCountBadge", { count: secondaryCount })}
                           </span>
                         )}
                         {durationText && (
@@ -812,7 +814,6 @@ export const InboxReportCard = memo(function InboxReportCard({
                           raw={rawItemText(item)}
                           models={[item.model, liveAgent?.servedModel, liveAgent?.model]}
                           roleLabel={roleLabel}
-                          durationText={durationText}
                           truncation={itemTruncation(item)}
                           modelSwitch={item.modelSwitch ?? liveAgent?.modelSwitch}
                           childSessionId={childSessionId}
@@ -1096,7 +1097,6 @@ export const InboxReportCard = memo(function InboxReportCard({
             raw={rawEnvelopeText(text, primary)}
             models={[primary?.model, liveAgent?.servedModel, liveAgent?.model]}
             roleLabel={roleLabel}
-            durationText={durationText}
             truncation={itemTruncation(primary)}
             modelSwitch={primary?.modelSwitch ?? liveAgent?.modelSwitch}
             childSessionId={childSessionId}

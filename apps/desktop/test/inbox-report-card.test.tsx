@@ -356,8 +356,46 @@ describe("InboxReportCard", () => {
         const envelope =
           "## Report: Completed: worker-1\n\n- Kind: agent.result\n- Duration: 23m26s\n\nAll good";
         const text = renderCard([item({ body: undefined })], envelope);
-        expect(text).toContain(isZh ? "23 分 26 秒" : "23m 26s");
+        const duration = isZh ? "23 分 26 秒" : "23m 26s";
+        expect(count(text, duration)).toBe(1);
         expect(text).not.toContain("23m26s");
+
+        const timed = item({ body: "All good", durationMs: 1_406_000 });
+        expect(count(renderCard([timed]), duration)).toBe(1);
+        const other = item({ id: "i2", sourceId: "agent_2", agentId: "agent_2", body: "42" });
+        expect(count(renderCard([timed, other]), duration)).toBe(1);
+      });
+
+      it("words counts by number and marks further notices of a notice row", () => {
+        const notices = ["n1", "n2", "n3"].map((id) => noticeItem(NOTICES[0]!.notice, { id }));
+        const report = item({ id: "r1", body: "42" });
+        const one = renderCard([notices[0]!, report]);
+        expect(one).toContain(isZh ? "1 条提醒" : "1 notice");
+        expect(one).not.toMatch(/1 notices|more notice|另有/);
+        expect(renderCard([notices[0]!, notices[1]!, report])).toContain(
+          isZh ? "2 条提醒" : "2 notices",
+        );
+        expect(renderCard(notices.slice(0, 2))).toContain(isZh ? "另有 1 条提醒" : "1 more notice");
+        expect(renderCard(notices)).toContain(isZh ? "另有 2 条提醒" : "2 more notices");
+
+        const t = i18n.getFixedT(lang);
+        const words = (key: string) =>
+          [1, 2].map((n) => t(`stream.inboxReport.${key}`, { count: n }));
+        expect(["mergedTitle", "memberCount", "totalItemsBadge", "summaryError"].map(words)).toEqual(
+          isZh
+            ? [
+                ["收到 1 条回报", "收到 2 条回报"],
+                ["1 位成员", "2 位成员"],
+                ["共 1 条", "共 2 条"],
+                ["异常", "异常"],
+              ]
+            : [
+                ["1 report received", "2 reports received"],
+                ["1 member", "2 members"],
+                ["1 item", "2 items"],
+                ["issue", "issues"],
+              ],
+        );
       });
     });
   }

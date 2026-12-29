@@ -1,4 +1,4 @@
-import { ArrowUpRight, Clock, Code2 } from "lucide-react";
+import { ArrowUpRight, Code2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AgentModelSwitchView } from "../../lib/agent-reasons.ts";
@@ -93,7 +93,6 @@ export interface InboxReportBodyProps {
   /** Candidates in order of preference. */
   readonly models?: readonly (string | undefined)[];
   readonly roleLabel?: string;
-  readonly durationText?: string;
   readonly truncation?: ReportTruncation;
   readonly childSessionId?: string;
   readonly modelSwitch?: AgentModelSwitchView;
@@ -109,7 +108,6 @@ export function InboxReportBody({
   footerOnly = false,
   models = [],
   roleLabel,
-  durationText,
   truncation: itemTruncation,
   childSessionId,
   modelSwitch,
@@ -136,7 +134,7 @@ export function InboxReportBody({
 
       {modelSwitch && <ModelSwitchNote modelSwitch={modelSwitch} className="mt-2" />}
 
-      {(model || durationText || truncation || raw || openSession) && (
+      {(model || truncation || raw || openSession) && (
         <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--fg-subtle)]">
           <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             {model && (
@@ -157,12 +155,6 @@ export function InboxReportBody({
                   vendorClassName="max-w-[80px] truncate"
                 />
               </Tooltip>
-            )}
-            {durationText && (
-              <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                <Clock className="size-3 shrink-0 opacity-75" strokeWidth={1.5} />
-                <span>{durationText}</span>
-              </span>
             )}
             {truncation && <ReportTruncationNote truncation={truncation} onOpen={openSession} />}
           </div>
