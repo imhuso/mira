@@ -1630,6 +1630,7 @@ export const Composer = memo(function Composer() {
     const draftAttachmentsBackup = attachments;
     const draftRefsBackup = referencedSessions;
     const scope = draftScopeKey;
+    const targetSessionId = activeSessionId;
     const outgoing = outgoingAttachments;
     const refsToSend = referencedSessions;
     clearComposer();
@@ -1935,6 +1936,7 @@ export const Composer = memo(function Composer() {
       }
       if (mode === "addToTurn") {
         await addToTurnPrompt({
+          ...(targetSessionId ? { sessionId: targetSessionId } : {}),
           text: finalPrompt,
           ...(nextAttachments ? { attachments: nextAttachments } : {}),
         });

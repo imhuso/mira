@@ -110,15 +110,43 @@ const open = async (id: string) => {
   await settle();
 };
 
-async function show(send: () => Promise<void>, missing: string[] = []) {
-  const sessions = [session("a"), session("b")];
+async function show(
+  send: () => Promise<void>,
+  missing: string[] = [],
+  options?: {
+    readonly running?: boolean;
+    readonly addToTurn?: (...args: unknown[]) => Promise<void>;
+  },
+) {
+  const sessions = [
+    { ...session("a"), status: options?.running ? "running" : "idle" },
+    session("b"),
+  ];
   useSessionStore.setState({
     connectionState: "connected",
     activeSessionId: "a",
     sessions,
     sessionsById: { a: sessions[0], b: sessions[1] },
+    capabilities: {
+      subagents: false,
+      sessionResume: true,
+      thinkingStream: true,
+      approvalCallback: true,
+      mcp: true,
+      modelSwitching: true,
+      modelProviders: true,
+      costTracking: true,
+      rewind: "in-place",
+      steer: true,
+      addToTurn: true,
+      addToTurnAttachments: true,
+      listModels: true,
+      modelSwitchInTurn: true,
+      permissionModes: ["default"],
+    },
     sendPrompt: send,
     queuePrompt: send,
+    addToTurnPrompt: options?.addToTurn ?? send,
     steerPrompt: send,
   } as never);
   vi.spyOn(getCoreClient(), "query").mockImplementation((async (request: {
@@ -182,5 +210,109 @@ describe("composer across threads", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(send.mock.calls[0])).not.toContain("gone.txt");
     expect(readDraft("session:a").attachments).toHaveLength(1);
+  });
+
+  it("restores failed addToTurn text, attachments, and references to the initiating thread without overwriting newer drafts and skips missing files", async () => {
+    let fail!: (error: Error) => void;
+    const addToTurn = vi.fn(
+      (..._args: unknown[]) =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    updateDraft("session:a", "attachments", [file("ok.txt"), file("gone.txt")]);
+    updateDraft("session:a", "references", [
+      { sessionId: "ref-1", title: "Ref 1" },
+    ]);
+    saveComposerDraft("session:a", "mid-turn note");
+    await show(async () => {}, ["/repo/gone.txt"], { running: true, addToTurn });
+
+    // Open send options menu and pick "Add to current turn".
+    const trigger = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Ways to send"], button[aria-label="发送方式"]',
+    )!;
+    expect(trigger).not.toBeNull();
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+    await settle();
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (el) => /add to current turn|补充到当前回合/i.test(el.textContent ?? ""),
+    );
+    expect(item).toBeDefined();
+    fireEvent.click(item!);
+    await settle();
+
+    // Missing file was NOT sent and stayed behind in session:a; ok.txt and ref left for sending.
+    expect(addToTurn).toHaveBeenCalledTimes(1);
+    const callPayload = addToTurn.mock.calls[0]?.[0] as {
+      sessionId?: string;
+      text?: string;
+      attachments?: Array<{ path?: string }>;
+    };
+    expect(callPayload.sessionId).toBe("a");
+    expect(callPayload.attachments?.map((a) => a.path)).toEqual(["/repo/ok.txt"]);
+    expect(readDraft("session:a").attachments.map((a) => a.name)).toEqual(["gone.txt"]);
+    expect(readDraft("session:a").references).toEqual([]);
+
+    // Switch to session:b and type newer content there before addToTurn rejects.
+    await open("b");
+    saveComposerDraft("session:b", "newer in b");
+    updateDraft("session:b", "attachments", [file("b.txt")]);
+
+    await act(async () => fail(new Error("delivery failed")));
+    await settle();
+
+    // Failed content returns to session:a; session:b is untouched.
+    expect(readDraft("session:a").text).toBe("mid-turn note");
+    expect(readDraft("session:a").attachments.map((a) => a.name).sort()).toEqual([
+      "gone.txt",
+      "ok.txt",
+    ]);
+    expect(readDraft("session:a").references.map((r) => r.sessionId)).toEqual(["ref-1"]);
+    expect(readDraft("session:b").text).toBe("newer in b");
+    expect(readDraft("session:b").attachments.map((a) => a.name)).toEqual(["b.txt"]);
+  });
+
+  it("does not overwrite newer text or non-error attachments typed in the same thread before addToTurn fails", async () => {
+    let fail!: (error: Error) => void;
+    const addToTurn = vi.fn(
+      (..._args: unknown[]) =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    updateDraft("session:a", "attachments", [file("ok.txt")]);
+    updateDraft("session:a", "references", [
+      { sessionId: "ref-1", title: "Ref 1" },
+    ]);
+    saveComposerDraft("session:a", "old note");
+    await show(async () => {}, [], { running: true, addToTurn });
+
+    const trigger = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Ways to send"], button[aria-label="发送方式"]',
+    )!;
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+    await settle();
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (el) => /add to current turn|补充到当前回合/i.test(el.textContent ?? ""),
+    );
+    fireEvent.click(item!);
+    await settle();
+
+    // User types newer text and attaches a newer file in the same session:a.
+    act(() => {
+      updateDraft("session:a", "attachments", [file("new.txt")]);
+      updateDraft("session:a", "references", [
+        { sessionId: "ref-2", title: "Ref 2" },
+      ]);
+      saveComposerDraft("session:a", "new note");
+    });
+    await act(async () => fail(new Error("delivery failed")));
+    await settle();
+
+    expect(readDraft("session:a").text).toBe("new note");
+    expect(readDraft("session:a").attachments.map((a) => a.name)).toEqual(["new.txt"]);
+    expect(readDraft("session:a").references.map((r) => r.sessionId)).toEqual(["ref-2"]);
   });
 });

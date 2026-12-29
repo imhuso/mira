@@ -963,6 +963,7 @@ export interface SessionStoreState {
     attachments?: readonly UserAttachment[],
   ) => Promise<void>;
   addToTurnPrompt: (options: {
+    readonly sessionId?: string;
     readonly text?: string;
     readonly attachments?: readonly UserAttachment[];
     readonly requestId?: string;

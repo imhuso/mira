@@ -1129,11 +1129,12 @@ export function createTurnActions(
     },
 
     async addToTurnPrompt(options: {
+      readonly sessionId?: string;
       readonly text?: string;
       readonly attachments?: readonly UserAttachment[];
       readonly requestId?: string;
     }) {
-      const sessionId = get().activeSessionId;
+      const sessionId = options.sessionId ?? get().activeSessionId;
       if (!sessionId || isDraftSessionId(sessionId)) return;
 
       const trimmed = options.text?.trim() ?? "";
