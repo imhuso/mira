@@ -18,6 +18,10 @@ import {
   resolveCanonicalProjectRoot,
 } from "../mira-config.ts";
 import { AppError } from "../session-service.ts";
+import {
+  parseLaunchField,
+  SESSION_LAUNCH_SCHEMA_PROPERTIES,
+} from "../session-launch-options.ts";
 import { isRecord, optionalString, requireString } from "./params.ts";
 import { RpcParamError, type RpcContext } from "./types.ts";
 
@@ -140,6 +144,9 @@ function parseActionFromParams(
         isRecord(a.session) && typeof a.session.reuse === "string" && a.session.reuse.trim()
           ? { reuse: a.session.reuse.trim() }
           : "new";
+      if (a.launch !== undefined && !isRecord(a.launch)) {
+        throw new RpcParamError("action.launch must be an object");
+      }
       const permissionMode = parsePermissionMode(a.permissionMode);
       return {
         kind: "prompt",
@@ -150,6 +157,7 @@ function parseActionFromParams(
           : {}),
         ...(permissionMode ? { permissionMode } : {}),
         ...(typeof a.worktree === "boolean" ? { worktree: a.worktree } : {}),
+        ...parseLaunchField(a.launch ?? {}),
       };
     }
     if (a.kind === "command") {
@@ -193,6 +201,7 @@ function parseActionFromParams(
       ...(model ? { model } : {}),
       ...(permissionMode ? { permissionMode } : {}),
       ...(typeof p.worktree === "boolean" ? { worktree: p.worktree } : {}),
+      ...parseLaunchField(p),
     };
   }
 
@@ -531,6 +540,7 @@ export function registerAutomationRpcCommands(ctx: RpcContext): void {
         permission: { type: "string", description: "Permission mode (review|default|auto|turbo)" },
         permissionMode: { type: "string", description: "Permission mode (review|default|auto|turbo)" },
         worktree: { type: "boolean", description: "Create isolated git worktree" },
+        ...SESSION_LAUNCH_SCHEMA_PROPERTIES,
         command: { type: "string", description: "Core command ID to invoke" },
         args: { type: "object", description: "JSON args for command action" },
         notify: { type: "string", description: "Notification message (notify action)" },
@@ -633,6 +643,7 @@ export function registerAutomationRpcCommands(ctx: RpcContext): void {
         manual: { type: "boolean" },
         trigger: { type: "object" },
         prompt: { type: "string" },
+        ...SESSION_LAUNCH_SCHEMA_PROPERTIES,
         command: { type: "string" },
         args: { type: "object" },
         notify: { type: "string" },
@@ -683,13 +694,21 @@ export function registerAutomationRpcCommands(ctx: RpcContext): void {
         const modelOverride = optionalString(p, "model");
         const reuseOverride = optionalString(p, "reuseSession");
         const hasWorktree = typeof p.worktree === "boolean";
-        if (permOverride || modelOverride || reuseOverride || hasWorktree) {
+        const launchOverride = parseLaunchField(p);
+        if (
+          permOverride ||
+          modelOverride ||
+          reuseOverride ||
+          hasWorktree ||
+          launchOverride.launch
+        ) {
           action = {
             ...existing.action,
             ...(permOverride ? { permissionMode: permOverride } : {}),
             ...(modelOverride ? { model: modelOverride } : {}),
             ...(reuseOverride ? { session: { reuse: reuseOverride } } : {}),
             ...(hasWorktree ? { worktree: p.worktree as boolean } : {}),
+            ...parseLaunchField(p, existing.action.launch),
           };
         }
       }

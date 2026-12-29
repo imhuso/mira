@@ -2465,6 +2465,17 @@ export class AutomationService {
     };
   }
 
+  /** A reused session already has its team settings, so launch options could only be ignored. */
+  private assertLaunchOptionsApply(action: AutomationAction): void {
+    if (action.kind === "prompt" && action.launch && action.session !== "new") {
+      throw new AppError(
+        "INVALID_PARAMS",
+        -32602,
+        "Launch options (teamMode, rigor, shape) only apply to a new session, not to a reused one",
+      );
+    }
+  }
+
   private assertValidCommandCwd(
     scope: AutomationScope,
     action: AutomationAction,
@@ -2637,6 +2648,7 @@ export class AutomationService {
     }
 
     this.assertValidCommandCwd(scope, input.action, input.source);
+    this.assertLaunchOptionsApply(input.action);
     const normalizedSource = this.normalizeSourceForSave(input.source, scope);
 
     const nextRunAt = enabled
@@ -2708,6 +2720,7 @@ export class AutomationService {
     const nextScope = patch.scope ?? existing.scope;
     const nextAction = patch.action ?? existing.action;
     this.assertValidCommandCwd(nextScope, nextAction, nextSource);
+    this.assertLaunchOptionsApply(nextAction);
     // A source that cannot run here may only stay attached, untouched, to a disabled automation.
     const unavailable = this.getSourceUnavailableReason(nextSource?.id) !== undefined;
     if (
@@ -3947,6 +3960,7 @@ export class AutomationService {
       ...(thinkingLevel ? { thinkingLevel } : {}),
       permissionMode: (action.permissionMode ?? "turbo") as PermissionMode,
       ...(action.worktree !== undefined ? { worktree: action.worktree } : {}),
+      ...action.launch,
       metadata: {
         automationId: auto.id,
         automationName: auto.name,

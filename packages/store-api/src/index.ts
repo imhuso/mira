@@ -936,6 +936,15 @@ export type AutomationTrigger =
 
 export type AutomationPermissionMode = "review" | "default" | "auto" | "turbo";
 
+/** Team options any entry point can set when it starts a new session. Unset fields keep the project default. */
+export interface SessionLaunchOptions {
+  /** `true` turns team mode on and locks it for the user; `false` turns it off for this session. */
+  readonly teamMode?: boolean;
+  /** Upward-only rigor raise. */
+  readonly rigor?: "strict";
+  readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+}
+
 export type AutomationAction =
   | {
       readonly kind: "prompt";
@@ -944,6 +953,8 @@ export type AutomationAction =
       readonly model?: string;
       readonly permissionMode?: AutomationPermissionMode;
       readonly worktree?: boolean;
+      /** Only valid with `session: "new"`. */
+      readonly launch?: SessionLaunchOptions;
     }
   | {
       readonly kind: "command";

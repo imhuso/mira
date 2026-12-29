@@ -38,6 +38,10 @@ import {
   type PromptTurnOptions,
   type PromptTurnOrigin,
 } from "../session-service.ts";
+import {
+  parseSessionLaunchOptions,
+  SESSION_LAUNCH_SCHEMA_PROPERTIES,
+} from "../session-launch-options.ts";
 import { isCliSurfaceCaller } from "../autopilot/autopilot-service.ts";
 import { normalizeInterruptNote } from "../session-interrupt.ts";
 import { attributeDecision } from "../unattended-attribution.ts";
@@ -460,21 +464,7 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
           description:
             "Branch name to eagerly create or reuse in the project worktree directory when worktree is true",
         },
-        teamMode: {
-          type: "boolean",
-          description:
-            "Explicitly enable or disable team coordination mode for this session before the first turn",
-        },
-        rigor: {
-          type: "string",
-          enum: ["strict"],
-          description: "Optional upward-only rigor raise (strict) for this session",
-        },
-        shape: {
-          type: "string",
-          enum: ["solo", "delegate", "boost", "swarm", "milestone"],
-          description: "Optional explicit team shape (solo | delegate | boost | swarm | milestone)",
-        },
+        ...SESSION_LAUNCH_SCHEMA_PROPERTIES,
         leadGoverned: {
           type: "boolean",
           description:
@@ -519,36 +509,12 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
       if (p.worktreeBranch !== undefined && typeof p.worktreeBranch !== "string") {
         throw new RpcParamError('Parameter "worktreeBranch" must be a string');
       }
-      if (p.teamMode !== undefined && typeof p.teamMode !== "boolean") {
-        throw new RpcParamError('Parameter "teamMode" must be a boolean');
-      }
+      const launch = parseSessionLaunchOptions(p);
       if (p.leadGoverned !== undefined && typeof p.leadGoverned !== "boolean") {
         throw new RpcParamError('Parameter "leadGoverned" must be a boolean');
       }
       if (p.operatorInitiated !== undefined && typeof p.operatorInitiated !== "boolean") {
         throw new RpcParamError('Parameter "operatorInitiated" must be a boolean');
-      }
-      let rigor: "strict" | undefined;
-      if (p.rigor !== undefined) {
-        if (p.rigor !== "strict") {
-          throw new RpcParamError('Invalid "rigor": expected "strict" (rigor can only be raised)');
-        }
-        rigor = p.rigor;
-      }
-      let shape: "solo" | "delegate" | "boost" | "swarm" | "milestone" | undefined;
-      if (p.shape !== undefined) {
-        if (
-          p.shape !== "solo" &&
-          p.shape !== "delegate" &&
-          p.shape !== "boost" &&
-          p.shape !== "swarm" &&
-          p.shape !== "milestone"
-        ) {
-          throw new RpcParamError(
-            'Invalid "shape": expected "solo" | "delegate" | "boost" | "swarm" | "milestone"',
-          );
-        }
-        shape = p.shape;
       }
       const opts: CreateSessionOptions = {
         cwd,
@@ -573,15 +539,13 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
         ...(typeof p.worktreeBranch === "string" && p.worktreeBranch.trim()
           ? { worktreeBranch: p.worktreeBranch.trim() }
           : {}),
-        ...(typeof p.teamMode === "boolean" ? { teamMode: p.teamMode } : {}),
+        ...launch,
         ...(typeof p.leadGoverned === "boolean"
           ? { leadGoverned: p.leadGoverned }
           : {}),
         // Note: `operatorInitiated` is intentionally omitted from `inputSchema.properties`
         // so CLI flags cannot pass it; only desktop UI RPC payloads supply it.
         ...(p.operatorInitiated === true ? { operatorInitiated: true } : {}),
-        ...(rigor ? { rigor } : {}),
-        ...(shape ? { shape } : {}),
       };
       const created = await ctx.sessions.createSession(opts);
       return ctx.deeplinks.enrichSession(created);
