@@ -204,21 +204,34 @@ function attachPriorityTextFields(
     return fullCandidate;
   }
 
-  // Give priority text fields all remaining budget after content + metadata,
-  // measuring escaped JSON length and omitting non-empty fields that would trim to "".
+  // Fair-share allocation across non-empty priority fields so the first one cannot
+  // starve the others when there is room. Any unused share flows to subsequent fields.
   const result: Record<string, unknown> = { ...content, ...meta };
-  for (const [k, v] of priorityEntries) {
-    if (v.length === 0) {
-      result[k] = "";
+  const nonEmptyEntries: Array<readonly [string, string]> = [];
+  for (const entry of priorityEntries) {
+    if (entry[1].length === 0) {
+      result[entry[0]] = "";
+    } else {
+      nonEmptyEntries.push(entry);
+    }
+  }
+
+  let remainingNonEmpty = nonEmptyEntries.length;
+  for (const [k, v] of nonEmptyEntries) {
+    const emptyFieldOverhead = serializeYieldText({ ...result, [k]: "" }).length;
+    const availEscaped = Math.max(0, safeBudget - emptyFieldOverhead);
+    if (availEscaped <= 0) {
+      remainingNonEmpty -= 1;
       continue;
     }
-    const emptyFieldOverhead = serializeYieldText({ ...result, [k]: "" }).length;
-    const availEscaped = safeBudget - emptyFieldOverhead;
-    if (availEscaped <= 0) continue;
-    const trimmed = trimStringToEscapedJsonLength(v, availEscaped);
+    const share = remainingNonEmpty > 1 ? Math.floor(availEscaped / remainingNonEmpty) : availEscaped;
+    const fullEscapedLen = JSON.stringify(v).length - 2;
+    const limit = Math.min(availEscaped, fullEscapedLen <= share ? fullEscapedLen : share);
+    const trimmed = trimStringToEscapedJsonLength(v, limit);
     if (trimmed.length > 0) {
       result[k] = trimmed;
     }
+    remainingNonEmpty -= 1;
   }
   return result;
 }
@@ -257,7 +270,20 @@ export function trimJsonValueStructurally(
       ? { items: data }
       : { summary: serializeYieldText(data) };
 
-  // Shorten arrays & nested values first; priority text fields get whatever budget remains.
+  // Reserve half of the budget left after metadata for non-empty priority text fields.
+  const nonEmptyPriorityEntries = PRIORITY_TEXT_KEYS.filter(
+    (k) => typeof base[k] === "string" && (base[k] as string).length > 0,
+  ).map((k) => [k, base[k] as string] as const);
+  const primaryPriorityKey = nonEmptyPriorityEntries[0]?.[0];
+  const metaOverhead = serializeYieldText(baseMeta).length;
+  const reservedPriorityBudget = Math.floor(Math.max(0, safeBudget - metaOverhead) * 0.5);
+  const totalPriorityEscapedNeed = nonEmptyPriorityEntries.reduce(
+    (sum, [k, v]) => sum + k.length + 4 + (JSON.stringify(v).length - 2),
+    0,
+  );
+  const requiredPriorityEscaped = Math.min(reservedPriorityBudget, totalPriorityEscapedNeed);
+
+  // Shorten arrays & nested values until priority text fields get at least their reserved share.
   const schedules: Array<{ nonPriStr: number; arr: number; depth: number }> = [
     { nonPriStr: 160, arr: 20, depth: 5 },
     { nonPriStr: 120, arr: 10, depth: 4 },
@@ -284,7 +310,25 @@ export function trimJsonValueStructurally(
       ...(Object.keys(omitted).length > 0 ? { omittedItems: omitted } : {}),
     };
     const candidate = attachPriorityTextFields(base, trimmedContent, meta, safeBudget);
-    if (fits(candidate)) return candidate;
+    if (!fits(candidate)) continue;
+    if (primaryPriorityKey && Object.keys(trimmedContent).length > 0) {
+      if (typeof candidate[primaryPriorityKey] !== "string" || !(candidate[primaryPriorityKey] as string).length) {
+        continue;
+      }
+      const allWhole = nonEmptyPriorityEntries.every(([k, v]) => candidate[k] === v);
+      if (!allWhole) {
+        const givenEscaped = nonEmptyPriorityEntries.reduce((sum, [k]) => {
+          const val = candidate[k];
+          return typeof val === "string" && val.length > 0
+            ? sum + k.length + 4 + (JSON.stringify(val).length - 2)
+            : sum;
+        }, 0);
+        if (givenEscaped < requiredPriorityEscaped) {
+          continue;
+        }
+      }
+    }
+    return candidate;
   }
 
   // Last resort: drop all non-priority fields and give remaining budget to priority text fields.

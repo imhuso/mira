@@ -233,10 +233,55 @@ describe("structural yield and inbox trimming", () => {
       summary: "x".repeat(500),
       result: "y".repeat(500),
     };
-    const out = yieldDeliveryView(payload, 140, "agent_pri") as Record<string, unknown>;
-    expect(JSON.stringify(out).length).toBeLessThanOrEqual(140);
+    const out = yieldDeliveryView(payload, 95, "agent_pri") as Record<string, unknown>;
+    expect(JSON.stringify(out).length).toBeLessThanOrEqual(95);
     expect(typeof out.summary).toBe("string");
     expect((out.summary as string).length).toBeGreaterThan(0);
     expect(out.result).toBeUndefined();
+  });
+
+  it("reserves budget share for summary before accepting schedules with large arrays", () => {
+    const payload = {
+      summary: "Detailed findings explaining the root cause and fix. ".repeat(15),
+      changed_files: Array.from(
+        { length: 20 },
+        (_, i) => `packages/app/src/very/long/nested/directory/path/component-${i}.ts`,
+      ),
+    };
+    const budget = 600;
+    const out = yieldDeliveryView(payload, budget, "agent_share") as Record<string, unknown>;
+    const serialized = JSON.stringify(out);
+    expect(serialized.length).toBeLessThanOrEqual(budget);
+    expect(out.truncated).toBe(true);
+    expect(typeof out.summary).toBe("string");
+    // Summary must get a substantial share (at least ~40% of budget after metadata).
+    expect((out.summary as string).length).toBeGreaterThanOrEqual(200);
+    expect(() => JSON.parse(serialized)).not.toThrow();
+  });
+
+  it("keeps short summary whole while still using remaining budget for files", () => {
+    const payload = {
+      summary: "Short summary.",
+      changed_files: Array.from({ length: 30 }, (_, i) => `src/file-${i}.ts`),
+    };
+    const out = yieldDeliveryView(payload, 400, "agent_short") as Record<string, unknown>;
+    expect(JSON.stringify(out).length).toBeLessThanOrEqual(400);
+    expect(out.summary).toBe("Short summary.");
+    expect(Array.isArray(out.changed_files)).toBe(true);
+    expect((out.changed_files as string[]).length).toBeGreaterThan(0);
+    expect((out.omittedItems as Record<string, number>).changed_files).toBeGreaterThan(0);
+  });
+
+  it("does not let summary completely starve a long error field when there is room", () => {
+    const payload = {
+      summary: "Investigation finished. ".repeat(30),
+      error: "Database connection refused on port 5432. ".repeat(20),
+    };
+    const out = yieldDeliveryView(payload, 500, "agent_err") as Record<string, unknown>;
+    expect(JSON.stringify(out).length).toBeLessThanOrEqual(500);
+    expect(typeof out.summary).toBe("string");
+    expect((out.summary as string).length).toBeGreaterThan(50);
+    expect(typeof out.error).toBe("string");
+    expect((out.error as string).length).toBeGreaterThan(50);
   });
 });
