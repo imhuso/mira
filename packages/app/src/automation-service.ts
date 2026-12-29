@@ -3304,15 +3304,25 @@ export class AutomationService {
     return okRun?.finishedAt;
   }
 
+  /**
+   * Runs that use up today's `maxRunsPerDay`. A catch-up run makes up for a slot missed while
+   * Core was down, usually on an earlier day, so it does not take today's scheduled run away.
+   */
   private async countRunsToday(automationId: string, nowMs: number): Promise<number> {
     const startMs = startOfLocalDayMs(nowMs);
     const countedStatuses: readonly AutomationRunStatus[] = ["running", "ok", "error", "timeout"];
+    const excludedTriggers: readonly AutomationRunTrigger[] = ["catchup"];
     const autoStore = this.getAutomationStore();
     if (autoStore) {
-      return autoStore.countRunsSince(automationId, startMs, countedStatuses);
+      return autoStore.countRunsSince(automationId, startMs, countedStatuses, excludedTriggers);
     }
     const list = this.memoryRuns.get(automationId) ?? [];
-    return list.filter((r) => r.startedAt >= startMs && countedStatuses.includes(r.status)).length;
+    return list.filter(
+      (r) =>
+        r.startedAt >= startMs &&
+        countedStatuses.includes(r.status) &&
+        !excludedTriggers.includes(r.trigger),
+    ).length;
   }
 
   private async sendPolicyNotification(

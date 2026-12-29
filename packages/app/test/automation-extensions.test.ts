@@ -396,4 +396,40 @@ describe("P4 Automation Extensions (event trigger, model tool, reuse inbox, chan
     await sessions.disposeAll();
     await kernel.dispose();
   });
+
+  it("does not let a catch-up run use up today's maxRunsPerDay", async () => {
+    const kernel = createKernel();
+    const stub = createStubRuntime();
+    kernel.contributions.add(RUNTIME_POINT, stub, "stub");
+    kernel.services.register("runtime", stub);
+    const sessions = new SessionService(kernel);
+    const clock = new FakeClock(new Date(2026, 0, 5, 8, 44, 0).getTime());
+    const service = new AutomationService(kernel, sessions, { clock });
+
+    const auto = await service.create({
+      name: "Daily with catch-up",
+      trigger: { kind: "cron", expr: "30 9 * * *" },
+      action: { kind: "notify", message: "ping" },
+      policy: { maxRunsPerDay: 1 },
+    });
+
+    // Core starts at 08:44 and makes up yesterday's missed 09:30 run.
+    const catchup = await service.triggerRun(auto.id, { trigger: "catchup", wait: true });
+    expect(catchup.status).toBe("ok");
+
+    // Today's 09:30 run still goes ahead.
+    clock.setNow(new Date(2026, 0, 5, 9, 30, 0).getTime());
+    const scheduled = await service.triggerRun(auto.id, { trigger: "schedule", wait: true });
+    expect(scheduled.status).toBe("ok");
+
+    // A second scheduled run the same day is still limited.
+    clock.setNow(new Date(2026, 0, 5, 9, 35, 0).getTime());
+    const extra = await service.triggerRun(auto.id, { trigger: "schedule", wait: true });
+    expect(extra.status).toBe("skipped");
+    expect(extra.skipReason).toBe("quota_exceeded");
+
+    service.dispose();
+    await sessions.disposeAll();
+    await kernel.dispose();
+  });
 });

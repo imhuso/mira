@@ -3144,6 +3144,7 @@ class SqliteAutomationStore implements AutomationStore {
     automationId: string,
     sinceMs: number,
     statuses?: readonly AutomationRunStatus[],
+    excludeTriggers?: readonly AutomationRunTrigger[],
   ): Promise<number> {
     const params: SqlParam[] = [automationId, sinceMs];
     let sql =
@@ -3153,6 +3154,13 @@ class SqliteAutomationStore implements AutomationStore {
       sql += ` AND status IN (${placeholders})`;
       for (const s of statuses) {
         params.push(s);
+      }
+    }
+    if (excludeTriggers && excludeTriggers.length > 0) {
+      const placeholders = excludeTriggers.map(() => "?").join(", ");
+      sql += ` AND trigger NOT IN (${placeholders})`;
+      for (const t of excludeTriggers) {
+        params.push(t);
       }
     }
     const row = this.db.prepare(sql).get(...params);

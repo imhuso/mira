@@ -1140,10 +1140,12 @@ export interface AutomationStore {
     options?: { readonly limit?: number },
   ): Promise<readonly AutomationRunRecord[]>;
   pruneRuns(automationId: string, keepCount: number): Promise<number>;
+  /** Counts runs started at or after `sinceMs`, optionally filtered by status and excluding triggers. */
   countRunsSince(
     automationId: string,
     sinceMs: number,
     statuses?: readonly AutomationRunStatus[],
+    excludeTriggers?: readonly AutomationRunTrigger[],
   ): Promise<number>;
   hasSeen(automationId: string, itemKey: string): Promise<boolean>;
   listSeen(automationId: string): Promise<readonly AutomationSeenRecord[]>;
