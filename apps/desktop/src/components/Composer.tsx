@@ -85,6 +85,11 @@ import {
   readComposerDraft,
   saveComposerDraft,
 } from "../lib/session-drafts.ts";
+import {
+  needsTrailingSpace,
+  replacesAddedSpace,
+  useWordCompletion,
+} from "../lib/word-completion.ts";
 import { takeComposerExtras, trackComposerExtras } from "../lib/update-relaunch.ts";
 import {
   formatReferencedSessionsPrompt,
@@ -809,6 +814,14 @@ export const Composer = memo(function Composer() {
     : null;
   const activeTrigger =
     rawTrigger && triggerKey !== dismissedTriggerKey ? rawTrigger : null;
+
+  /** Text and caret right after an accepted word got a space, until the next key. */
+  const addedSpaceRef = useRef<{ readonly text: string; readonly caret: number } | null>(null);
+  const wordCompletion = useWordCompletion(
+    text,
+    cursorPos,
+    connected && !composing && !activeTrigger,
+  );
 
   useEffect(() => {
     setTriggerIndex(0);
@@ -1977,6 +1990,50 @@ export const Composer = memo(function Composer() {
       }
     }
 
+    if (e.key !== "Shift") {
+      const added = addedSpaceRef.current;
+      addedSpaceRef.current = null;
+      const selection = editorRef.current?.getSelection();
+      if (
+        added?.text === text &&
+        selection?.start === added.caret &&
+        selection.end === added.caret &&
+        !e.altKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        replacesAddedSpace(e.key)
+      ) {
+        e.preventDefault();
+        editorRef.current?.replaceRange(added.caret - 1, added.caret, e.key);
+        return true;
+      }
+    }
+
+    if (
+      wordCompletion &&
+      !e.altKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.shiftKey &&
+      (e.key === "Tab" || e.key === "ArrowRight")
+    ) {
+      const selection = editorRef.current?.getSelection();
+      if (selection?.start === cursorPos && selection.end === cursorPos) {
+        e.preventDefault();
+        const addSpace = e.key === "Tab" && needsTrailingSpace(wordCompletion);
+        const inserted = addSpace ? `${wordCompletion} ` : wordCompletion;
+        if (addSpace) {
+          addedSpaceRef.current = {
+            text: text.slice(0, cursorPos) + inserted + text.slice(cursorPos),
+            caret: cursorPos + inserted.length,
+          };
+        }
+        setHistoryCursor(-1);
+        editorRef.current?.replaceRange(cursorPos, cursorPos, inserted);
+        return true;
+      }
+    }
+
     // Accept inline next-prompt ghost suggestion on Tab or ArrowRight when composer is empty.
     if (
       activeGhostSuggestion &&
@@ -2684,6 +2741,9 @@ export const Composer = memo(function Composer() {
               ariaLabel={t("composer.inputLabel")}
               ghostText={sessionRuntimeAvailable ? activeGhostSuggestion : undefined}
               ghostHintLabel="Tab"
+              completion={
+                wordCompletion ? { at: cursorPos, text: wordCompletion } : undefined
+              }
               placeholder={
                 connected
                   ? attachments.length > 0

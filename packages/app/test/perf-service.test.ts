@@ -508,12 +508,16 @@ describe("PerfService & perf.* RPC commands", () => {
     kernel.services.register("runtime", runtime, "test");
     const usageEvents: Array<{
       readonly sessionId: string;
-      readonly event: { readonly type: string; readonly cost?: number };
+      readonly event: {
+        readonly type: string;
+        readonly cost?: number;
+        readonly background?: boolean;
+      };
     }> = [];
     kernel.events.on("session.event", (p: unknown) => {
       const rec = p as {
         sessionId: string;
-        event: { type: string; cost?: number };
+        event: { type: string; cost?: number; background?: boolean };
       };
       if (rec?.event?.type === "usage") {
         usageEvents.push(rec);
@@ -539,6 +543,7 @@ describe("PerfService & perf.* RPC commands", () => {
       expect(usageEvents).toHaveLength(1);
       expect(usageEvents[0]?.sessionId).toBe(root.id);
       expect(usageEvents[0]?.event.cost).toBeCloseTo(0.009628);
+      expect(usageEvents[0]?.event.background).toBe(true);
 
       // Sweep after 60s: root stays held by futureHold, while child subagent is
       // reclaimed despite reporting backgroundHoldUntil.

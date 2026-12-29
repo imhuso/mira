@@ -1,3 +1,4 @@
+import type { ProviderAuthRecovery } from "../../lib/provider-auth-recovery.ts";
 import type {
   Decision,
   ModelInfo,
@@ -14,6 +15,7 @@ import type {
 } from "@mira/runtime-api";
 import type {
   SessionActivity,
+  SessionInterruptedBy,
   SessionNote,
   SessionOutcome,
   SessionPendingWork,
@@ -122,6 +124,7 @@ export interface SessionSummary {
   readonly lastError?: string;
   readonly interrupted?: boolean;
   readonly interruptReason?: "user" | "restart" | "system";
+  readonly interruptedBy?: SessionInterruptedBy;
   readonly activity?: SessionActivity;
   readonly outcome?: SessionOutcome;
   readonly delivery?: SessionDelivery;
@@ -512,6 +515,7 @@ export interface DesktopProviderView {
   readonly apiKeyNotPersisted?: boolean;
   readonly accountSignIn: boolean;
   readonly runtimeAuth?: boolean;
+  readonly accountName?: string;
 }
 
 export interface DesktopProviderRefreshResult {
@@ -536,6 +540,7 @@ export interface ProviderLoginState {
   readonly deviceCode?: string;
   readonly error?: string;
   readonly rawError?: string;
+  readonly recovery?: ProviderAuthRecovery;
 }
 
 export interface DesktopTierView {

@@ -49,6 +49,7 @@ import {
   useStatusStore,
 } from "./status-store.ts";
 import { toast, useToastStore } from "./toast-store.ts";
+import { registerCoreTopbarBridge } from "./topbar-store.ts";
 import { createUiEventHandler } from "./session/event-handler.ts";
 import {
   applyPinOverlay,
@@ -575,6 +576,10 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
 
   registerCoreSettingsBridge((patch) => {
     coreSettingsSync.onSettingsPatch(patch);
+  });
+
+  registerCoreTopbarBridge((layout) => {
+    coreSettingsSync.onTopbar(layout);
   });
 
   registerCoreStarsBridge((stars) => {

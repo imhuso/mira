@@ -363,6 +363,63 @@ describe("MemoryService & policy/commands/fail-open", () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  it("shares the main repository's memory with agent tools running in a linked worktree", async () => {
+    const tmp = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "mira-mem-worktree-")),
+    );
+    const repo = path.join(tmp, "shop");
+    const worktree = path.join(tmp, "worktrees", "issue-42");
+    const worktreeSubdir = path.join(worktree, "server");
+    const gitDir = path.join(repo, ".git", "worktrees", "issue-42");
+    const submodule = path.join(repo, "vendor", "lib");
+    const submoduleGitDir = path.join(repo, ".git", "modules", "lib");
+    for (const dir of [gitDir, worktreeSubdir, submodule, submoduleGitDir]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(path.join(gitDir, "commondir"), "../..\n");
+    fs.writeFileSync(path.join(worktree, ".git"), `gitdir: ${gitDir}\n`);
+    fs.writeFileSync(path.join(submodule, ".git"), `gitdir: ${submoduleGitDir}\n`);
+
+    const configStore = new MiraConfigStore(path.join(tmp, "config.yml"));
+    configStore.update((cfg) => ({
+      ...cfg,
+      memory: { ...(cfg.memory ?? {}), provider: "hindsight" },
+    }));
+    const kernel = createKernel();
+    kernel.services.register("mira.config.store", configStore, "core");
+    kernel.contributions.add(
+      MEMORY_PROVIDER_EXTENSION_POINT,
+      createFakeHindsightProvider(),
+      "memory-hindsight",
+    );
+    new MemoryService(kernel, { configStore });
+    try {
+      const tools = kernel.contributions
+        .getAll<ToolProvider>(TOOL_EXTENSION_POINT)
+        .find((p) => p.id === "memory")!;
+      const call = (
+        name: string,
+        args: Record<string, unknown>,
+        cwd: string,
+      ) => tools.callTool({ id: name, name, arguments: args }, { cwd });
+
+      await call("retain", { content: "Alias A is person B" }, repo);
+      await call("retain", { content: "Alias C is person D" }, worktree);
+
+      for (const cwd of [worktree, worktreeSubdir]) {
+        const found = await call("recall", { query: "Alias A" }, cwd);
+        expect(JSON.stringify(found.content)).toContain("Alias A is person B");
+      }
+      const fromMain = await call("recall", { query: "Alias C" }, repo);
+      expect(JSON.stringify(fromMain.content)).toContain("Alias C is person D");
+
+      const fromSubmodule = await call("recall", { query: "Alias" }, submodule);
+      expect(JSON.stringify(fromSubmodule.content)).not.toContain("Alias A");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("inherits global memory settings by default and supports per-project overrides without clobbering sibling fields", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mira-mem-inherit-"));
     const repoA = path.join(tmp, "repo-a");

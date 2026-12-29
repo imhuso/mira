@@ -435,12 +435,12 @@ describe("autopilot UI", () => {
     render(<HostingControl />);
     fireEvent.click(screen.getByTestId("topbar-hosting-control"));
     const panel = await screen.findByTestId("hosting-panel");
-    expect(panel.textContent).toContain("claude-opus-5-6");
+    expect(panel.textContent).toContain("Claude Opus 5.6");
 
     act(() => {
       useAutopilotStore.getState().apply(withModel("antigravity/gemini-4-neon:max"));
     });
-    expect(panel.textContent).toContain("gemini-4-neon");
+    expect(panel.textContent).toContain("Gemini 4 Neon");
     expect(panel.textContent).toContain("· 最大");
     expect(panel.textContent).not.toContain("claude-opus");
   });

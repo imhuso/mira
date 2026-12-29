@@ -155,6 +155,13 @@ describe("issue-board plugin", () => {
     fs.mkdirSync(path.join(repo, ".git"));
     const kv = new Map<string, unknown>();
     const started: Array<Record<string, unknown>> = [];
+    const notices: Array<{
+      readonly title?: string;
+      readonly message: string;
+      readonly tone?: "success" | "info" | "warning" | "danger";
+      readonly alertKey?: string;
+      readonly skipInboxAlert?: boolean;
+    }> = [];
     const provider = overrides.provider ?? createMemoryProvider();
     let kernelRef: ReturnType<typeof createKernel> | undefined;
     const scoped: ScopedIssueApp = {
@@ -185,6 +192,9 @@ describe("issue-board plugin", () => {
         },
       },
       views: { invalidate() {} },
+      notify(notice) {
+        notices.push(notice);
+      },
       storage: {
         get: async <T,>(key: string) => kv.get(key) as T | undefined,
         set: async <T,>(key: string, value: T) => void kv.set(key, value),
@@ -217,7 +227,7 @@ describe("issue-board plugin", () => {
       }
       return command.handler(input);
     };
-    return { repo, kv, started, kernel, commands, run, scoped };
+    return { repo, kv, started, notices, kernel, commands, run, scoped };
   }
 
   it("creates, reads, updates, comments and lists issues through commands", async () => {
@@ -798,5 +808,48 @@ describe("issue-board plugin", () => {
     expect(startBranchConflict.ok).toBe(false);
     expect(startBranchConflict.skipped).toBe(true);
     expect(startBranchConflict.skipReason).toBe("branch_or_pr_exists");
+  });
+
+  it("assigns distinct alertKeys per blocked issue and treats already-done issues as informational", async () => {
+    const { repo, notices, run } = await setup();
+    const blocker = (await run("issue.create", { cwd: repo, title: "Blocker" })) as { id: string };
+    const blockedA = (await run("issue.create", {
+      cwd: repo,
+      title: "Blocked A",
+      blockedBy: [blocker.id],
+    })) as { id: string };
+    const blockedB = (await run("issue.create", {
+      cwd: repo,
+      title: "Blocked B",
+      blockedBy: [blocker.id],
+    })) as { id: string };
+    const completed = (await run("issue.create", { cwd: repo, title: "Already done" })) as {
+      id: string;
+    };
+    await run("issue.update", { cwd: repo, id: completed.id, status: "done" });
+
+    await run("issue.start", { cwd: repo, ids: [blockedA.id], mode: "single" });
+    await run("issue.start", { cwd: repo, ids: [blockedB.id], mode: "single" });
+    const doneRes = (await run("issue.start", {
+      cwd: repo,
+      ids: [completed.id],
+      mode: "single",
+    })) as { ok: boolean; skipped?: boolean; skipReason?: string; tone?: string };
+
+    expect(notices).toHaveLength(3);
+    expect(notices[0]?.tone).toBe("warning");
+    expect(notices[1]?.tone).toBe("warning");
+    expect(notices[0]?.alertKey).toBe(`start-blocked:${blockedA.id}:blocked_by_dependencies`);
+    expect(notices[1]?.alertKey).toBe(`start-blocked:${blockedB.id}:blocked_by_dependencies`);
+    expect(notices[0]?.alertKey).not.toBe(notices[1]?.alertKey);
+
+    expect(doneRes.ok).toBe(false);
+    expect(doneRes.skipped).toBe(true);
+    expect(doneRes.skipReason).toBe("no_items");
+    expect(doneRes.tone).toBe("info");
+    expect(notices[2]).toMatchObject({
+      tone: "info",
+      skipInboxAlert: true,
+    });
   });
 });

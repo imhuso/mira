@@ -311,6 +311,12 @@ export {
   SESSION_NOTE_TOOL_DEFINITION,
 } from "./session-note-tool.ts";
 export {
+  CORE_MCP_SIGN_IN_TOOL_PROVIDER_ID,
+  createCoreMcpSignInToolProvider,
+  MCP_SIGN_IN_TOOL_DEFINITION,
+  registerCoreMcpSignInTool,
+} from "./mcp-sign-in-tool.ts";
+export {
   CORE_UNATTENDED_TOOLS_PROVIDER_ID,
   createCoreUnattendedToolProvider,
   registerCoreUnattendedTools,

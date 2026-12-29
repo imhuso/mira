@@ -1,4 +1,5 @@
 import type { Kernel } from "@mira/kernel";
+import { describeInterruptedBy, parseInterruptedBy } from "./session-interrupt.ts";
 import type {
   NotificationChannelDelivery,
   NotificationLevel,
@@ -476,14 +477,21 @@ export function registerRuntimeEventLoggers(deps: RuntimeEventLoggerDeps): Array
       if (kind === "session_stalled") {
         const idleMs = typeof payload.idleMs === "number" ? payload.idleMs : undefined;
         const idleSec = idleMs !== undefined ? Math.round(idleMs / 1000) : undefined;
+        const stoppedBy = parseInterruptedBy(payload.interruptedBy);
+        const stopped = stoppedBy
+          ? describeInterruptedBy(stoppedBy, getLanguage())
+          : undefined;
         recordEvent({
           source: "autopilot",
           category: "autopilot",
           level: "stalled",
           tone: "warning",
-          title: t("autopilot.sessionStalledTitle"),
-          message:
-            idleSec !== undefined
+          title: stopped
+            ? t("autopilot.sessionStoppedTitle")
+            : t("autopilot.sessionStalledTitle"),
+          message: stopped
+            ? `${itemLabel} · ${stopped}`
+            : idleSec !== undefined
               ? t("autopilot.sessionStalledMessageWithIdle", {
                   batch,
                   item: itemLabel,

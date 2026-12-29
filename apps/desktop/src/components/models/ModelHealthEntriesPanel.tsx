@@ -6,8 +6,10 @@ import { useSessionStore } from "../../store/session-store.ts";
 import type { DesktopModelHealthEntry } from "../../store/session/types.ts";
 import { toast } from "../../store/toast-store.ts";
 import { Button } from "../ui/button.tsx";
+import { ModelDisplay } from "./ModelDisplay.tsx";
 import { ModelHealthBadge } from "./ModelHealthBadge.tsx";
 import { formatHealthRemaining } from "./model-health-format.ts";
+import { ProviderIcon } from "./ProviderIcon.tsx";
 
 export interface ModelHealthEntriesPanelProps {
   readonly entries: readonly DesktopModelHealthEntry[];
@@ -118,9 +120,19 @@ export function ModelHealthEntriesPanel({
             >
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                 <ModelHealthBadge entry={entry} now={currentNow} />
-                <span className="min-w-0 truncate font-mono text-[12px] text-[var(--fg)]">
-                  {entry.key}
-                </span>
+                {entry.scope === "model" ? (
+                  <ModelDisplay
+                    model={entry.key}
+                    iconSize={12}
+                    detail
+                    className="min-w-0 text-[12px] text-[var(--fg)]"
+                  />
+                ) : (
+                  <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] text-[var(--fg)]">
+                    <ProviderIcon id={entry.key} size={12} className="shrink-0" />
+                    <span className="min-w-0 truncate font-mono">{entry.key}</span>
+                  </span>
+                )}
                 <span className="shrink-0 text-[11.5px] text-[var(--fg-muted)]">
                   {formatHealthRemaining(entry, currentNow, t)}
                 </span>

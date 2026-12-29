@@ -213,3 +213,38 @@ export function formatFailureReasonLabel(
       return t("failureReason.task_failed");
   }
 }
+
+const VIRTUAL_URI_RE = /\b(?:agent|team|contract|proc|memory):\/\/[^\s`'")\]>]+/gi;
+
+const IMPERATIVE_WRITE_EN_RE =
+  /\b(?:write|save|output|generate|create|export|dump)\b[^\n.?!;]{0,60}(?:(?:temp|tmp)\/[\w./-]+|[\w.-]+\/[\w./-]+\.(?:md|txt|json|patch|diff|log|csv|ya?ml)|\b(?:facts|report)\.md\b|[\w.-]+\.patch\b)/i;
+
+const IMPERATIVE_WRITE_ZH_RE =
+  /(?:写入|写出|输出到|保存到|生成|产出|落盘)[^\n。！？；]{0,40}(?:(?:temp|tmp)\/[\w./-]+|[\w.-]+\/[\w./-]+\.(?:md|txt|json|patch|diff|log|csv|ya?ml)|(?:facts|report)\.md|[\w.-]+\.(?:md|patch|diff|json|txt))/i;
+
+const IMPERATIVE_EXEC_EN_RE =
+  /\b(?:run|execute|invoke)\s+`?(?:git\s+(?:diff|show|status|log|apply|checkout|commit|push|diff-tree)|gh\s+(?:issue|pr|api)|bash|sh|bun|npm|mvn|pytest|python3?|curl)\b/i;
+
+const IMPERATIVE_EXEC_ZH_RE =
+  /(?:运行|执行|调用)\s*`?(?:git\s+(?:diff|show|status|log|apply|checkout|commit|push|diff-tree)|gh\s+(?:issue|pr|api)|bash|sh|bun|npm|mvn|pytest|python3?|curl)\b/i;
+
+/**
+ * Detects imperative workspace-write or shell-execution demands in a task brief
+ * assigned to a read-only role. Ignores virtual resource URIs (`agent://`,
+ * `team://`, etc.) and passive inspection wording (e.g. "check facts.md writing
+ * logic") so legitimate read-only reviews do not trigger false warnings.
+ */
+export function detectReadOnlyBriefDemands(
+  brief: string,
+): readonly ("write" | "exec")[] {
+  if (!brief || !brief.trim()) return [];
+  const cleaned = brief.replace(VIRTUAL_URI_RE, " ");
+  const demanded: ("write" | "exec")[] = [];
+  if (IMPERATIVE_WRITE_EN_RE.test(cleaned) || IMPERATIVE_WRITE_ZH_RE.test(cleaned)) {
+    demanded.push("write");
+  }
+  if (IMPERATIVE_EXEC_EN_RE.test(cleaned) || IMPERATIVE_EXEC_ZH_RE.test(cleaned)) {
+    demanded.push("exec");
+  }
+  return demanded;
+}

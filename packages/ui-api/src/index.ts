@@ -41,6 +41,29 @@ export const UI_PAGE_CONTRIBUTION_POINT = "ui.page";
 export const UI_PANEL_CONTRIBUTION_POINT = "ui.panel";
 export const UI_MENU_CONTRIBUTION_POINT = "ui.menu";
 export const UI_COMPOSER_TOP_CONTRIBUTION_POINT = "ui.composer.top";
+export const COMPOSER_COMPLETION_CONTRIBUTION_POINT = "composer.completion";
+
+/** Suggests the rest of what is being typed. Asked on every keystroke, so it must answer fast. */
+export interface ComposerCompletionProvider {
+  readonly id: string;
+  /**
+   * Learn from prompts the user sent: the recent history in batches, oldest first,
+   * before the first `complete`, then each new prompt. Prompts excluded from the history never arrive here.
+   */
+  learn?(prompts: readonly ComposerCompletionPrompt[]): void;
+  /** The characters to insert after `before` (the text up to the caret), or null for none. */
+  complete(before: string): string | null | Promise<string | null>;
+}
+
+export interface ComposerCompletionPrompt {
+  readonly text: string;
+  /** How often it was sent. */
+  readonly count: number;
+}
+
+export interface ComposerCompletionResult {
+  readonly suffix: string | null;
+}
 
 export interface UiSlotContribution {
   readonly id: string;
@@ -541,7 +564,7 @@ export interface UpdateStatus {
   readonly supported: boolean;
   readonly currentVersion: string;
   readonly channel: UpdateChannel;
-  /** Whether Mira looks for a new version once a day. */
+  /** Whether Mira looks for a new version by itself. */
   readonly autoCheck: boolean;
   readonly phase:
     | "idle"
@@ -1395,6 +1418,25 @@ export interface SessionActivity {
   readonly since: number;
   readonly lastEventAt: number;
   readonly detail?: string;
+}
+
+export type SessionInterruptedByKind =
+  | "user"
+  | "secretary"
+  | "external"
+  | "session"
+  | "automation"
+  | "plugin"
+  | "system";
+
+/** Who deliberately stopped a session's turn, and why. */
+export interface SessionInterruptedBy {
+  readonly kind: SessionInterruptedByKind;
+  /** Session, driver or automation id, when known. */
+  readonly id?: string;
+  /** Display name, such as the external driver's label. */
+  readonly label?: string;
+  readonly reason?: string;
 }
 
 export type SessionOutcomeState =
@@ -3078,7 +3120,17 @@ export interface StorageAreaView {
   readonly error?: string;
 }
 
+/** Background compression of older session records. `waiting` means it waits for running sessions. */
+export interface StorageCompressionStatus {
+  readonly state: "running" | "waiting" | "done";
+  /** From 0 to 1. */
+  readonly progress: number;
+  readonly savedBytes: number;
+}
+
 export interface StorageOverview {
+  /** Missing until compression has started. */
+  readonly compression?: StorageCompressionStatus;
   readonly scanning: boolean;
   readonly scannedAt: number | null;
   readonly totalBytes: number;

@@ -788,6 +788,42 @@ export interface StoredProjectConfig {
   readonly newSessionWorktree?: boolean;
 }
 
+/**
+ * User-arranged top bar. Both lists are ordered opaque control ids owned by the UI;
+ * a control in neither list keeps the UI's default place.
+ */
+export interface StoredTopbarConfig {
+  readonly bar: readonly string[];
+  readonly menu: readonly string[];
+}
+
+/**
+ * Strict form for writes: `undefined` when the value is not `{ bar?, menu? }` with string
+ * lists. Ids are trimmed and kept once, the bar winning over the menu.
+ */
+export function normalizeTopbarConfig(raw: unknown): StoredTopbarConfig | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  if (Object.keys(value).some((k) => k !== "bar" && k !== "menu")) return undefined;
+  const seen = new Set<string>();
+  const list = (entries: unknown): string[] | undefined => {
+    if (entries === undefined) return [];
+    if (!Array.isArray(entries)) return undefined;
+    const out: string[] = [];
+    for (const entry of entries) {
+      if (typeof entry !== "string" || !entry.trim()) return undefined;
+      const id = entry.trim();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  };
+  const bar = list(value.bar);
+  const menu = list(value.menu);
+  return bar && menu ? { bar, menu } : undefined;
+}
+
 export interface StoredStatusLineConfig {
   readonly enabled?: boolean;
   readonly preset?: StatusLinePreset;
@@ -1558,6 +1594,7 @@ export interface MiraConfig {
   readonly rules?: StoredRulesConfig;
   readonly memory?: StoredMemoryConfig;
   readonly statusLine?: StoredStatusLineConfig;
+  readonly topbar?: StoredTopbarConfig;
   readonly power?: StoredPowerConfig;
   readonly autostart?: StoredAutostartConfig;
   readonly perf?: StoredPerfConfig;
@@ -2379,6 +2416,23 @@ export function parseMiraConfig(raw: string): MiraConfig {
       }
     } else {
       delete config.runtimePaths;
+    }
+  }
+
+  if (config.topbar !== undefined) {
+    const raw: unknown = config.topbar;
+    delete config.topbar;
+    if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+      const { bar, menu } = raw as Record<string, unknown>;
+      const cleaned = normalizeTopbarConfig({
+        bar: parseStringListField(bar, "topbar.bar"),
+        menu: parseStringListField(menu, "topbar.menu"),
+      });
+      if (cleaned && cleaned.bar.length + cleaned.menu.length > 0) {
+        config.topbar = cleaned;
+      }
+    } else {
+      console.warn("[mira-config] topbar must be a mapping; ignoring");
     }
   }
 
@@ -3664,6 +3718,10 @@ export function serializeMiraConfig(
     if (Object.keys(memoryOut).length > 0) {
       out.memory = memoryOut;
     }
+  }
+
+  if (config.topbar && config.topbar.bar.length + config.topbar.menu.length > 0) {
+    out.topbar = { bar: [...config.topbar.bar], menu: [...config.topbar.menu] };
   }
 
   if (config.statusLine) {

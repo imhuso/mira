@@ -2,13 +2,13 @@
 
 [English](plugins.md) | **简体中文**
 
-内置插件随 Mira 发布。外部插件由你安装到 `~/.mira/plugins/`，启用前不运行。可选插件在 [imhuso/mira-plugins](https://github.com/imhuso/mira-plugins)。
+内置插件随 Mira 发布。外部插件由你安装到 `~/.mira/plugins/`，只在启用时运行。可选插件在 [imhuso/mira-plugins](https://github.com/imhuso/mira-plugins)。
 
 **信任：** 外部插件在 Mira 内以你的用户权限运行，没有沙箱。请只安装你信任的插件。
 
 ## 安装、更新和卸载
 
-在桌面应用中打开 **设置 → 插件 → 安装插件**。选择官方可选插件，或填写 GitHub 地址、git 地址或本地目录（以 `/` 或 `~` 开头）。在插件详情页更新或卸载。
+在桌面应用中打开 **设置 → 插件 → 安装插件**。选择官方可选插件，或填写 GitHub 地址、git 地址或本地目录（以 `/` 或 `~` 开头）。安装后默认立即启用，不需要时先关闭 **安装后立即启用**。在插件详情页更新或卸载。
 
 命令行方式：
 
@@ -96,6 +96,7 @@ bun build src/index.ts --target=bun --outfile dist/index.js
 | `channel` | 消息通道 |
 | `secretary` | 启用秘书 |
 | `ui.page`、`ui.status`、`ui.composer.top`、`ui.content` | 声明式页面、状态项、会话上方横幅、聊天内容渲染 |
+| `composer.completion` | 输入框打字时的补全提示 |
 | `deeplink.handler` | `mira://plugin/<id>/...` 链接 |
 
 类型定义在 `packages/*-api`。

@@ -10,8 +10,7 @@ import {
   formatTurnDuration,
 } from "../../lib/turn-metrics.ts";
 import type { ChatMessage } from "../../store/session-store.ts";
-import { ModelIdentityLabel } from "../models/ModelIdentityLabel.tsx";
-import type { ProviderBrandIconKey } from "../models/ProviderIcon.tsx";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
 
 export interface TurnMetricsBarProps {
@@ -20,7 +19,6 @@ export interface TurnMetricsBarProps {
   /** Model identity already resolved for the message footer, so both always match. */
   readonly modelId?: string;
   readonly modelLabel?: string;
-  readonly modelBrand?: ProviderBrandIconKey | null;
 }
 
 interface TimingPhase {
@@ -122,7 +120,6 @@ export const TurnMetricsBar = memo(function TurnMetricsBar({
   modelInfo,
   modelId,
   modelLabel,
-  modelBrand,
 }: TurnMetricsBarProps) {
   const { t } = useTranslation();
 
@@ -305,13 +302,11 @@ export const TurnMetricsBar = memo(function TurnMetricsBar({
               {t("stream.metrics.title")}
             </span>
             {modelLabel && (
-              <ModelIdentityLabel
+              <ModelDisplay
                 model={modelId}
                 name={modelLabel}
-                brand={modelBrand}
                 effort={message.turnMetrics?.thinkingLevel}
                 iconSize={12}
-                hideVendor
                 className="whitespace-nowrap text-[10.5px] text-[var(--fg-subtle)]"
               />
             )}

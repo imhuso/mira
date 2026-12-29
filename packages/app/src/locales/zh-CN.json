@@ -76,5 +76,23 @@
     "stepNoPr": "分支已推送，但没有打开或已合并的 PR。请创建 PR，并关联本会话绑定的 Issue。",
     "stepPrOpen": "PR 还没有合并。请检查评审和 CI 状态，在允许的情况下推进合并；不能合并时说明卡在哪里。",
     "stepUnknown": "暂时无法确定交付情况。请检查仓库和 PR 状态，并说明还缺什么。"
+  },
+  "interruptedBy": {
+    "user": "你",
+    "secretary": "秘书",
+    "external": "外部工具",
+    "session": "会话自身",
+    "automation": "自动化",
+    "plugin": "插件",
+    "system": "Mira",
+    "withReason": "已被{{name}}停止：{{reason}}",
+    "withoutReason": "已被{{name}}停止"
+  },
+  "mcpSignIn": {
+    "previousFailed": "上次登录没有完成，可以再试一次。",
+    "title": "登录 {{server}} 后继续",
+    "actionLabel": "如何继续",
+    "signInOption": "去登录",
+    "skipOption": "暂不登录"
   }
 }

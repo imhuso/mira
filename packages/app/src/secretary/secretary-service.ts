@@ -51,6 +51,10 @@ import {
 } from "./sanitize.ts";
 import type { SessionInboxService } from "../session-inbox.ts";
 import {
+  parseSessionLaunchOptions,
+  SESSION_LAUNCH_SCHEMA_PROPERTIES,
+} from "../session-launch-options.ts";
+import {
   SESSION_UPDATED_TOPIC,
   SESSION_USER_PROMPT_TOPIC,
   type SessionService,
@@ -1794,7 +1798,7 @@ export class SecretaryService {
         name: "session_create",
         label: "Create Project Session",
         description:
-          "Dispatch a new user-visible session in a target project. While the user is present, untrusted projects create a confirmation proposal instead; while away, it dispatches directly. Team mode is decided automatically.",
+          "Dispatch a new user-visible session in a target project. While the user is present, untrusted projects create a confirmation proposal instead; while away, it dispatches directly. Team mode follows the project default; set teamMode, rigor or shape only when the user asks for it.",
         readOnlyHint: true,
         toolClass: "read-only",
         inputSchema: {
@@ -1826,6 +1830,7 @@ export class SecretaryService {
               type: "boolean",
               description: "Optional isolated git worktree flag",
             },
+            ...SESSION_LAUNCH_SCHEMA_PROPERTIES,
           },
           additionalProperties: false,
         },
@@ -1845,6 +1850,7 @@ export class SecretaryService {
                 ? { model: call.arguments.model }
                 : {}),
               ...(call.arguments.worktree === true ? { worktree: true } : {}),
+              launch: parseSessionLaunchOptions(call.arguments),
               ...(this.isTurnTainted(ctx?.sessionId) ? { untrustedOrigin: true } : {}),
             });
             if (res.mode === "proposed") {

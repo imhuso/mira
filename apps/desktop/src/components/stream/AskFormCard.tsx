@@ -53,6 +53,7 @@ export interface AskFormRequest {
   readonly expiresAt?: number;
   readonly sourceAgentName?: string;
   readonly sourceAgentRole?: string;
+  readonly mcpSignIn?: { readonly server: string; readonly cwd?: string };
 }
 
 export const CUSTOM_OPTION_SENTINEL = "__mira_ask_custom__";

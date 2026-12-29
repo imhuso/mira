@@ -28,7 +28,6 @@ export interface PickItem {
   readonly priceText: string | null;
   readonly reasoningLevels: readonly string[];
   readonly entry: EnrichedModelEntry;
-  readonly avatar?: ReactNode;
   /** Redirect chain when this model matches an active route redirect rule. */
   readonly redirectMatch?: DirectRedirectMatch;
   /** Active cooling / paused entry blocking this model (model or provider scope). */

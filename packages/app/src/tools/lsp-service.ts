@@ -995,7 +995,7 @@ export class LspWorkspaceService {
         };
       }
       return {
-        text: `Unsupported file extension "${ext}" for lsp. Configure \`tools.lsp.servers\` or install a language server plugin.`,
+        text: `Unsupported file extension "${ext}" for lsp. Use \`grep\`/\`glob\` for this file type, or configure \`tools.lsp.servers\` / install a language server plugin.`,
         isError: true,
       };
     }

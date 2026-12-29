@@ -14,18 +14,8 @@ import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import { getLocalizedRoleLabel } from "../../lib/role-display.ts";
 import { useSessionStore } from "../../store/session-store.ts";
-import {
-  getLocalizedReasoningLabel,
-  getModelDisplayName,
-  getModelVendorLabel,
-  resolveModelRefIdentity,
-} from "../models/model-display.ts";
-import { ModelIcon } from "../models/ModelIcon.tsx";
-import { ModelVendorBadge } from "../models/ModelVendorBadge.tsx";
-import {
-  resolveModelBrandIcon,
-  type ModelBrandIconLookup,
-} from "../models/ProviderIcon.tsx";
+import { type EnrichedModelEntry } from "../models/model-display.ts";
+import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { Switch } from "../ui/switch.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
@@ -65,7 +55,6 @@ export function RoleListRail({
 }: RoleListRailProps) {
   const { t } = useTranslation();
   const modelEntries = useSessionStore((s) => s.modelEntries);
-  const providers = useSessionStore((s) => s.providers);
   const [disabledExpanded, setDisabledExpanded] = useState(false);
 
   const isProject = mode === "project";
@@ -150,97 +139,56 @@ export function RoleListRail({
 
   const buildRoleSubtitle = (
     role: TeamRoleItemView,
-  ): {
-    readonly text: string;
-    readonly vendor?: string;
-    readonly owner?: string;
-    readonly ownerIcon?: string;
-    readonly providerId?: string;
-    readonly providerLabel?: string;
-    readonly providerApi?: string;
-    readonly effort?: string;
-    readonly modelLookup: ModelBrandIconLookup | null;
-  } => {
+  ):
+    | {
+        readonly bound: true;
+        readonly entry: EnrichedModelEntry | null;
+        readonly modelRef?: string;
+        readonly name?: string;
+        readonly effort?: string;
+      }
+    | { readonly bound: false; readonly text: string } => {
     const rawSpec = extractPrimaryModelSpec(role.modelSpec);
     const parsed = splitModelAndEffort(rawSpec.startsWith("@") ? "" : rawSpec);
     const effort = role.thinkingLevel ?? parsed.effort;
-    const effortText = effort
-      ? getLocalizedReasoningLabel(effort, t, true)
-      : null;
 
     const matchedEntry = role.resolvedModel
-      ? modelEntries.find(
+      ? (modelEntries.find(
           (m) =>
             m.id === role.resolvedModel?.id &&
             (!role.resolvedModel?.provider ||
               m.provider === role.resolvedModel.provider),
-        )
-      : undefined;
+        ) ?? null)
+      : null;
 
-    let modelText: string;
-    let modelLookup: ModelBrandIconLookup | null = null;
     if (matchedEntry) {
-      modelText = getModelDisplayName(matchedEntry);
-      modelLookup = {
-        modelId: matchedEntry.id,
-        modelName: matchedEntry.name,
-        displayName: modelText,
-        providerId: matchedEntry.provider,
-        providerLabel: matchedEntry.providerLabel,
-        providerApi: matchedEntry.api,
+      return {
+        bound: true,
+        entry: matchedEntry,
+        modelRef: matchedEntry.ref,
+        ...(effort ? { effort } : {}),
       };
-    } else if (role.resolvedModelLabel) {
-      modelText = role.resolvedModelLabel;
-      modelLookup = {
-        model: role.resolvedModelRef,
-        modelId: role.resolvedModel?.id,
-        displayName: role.resolvedModelLabel,
-        providerId: role.resolvedModel?.provider,
-      };
-    } else if (role.resolvedModelRef) {
-      const slash = role.resolvedModelRef.indexOf("/");
-      modelText =
-        slash > 0
-          ? role.resolvedModelRef.slice(slash + 1)
-          : role.resolvedModelRef;
-      modelLookup = {
-        model: role.resolvedModelRef,
-        modelId: role.resolvedModel?.id,
-        providerId: role.resolvedModel?.provider,
-      };
-    } else if (rawSpec) {
-      modelText = rawSpec;
-      if (!rawSpec.startsWith("@")) {
-        modelLookup = { model: parsed.modelRef || rawSpec };
-      }
-    } else {
-      modelText = t("settings.rolesView.bindingInherit");
     }
-
-    const fallbackIdentity = matchedEntry
-      ? undefined
-      : resolveModelRefIdentity(
-          role.resolvedModelRef ||
-            (rawSpec && !rawSpec.startsWith("@") ? parsed.modelRef || rawSpec : undefined),
-          modelEntries,
-          providers,
-        );
-    const vendor = matchedEntry
-      ? getModelVendorLabel(matchedEntry, { providerLabel: matchedEntry.providerLabel })
-      : fallbackIdentity?.vendor;
-    const owner = matchedEntry?.owner ?? fallbackIdentity?.owner;
-    const ownerIcon = matchedEntry?.ownerIcon ?? fallbackIdentity?.ownerIcon;
-
+    if (role.resolvedModelRef || role.resolvedModelLabel) {
+      return {
+        bound: true,
+        entry: null,
+        ...(role.resolvedModelRef ? { modelRef: role.resolvedModelRef } : {}),
+        ...(role.resolvedModelLabel ? { name: role.resolvedModelLabel } : {}),
+        ...(effort ? { effort } : {}),
+      };
+    }
+    if (rawSpec && !rawSpec.startsWith("@")) {
+      return {
+        bound: true,
+        entry: null,
+        modelRef: parsed.modelRef || rawSpec,
+        ...(effort ? { effort } : {}),
+      };
+    }
     return {
-      text: modelText,
-      ...(vendor ? { vendor } : {}),
-      ...(owner ? { owner } : {}),
-      ...(ownerIcon ? { ownerIcon } : {}),
-      providerId: matchedEntry?.provider ?? role.resolvedModel?.provider,
-      providerLabel: matchedEntry?.providerLabel,
-      providerApi: matchedEntry?.api,
-      ...(effortText ? { effort: effortText } : {}),
-      modelLookup,
+      bound: false,
+      text: rawSpec || t("settings.rolesView.bindingInherit"),
     };
   };
 
@@ -373,31 +321,22 @@ export function RoleListRail({
 
             {(() => {
               const subtitle = buildRoleSubtitle(role);
-              const modelBrand = subtitle.modelLookup
-                ? resolveModelBrandIcon(subtitle.modelLookup)
-                : null;
+              if (!subtitle.bound) {
+                return (
+                  <div className="mt-0.5 truncate text-[11px] leading-4 text-[var(--fg-subtle)]">
+                    {subtitle.text}
+                  </div>
+                );
+              }
               return (
-                <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] leading-4 text-[var(--fg-subtle)]">
-                  {subtitle.modelLookup && (
-                    <ModelIcon brand={modelBrand} size={11} />
-                  )}
-                  <span className="min-w-0 truncate">{subtitle.text}</span>
-                  {subtitle.vendor && (
-                    <ModelVendorBadge
-                      vendor={subtitle.vendor}
-                      owner={subtitle.owner}
-                      ownerIcon={subtitle.ownerIcon}
-                      providerId={subtitle.providerId}
-                      providerLabel={subtitle.providerLabel}
-                      providerApi={subtitle.providerApi}
-                      modelBrand={modelBrand}
-                      size={11}
-                    />
-                  )}
-                  {subtitle.effort && (
-                    <span className="shrink-0">· {subtitle.effort}</span>
-                  )}
-                </div>
+                <ModelDisplay
+                  entry={subtitle.entry}
+                  model={subtitle.modelRef}
+                  name={subtitle.name}
+                  effort={subtitle.effort}
+                  iconSize={11}
+                  className="mt-0.5 max-w-full text-[11px] leading-4 text-[var(--fg-subtle)]"
+                />
               );
             })()}
           </div>

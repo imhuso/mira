@@ -131,7 +131,7 @@ export function buildCoreToolPolicy(options?: ToolPolicyOptions): string {
     "- Virtual resources via `read`: cross-session search/transcripts (`session://search/<query>`, `session://list`, `session://<sessionId>[?turn=<n>]`), Git state (`git://status`, `git://diff`, `git://show/<ref>:<path>`), and GitHub issues/PRs when enabled (`issue://<n>`, `pr://<n>[/files|/diff|/comments]`). When referencing another Mira session in your reply, format it as `[<session title>](mira://session/<sessionId>)`.",
   );
   lines.push(
-    "- Runnable commands for the user: whenever giving the user a shell or CLI command to run themselves, place each runnable command in its own fenced ```bash code block (never only inline backticks) so they can run it with one click in chat.",
+    "- Runnable commands for the user: whenever giving the user a shell or CLI command to run themselves, put it in a fenced ```bash code block (never only inline backticks) so they can run it with one click in chat. Give only one block to click per reply: join steps that can run straight through with `&&`; when a later step depends on an earlier result, an external condition (such as a PR being merged), or the user's confirmation, give only the current step, say what comes after it, suggest \"Run & Continue with AI\" from the run button's menu, and give the next command once you have seen the result. Never list several order-dependent blocks at once: blocks do not wait for each other, so clicking them in a row runs them concurrently. Several blocks are fine only for alternatives where the user picks one; say so explicitly.",
   );
   if (!readOnly) lines.push(WIDGET_POLICY_LINE);
   if (options?.planState === "planning" || options?.planState === "awaiting_approval") {

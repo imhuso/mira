@@ -76,5 +76,23 @@
     "stepNoPr": "The branch is pushed but has no open or merged pull request. Open one that references the bound issue.",
     "stepPrOpen": "The pull request is still open. Check its review and CI status and drive it to merge if you are allowed to; otherwise report what is blocking it.",
     "stepUnknown": "The delivery status could not be determined. Check the repository and pull request state and report what is missing."
+  },
+  "interruptedBy": {
+    "user": "you",
+    "secretary": "the secretary",
+    "external": "an external tool",
+    "session": "the session itself",
+    "automation": "an automation",
+    "plugin": "a plugin",
+    "system": "Mira",
+    "withReason": "Stopped by {{name}}: {{reason}}",
+    "withoutReason": "Stopped by {{name}}"
+  },
+  "mcpSignIn": {
+    "previousFailed": "The last sign-in did not finish. You can try again.",
+    "title": "Sign in to {{server}} to continue",
+    "actionLabel": "How to proceed",
+    "signInOption": "Sign in",
+    "skipOption": "Not now"
   }
 }

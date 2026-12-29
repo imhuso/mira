@@ -15,7 +15,7 @@ const MCP_PROTOCOL_VERSION = "2025-03-26";
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MIRA_TOOLS_TIMEOUT_SECONDS = 86_400;
 const SSE_HEARTBEAT_INTERVAL_MS = 20_000;
-const LONG_RUNNING_MCP_TOOLS = new Set(["ask", "wait"]);
+const LONG_RUNNING_MCP_TOOLS = new Set(["ask", "wait", "mcp_sign_in"]);
 
 /**
  * Workspace file/shell primitive tool names that external runtimes with

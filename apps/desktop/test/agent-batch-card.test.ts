@@ -126,7 +126,7 @@ describe("AgentBatchCard & task output parsing", () => {
     expect(html).toContain("续做2304自检交付");
     expect(html).toContain("coder-pro");
     expect(html).toContain("1 running");
-    expect(html).toContain("swe-2-1");
+    expect(html).toContain("SWE-2.1");
     expect(html).not.toContain("magpie/devin/swe-2-1");
     expect(html).toContain("完成 2304 变更的自检与回归测试");
     expect(html).not.toContain("支持继续追问");

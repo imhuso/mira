@@ -360,7 +360,7 @@ describe("Native Core Team State Injection & Read-Only team:// Endpoints", () =>
         handler: async (p) => ({
           number: p.number,
           title: "[Issue 571] 代理原生状态入口与命令卡片可读化",
-          body: "分别改动 `packages/app/src/team-mode-service.ts` 与 `apps/desktop/src/components/ChatView.tsx`。",
+          body: "分别改动 `packages/app/src/` 状态入口与 `apps/desktop/src/components/` 命令卡片组件。",
           labels: ["enhancement"],
         }),
       };

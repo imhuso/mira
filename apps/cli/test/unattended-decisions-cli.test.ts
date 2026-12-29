@@ -50,6 +50,22 @@ describe("CLI formatting & attribution signals for unified delegated decision le
               },
             },
             {
+              id: "session.abort",
+              domain: "session",
+              action: "abort",
+              description: "Abort turn",
+              positionalArgs: ["sessionId"],
+              inputSchema: {
+                type: "object",
+                required: ["sessionId"],
+                properties: {
+                  sessionId: { type: "string" },
+                  reason: { type: "string" },
+                  cliInteractive: { type: "boolean" },
+                },
+              },
+            },
+            {
               id: "session.respond",
               domain: "session",
               action: "respond",
@@ -89,6 +105,18 @@ describe("CLI formatting & attribution signals for unified delegated decision le
       startHeadlessCore: makeCore,
     });
     expect(dispatched.at(-1)?.params.cliInteractive).toBe(true);
+
+    await runCli(["session", "abort", "s1", "--reason", "Wrong model", "--json"], {
+      runFilePath: missingRunFile,
+      io: silentIo,
+      interactive: true,
+      allowHeadlessSessionFallback: true,
+      startHeadlessCore: makeCore,
+    });
+    expect(dispatched.at(-1)?.params).toMatchObject({
+      reason: "Wrong model",
+      cliInteractive: true,
+    });
 
     // Non-interactive CLI -> does NOT inject cliInteractive
     await runCli(["session", "answer", "s1", "a1", "--json"], {

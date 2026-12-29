@@ -16,6 +16,7 @@
     "already_claimed": "该 Issue 已被认领",
     "branch_or_pr_exists": "该 Issue 已有分支或 PR",
     "parent_issue": "该 Issue 还有未完成的子 Issue",
+    "missing_required_comment": "该 Issue 还缺本项目开工前要求的评论",
     "path_overlap": "涉及的文件与进行中的工作重叠",
     "not_ready": "该 Issue 当前不可开工"
   },

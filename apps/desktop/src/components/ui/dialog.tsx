@@ -58,6 +58,8 @@ export interface DialogProps {
   /** Optional Escape interceptor; return `true` to handle Escape (e.g. step back) without closing. */
   readonly onEscape?: () => boolean;
   readonly onOpenAutoFocus?: (event: Event) => void;
+  /** Radix only returns focus to its own trigger, which this shell has none of. */
+  readonly onCloseAutoFocus?: (event: Event) => void;
   readonly testId?: string;
   readonly className?: string;
   readonly children: ReactNode;
@@ -84,6 +86,7 @@ export function Dialog({
   busyMessage,
   onEscape,
   onOpenAutoFocus,
+  onCloseAutoFocus,
   testId,
   className,
   children,
@@ -214,6 +217,7 @@ export function Dialog({
             data-ui-dialog={layer}
             data-layout-mode="compact"
             onOpenAutoFocus={onOpenAutoFocus}
+            onCloseAutoFocus={onCloseAutoFocus}
             onEscapeKeyDown={handleEscape}
             onInteractOutside={(e) => {
               e.preventDefault();
@@ -260,6 +264,7 @@ export function Dialog({
             data-testid={testId}
             data-ui-dialog={layer}
             onOpenAutoFocus={onOpenAutoFocus}
+            onCloseAutoFocus={onCloseAutoFocus}
             onEscapeKeyDown={handleEscape}
             onPointerDownOutside={(e) => {
               if (busy) {

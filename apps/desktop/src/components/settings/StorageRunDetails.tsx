@@ -1,7 +1,6 @@
 import type { StorageRun } from "@mira/ui-api";
 import { useTranslation } from "react-i18next";
-import { formatBytesCompact } from "../perf/perf-format.ts";
-import { storageIdText, storageLabel, storageReason } from "./storage-view.ts";
+import { storageIdText, storageLabel, storageReason, storageRunSummary } from "./storage-view.ts";
 
 /** Counts per category, and every item that was skipped or failed with its reason. */
 export function StorageRunDetails({ run }: { readonly run: StorageRun }) {
@@ -19,12 +18,7 @@ export function StorageRunDetails({ run }: { readonly run: StorageRun }) {
                 {storageLabel(category.label, i18n.language)}
               </div>
               <div className="tabular-nums text-[var(--fg-muted)]">
-                {t("settings.storage.run.counts", {
-                  removed: category.removed,
-                  skipped: category.skipped,
-                  failed: category.failed,
-                  size: formatBytesCompact(category.freedBytes),
-                })}
+                {storageRunSummary(category, t, i18n.language)}
               </div>
             </li>
           ))}
@@ -37,7 +31,9 @@ export function StorageRunDetails({ run }: { readonly run: StorageRun }) {
               <span className="min-w-0 break-words text-[var(--fg)]">
                 {storageIdText("counts", id, t)}
               </span>
-              <span className="shrink-0 tabular-nums text-[var(--fg-muted)]">{count}</span>
+              <span className="shrink-0 tabular-nums text-[var(--fg-muted)]">
+                {count.toLocaleString(i18n.language)}
+              </span>
             </li>
           ))}
         </ul>

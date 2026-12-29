@@ -670,11 +670,15 @@ export class CoreWsClient implements UiClient {
     }
     const id = this.nextId++;
     const effectiveTimeoutMs =
-      (method === "model.provider.login" ||
-        // Git clone / fetch may take minutes.
-        method === "plugin.add" ||
-        method === "plugin.update") &&
+      // Runtime packages can be hundreds of MB.
+      method === "runtime.install" &&
       this.requestTimeoutMs >= DEFAULT_REQUEST_TIMEOUT_MS
+        ? Math.max(this.requestTimeoutMs, 1_800_000)
+        : (method === "model.provider.login" ||
+              // Git clone / fetch may take minutes.
+              method === "plugin.add" ||
+              method === "plugin.update") &&
+            this.requestTimeoutMs >= DEFAULT_REQUEST_TIMEOUT_MS
         ? Math.max(this.requestTimeoutMs, 630_000)
         : method === "mcp.login" &&
             this.requestTimeoutMs >= DEFAULT_REQUEST_TIMEOUT_MS

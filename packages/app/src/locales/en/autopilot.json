@@ -171,6 +171,14 @@
     "rejectedTitle": "Autopilot retry prompt failed",
     "rejectedMessage": "Retry prompt rejected for {{issueId}} ({{sessionId}}): {{error}}"
   },
+  "preparation": {
+    "startedTitle": "Autopilot is preparing an issue",
+    "startedMessage": "{{issueId}} cannot start yet; session {{sessionId}} is preparing it"
+  },
+  "issueOnHold": {
+    "closedReason": "The issue was closed",
+    "blockedReason": "The issue was marked as blocked"
+  },
   "userWait": {
     "title": "Waiting for your action",
     "kindApproval": "approval",

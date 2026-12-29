@@ -59,7 +59,7 @@
     },
     "apps/cli": {
       "name": "@mira/cli",
-      "version": "0.1.15",
+      "version": "0.1.34",
       "bin": {
         "mira": "./src/index.ts",
       },
@@ -85,7 +85,7 @@
     },
     "apps/desktop": {
       "name": "@mira/desktop",
-      "version": "0.1.15",
+      "version": "0.1.34",
       "dependencies": {
         "@codemirror/commands": "^6.11.2",
         "@codemirror/lang-cpp": "^6.0.3",
@@ -236,6 +236,7 @@
         "@mira/plugin-privacy-model": "workspace:*",
         "@mira/plugin-privacy-rules": "workspace:*",
         "@mira/plugin-web-search": "workspace:*",
+        "@mira/plugin-word-completion": "workspace:*",
       },
     },
     "plugins/ecosystem-discovery": {
@@ -331,6 +332,15 @@
       "dependencies": {
         "@mira/kernel": "workspace:*",
         "@mira/tool-api": "workspace:*",
+        "zod": "^4.0.0",
+      },
+    },
+    "plugins/word-completion": {
+      "name": "@mira/plugin-word-completion",
+      "version": "0.3.0",
+      "dependencies": {
+        "@mira/kernel": "workspace:*",
+        "@mira/ui-api": "workspace:*",
         "zod": "^4.0.0",
       },
     },
@@ -657,6 +667,8 @@
     "@mira/plugin-privacy-rules": ["@mira/plugin-privacy-rules@workspace:plugins/privacy-rules"],
 
     "@mira/plugin-web-search": ["@mira/plugin-web-search@workspace:plugins/web-search"],
+
+    "@mira/plugin-word-completion": ["@mira/plugin-word-completion@workspace:plugins/word-completion"],
 
     "@mira/plugins-all": ["@mira/plugins-all@workspace:plugins/all"],
 

@@ -126,6 +126,7 @@ jobs:
       - run: >-
           bunx vitest run packages/app/test/platform-runtime.test.ts apps/cli/test/core-lifecycle.test.ts
           packages/app/test/powershell.test.ts packages/app/test/plan-mode.test.ts
+          apps/cli/test/core-lock.test.ts
 
   package:
     needs: changes

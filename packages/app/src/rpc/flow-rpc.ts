@@ -1,6 +1,10 @@
 import type { UserPromptDisplay } from "@mira/ui-api";
 import { completeDirectoryPath } from "../session-recap-helpers.ts";
 import { requireString } from "./params.ts";
+import {
+  parseSessionLaunchOptions,
+  SESSION_LAUNCH_SCHEMA_PROPERTIES,
+} from "../session-launch-options.ts";
 import { RpcParamError, type RpcContext } from "./types.ts";
 
 export function registerFlowRpcCommands(ctx: RpcContext): void {
@@ -117,6 +121,25 @@ export function registerFlowRpcCommands(ctx: RpcContext): void {
     inputSchema: importHistoryInputSchema,
     outputSchema: { type: "object" },
     handler: handleImportHistory,
+  });
+
+  ctx.commands.register({
+    id: "prompt.complete",
+    domain: "prompt",
+    action: "complete",
+    kind: "query",
+    description: "Suggest the rest of the word being typed, learned locally from prompt history",
+    positionalArgs: ["before"],
+    inputSchema: {
+      type: "object",
+      required: ["before"],
+      properties: {
+        before: { type: "string", description: "Prompt text up to the caret" },
+      },
+    },
+    outputSchema: { type: "object" },
+    handler: (p: Record<string, unknown>) =>
+      ctx.composerCompletion.complete(requireString(p, "before")),
   });
 
   // ---------------------------------------------------------------------------
@@ -253,6 +276,7 @@ export function registerFlowRpcCommands(ctx: RpcContext): void {
           type: "string",
           description: "Optional extra instructions appended to the start prompt",
         },
+        ...SESSION_LAUNCH_SCHEMA_PROPERTIES,
         wait: {
           type: "boolean",
           description: "Wait for the turn to complete before returning",
@@ -294,6 +318,12 @@ export function registerFlowRpcCommands(ctx: RpcContext): void {
         typeof p.sessionId === "string" && p.sessionId.trim().length > 0
           ? p.sessionId.trim()
           : undefined;
+      const launch = parseSessionLaunchOptions(p);
+      if (existingSessionId && Object.keys(launch).length > 0) {
+        throw new RpcParamError(
+          "Launch options (teamMode, rigor, shape) only apply to a new session, not to an existing one",
+        );
+      }
       const session = existingSessionId
         ? ctx.sessions.getSession(existingSessionId)
         : await ctx.sessions.createSession({
@@ -301,6 +331,7 @@ export function registerFlowRpcCommands(ctx: RpcContext): void {
             leadGoverned: true,
             requireAvailableModel: true,
             preflightRouting: { enabled: true, context: promptText },
+            ...launch,
           });
       if (!session) {
         throw new RpcParamError(`Session "${existingSessionId}" not found`);

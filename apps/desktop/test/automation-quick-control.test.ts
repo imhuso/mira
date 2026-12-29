@@ -257,10 +257,10 @@ describe("AutomationQuickControl partitioning", () => {
     expect(alphaContext.map((a) => a.id).sort()).toEqual(["g_off", "p_other"]);
   });
 
-  test("opens on this project's tab, falls back to global without a project, and keeps the last pick", () => {
+  test("opens on this project's tab, falls back to global without a project, and follows the pick", () => {
     expect(resolveQuickScopeTab(null, true)).toBe("project");
     expect(resolveQuickScopeTab(null, false)).toBe("global");
-    // A remembered project tab can't show in the secretary view / with no project.
+    // A picked project tab can't show in the secretary view / with no project.
     expect(resolveQuickScopeTab("project", false)).toBe("global");
     expect(resolveQuickScopeTab("other", false)).toBe("other");
     expect(resolveQuickScopeTab("global", true)).toBe("global");

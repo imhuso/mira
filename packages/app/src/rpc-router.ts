@@ -100,6 +100,7 @@ import {
   REMOTE_CONTROL_SERVICE_NAME,
   RemoteControlService,
 } from "./remote-control/remote-control-service.ts";
+import { ComposerCompletionService } from "./composer-completion-service.ts";
 import { PromptHistoryService } from "./prompt-history-service.ts";
 import { registerAgentsRpcCommands } from "./rpc/agents-rpc.ts";
 import { registerAutomationRpcCommands } from "./rpc/automation-rpc.ts";
@@ -187,6 +188,7 @@ import {
   registerCoreEvalTool,
   registerCoreFileTools,
   registerCoreLspTool,
+  registerCoreMcpSignInTool,
   registerCoreOutcomeTool,
   registerCorePrivacyTools,
   registerCoreSessionNoteTool,
@@ -259,6 +261,7 @@ export class CoreRpcRouter {
   readonly prompts: PromptTemplateRegistry;
   readonly keybindings: KeybindingRegistry;
   readonly promptHistory: PromptHistoryService;
+  private readonly composerCompletion: ComposerCompletionService;
   readonly slashCommands: SlashCommandRegistry;
   readonly unattended: UnattendedService;
   readonly presence: PresenceService;
@@ -332,6 +335,7 @@ export class CoreRpcRouter {
     registerCoreAskTool(kernel);
     registerCoreOutcomeTool(kernel);
     registerCoreSessionNoteTool(kernel);
+    registerCoreMcpSignInTool(kernel);
     registerCoreLspTool(kernel);
     registerCoreAstEditTool(kernel);
     registerCoreWebSearchTool(kernel, this.models.secrets);
@@ -734,6 +738,7 @@ export class CoreRpcRouter {
     if (!kernel.services.has("prompt.history")) {
       kernel.services.register("prompt.history", this.promptHistory, "core");
     }
+    this.composerCompletion = new ComposerCompletionService(kernel, this.promptHistory);
     this.slashCommands =
       kernel.services.tryGet<SlashCommandRegistry>("commands.slash") ??
       new SlashCommandRegistry(kernel, {
@@ -1082,6 +1087,7 @@ export class CoreRpcRouter {
       prompts: this.prompts,
       keybindings: this.keybindings,
       promptHistory: this.promptHistory,
+      composerCompletion: this.composerCompletion,
       slashCommands: this.slashCommands,
       unattended: this.unattended,
       pluginWatcher: this.pluginWatcher,

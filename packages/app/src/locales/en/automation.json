@@ -16,6 +16,7 @@
     "already_claimed": "the issue is already claimed",
     "branch_or_pr_exists": "the issue already has a branch or pull request",
     "parent_issue": "the issue has open sub-issues",
+    "missing_required_comment": "the issue lacks the comment its project requires before starting",
     "path_overlap": "its files overlap with other work in progress",
     "not_ready": "the issue is not ready to start"
   },

@@ -425,7 +425,7 @@ function signalProcessGroup(pid: number, signal: NodeJS.Signals): void {
       args.push("/F");
     }
     try {
-      spawn("taskkill", args, { stdio: "ignore" });
+      spawn("taskkill", args, { stdio: "ignore", windowsHide: true });
     } catch {
       // Ignore.
     }
@@ -745,6 +745,8 @@ export class CoreSupervisor {
           env,
           stdio: ["pipe", "pipe", "inherit"],
           detached: process.platform !== "win32",
+          // Child processes of Core share its hidden console, so they open no window either.
+          windowsHide: true,
         });
       } catch (err) {
         console.error("[mira:electron] Failed to spawn Mira Core sidecar:", err);
@@ -881,7 +883,12 @@ export class CoreSupervisor {
       return;
     }
 
-    signalProcessGroup(pid, "SIGTERM");
+    if (process.platform === "win32") {
+      // Without a console window taskkill cannot ask Core to exit; `--watch-stdin` can.
+      this.activeChild?.stdin?.end();
+    } else {
+      signalProcessGroup(pid, "SIGTERM");
+    }
 
     const exitedGracefully = await this.waitForExit(waiter, GRACEFUL_SHUTDOWN_TIMEOUT_MS);
     if (!exitedGracefully) {

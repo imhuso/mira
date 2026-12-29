@@ -1,13 +1,15 @@
-import { cn } from "../../lib/cn.ts";
-import { Tooltip } from "../ui/tooltip.tsx";
-import { ProviderIcon, type ProviderIconLookup } from "./ProviderIcon.tsx";
+import type { EnrichedModelEntry } from "./model-display.ts";
+import { ModelDisplay } from "./ModelDisplay.tsx";
+import type { ProviderIconLookup } from "./ProviderIcon.tsx";
 
 export interface ModelChainChip {
+  readonly model?: string;
+  readonly entry?: EnrichedModelEntry | null;
   readonly name: string;
   /** Channel or vendor shown after the name when the name alone is ambiguous. */
   readonly qualifier?: string;
-  /** Provider the model is reached through; its icon leads the chip. */
-  readonly channel: ProviderIconLookup;
+  /** Provider the model is reached through; identifies the model when no entry matches. */
+  readonly provider?: ProviderIconLookup;
   readonly available: boolean;
   /** Accessible label of the "in use" mark; the chip is unmarked without it. */
   readonly inUseLabel?: string;
@@ -29,61 +31,23 @@ export function ModelChainChips({
   leadingArrow = false,
   truncateQualifier = false,
 }: ModelChainChipsProps) {
-  return chips.map((chip, i) => {
-    const body = (
-      <span
-        className={cn(
-          "flex min-w-0 items-center gap-1 rounded-[5px] bg-[var(--surface)] px-1.5 py-px text-[11.5px]",
-          chip.available ? "text-[var(--fg-muted)]" : "text-[var(--warning)]",
-          chip.inUseLabel && "text-[var(--fg)]",
-        )}
-      >
-        {chip.inUseLabel && (
-          <span
-            role="img"
-            aria-label={chip.inUseLabel}
-            className="size-1.5 shrink-0 rounded-full bg-[var(--success)]"
-          />
-        )}
-        <ProviderIcon
-          {...chip.channel}
-          size={11}
-          className={cn("shrink-0", !chip.available && "opacity-50")}
-        />
-        <span
-          className={cn(
-            "truncate",
-            truncateQualifier && "shrink-[99]",
-            !chip.available && "line-through",
-          )}
-        >
-          {chip.name}
-        </span>
-        {chip.qualifier && (
-          <span
-            className={cn(
-              "text-[10.5px] text-[var(--fg-subtle)]",
-              truncateQualifier ? "min-w-0 truncate" : "shrink-0",
-            )}
-          >
-            · {chip.qualifier}
-          </span>
-        )}
-      </span>
-    );
-    return (
-      <span key={i} className="flex min-w-0 shrink items-center gap-1">
-        {(i > 0 || leadingArrow) && (
-          <span className="shrink-0 text-[var(--fg-subtle)]">→</span>
-        )}
-        {chip.tooltip ? (
-          <Tooltip content={chip.tooltip} side="top">
-            {body}
-          </Tooltip>
-        ) : (
-          body
-        )}
-      </span>
-    );
-  });
+  return chips.map((chip, i) => (
+    <span key={i} className="flex min-w-0 shrink items-center gap-1">
+      {(i > 0 || leadingArrow) && (
+        <span className="shrink-0 text-[var(--fg-subtle)]">→</span>
+      )}
+      <ModelDisplay
+        mode="chip"
+        entry={chip.entry ?? null}
+        model={chip.model}
+        name={chip.name}
+        provider={chip.provider}
+        qualifier={chip.qualifier}
+        available={chip.available}
+        inUseLabel={chip.inUseLabel}
+        truncateQualifier={truncateQualifier}
+        tooltip={chip.tooltip}
+      />
+    </span>
+  ));
 }

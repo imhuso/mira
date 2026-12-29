@@ -171,6 +171,14 @@
     "rejectedTitle": "项目托管自动重试执行失败",
     "rejectedMessage": "{{issueId}}（{{sessionId}}）自动重试被拒绝：{{error}}"
   },
+  "preparation": {
+    "startedTitle": "项目托管正在准备需求",
+    "startedMessage": "{{issueId}} 暂不能开工，已由会话 {{sessionId}} 做开工前准备"
+  },
+  "issueOnHold": {
+    "closedReason": "Issue 已关闭",
+    "blockedReason": "Issue 被标为阻塞"
+  },
   "userWait": {
     "title": "有任务等你处理",
     "kindApproval": "审批",

@@ -23,6 +23,10 @@ import {
   computeProjectStorageId,
   resolveCanonicalProjectRoot,
 } from "../mira-config.ts";
+import {
+  parseLaunchField,
+  SESSION_LAUNCH_SCHEMA_PROPERTIES,
+} from "../session-launch-options.ts";
 import type { SessionService } from "../session-service.ts";
 
 export const CORE_AUTOMATION_TOOL_PROVIDER_ID = "mira.core.automation";
@@ -61,6 +65,7 @@ export const AUTOMATION_TOOL_DEFINITION: ToolDefinition = {
       model: { type: "string", description: "provider/model[:effort]" },
       permissionMode: { type: "string", enum: ["review", "default", "auto", "turbo"] },
       worktree: { type: "boolean" },
+      ...SESSION_LAUNCH_SCHEMA_PROPERTIES,
       sourceId: { type: "string" },
       sourceConfig: { type: "object" },
       policy: { type: "object" },
@@ -104,6 +109,8 @@ function formatTriggerSummary(trigger: AutomationTrigger): string {
 function formatActionSummary(action: AutomationAction): {
   readonly summary: string;
   readonly permissionMode: string;
+  /** Launch options as approval detail entries. */
+  readonly launch?: Readonly<Record<string, string>>;
 } {
   if (action.kind === "prompt") {
     const preview =
@@ -113,6 +120,13 @@ function formatActionSummary(action: AutomationAction): {
     return {
       summary: `prompt: ${preview}`,
       permissionMode: action.permissionMode ?? "turbo",
+      launch: {
+        ...(action.launch?.teamMode !== undefined
+          ? { teamMode: action.launch.teamMode ? "on" : "off" }
+          : {}),
+        ...(action.launch?.rigor ? { rigor: action.launch.rigor } : {}),
+        ...(action.launch?.shape ? { shape: action.launch.shape } : {}),
+      },
     };
   }
   if (action.kind === "command") {
@@ -186,6 +200,7 @@ function buildActionFromArgs(
         : {}),
       ...(perm ? { permissionMode: perm } : {}),
       ...(typeof args.worktree === "boolean" ? { worktree: args.worktree } : {}),
+      ...parseLaunchField(args),
     };
   }
   if (typeof args.command === "string" && args.command.trim()) {
@@ -320,6 +335,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               trigger: formatTriggerSummary(target.trigger),
               action: actInfo.summary,
               permissionMode: actInfo.permissionMode,
+              ...actInfo.launch,
             },
           });
           if (decision.kind !== "allow") {
@@ -391,6 +407,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               trigger: formatTriggerSummary(trigger),
               action: actInfo.summary,
               permissionMode: actInfo.permissionMode,
+              ...actInfo.launch,
             },
           });
           if (decision.kind !== "allow") {
@@ -502,7 +519,17 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
                 }
               : undefined;
           const trigger = buildTriggerFromArgs(call.arguments);
-          const action = buildActionFromArgs(call.arguments);
+          let action = buildActionFromArgs(call.arguments);
+          if (
+            !action &&
+            existing.action.kind === "prompt" &&
+            parseLaunchField(call.arguments).launch
+          ) {
+            action = {
+              ...existing.action,
+              ...parseLaunchField(call.arguments, existing.action.launch),
+            };
+          }
           const effectiveTrigger = trigger ?? existing.trigger;
           const effectiveAction = action ?? existing.action;
           const actInfo = formatActionSummary(effectiveAction);
@@ -521,6 +548,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
                 : {}),
               action: actInfo.summary,
               permissionMode: actInfo.permissionMode,
+              ...actInfo.launch,
             },
           });
           if (decision.kind !== "allow") {

@@ -53,6 +53,7 @@ The rules that most often affect a review (`bun run check` enforces the dependen
 - Every operation in the UI is also a command, so it works from the `mira` CLI.
 - User-facing text uses i18n catalogs (`apps/desktop/src/locales/`, `packages/app/src/locales/`, or typed locale maps in plugins) rather than inline locale flags/branching (`isEn`, `isZh`, `language === "en"`). Model-facing prompts, hooks, and tool outputs are English-only. `bun run check` enforces both.
 - A change to documented behavior updates the documentation in the same pull request.
+- The UI follows [docs/guidelines/ui.md](docs/guidelines/ui.md). Settings pages also follow [docs/guidelines/settings-ui.md](docs/guidelines/settings-ui.md).
 
 ## Pull requests
 

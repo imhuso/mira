@@ -1,5 +1,7 @@
+import type { RuntimeProviderAuthFailureReason } from "@mira/runtime-api";
 import type { TFunction } from "i18next";
 import { i18n } from "../i18n/index.ts";
+import { readProviderAuthRecovery } from "./provider-auth-recovery.ts";
 
 /**
  * Shared error humanization: every UI surface
@@ -29,6 +31,13 @@ export type ErrorCategory =
   | "storageRunActive"
   | "storageRunNotWaiting"
   | "worktreeInUse"
+  | "providerAuthNotInstalled"
+  | "providerAuthOutdated"
+  | "providerAuthTimeout"
+  | "providerAuthFailed"
+  | "runtimeDownloadFailed"
+  | "runtimeIntegrityMismatch"
+  | "runtimeUnsupportedPlatform"
   | PluginErrorCategory
   | "unknown";
 
@@ -269,6 +278,18 @@ const BUSINESS_CODE_CATEGORIES: Readonly<Record<string, ErrorCategory>> = {
   AUTOPILOT_DRIVER_SWITCH_FAILED: "autopilotSwitchFailed",
   AUTOPILOT_UNKNOWN_DRIVER: "autopilotUnknownDriver",
   WORKTREE_IN_USE: "worktreeInUse",
+  RUNTIME_DOWNLOAD_FAILED: "runtimeDownloadFailed",
+  RUNTIME_INTEGRITY_MISMATCH: "runtimeIntegrityMismatch",
+  RUNTIME_UNSUPPORTED_PLATFORM: "runtimeUnsupportedPlatform",
+};
+
+const PROVIDER_AUTH_CATEGORIES: Readonly<
+  Record<RuntimeProviderAuthFailureReason, ErrorCategory>
+> = {
+  "not-installed": "providerAuthNotInstalled",
+  outdated: "providerAuthOutdated",
+  timeout: "providerAuthTimeout",
+  failed: "providerAuthFailed",
 };
 
 const STORAGE_CODE_CATEGORIES: Readonly<Record<string, ErrorCategory>> = {
@@ -310,7 +331,9 @@ export function classifyError(input: unknown, now: number = Date.now()): ErrorCl
   // RpcError carries the numeric JSON-RPC code; the business code sits in `data.code`.
   const dataCode = (input as { data?: { code?: unknown } } | null | undefined)?.data?.code;
   const businessCode = codeText || String(dataCode ?? "");
+  const authRecovery = readProviderAuthRecovery(input);
   const mappedCategory =
+    (authRecovery && PROVIDER_AUTH_CATEGORIES[authRecovery.reason]) ??
     BUSINESS_CODE_CATEGORIES[businessCode] ??
     STORAGE_CODE_CATEGORIES[businessCode] ??
     pluginCategory(businessCode, raw);
@@ -400,6 +423,13 @@ export function humanizeError(
       title = t("humanError.sourceUnavailable");
       hint = t("humanError.sourceUnavailableHint");
       break;
+    case "providerAuthNotInstalled":
+    case "providerAuthOutdated":
+    case "providerAuthTimeout":
+    case "providerAuthFailed":
+    case "runtimeDownloadFailed":
+    case "runtimeIntegrityMismatch":
+    case "runtimeUnsupportedPlatform":
     case "storagePlanExpired":
     case "storageRunActive":
     case "storageRunNotWaiting":

@@ -79,6 +79,7 @@
     "issueOnHoldTitle": "Autopilot paused a changed issue",
     "issueOnHoldClosed": "{{item}} was closed; its thread is paused and changes are kept",
     "issueOnHoldBlocked": "{{item}} was marked as blocked; its thread is paused and changes are kept",
+    "sessionStoppedTitle": "Autopilot session stopped",
     "sessionStalledTitle": "Autopilot session stalled",
     "sessionStalledMessage": "Batch {{batch}} {{item}} idle without progress",
     "sessionStalledMessageWithIdle": "Batch {{batch}} {{item}} idle without progress ({{seconds}}s)",

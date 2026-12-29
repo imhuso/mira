@@ -6,6 +6,41 @@ import type { StagedFileMutation } from "./file-pipeline.ts";
 
 export const MAX_WARM_TS_PROJECTS = 1;
 
+/**
+ * Resolves a real on-disk `typescript/lib` directory containing `lib.*.d.ts`.
+ * Inside a compiled `$bunfs` binary, `ts.getDefaultLibFilePath(opts)` points to
+ * the virtual bundle root where `lib.*.d.ts` files do not exist, causing false
+ * `TS2318 Cannot find global type 'Promise'` diagnostics. Walking up from the
+ * workspace/tsconfig directory locates the project's `node_modules/typescript/lib`.
+ */
+export function resolveTypeScriptLibDir(
+  startDirs: readonly string[],
+  defaultLibFilePath?: string,
+): string | undefined {
+  const visited = new Set<string>();
+  for (const rawStart of startDirs) {
+    if (!rawStart) continue;
+    let dir = path.resolve(rawStart);
+    const stopRoot = path.parse(dir).root;
+    while (true) {
+      if (visited.has(dir)) break;
+      visited.add(dir);
+      const candidate = path.join(dir, "node_modules", "typescript", "lib");
+      if (fs.existsSync(path.join(candidate, "lib.d.ts"))) {
+        return candidate;
+      }
+      if (dir === stopRoot) break;
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  if (defaultLibFilePath && fs.existsSync(defaultLibFilePath)) {
+    return path.dirname(defaultLibFilePath);
+  }
+  return undefined;
+}
+
 export function lineColToOffset(
   text: string,
   line1: number,
@@ -225,6 +260,14 @@ export class TsLspWorkerEngine {
         return next;
       };
 
+      const configDir = configPath
+        ? path.dirname(configPath)
+        : path.resolve(cwd);
+      const resolvedLibDir = resolveTypeScriptLibDir(
+        [configDir, path.resolve(cwd)],
+        ts.getDefaultLibFilePath(compilerOptions),
+      );
+
       const host: import("typescript").LanguageServiceHost = {
         getScriptFileNames: () => [...rootFiles],
         getScriptVersion: (fileName) => {
@@ -232,10 +275,12 @@ export class TsLspWorkerEngine {
           return String(entry?.version ?? 0);
         },
         getScriptSnapshot: (fileName) => syncSnapshot(fileName)?.snapshot,
-        getCurrentDirectory: () =>
-          configPath ? path.dirname(configPath) : path.resolve(cwd),
+        getCurrentDirectory: () => configDir,
         getCompilationSettings: () => compilerOptions,
-        getDefaultLibFileName: (opts) => ts.getDefaultLibFilePath(opts),
+        getDefaultLibFileName: (opts) =>
+          resolvedLibDir
+            ? path.join(resolvedLibDir, ts.getDefaultLibFileName(opts))
+            : ts.getDefaultLibFilePath(opts),
         fileExists: ts.sys.fileExists,
         readFile: ts.sys.readFile,
         readDirectory: ts.sys.readDirectory,

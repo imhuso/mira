@@ -2,7 +2,11 @@ import { readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import type { AgentRuntime } from "@mira/runtime-api";
-import type { CommandMetadata, JsonSchema } from "@mira/ui-api";
+import type {
+  CommandMetadata,
+  JsonSchema,
+  StorageCompressionStatus,
+} from "@mira/ui-api";
 import { WebSocket } from "ws";
 import {
   defaultRunFilePath,
@@ -268,9 +272,13 @@ async function tryConnectRunningCore(
       resolve({
         call(method, params) {
           const id = nextId++;
-          const timeoutMs = isLongRunningMethod(method)
-            ? longRpcTimeoutMs
-            : defaultRpcTimeoutMs;
+          const timeoutMs =
+            method === "runtime.install"
+              ? // Runtime packages can be hundreds of MB.
+                Math.max(defaultRpcTimeoutMs, 1_800_000)
+              : isLongRunningMethod(method)
+                ? longRpcTimeoutMs
+                : defaultRpcTimeoutMs;
           return new Promise((res, rej) => {
             const callTimer = setTimeout(() => {
               if (pending.delete(id)) {
@@ -1600,6 +1608,17 @@ function formatStorageOverview(rec: Record<string, unknown>): string {
   lines.push(
     `Storage overview (${statusTag}): total ${formatStorageBytes(totalBytes)}, reclaimable ${formatStorageBytes(reclaimableBytes)}`,
   );
+  const compression = rec.compression as StorageCompressionStatus | undefined;
+  if (compression) {
+    const stateText = {
+      running: `running, ${Math.floor(compression.progress * 100)}%`,
+      waiting: "waiting for running sessions before freeing disk space",
+      done: "done",
+    }[compression.state];
+    lines.push(
+      `Record compression: ${stateText}, saved ${formatStorageBytes(compression.savedBytes)}`,
+    );
+  }
   if (areas.length > 0) {
     lines.push("Areas:");
     for (const a of areas) {
@@ -3281,6 +3300,7 @@ export async function runCli(
     if (
       cmd.id === "session.respond" ||
       cmd.id === "session.answer" ||
+      cmd.id === "session.abort" ||
       cmd.id === "unattended.reverse" ||
       cmd.id === "unattended.redeliver" ||
       cmd.id === "unattended.seen" ||
@@ -3302,7 +3322,11 @@ export async function runCli(
         process.env.MIRA_SESSION_ID?.trim() || process.env.MIRA_AGENT_SESSION_ID?.trim();
       if (invokerSessionId) finalParams.invokerSessionId = invokerSessionId;
     }
-    if (cmd.id === "session.respond" || cmd.id === "session.answer") {
+    if (
+      cmd.id === "session.respond" ||
+      cmd.id === "session.answer" ||
+      cmd.id === "session.abort"
+    ) {
       // Attribution-only TTY signal: always discard any caller-supplied value,
       // and never relax any permission or userOnly check.
       delete finalParams.cliInteractive;

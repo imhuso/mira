@@ -79,6 +79,7 @@
     "issueOnHoldTitle": "需求有变，已暂停处理",
     "issueOnHoldClosed": "{{item}} 已被关闭，对应会话已暂停，改动保留",
     "issueOnHoldBlocked": "{{item}} 已被标为阻塞，对应会话已暂停，改动保留",
+    "sessionStoppedTitle": "项目托管会话已停止",
     "sessionStalledTitle": "项目托管会话停滞",
     "sessionStalledMessage": "第 {{batch}} 批 {{item}} 长时间无进展",
     "sessionStalledMessageWithIdle": "第 {{batch}} 批 {{item}} 长时间无进展（已空闲 {{seconds}} 秒）",

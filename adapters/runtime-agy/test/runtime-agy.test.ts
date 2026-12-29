@@ -22,6 +22,8 @@ import {
   splitAgyModelAndEffort,
   toAcpMcpServers,
   type AgyClientLike,
+  type AgyCommandProbeResult,
+  type AgyLoginRunner,
   type ProcessEntry,
 } from "../src/index.ts";
 
@@ -207,7 +209,8 @@ describe("@mira/runtime-agy", () => {
     let calls = 0;
     const rt = createAgyRuntime({
       command: "/fake/agy",
-      commandRunner: async () => {
+      commandRunner: async (_cmd, args) => {
+        if (args[0] !== "models") return { ok: true, stdout: "", stderr: "" };
         const stdout = outputs[Math.min(calls, outputs.length - 1)]!;
         calls += 1;
         return { ok: true, stdout, stderr: "" };
@@ -1110,6 +1113,158 @@ describe("@mira/runtime-agy", () => {
     );
     expect(models.find((m) => m.id === "gemini-4-neon")?.priceTier).toBe("high");
     expect(models.find((m) => m.id === "gemini-3-flash")?.priceTier).toBe("low");
+  });
+
+  describe("account sign-in", () => {
+    const DEFAULT_PLATFORM = "darwin-arm64";
+    const ok = (stdout = "") => ({ ok: true, stdout, stderr: "", code: 0 });
+    const fail = (stderr = "", code: string | number = 1) => ({
+      ok: false,
+      stdout: "",
+      stderr,
+      code,
+    });
+    const setup = (options: {
+      platformKey?: "win32-x64" | "darwin-arm64";
+      command?: string;
+      version?: AgyCommandProbeResult;
+      logout?: AgyCommandProbeResult;
+      signedIn?: boolean;
+      loginRunner?: AgyLoginRunner;
+    }) => {
+      const state = { signedIn: options.signedIn ?? false };
+      const calls: string[] = [];
+      const runtime = createAgyRuntime({
+        command: options.command ?? "/fake/agy",
+        platformKey: options.platformKey ?? DEFAULT_PLATFORM,
+        commandRunner: async (_cmd, args) => {
+          const key = args.join(" ");
+          calls.push(key);
+          if (key === "--version") return options.version ?? ok("1.6.4\n");
+          if (key === "login --status") {
+            return state.signedIn
+              ? ok("Signed in as user@example.com (Google OAuth).\n")
+              : fail("not signed in");
+          }
+          if (key === "logout") {
+            state.signedIn = false;
+            return options.logout ?? ok("Signed out.\n");
+          }
+          return state.signedIn
+            ? ok("gemini-4-neon-high\tGemini 4 Neon (High)\n")
+            : fail("Please sign in");
+        },
+        loginRunner:
+          options.loginRunner ??
+          (async (_cmd, _args, { onStdout }) => {
+            onStdout("Opening your browser\n\n  https://accounts.example/auth?sta");
+            onStdout("te=abc\n\nWaiting for sign-in\n");
+            state.signedIn = true;
+            return ok();
+          }),
+      });
+      return { runtime, calls };
+    };
+
+    it("signs in, reports the whole URL once, and drops models on sign-out", async () => {
+      const { runtime } = setup({});
+      const urls: unknown[] = [];
+      expect(
+        await runtime.loginModelProvider("antigravity", {
+          onAuthorizationUrl: (url, info) => urls.push([url, info]),
+        }),
+      ).toEqual({ providerId: "antigravity", alreadySignedIn: false, modelCount: 1 });
+      expect(urls).toEqual([
+        ["https://accounts.example/auth?state=abc", { browserOpened: true }],
+      ]);
+      expect(runtime.hasModelProviderAuth("antigravity")).toBe(true);
+
+      await runtime.listBuiltinProviders();
+      expect(runtime.modelProviderAccountName("antigravity")).toBe("user@example.com");
+
+      expect(await runtime.logoutModelProvider("antigravity")).toEqual({ removed: true });
+      expect(runtime.modelProviderAccountName("antigravity")).toBeUndefined();
+      expect(runtime.hasModelProviderAuth("antigravity")).toBe(false);
+      expect(await runtime.listModels()).toEqual([]);
+    });
+
+    it("reports removed: false when there was no account, and rejects other providers", async () => {
+      const { runtime, calls } = setup({ logout: ok("Not currently signed in.\n") });
+      expect(await runtime.logoutModelProvider("antigravity")).toEqual({ removed: false });
+      calls.length = 0;
+      await expect(runtime.logoutModelProvider("other")).rejects.toThrow(/Unknown model provider/);
+      expect(calls).toEqual([]);
+    });
+
+    it("gives a PowerShell update command when the Windows CLI is too old", async () => {
+      const { runtime, calls } = setup({
+        platformKey: "win32-x64",
+        command: "C:\\Users\\O'Neil\\agy.exe",
+        version: ok("1.5.27"),
+      });
+      await expect(runtime.logoutModelProvider("antigravity")).rejects.toMatchObject({
+        failure: {
+          reason: "outdated",
+          shell: "powershell",
+          command: "& 'C:\\Users\\O''Neil\\agy.exe' update",
+        },
+      });
+      expect(calls).toEqual(["--version"]);
+    });
+
+    it("does not ask a CLI without account commands for the account name", async () => {
+      const { runtime, calls } = setup({ signedIn: true, version: ok("1.5.27") });
+      await runtime.listBuiltinProviders();
+      expect(calls).toEqual(["models", "--version"]);
+      expect(runtime.modelProviderAccountName("antigravity")).toBeUndefined();
+    });
+
+    it("reports a missing executable as not installed", async () => {
+      const { runtime } = setup({ version: fail("spawn ENOENT", "ENOENT") });
+      await expect(runtime.loginModelProvider("antigravity")).rejects.toMatchObject({
+        failure: { reason: "not-installed" },
+      });
+    });
+
+    it("tells timeout, user cancel and failure apart, without leaking the URL", async () => {
+      const untilAborted: AgyLoginRunner = (_cmd, _args, { signal }) =>
+        new Promise((resolve) => {
+          const stop = () => resolve(fail("Error: login cancelled"));
+          if (signal.aborted) stop();
+          else signal.addEventListener("abort", stop, { once: true });
+        });
+      await expect(
+        setup({ loginRunner: untilAborted }).runtime.loginModelProvider("antigravity", {
+          timeoutMs: 5,
+        }),
+      ).rejects.toMatchObject({ failure: { reason: "timeout" } });
+
+      await expect(
+        setup({ loginRunner: untilAborted }).runtime.loginModelProvider("antigravity", {
+          signal: AbortSignal.abort(),
+        }),
+      ).rejects.toThrow("Sign-in was cancelled");
+
+      await expect(
+        setup({
+          loginRunner: async () => fail("bad https://accounts.example/auth?state=abc"),
+        }).runtime.loginModelProvider("antigravity"),
+      ).rejects.toMatchObject({
+        failure: { reason: "failed", command: "'/fake/agy' login", detail: "bad <url>" },
+      });
+    });
+
+    it("offers a managed install on every platform unless a custom path is set", () => {
+      const runtime = createAgyRuntime({ platformKey: "win32-x64", dataDir: "/data/agy" });
+      const spec = runtime.installSpec();
+      expect(spec?.homeDir).toBe("/data/agy");
+      expect(Object.keys(spec?.platforms ?? {})).toHaveLength(6);
+      expect(spec?.platforms["win32-x64"]).toMatchObject({
+        archive: "raw",
+        executable: "agy.exe",
+      });
+      expect(createAgyRuntime({ command: "/fake/agy" }).installSpec()).toBeUndefined();
+    });
   });
 
   it("closes idle agy ACP client after all sessions are disposed", async () => {

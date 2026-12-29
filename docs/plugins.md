@@ -2,13 +2,13 @@
 
 **English** | [简体中文](plugins.zh-CN.md)
 
-Built-in plugins ship with Mira. External plugins are installed by you into `~/.mira/plugins/` and are off until you enable them. Optional plugins are in [imhuso/mira-plugins](https://github.com/imhuso/mira-plugins).
+Built-in plugins ship with Mira. External plugins are installed by you into `~/.mira/plugins/` and run only while enabled. Optional plugins are in [imhuso/mira-plugins](https://github.com/imhuso/mira-plugins).
 
 **Trust:** an external plugin runs inside Mira with your user permissions. There is no sandbox. Install only plugins you trust.
 
 ## Install, update and remove
 
-In the desktop app, open **Settings → Plugins → Install plugin**. Choose an official optional plugin, or enter a GitHub address, a git URL or a local folder (starting with `/` or `~`). Update or uninstall a plugin from its detail page.
+In the desktop app, open **Settings → Plugins → Install plugin**. Choose an official optional plugin, or enter a GitHub address, a git URL or a local folder (starting with `/` or `~`). The plugin is enabled right after installing unless you turn off **Enable right after installing**. Update or uninstall a plugin from its detail page.
 
 From the command line:
 
@@ -96,6 +96,7 @@ Everything you register is removed when the plugin stops or fails. Plugins do no
 | `channel` | A messaging channel |
 | `secretary` | Turns on the secretary |
 | `ui.page`, `ui.status`, `ui.composer.top`, `ui.content` | A declarative page, a status item, a banner above the session, and rendering of chat content |
+| `composer.completion` | Suggestions for the rest of what is being typed in the message box |
 | `deeplink.handler` | `mira://plugin/<id>/...` links |
 
 The types are in `packages/*-api`.

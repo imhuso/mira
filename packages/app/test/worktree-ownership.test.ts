@@ -12,7 +12,11 @@ import {
   SessionService,
   type SessionSummary,
 } from "../src/index.ts";
-import { extractGitWorktreeAddPaths, extractNamedPaths } from "../src/session/worktree-ownership.ts";
+import {
+  extractGitWorktreeAddPaths,
+  extractNamedPaths,
+  isLinkedWorktreeDir,
+} from "../src/session/worktree-ownership.ts";
 
 const tempDirs: string[] = [];
 
@@ -552,6 +556,36 @@ describe("extractNamedPaths", () => {
     expect(
       extractNamedPaths(`W=/w/a; ./x.sh --dir="$HOME/b" '~/c' src/d https://example.com/e "$W/f"`),
     ).toEqual(["/w/a", path.join(os.homedir(), "b"), path.join(os.homedir(), "c")]);
+  });
+});
+
+describe("isLinkedWorktreeDir", () => {
+  it("tells a linked worktree from a main checkout, a missing path and a regular file", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "mira-wt-probe-"));
+    tempDirs.push(root);
+    const linked = path.join(root, "linked");
+    const main = path.join(root, "main");
+    const file = path.join(root, "notes.md");
+    fs.mkdirSync(linked);
+    fs.writeFileSync(path.join(linked, ".git"), "gitdir: /repo/.git/worktrees/linked\n");
+    fs.mkdirSync(path.join(main, ".git"), { recursive: true });
+    fs.writeFileSync(file, "");
+
+    expect(isLinkedWorktreeDir(linked)).toBe(true);
+    expect(isLinkedWorktreeDir(main)).toBe(false);
+    expect(isLinkedWorktreeDir(path.join(root, "missing"))).toBe(false);
+    expect(isLinkedWorktreeDir(file)).toBe(false);
+  });
+
+  it("does not throw when stat reports ENOTDIR, as Bun does for a path below a regular file", () => {
+    const stat = vi.spyOn(fs, "statSync").mockImplementation(() => {
+      throw Object.assign(new Error("ENOTDIR: not a directory"), { code: "ENOTDIR" });
+    });
+    try {
+      expect(isLinkedWorktreeDir("/dev/null")).toBe(false);
+    } finally {
+      stat.mockRestore();
+    }
   });
 });
 
