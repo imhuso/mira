@@ -973,6 +973,14 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     keywords: ["notifications.events.teamAlert", "team", "团队告警"],
   },
   {
+    id: "notifications.desktop",
+    tab: "notifications",
+    sectionKey: "settings.layered.notifications.groups.channels",
+    labelKey: "settings.layered.notifications.fields.desktop.label",
+    hintKey: "settings.layered.notifications.fields.desktop.hint",
+    keywords: ["notifications.desktop", "popup", "banner", "弹窗", "电脑通知", "系统通知"],
+  },
+  {
     id: "notifications.channels",
     tab: "notifications",
     labelKey: "settings.layered.notifications.groups.channels",

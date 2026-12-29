@@ -76,6 +76,8 @@ function createTestHarness(initialNow: number) {
   };
 
   const service = new SecretaryService({
+    listCommands: () => [],
+    dispatchCommand: async () => ({}),
     kernel,
     sessions,
     inbox,

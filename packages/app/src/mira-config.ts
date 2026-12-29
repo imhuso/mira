@@ -1174,6 +1174,7 @@ export const DEFAULT_NOTIFICATIONS_MERGE_WINDOW_SEC = 30;
 
 export interface StoredNotificationsConfig {
   readonly enabled?: boolean;
+  readonly desktop?: boolean;
   readonly events?: Readonly<Partial<Record<NotificationEventType, boolean>>>;
   readonly suppressWhenFocused?: boolean;
   readonly mergeWindowSec?: number;
@@ -1233,6 +1234,7 @@ export function resolveNotificationsConfig(
       : [...DEFAULT_NOTIFICATION_LEVELS];
   return {
     enabled: typeof raw?.enabled === "boolean" ? raw.enabled : true,
+    desktop: typeof raw?.desktop === "boolean" ? raw.desktop : true,
     events: {
       needsInput:
         typeof rawEvents?.needsInput === "boolean" ? rawEvents.needsInput : true,
@@ -3138,6 +3140,7 @@ export function parseMiraConfig(raw: string): MiraConfig {
       const rawNotif = config.notifications as Record<string, unknown>;
       const cleaned: {
         enabled?: boolean;
+        desktop?: boolean;
         events?: Partial<Record<NotificationEventType, boolean>>;
         suppressWhenFocused?: boolean;
         mergeWindowSec?: number;
@@ -3147,6 +3150,9 @@ export function parseMiraConfig(raw: string): MiraConfig {
       } = {};
       if (typeof rawNotif.enabled === "boolean") {
         cleaned.enabled = rawNotif.enabled;
+      }
+      if (typeof rawNotif.desktop === "boolean") {
+        cleaned.desktop = rawNotif.desktop;
       }
       if (
         typeof rawNotif.events === "object" &&
@@ -4097,6 +4103,9 @@ export function serializeMiraConfig(
     const notifOut: Record<string, unknown> = {};
     if (typeof config.notifications.enabled === "boolean") {
       notifOut.enabled = config.notifications.enabled;
+    }
+    if (typeof config.notifications.desktop === "boolean") {
+      notifOut.desktop = config.notifications.desktop;
     }
     if (config.notifications.events) {
       const eventsOut: Record<string, boolean> = {};

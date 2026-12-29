@@ -17,6 +17,7 @@ import {
   SECRETARY_CHANGED_TOPIC,
   SECRETARY_CONTRIBUTION_POINT,
   type AttentionItem,
+  type CommandMetadata,
   type SecretaryAuditEntry,
   type SecretaryBoardSnapshot,
   type SecretaryConfigView,
@@ -74,6 +75,7 @@ import {
   SECRETARY_DRIVING_ACTION_TOOL_NAMES,
   SECRETARY_DRIVING_TOOL_NAMES,
 } from "./driving-tools.ts";
+import { buildSecretaryProductTools, SECRETARY_PRODUCT_TOOL_NAMES } from "./product-tools.ts";
 import { ReportBridge } from "./report-bridge.ts";
 import { SecretaryNotes } from "./secretary-notes.ts";
 import {
@@ -111,6 +113,7 @@ export const SECRETARY_ALLOWED_TOOL_NAMES: readonly string[] = [
   "autopilot_resume",
   "autopilot_clear_scope",
   ...SECRETARY_DRIVING_TOOL_NAMES,
+  ...SECRETARY_PRODUCT_TOOL_NAMES,
   "schedule_add",
   "schedule_list",
   "schedule_remove",
@@ -148,6 +151,8 @@ const SECRETARY_SIDE_EFFECT_TOOLS: Readonly<Record<string, true>> = {
   note_remove: true,
   secretary_profile_propose: true,
   session_clean: true,
+  mira_setting_set: true,
+  mira_notification_channel_set: true,
   ...Object.fromEntries(
     SECRETARY_DRIVING_ACTION_TOOL_NAMES.map((name) => [name, true] as const),
   ),
@@ -185,6 +190,8 @@ export interface SecretaryServiceDeps {
   readonly memory: MemoryService;
   readonly git: GitService;
   readonly listWorkspaces: () => Promise<readonly WorkspaceLookupEntry[]>;
+  readonly listCommands: () => readonly CommandMetadata[];
+  readonly dispatchCommand: (id: string, args: Record<string, unknown>) => Promise<unknown>;
   readonly miraHomeDir?: string;
   readonly stallThresholdMs?: () => number;
   readonly stallPollIntervalMs?: number;
@@ -3053,6 +3060,30 @@ export class SecretaryService {
               .tryGet<{ read(): { readonly language?: unknown } }>("mira.config.store")
               ?.read().language,
           ),
+      }),
+    );
+
+    secretaryTools.push(
+      ...buildSecretaryProductTools({
+        listCommands: this.deps.listCommands,
+        dispatchCommand: this.deps.dispatchCommand,
+        assertUserRequest: (sessionId) => {
+          this.assertEnabled();
+          if (this.isUserInitiatedTurn(sessionId) && !this.isTurnTainted(sessionId)) return;
+          throw new AppError(
+            "SECRETARY_SETTING_USER_ONLY",
+            -32010,
+            "Settings change only on a direct user request, in a turn that has not read web content.",
+          );
+        },
+        recordChange: (originSessionId, targetId, detail) =>
+          this.dispatch.recordAudit({
+            originSessionId,
+            action: "mira_setting_set",
+            targetId,
+            status: "executed",
+            detail,
+          }),
       }),
     );
 

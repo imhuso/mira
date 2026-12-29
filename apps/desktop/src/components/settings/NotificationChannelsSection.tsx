@@ -35,10 +35,12 @@ export function NotificationChannelsSection() {
   const [levels, setLevels] = useState<readonly NotificationLevel[]>(
     DEFAULT_NOTIFICATION_LEVELS,
   );
+  const [desktopEnabled, setDesktopEnabled] = useState(true);
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [savingLevel, setSavingLevel] = useState<NotificationLevel | null>(null);
   const canSetChannels = useConfigKeyWritable("notifications.channels");
+  const canSetDesktop = useConfigKeyWritable("notifications.desktop");
   const canSetLevels = useConfigKeyWritable("notifications.levels");
 
   const loadChannels = useCallback(async () => {
@@ -48,7 +50,7 @@ export function NotificationChannelsSection() {
       return;
     }
     try {
-      const [list, filterRes] = await Promise.all([
+      const [list, filterRes, desktopRes] = await Promise.all([
         client.query<Record<string, never>, NotificationChannelEntry[]>({
           name: "notification.channels",
           params: {},
@@ -59,8 +61,17 @@ export function NotificationChannelsSection() {
             params: {},
           })
           .catch(() => null),
+        client
+          .query<{ key: string }, { value?: unknown }>({
+            name: "config.get",
+            params: { key: "notifications.desktop" },
+          })
+          .catch(() => null),
       ]);
       setChannels(Array.isArray(list) ? list : []);
+      if (typeof desktopRes?.value === "boolean") {
+        setDesktopEnabled(desktopRes.value);
+      }
       if (filterRes && Array.isArray(filterRes.levels)) {
         setLevels(filterRes.levels);
       }
@@ -92,21 +103,12 @@ export function NotificationChannelsSection() {
       const client = getCoreClient();
       if (!client) return;
       setSavingId(channelId);
-      const currentEnabled = channels
-        .filter((c) => c.enabled)
-        .map((c) => c.id);
-      const nextList = nextEnabled
-        ? Array.from(new Set([...currentEnabled, channelId]))
-        : currentEnabled.filter((id) => id !== channelId);
       try {
         await client.dispatch({
-          name: "config.set",
-          payload: {
-            key: "notifications.channels",
-            value: nextList,
-            scope: "global",
-          },
+          name: "notification.channel.set",
+          payload: { channel: channelId, enabled: nextEnabled },
         });
+        if (channelId === "desktop") setDesktopEnabled(nextEnabled);
         setChannels((prev) =>
           prev.map((c) =>
             c.id === channelId ? { ...c, enabled: nextEnabled } : c,
@@ -118,7 +120,7 @@ export function NotificationChannelsSection() {
         setSavingId(null);
       }
     },
-    [channels, t],
+    [t],
   );
 
   const handleToggleLevel = useCallback(
@@ -167,6 +169,25 @@ export function NotificationChannelsSection() {
       </div>
 
       <div className="rounded-[12px] border border-[var(--border)] bg-[var(--surface-raised)]">
+        <div
+          data-setting-id="notifications.desktop"
+          className="flex items-center justify-between gap-4 px-4 py-3"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] font-medium text-[var(--fg)]">
+              {t("settings.layered.notifications.fields.desktop.label")}
+            </div>
+            <p className="mt-0.5 text-[12px] text-[var(--fg-muted)]">
+              {t("settings.layered.notifications.fields.desktop.hint")}
+            </p>
+          </div>
+          <Switch
+            checked={desktopEnabled}
+            disabled={loading || !canSetDesktop || savingId === "desktop"}
+            onCheckedChange={(checked) => void handleToggle("desktop", checked)}
+            aria-label={t("settings.layered.notifications.fields.desktop.label")}
+          />
+        </div>
         {loading ? (
           <div className="px-4 py-3 text-[12.5px] text-[var(--fg-subtle)]">
             {t("common.loading")}

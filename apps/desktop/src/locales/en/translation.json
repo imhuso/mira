@@ -2531,9 +2531,9 @@
         "groups": {
           "general": "Notification Behavior",
           "events": "Notification Events",
-          "channels": "External Notification Channels"
+          "channels": "Notification Channels"
         },
-        "channelsHint": "Status notifications from business plugins and automations are routed to all enabled channel plugins.",
+        "channelsHint": "Turn each channel on or off without affecting the others.",
         "channelsEmpty": "In-app notifications are built in. Other channels are plugins you can install or enable in Plugins.",
         "managePlugins": "Open Plugins",
         "configureChannel": "Configure",
@@ -2569,8 +2569,12 @@
         },
         "fields": {
           "enabled": {
-            "label": "Enable system notifications",
-            "hint": "Send desktop notifications for completed runs, approvals, and stalls."
+            "label": "Enable notifications",
+            "hint": "Master switch. Off stops both popups on the computer and external channels."
+          },
+          "desktop": {
+            "label": "Popups on this computer",
+            "hint": "Off stops system notifications on the computer. Other channels keep working."
           },
           "suppressWhenFocused": {
             "label": "Suppress when focused",
