@@ -19,11 +19,12 @@ import {
   type ModelUsageContext,
   type ModelUsageReport,
 } from "@mira/model-api";
-import type {
-  AgentRuntime,
-  ModelRef,
-  RuntimeModelProviderLoginResult,
-  ThinkingLevel,
+import {
+  RuntimeProviderAuthError,
+  type AgentRuntime,
+  type ModelRef,
+  type RuntimeModelProviderLoginResult,
+  type ThinkingLevel,
 } from "@mira/runtime-api";
 import type { Store } from "@mira/store-api";
 import type {
@@ -76,6 +77,20 @@ export const MODEL_UPDATED_TOPIC = "model.updated";
 export const MODEL_PROVIDER_LOGIN_URL_TOPIC = "model.provider.loginUrl";
 export const MODEL_PROVIDER_LOGIN_PROGRESS_TOPIC = "model.provider.loginProgress";
 
+/** Keeps the runtime's recovery guidance on the wire; other errors pass through. */
+function toProviderAuthAppError(
+  err: unknown,
+  providerId: string,
+  runtimeId: string,
+): unknown {
+  if (!(err instanceof RuntimeProviderAuthError)) return err;
+  return new AppError("MODEL_PROVIDER_AUTH_FAILED", -32004, err.message, {
+    providerId,
+    runtimeId,
+    ...err.failure,
+  });
+}
+
 export type ProviderStatus = "ok" | "offline" | "auth_error" | "unsupported";
 
 export type ProviderStatusCode = ModelProviderStatusCode;
@@ -120,6 +135,8 @@ export interface ProviderView {
   readonly accountSignIn: boolean;
   /** For runtime providers: whether the runtime has a stored credential. */
   readonly runtimeAuth?: boolean;
+  /** Signed-in account (e.g. its email), when the owning runtime reports it. */
+  readonly accountName?: string;
 }
 
 export interface ProviderRefreshResult {
@@ -1465,6 +1482,10 @@ export class ModelService {
               : undefined
           : undefined;
 
+      const accountName = runtimeAuth
+        ? owningRuntime?.modelProviderAccountName?.(rawProviderId)
+        : undefined;
+
       views.push({
         id: provider.id,
         key: providerKey,
@@ -1492,6 +1513,7 @@ export class ModelService {
           : {}),
         accountSignIn: Boolean(provider.accountSignIn),
         ...(runtimeAuth !== undefined ? { runtimeAuth } : {}),
+        ...(accountName ? { accountName } : {}),
       });
     }
     return views;
@@ -1579,13 +1601,13 @@ export class ModelService {
         const result = await runtime.loginModelProvider!(rawProviderId, {
           ...(params.timeoutMs ? { timeoutMs: params.timeoutMs } : {}),
           signal: controller.signal,
-          onAuthorizationUrl: (url) => {
+          onAuthorizationUrl: (url, info) => {
             entry.authorizationUrl = url;
             this.kernel.events.emit(MODEL_PROVIDER_LOGIN_URL_TOPIC, {
               providerId: viewId,
               url,
             });
-            if (params.openBrowser !== false) {
+            if (params.openBrowser !== false && !info?.browserOpened) {
               void Promise.resolve(this.openExternalUrl(url)).catch(
                 () => undefined,
               );
@@ -1617,6 +1639,8 @@ export class ModelService {
             ? { authorizationUrl: entry.authorizationUrl }
             : {}),
         };
+      } catch (err) {
+        throw toProviderAuthAppError(err, viewId, runtime.id);
       } finally {
         if (this.inFlightLogins.get(viewId)?.controller === controller) {
           this.inFlightLogins.delete(viewId);
@@ -1660,7 +1684,11 @@ export class ModelService {
         "Active runtime does not support model provider sign-out",
       );
     }
-    const result = await runtime.logoutModelProvider(rawProviderId);
+    const result = await runtime
+      .logoutModelProvider(rawProviderId)
+      .catch((err: unknown) => {
+        throw toProviderAuthAppError(err, viewId, runtime.id);
+      });
     await this.refreshRuntimeBridge();
     this.kernel.events.emit(MODEL_UPDATED_TOPIC, {
       reason: "provider.auth",
