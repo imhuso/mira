@@ -14,6 +14,7 @@ import type {
 } from "@mira/ui-api";
 import { AppError } from "./errors.ts";
 import { GITHUB_APP_SERVICE_NAME, type GithubAppService } from "./github-app-service.ts";
+import { PROCESS_GUARD_CORE_PID_ENV } from "./process-guard.ts";
 import { shellInvocation } from "./shell.ts";
 import {
   SESSION_SHELL_FINISHED_TOPIC,
@@ -449,6 +450,7 @@ export class UserShellService {
     delete inheritedEnv.MIRA_SESSION_ID;
     delete inheritedEnv.MIRA_AGENT_SESSION_ID;
     delete inheritedEnv.MIRA_USER_SHELL_TOKEN;
+    delete inheritedEnv[PROCESS_GUARD_CORE_PID_ENV];
     const localRunToken =
       input.callerKind === "local" ? randomBytes(24).toString("hex") : undefined;
     if (localRunToken) {
