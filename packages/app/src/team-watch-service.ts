@@ -948,17 +948,21 @@ export class TeamWatchService {
       tracker.hardCapTriggered = true;
       tracker.hardCapStopping = true;
       const msg = `Hard request cap (${hardCap}) reached for "${agent.name}" (${agent.requestCount} requests). All tool calls are now denied except handoff writes under temp/ and \`yield\`. Your only next action: call \`yield\` now with your progress and remaining steps.`;
-      this.emitAlert({
-        agentId: agent.id,
-        agentName: agent.name,
-        parentSessionId: agent.parentSessionId,
-        role: agent.role,
-        rule: "hardCap",
-        severity: "error",
-        enforced: true,
-        message: msg,
-        suggestion: `Agent must call \`yield\` immediately; redispatch if more work is needed.`,
-      });
+      this.emitAlert(
+        {
+          agentId: agent.id,
+          agentName: agent.name,
+          parentSessionId: agent.parentSessionId,
+          role: agent.role,
+          rule: "hardCap",
+          severity: "error",
+          enforced: true,
+          message: msg,
+          suggestion: `Agent must call \`yield\` immediately; redispatch if more work is needed.`,
+        },
+        undefined,
+        { count: agent.requestCount, limit: hardCap },
+      );
       await this.triggerHardCapForceYield(agent, childSessionId, cwd);
       return;
     }
@@ -1009,17 +1013,21 @@ export class TeamWatchService {
     tracker.hardCapStopping = true;
     tracker.hardCapDenials = Math.max(tracker.hardCapDenials + 1, HARD_CAP_DENIALS_STOP_AFTER);
     const msg = `Hard request cap (${hardCap}) reached for "${agent.name}" (${agent.requestCount} requests). The member executed a disallowed tool after the cap, so its turn was aborted.`;
-    this.emitAlert({
-      agentId: agent.id,
-      agentName: agent.name,
-      parentSessionId: agent.parentSessionId,
-      role: agent.role,
-      rule: "hardCap",
-      severity: "error",
-      enforced: true,
-      message: msg,
-      suggestion: "Check the member's handoff file under temp/ and redispatch if more work is needed.",
-    });
+    this.emitAlert(
+      {
+        agentId: agent.id,
+        agentName: agent.name,
+        parentSessionId: agent.parentSessionId,
+        role: agent.role,
+        rule: "hardCap",
+        severity: "error",
+        enforced: true,
+        message: msg,
+        suggestion: "Check the member's handoff file under temp/ and redispatch if more work is needed.",
+      },
+      undefined,
+      { count: agent.requestCount, limit: hardCap },
+    );
     await this.getSessions()
       ?.abort(childSessionId)
       .catch(() => {});

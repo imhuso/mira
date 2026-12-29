@@ -445,7 +445,7 @@ describe("InboxReportCard", () => {
     });
     const report = item({ role: "qa", model: "magpie/group/team-qa", body: "Done" });
     expect(count(renderCard([report]), "质量")).toBe(1);
-    expect(renderCard([{ ...report, model: "openai/gpt-5" }])).toContain("gpt-5");
+    expect(renderCard([{ ...report, model: "openai/gpt-5" }])).toContain("GPT-5");
   });
 
   it("does not repeat a title or message equal to the heading or body", () => {
