@@ -1999,7 +1999,7 @@ export class SecretaryService {
         name: "attention_list",
         label: "List Attention Inbox",
         description:
-          "List pending items in the unified Attention Inbox (approvals, questions, blockers, failed sessions, automation errors).",
+          "List pending items in the unified Attention Inbox (approvals, questions, blockers, failed or stalled sessions, automation errors).",
         readOnlyHint: true,
         toolClass: "read-only",
         inputSchema: {

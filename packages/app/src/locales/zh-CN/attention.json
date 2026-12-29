@@ -25,6 +25,12 @@
       "summary": "队员已达请求上限，主控已停下且无人接手。"
     }
   },
+  "stalled": {
+    "title": "会话已停滞 · {{who}}",
+    "summary": "已 {{minutes}} 分钟无进展",
+    "summaryWithTool": "已 {{minutes}} 分钟无进展，当时正在运行 {{tool}}",
+    "summaryFallback": "长时间未收到新进展"
+  },
   "actions": {
     "tellLead": "交给主控处理",
     "dismiss": "忽略",
@@ -32,6 +38,7 @@
     "discardChanges": "放弃改动",
     "mergeChanges": "合并改动",
     "stopSubagent": "停止子代理",
+    "stopTurn": "停止当前回合",
     "continue": "继续",
     "archive": "归档"
   },
