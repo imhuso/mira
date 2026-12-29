@@ -54,6 +54,7 @@ import {
   MIN_SECRETARY_WIDTH,
   NOTIFICATION_EVENT_TYPES,
   normalizeCodeFontPreference,
+  isRedundantBinding,
   normalizeKeybindingChord,
   normalizePromptCacheRetention,
   isValidPromptCacheIdleMaxMinutes,
@@ -3221,7 +3222,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
       }
       const updated = ctx.getConfigStore().update((cfg) => {
         const nextKb = { ...(cfg.keybindings ?? {}) };
-        if (normalized === DEFAULT_KEYBINDINGS[action]) {
+        if (isRedundantBinding(nextKb, action, normalized)) {
           delete nextKb[action];
         } else {
           nextKb[action] = normalized;

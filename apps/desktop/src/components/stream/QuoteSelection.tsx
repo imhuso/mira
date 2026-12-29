@@ -4,12 +4,15 @@ import { useTranslation } from "react-i18next";
 import { Tooltip } from "../ui/tooltip.tsx";
 import { requestComposerFocus } from "../../lib/composer-focus.ts";
 import { draftScopeFor, updateDraft } from "../../lib/composer-drafts.ts";
-import { formatKeybindingDisplay, matchesKeybindingEvent } from "../../lib/keybindings.ts";
+import {
+  ariaKeyshortcuts,
+  formatKeybindingDisplay,
+  matchesKeybindingEvent,
+} from "../../lib/keybindings.ts";
+import { useKeybindingsStore } from "../../store/keybindings-store.ts";
 import { addQuotes } from "../../lib/quotes.ts";
 import { toast } from "../../store/toast-store.ts";
 import { selectedMessageTexts } from "./quote-selection-dom.ts";
-
-export const QUOTE_SELECTION_CHORD = "Mod+Shift+Y";
 
 interface Picked {
   readonly texts: readonly string[];
@@ -31,6 +34,7 @@ export function QuoteSelection({
 }) {
   const { t } = useTranslation();
   const [picked, setPicked] = useState<Picked | null>(null);
+  const chord = useKeybindingsStore((s) => s.bindings.quoteSelection);
 
   const read = useCallback((): Picked | null => {
     const root = scrollRef.current;
@@ -69,7 +73,7 @@ export function QuoteSelection({
     const root = scrollRef.current;
     const refresh = () => setPicked(read());
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || !matchesKeybindingEvent(event, QUOTE_SELECTION_CHORD)) return;
+      if (event.isComposing || !matchesKeybindingEvent(event, chord)) return;
       const current = read();
       if (!current) return;
       event.preventDefault();
@@ -86,15 +90,15 @@ export function QuoteSelection({
       window.removeEventListener("resize", refresh);
       root?.removeEventListener("scroll", refresh);
     };
-  }, [scrollRef, read, quote]);
+  }, [scrollRef, read, quote, chord]);
 
   if (!picked || picked.sessionId !== sessionId) return null;
   return (
-    <Tooltip content={formatKeybindingDisplay(QUOTE_SELECTION_CHORD)} side="bottom">
+    <Tooltip content={chord ? formatKeybindingDisplay(chord) : t("stream.quote")} side="bottom">
       <button
         type="button"
         data-testid="quote-selection"
-        aria-keyshortcuts="Meta+Shift+Y Control+Shift+Y"
+        aria-keyshortcuts={ariaKeyshortcuts(chord)}
         // Pressing must not collapse the selection being quoted.
         onPointerDown={(event) => event.preventDefault()}
         onMouseDown={(event) => event.preventDefault()}

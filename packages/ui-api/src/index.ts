@@ -626,7 +626,8 @@ export type KeybindingActionId =
   | "quickStartWork"
   | "archiveSession"
   | "pinSession"
-  | "toggleStreamDetail";
+  | "toggleStreamDetail"
+  | "quoteSelection";
 
 export type KeybindingsMap = Readonly<Partial<Record<KeybindingActionId, string>>>;
 

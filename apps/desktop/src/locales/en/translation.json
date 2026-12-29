@@ -2192,6 +2192,7 @@
       "recording": "Press keys…",
       "resetOne": "Reset to default",
       "resetAll": "Reset all",
+      "unbound": "Not set",
       "groups": {
         "workspace": "Sessions & Models",
         "navigation": "Panels & Navigation",
@@ -2233,6 +2234,10 @@
         "recentSession": {
           "label": "Switch to recent thread",
           "desc": "Press once for the previous thread; hold the modifier and press again to pick from recent ones"
+        },
+        "quoteSelection": {
+          "label": "Quote selected text",
+          "desc": "Quote the text selected in a message into the composer"
         },
         "historySearch": {
           "label": "Search prompt history",
@@ -5873,7 +5878,8 @@
     "inFlightSummary": "{{count}} running"
   },
   "recentSessions": {
-    "title": "Recent threads"
+    "title": "Recent threads",
+    "hint": "Release {{key}} to switch · Esc to cancel"
   },
   "sessionSwitcher": {
     "title": "Quick Session Switcher",
@@ -7008,7 +7014,6 @@
     },
     "items": {
       "findInThread": "Find in current thread",
-      "quoteSelection": "Quote selected text",
       "pinThread": "Pin / unpin current thread",
       "archiveThread": "Archive current thread",
       "sendOrNewline": "Send / new line",

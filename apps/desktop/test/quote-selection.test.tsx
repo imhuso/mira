@@ -12,6 +12,8 @@ import {
   saveComposerDraft,
   updateDraft,
 } from "../src/lib/composer-drafts.ts";
+import { DEFAULT_KEYBINDINGS } from "../src/lib/keybindings.ts";
+import { useKeybindingsStore } from "../src/store/keybindings-store.ts";
 import {
   addQuotes,
   formatQuotedPrompt,
@@ -155,11 +157,25 @@ describe("selecting message text", () => {
     fireEvent.click(entry()!);
     expect(entry()).toBeNull();
     pick();
-    fireEvent.keyDown(window, { key: "Y", code: "KeyY", shiftKey: true, ctrlKey: true, metaKey: false, isComposing: true });
+    fireEvent.keyDown(window, { key: "j", code: "KeyJ", ctrlKey: true, isComposing: true });
     expect(readDraft("session:a").quotes).toHaveLength(1);
     const mac = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
-    fireEvent.keyDown(window, { key: "Y", code: "KeyY", shiftKey: true, ctrlKey: !mac, metaKey: mac });
-    expect(readDraft("session:a").quotes.map((q) => q.text)).toEqual(["Mine", "Mine"]);
+    fireEvent.keyDown(window, { key: "j", code: "KeyJ", ctrlKey: !mac, metaKey: mac });
+    // Without a selection the key is left to whatever else wants it.
+    expect(fireEvent.keyDown(window, { key: "j", code: "KeyJ", ctrlKey: !mac, metaKey: mac })).toBe(true);
+    // A rebound key takes over, along with the button's description of it.
+    act(() =>
+      useKeybindingsStore.setState({
+        bindings: { ...DEFAULT_KEYBINDINGS, quoteSelection: "Alt+Q" },
+      }),
+    );
+    pick();
+    expect(entry()!.getAttribute("aria-keyshortcuts")).toBe("Alt+Q");
+    fireEvent.keyDown(window, { key: "j", code: "KeyJ", ctrlKey: !mac, metaKey: mac });
+    expect(readDraft("session:a").quotes).toHaveLength(2);
+    expect(fireEvent.keyDown(window, { key: "q", code: "KeyQ", altKey: true })).toBe(false);
+    act(() => useKeybindingsStore.setState({ bindings: { ...DEFAULT_KEYBINDINGS } }));
+    expect(readDraft("session:a").quotes.map((q) => q.text)).toEqual(["Mine", "Mine", "Mine"]);
     expect(readDraft("session:b").quotes).toEqual([]);
   });
 });

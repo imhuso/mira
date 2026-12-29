@@ -30,7 +30,6 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { QUOTE_SELECTION_CHORD } from "./stream/QuoteSelection.tsx";
 import { cn } from "../lib/cn.ts";
 import {
   formatKeybindingDisplay,
@@ -103,7 +102,8 @@ export function ShortcutsCheatsheetModal({
     fn();
   };
 
-  const fmt = (chord: string) => formatKeybindingDisplay(chord, mac);
+  const fmt = (chord: string) =>
+    chord ? formatKeybindingDisplay(chord, mac) : t("settings.shortcuts.unbound");
 
   const leftSections: readonly CheatsheetSection[] = [
     {
@@ -126,8 +126,8 @@ export function ShortcutsCheatsheetModal({
         {
           id: "quoteSelection",
           icon: TextQuote,
-          label: t("shortcutsModal.items.quoteSelection"),
-          keys: [fmt(QUOTE_SELECTION_CHORD)],
+          label: t("settings.shortcuts.actions.quoteSelection.label"),
+          keys: [fmt(keybindings.quoteSelection)],
         },
         {
           id: "sessionSwitcher",
