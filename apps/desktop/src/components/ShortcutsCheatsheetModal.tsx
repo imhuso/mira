@@ -129,6 +129,12 @@ export function ShortcutsCheatsheetModal({
           onRun: () => runAndClose(onOpenSessionSwitcher),
         },
         {
+          id: "recentSession",
+          icon: History,
+          label: t("settings.shortcuts.actions.recentSession.label"),
+          keys: [fmt(keybindings.recentSession)],
+        },
+        {
           id: "historySearch",
           icon: History,
           label: t("settings.shortcuts.actions.historySearch.label"),

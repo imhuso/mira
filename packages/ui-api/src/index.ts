@@ -612,6 +612,7 @@ export type KeybindingActionId =
   | "commandPalette"
   | "shortcutsHelp"
   | "sessionSwitcher"
+  | "recentSession"
   | "historySearch"
   | "toggleSidebar"
   | "toggleInspector"
