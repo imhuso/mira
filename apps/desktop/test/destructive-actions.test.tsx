@@ -362,6 +362,7 @@ describe("resetting the deduplication ledger", () => {
     name: "Triage",
     source: { id: "github.issues", config: {} },
     policy: { maxItemsPerRun: 3 },
+    state: { consecutiveFailures: 0, baselineDone: true },
   } as unknown as AutomationView;
   const runs = [
     { id: "r1", items: [{ key: "i1", title: "One" }, { key: "prompt", title: "Prompt" }] },
