@@ -2501,9 +2501,9 @@
         "groups": {
           "general": "通知行为",
           "events": "通知事件",
-          "channels": "外部通知渠道"
+          "channels": "通知渠道"
         },
-        "channelsHint": "业务插件与自动化的状态通知将统一转发至已启用的外部通道插件，可同时开启多个。",
+        "channelsHint": "每个渠道可以单独开关，互不影响。",
         "channelsEmpty": "应用内通知已内置。其他通知渠道以插件形式提供，可在插件管理中安装或启用。",
         "managePlugins": "前往插件管理",
         "configureChannel": "配置",
@@ -2539,8 +2539,12 @@
         },
         "fields": {
           "enabled": {
-            "label": "启用系统通知",
-            "hint": "任务完成、等待审批或异常停滞时发送桌面通知。"
+            "label": "启用通知",
+            "hint": "总开关，关闭后电脑弹窗和外部渠道都不再发送。"
+          },
+          "desktop": {
+            "label": "电脑弹窗",
+            "hint": "关闭后电脑不再弹出系统通知，其他渠道照常。"
           },
           "suppressWhenFocused": {
             "label": "当前会话聚焦时静音",

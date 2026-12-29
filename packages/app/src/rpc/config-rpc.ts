@@ -334,6 +334,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
             "promptCache.idleMaxMinutes": promptCache.idleMaxMinutes,
             notifications: notif,
             "notifications.enabled": notif.enabled,
+            "notifications.desktop": notif.desktop,
             "notifications.events.needsInput": notif.events.needsInput,
             "notifications.events.done": notif.events.done,
             "notifications.events.error": notif.events.error,

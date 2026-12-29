@@ -389,6 +389,53 @@ describe("P5 Secretary Orchestration, Tool Allowlist & Proposals", () => {
         expect(SECRETARY_ALLOWED_TOOL_NAMES).toContain(name);
       }
 
+      // Mira settings: readable any time, changeable only in a turn the user started
+      const runTool = async (name: string, args: Record<string, unknown>) => {
+        const res = await secOpts.tools!.find((t) => t.name === name)!.execute(
+          { id: `call_${name}`, arguments: args },
+          { sessionId: opened.sessionId },
+        );
+        const part = res.content[0] as { type: "text"; text: string };
+        return { isError: res.isError === true, data: JSON.parse(part.text) };
+      };
+      const popups = async () =>
+        ((await router.dispatch("config.get", { key: "notifications.desktop" })) as { value: unknown })
+          .value;
+      const help = await runTool("mira_help", { query: "关闭电脑通知" });
+      expect(help.data.settings).toContainEqual(
+        expect.objectContaining({ key: "notifications.desktop", currentValue: true }),
+      );
+      const themeHelp = await runTool("mira_help", { query: "colorTheme" });
+      expect(themeHelp.data.settings[0]).toMatchObject({ key: "colorTheme", youCanChange: true });
+      expect((await runTool("mira_help", {})).isError).toBe(false);
+
+      const popupsOff = { channel: "desktop", enabled: false };
+      expect((await runTool("mira_notification_channel_set", popupsOff)).isError).toBe(true);
+      expect(await popups()).toBe(true);
+
+      kernel.events.emit("session.user_prompt", {
+        sessionId: opened.sessionId,
+        text: "关掉电脑通知",
+        source: "user",
+      });
+      expect((await runTool("mira_notification_channel_set", popupsOff)).isError).toBe(false);
+      expect(await popups()).toBe(false);
+      expect(
+        (await runTool("mira_notification_channel_set", { channel: "nope", enabled: true })).isError,
+      ).toBe(true);
+      expect((await runTool("mira_setting_set", { key: "theme", value: "dark" })).data).toMatchObject({
+        key: "theme",
+        value: "dark",
+      });
+      expect(
+        (await runTool("mira_setting_set", { key: "permissionMode", value: "turbo" })).isError,
+      ).toBe(true);
+      kernel.events.emit("session.event", {
+        sessionId: opened.sessionId,
+        event: { type: "turn.end", reason: "done" },
+      });
+      expect((await runTool("mira_setting_set", { key: "theme", value: "light" })).isError).toBe(true);
+
       // 3. Invoke Secretary's `session_create` tool while the user is present on an untrusted project -> pending proposal
       const createTool = secOpts.tools!.find((t) => t.name === "session_create")!;
       mock.setAutoCompletePrompts(false);

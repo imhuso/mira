@@ -1513,6 +1513,8 @@ export const DEFAULT_NOTIFICATION_LEVELS: readonly NotificationLevel[] = [
 
 export interface NotificationsConfig {
   readonly enabled: boolean;
+  /** Popups on the computer; off leaves external channels untouched. Omitted means on. */
+  readonly desktop?: boolean;
   readonly events: Readonly<Record<NotificationEventType, boolean>>;
   readonly suppressWhenFocused: boolean;
   readonly mergeWindowSec: number;

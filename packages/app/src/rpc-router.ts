@@ -902,6 +902,9 @@ export class CoreRpcRouter {
         memory: this.memory,
         git: this.git,
         listWorkspaces: () => this.listWorkspaces(),
+        listCommands: () => this.commands.list(),
+        dispatchCommand: (command, args) =>
+          this.dispatch(command, args, { kind: "local" }),
         ...(options?.headless ? { stallPollIntervalMs: 0 } : {}),
       });
     if (!kernel.services.has(SECRETARY_SERVICE_NAME)) {
