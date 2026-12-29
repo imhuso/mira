@@ -489,6 +489,7 @@ const PI_CAPABILITIES: RuntimeCapabilities = {
   sessionResume: true,
   thinkingStream: true,
   approvalCallback: true,
+  approvalDenyReason: true,
   mcp: true,
   modelSwitching: true,
   modelProviders: true,

@@ -4449,7 +4449,24 @@
     "allowOnce": "仅批准本次",
     "allowSession": "本会话允许 {{name}}",
     "allowSessionShort": "本会话允许",
-    "allowAlways": "始终允许 {{name}}",
+    "allowAlways": "始终允许此网站",
+    "allowSiteForNow": "暂时允许此网站",
+    "effect": {
+      "once": {
+        "tool": "仅这一次调用",
+        "request": "仅这一次请求",
+        "site": "允许此网站，直到 Agent 的浏览器关闭"
+      },
+      "session": "本会话不再询问 {{name}}（最迟到应用重启）；高风险调用仍会询问",
+      "agentSession": "此子代理不再询问 {{name}}（最迟到应用重启）；高风险调用仍会询问",
+      "always": "对所有项目长期生效，直到手动删除",
+      "deny": {
+        "tool": "仅拦下这一次调用",
+        "request": "仅拒绝这一次请求",
+        "site": "拦截此网站，直到 Agent 的浏览器关闭"
+      },
+      "instruct": "拦下这次调用，并告诉 Agent 怎么改"
+    },
     "instructInstead": "补充指示",
     "reasonPlaceholder": "告诉 Agent 怎么改（回车发送并继续本轮）…",
     "sendInstruction": "发送指示",
@@ -4477,8 +4494,7 @@
       "subagent": "调用子代理",
       "mcp": "调用 {{name}}",
       "other": "执行 {{name}}"
-    },
-    "rememberForRepo": "本仓库以后不再询问此规则"
+    }
   },
   "errorBoundary": {
     "title": "界面出错了",

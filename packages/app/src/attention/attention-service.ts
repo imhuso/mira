@@ -8,6 +8,7 @@ import {
   type AgentAttentionReason,
   type AttentionAction,
   type AttentionAlertLike,
+  type ApprovalEffects,
   type AttentionChangedPayload,
   type AttentionItem,
   type AttentionKind,
@@ -108,7 +109,9 @@ function summarizeApprovalDetail(rec: PendingApprovalRecord): {
       text = cmd.trim();
     }
     try {
-      detailStr = JSON.stringify(rec.detail);
+      detailStr = JSON.stringify(rec.detail, (key, value) =>
+        key === "approvalGrant" || key === "approvalNoteDropped" ? undefined : value,
+      );
     } catch {
       detailStr = undefined;
     }
@@ -636,17 +639,22 @@ export class AttentionService {
             },
             primary: true,
           },
-          {
-            id: "allow_session",
-            label: "本会话允许",
-            command: "session.respond",
-            params: {
-              sessionId: rec.sessionId,
-              requestId: rec.id,
-              kind: "allow",
-              scope: "session",
-            },
-          },
+          // Offered only where a session grant differs from allowing once.
+          ...((rec.detail as ApprovalEffects | undefined)?.approvalGrant
+            ? []
+            : [
+                {
+                  id: "allow_session",
+                  label: "本会话允许",
+                  command: "session.respond",
+                  params: {
+                    sessionId: rec.sessionId,
+                    requestId: rec.id,
+                    kind: "allow",
+                    scope: "session",
+                  },
+                },
+              ]),
           {
             id: "deny",
             label: "拒绝",

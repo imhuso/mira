@@ -18,6 +18,8 @@ export interface RuntimeCapabilities {
   readonly sessionResume: boolean;
   readonly thinkingStream: boolean;
   readonly approvalCallback: boolean;
+  /** Whether the reason given with a deny decision reaches the model. */
+  readonly approvalDenyReason?: boolean;
   readonly mcp: boolean;
   readonly modelSwitching: boolean;
   readonly modelProviders: boolean;

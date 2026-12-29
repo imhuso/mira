@@ -320,6 +320,7 @@ export class BrowserService {
             action: t("browser.allowAccessAction", { origin: req.origin }),
             detail: {
               tool: "browser",
+              approvalGrant: "site",
               origin: req.origin,
               url: scrubSensitiveUrl(req.url),
               summary: req.origin,
