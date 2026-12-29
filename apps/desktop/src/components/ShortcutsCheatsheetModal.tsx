@@ -116,6 +116,12 @@ export function ShortcutsCheatsheetModal({
           onRun: () => runAndClose(onOpenCommandPalette),
         },
         {
+          id: "findInThread",
+          icon: Search,
+          label: t("shortcutsModal.items.findInThread"),
+          keys: [fmt("Mod+F")],
+        },
+        {
           id: "sessionSwitcher",
           icon: ListFilter,
           label: t("settings.shortcuts.actions.sessionSwitcher.label"),

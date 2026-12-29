@@ -1943,3 +1943,12 @@ svg g.status-arc-spin {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Find in thread: every match, then the one the reader is on. */
+::highlight(thread-find) {
+  background-color: color-mix(in srgb, var(--warning) 30%, transparent);
+}
+::highlight(thread-find-current) {
+  background-color: var(--warning);
+  color: var(--bg);
+}

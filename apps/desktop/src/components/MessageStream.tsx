@@ -84,6 +84,7 @@ import {
   shouldShowInlineOutcomeBanner,
 } from "./stream/OutcomeBanner.tsx";
 import { RetryBanner } from "./stream/RetryBanner.tsx";
+import { ThreadFind } from "./stream/ThreadFind.tsx";
 import { TurnRail } from "./stream/TurnRail.tsx";
 import { StreamDisclosureProvider, StreamRowResizeContext } from "./stream/stream-disclosure-context.tsx";
 import {
@@ -872,6 +873,19 @@ export const MessageStream = memo(function MessageStream() {
     setAwayFromBottom(true);
     void loadOlderHistory(activeSessionId);
   }, [activeSessionId, historyCursor?.hasMore, historyCursor?.loadingOlder, loadOlderHistory]);
+  const jumpToFoundRow = useCallback(
+    (index: number) => {
+      handleUserScrollInterrupt();
+      followingRef.current = false;
+      setAwayFromBottom(true);
+      virtualizer.scrollToIndex(index, { align: "center" });
+    },
+    [handleUserScrollInterrupt, virtualizer],
+  );
+  const firstVisibleRow = useCallback(
+    () => virtualizer.range?.startIndex ?? 0,
+    [virtualizer],
+  );
   const contentSig = `${activeSessionId ?? ""}:${messages.length}:${lastMessage?.id ?? ""}:${lastTextLen}:${lastThinkingLen}:${lastToolCallsCount}:${lastToolDoneCount}`;
 
   // Synchronously lock scrollTop before paint so streaming line wraps never bounce 1 frame.
@@ -1650,6 +1664,20 @@ export const MessageStream = memo(function MessageStream() {
         </div>
 
         <TurnRail turns={turns} activeTurnIndex={activeTurnIndex} onSelectTurn={handleSelectTurn} />
+        {activeSessionId && (
+          <ThreadFind
+            key={activeSessionId}
+            sessionKey={streamKey}
+            messages={messages}
+            scrollerRef={scrollContainerRef}
+            firstVisibleIndex={firstVisibleRow}
+            onJump={jumpToFoundRow}
+            hasOlder={historyCursor?.hasMore ?? false}
+            loadingOlder={historyCursor?.loadingOlder ?? false}
+            earliestSeq={historyCursor?.earliestSeq}
+            onLoadOlder={handleLoadOlderHistory}
+          />
+        )}
 
         {/* Floating "↓ New content" pill when user scrolls up */}
         {awayFromBottom && !activePending && (
