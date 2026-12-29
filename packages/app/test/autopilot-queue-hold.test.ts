@@ -302,7 +302,7 @@ function createHarness(options: QueueHarnessOptions = {}): QueueHarness {
       command: string,
       args: Record<string, unknown>,
     ) => Promise<unknown>,
-    isEnglish: () => options.isEnglish === true,
+    getLanguage: () => (options.isEnglish === true ? "en" : "zh-CN"),
     now,
     hasCommand: () => true,
     issueWatchIntervalMs: 0,

@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageBody } from "../src/components/stream/MessageBody.tsx";
 import { i18n } from "../src/i18n/index.ts";
 import { resolveToolPresentation } from "../src/lib/tool-presentation.ts";
 import { reconstructFromHistoryEvents } from "../src/store/session/stream-reducers.ts";
 import type { ChatMessage } from "../src/store/session/types.ts";
-import { useSessionStore } from "../src/store/session-store.ts";
+import { getCoreClient, useSessionStore } from "../src/store/session-store.ts";
 
 const original = useSessionStore.getState();
 const START = 1_000_000;
@@ -92,18 +92,88 @@ describe("model wait indicator", () => {
     expect(notice()).toBeNull();
   });
 
-  it("stop all dispatches a cascading abort including background jobs", async () => {
-    const abortSession = vi.fn(async () => {});
-    useSessionStore.setState({ abortSession });
-    vi.setSystemTime(START + 20_000);
-    render(view(turn()));
-    await act(async () => {
-      fireEvent.click(notice()!);
+  describe("stop all", () => {
+    const stopOptions = { cascade: true, jobs: true, throwOnError: true };
+    const agent = (id: string, parentSessionId: string, status: string) => ({
+      id,
+      parentSessionId,
+      childSessionId: `child-${id}`,
+      status,
     });
-    expect(abortSession).toHaveBeenCalledWith("s1", {
-      cascade: true,
-      jobs: true,
-      throwOnError: true,
+    const job = (id: string, sessionId: string, patch: object = {}) => ({
+      id,
+      sessionId,
+      kind: "job",
+      status: "running",
+      ...patch,
+    });
+
+    async function clickStopAll(query: (name: string) => Promise<unknown>) {
+      const abortSession = vi.fn(async () => {});
+      vi.spyOn(getCoreClient(), "query").mockImplementation(((q: { name: string }) =>
+        query(q.name)) as never);
+      useSessionStore.setState({ abortSession });
+      vi.setSystemTime(START + 20_000);
+      render(view(turn()));
+      await act(async () => {
+        fireEvent.click(notice()!);
+      });
+      return abortSession;
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("stops at once when nothing else is running", async () => {
+      const abortSession = await clickStopAll(async (name) =>
+        name === "session.jobs" ? { jobs: [job("j1", "other")] } : [agent("a", "s1", "idle")],
+      );
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(abortSession).toHaveBeenCalledWith("s1", stopOptions);
+    });
+
+    it("lists the subagents and jobs of the session tree and stops only after confirming", async () => {
+      const abortSession = await clickStopAll(async (name) =>
+        name === "session.jobs"
+          ? {
+              jobs: [
+                job("j1", "s1"),
+                job("j2", "child-a"),
+                job("j3", "child-b"),
+                job("finished", "s1", { status: "done" }),
+                job("service", "s1", { kind: "service", status: "ready" }),
+                job("elsewhere", "other"),
+              ],
+            }
+          : [
+              agent("a", "s1", "running"),
+              agent("b", "child-a", "queued"),
+              agent("c", "s1", "idle"),
+              agent("d", "other", "running"),
+            ],
+      );
+      const dialog = within(screen.getByRole("alertdialog"));
+      expect(dialog.getByText(i18n.t("stream.stopAllAgents", { count: 2 }))).toBeTruthy();
+      expect(dialog.getByText(i18n.t("stream.stopAllJobs", { count: 3 }))).toBeTruthy();
+      expect(abortSession).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.click(dialog.getByRole("button", { name: i18n.t("stream.stopAll") }));
+      });
+      expect(abortSession).toHaveBeenCalledTimes(1);
+      expect(abortSession).toHaveBeenCalledWith("s1", stopOptions);
+    });
+
+    it("still asks when Core does not report the numbers in time", async () => {
+      const abortSession = await clickStopAll(() => new Promise(() => {}));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(screen.getByRole("alertdialog").textContent).toContain(
+        i18n.t("stream.stopAllConfirmUnknown"),
+      );
+      expect(abortSession).not.toHaveBeenCalled();
     });
   });
 

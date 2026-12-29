@@ -80,7 +80,7 @@ import { SessionRunningBackdrop, StatusDot } from "./ui/status-dot.tsx";
 import { Tooltip } from "./ui/tooltip.tsx";
 import { formatAgentReason, humanizeReportNoticeText } from "../lib/inbox-report-format.ts";
 import { formatAgentTermination } from "../lib/agent-reasons.ts";
-import { humanizeError } from "../lib/humanize-error.ts";
+import { formatUserError, humanizeError } from "../lib/humanize-error.ts";
 
 import {
   cleanAssignmentText,
@@ -169,7 +169,6 @@ function findPendingApprovalForAgent(
 
 export const AgentHubDrawer = memo(function AgentHubDrawer() {
   const { t, i18n } = useTranslation();
-  const isZhLocale = (i18n.resolvedLanguage ?? i18n.language ?? "").startsWith("zh");
   const hubOpen = useAgentHubStore((s) => s.hubOpen);
   const closeHub = useAgentHubStore((s) => s.closeHub);
   const filter = useAgentHubStore((s) => s.hubFilter);
@@ -211,7 +210,8 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
   const sessionTitles = useSessionStore((s) => s.sessionTitles);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const selectSession = useSessionStore((s) => s.selectSession);
-  const compact = useLayoutMode() === "compact";
+  const layoutMode = useLayoutMode();
+  const compact = layoutMode === "compact";
   const respondApproval = useSessionStore((s) => s.respondApproval);
   const approvalsBySession = useSessionStore((s) =>
     hubOpen ? s.approvalsBySession : EMPTY_APPROVALS,
@@ -240,8 +240,12 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
   const [dismissingAll, setDismissingAll] = useState(false);
   const [dismissingId, setDismissingId] = useState<string | null>(null);
   const [now, setNow] = useState<number>(() => Date.now());
+  const [abortingFlow, setAbortingFlow] = useState(false);
   const [confirm, setConfirm] = useState<
-    { kind: "kill"; agent: AgentRecordView } | { kind: "stopAll" } | null
+    | { kind: "kill"; agent: AgentRecordView }
+    | { kind: "stopAll" }
+    | { kind: "abortFlow"; runId: string; goal: string }
+    | null
   >(null);
   // Kept after closing so the dialog copy stays stable during its exit motion.
   const [takeoverAgent, setTakeoverAgent] = useState<AgentRecordView | null>(null);
@@ -572,7 +576,7 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
     const sameAsName = roleLabel.toLowerCase() === agent.name.trim().toLowerCase();
     const activity = humanizeReportNoticeText(
       activityByAgentId[agent.id]?.text ?? agent.lastActivity ?? "",
-      isZhLocale,
+      t,
     );
     const assignment = cleanAssignmentText(agent.assignment);
     const active = isAgentEffectivelyActive(agent);
@@ -1254,7 +1258,9 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
                         <IconButton
                           small
                           label={t("agentHub.abortFlow")}
-                          onClick={() => void abortTeamRun(run.id)}
+                          onClick={() =>
+                            setConfirm({ kind: "abortFlow", runId: run.id, goal: run.goal })
+                          }
                         >
                           <Square className="size-3" strokeWidth={1.5} />
                         </IconButton>
@@ -2005,7 +2011,7 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
                     const assignmentText = cleanAssignmentText(agent.assignment);
                     const liveActivityText = humanizeReportNoticeText(
                       activityByAgentId[agent.id]?.text ?? agent.lastActivity ?? "",
-                      isZhLocale,
+                      t,
                     );
                     const showLiveActivity =
                       Boolean(liveActivityText) &&
@@ -2043,7 +2049,7 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
                         reasonCode: agent.stalled ? agent.reasonCode : undefined,
                         reasonParams: agent.reasonParams,
                       }) ??
-                      (alert ? humanizeReportNoticeText(alert.message, isZhLocale) : undefined) ??
+                      (alert ? humanizeReportNoticeText(alert.message, t) : undefined) ??
                       t("agentHub.attention.stalledFallback");
                     const durationMs = Math.max(
                       0,
@@ -2758,28 +2764,57 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
       />
       <ConfirmDialog
         open={confirm !== null}
+        // Outside `wide` the hub is a modal sheet / drawer the dialog has to stack on.
+        nested={layoutMode !== "wide"}
         title={
           confirm?.kind === "kill"
             ? t("agentHub.killConfirmTitle", { name: confirm.agent.name })
-            : t("agentHub.stopAllConfirmTitle", { count: activeCount })
+            : confirm?.kind === "abortFlow"
+              ? t("agentHub.abortFlowConfirmTitle")
+              : t("agentHub.stopAllConfirmTitle", { count: activeCount })
         }
         description={
           confirm?.kind === "kill"
             ? t("agentHub.killConfirmDesc")
-            : t("agentHub.stopAllConfirmDesc")
+            : confirm?.kind === "abortFlow"
+              ? t("agentHub.abortFlowConfirmDesc", { goal: confirm.goal })
+              : t("agentHub.stopAllConfirmDesc")
         }
         confirmLabel={
-          confirm?.kind === "kill" ? t("agentHub.kill") : t("agentHub.stopAll", { count: activeCount })
+          confirm?.kind === "kill"
+            ? t("agentHub.kill")
+            : confirm?.kind === "abortFlow"
+              ? t("agentHub.abortFlow")
+              : t("agentHub.stopAll", { count: activeCount })
         }
         cancelLabel={t("common.cancel")}
-        busy={stoppingAll}
+        busy={stoppingAll || abortingFlow}
         onCancel={() => setConfirm(null)}
         onConfirm={() => {
           const c = confirm;
+          if (c?.kind === "abortFlow") {
+            if (abortingFlow) return;
+            const status = teamRuns.find((r) => r.id === c.runId)?.status;
+            if (status !== "running" && status !== "waiting_gate") {
+              // Ended while the dialog was open: aborting now would overwrite its result.
+              setConfirm(null);
+              return;
+            }
+            setAbortingFlow(true);
+            void abortTeamRun(c.runId)
+              .then(() => setConfirm(null))
+              .catch((err: unknown) => {
+                toast.error(formatUserError(err, t));
+              })
+              .finally(() => setAbortingFlow(false));
+            return;
+          }
           setConfirm(null);
           if (!c) return;
           if (c.kind === "kill") {
-            void killAgent(c.agent.id);
+            void killAgent(c.agent.id).catch((err: unknown) => {
+              toast.error(formatUserError(err, t));
+            });
             return;
           }
           const activeIds = scopedAgents
@@ -2792,7 +2827,11 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
               ? { sessionId: activeRootSessionId }
               : {}),
             agentIds: activeIds,
-          }).finally(() => setStoppingAll(false));
+          })
+            .catch((err: unknown) => {
+              toast.error(formatUserError(err, t));
+            })
+            .finally(() => setStoppingAll(false));
         }}
       />
       <TakenOverRedispatchDialog

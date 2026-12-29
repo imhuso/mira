@@ -122,6 +122,14 @@ import {
   resolvePromptLanguage,
   type PromptTemplateRegistry,
 } from "./config/prompt-registry.ts";
+import { createScopedTranslator } from "./i18n/index.ts";
+import sessionEnCatalog from "./locales/en/session.json";
+import sessionZhCnCatalog from "./locales/zh-CN/session.json";
+
+const SESSION_LOCALE_CATALOGS = {
+  en: sessionEnCatalog,
+  "zh-CN": sessionZhCnCatalog,
+} as const;
 import {
   GitService,
   WORKTREE_TRASH_DIR,
@@ -351,7 +359,6 @@ import {
   resolveWorktreeCleanupConfig,
   type MiraConfigStore,
   type SmartShakeMode,
-  isEnglishUiLanguage,
   type ResolvedSessionExperienceConfig,
 } from "./mira-config.ts";
 import { RuntimeService } from "./runtime-service.ts";
@@ -410,7 +417,6 @@ import {
   matchHardGate,
   requiresApprovalForToolClass,
   SECRET_READ_CONFIG_GUIDANCE_EN,
-  SECRET_READ_CONFIG_GUIDANCE_ZH,
 } from "./tool-permissions.ts";
 import {
   REPORT_OUTCOME_TOOL_DEFINITION,
@@ -1552,16 +1558,80 @@ function extractSessionMetadataPrBase(
 }
 
 /** Structured system notice so UIs can localize title and list instead of showing the lead-facing English text. */
-export interface SessionInboxNotice {
-  readonly code: "agentsResumed" | "agentsInterrupted" | "agentsWaitingOnLead";
-  readonly agents: readonly {
-    readonly id: string;
-    readonly name: string;
-    readonly role?: string;
-    readonly state?: "running" | "queued" | "aborted";
-    readonly detail?: string;
-  }[];
+export interface SessionInboxNoticeAgent {
+  readonly id: string;
+  readonly name: string;
+  readonly role?: string;
+  readonly state?: "running" | "queued" | "aborted";
+  readonly detail?: string;
 }
+
+export interface SessionInboxNoticeParamsMap {
+  readonly contextHandoff: {
+    readonly usageTokens: number;
+    readonly thresholdTokens?: number;
+    readonly usagePercent?: number;
+    readonly thresholdPercent?: number;
+    readonly contextWindow?: number;
+  };
+  readonly agentStalled: {
+    readonly minutes: number;
+    readonly limitMinutes: number;
+  };
+  readonly agentWaitingExternal: {
+    readonly minutes: number;
+    readonly limitMinutes: number;
+  };
+  readonly silenceWatch: {
+    readonly level: string;
+    readonly deliveryTarget?: string;
+    readonly missing: readonly {
+      readonly kind: string;
+      readonly roles: readonly string[];
+    }[];
+  };
+  readonly verifierTerminated: {
+    readonly missingKind: string;
+  };
+  readonly watchAlert: {
+    readonly rule: string;
+    readonly enforced: boolean;
+    readonly count?: number;
+    readonly limit?: number;
+  };
+}
+
+export type SessionInboxNotice =
+  | {
+      readonly code: "agentsResumed" | "agentsInterrupted" | "agentsWaitingOnLead";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params?: never;
+    }
+  | {
+      readonly code: "contextHandoff";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["contextHandoff"];
+    }
+  | {
+      readonly code: "agentStalled" | "agentWaitingExternal";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["agentStalled"];
+    }
+  | {
+      readonly code: "silenceWatch";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["silenceWatch"];
+    }
+  | {
+      readonly code: "verifierTerminated";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["verifierTerminated"];
+    }
+  | {
+      readonly code: "watchAlert";
+      readonly agents: readonly SessionInboxNoticeAgent[];
+      readonly params: SessionInboxNoticeParamsMap["watchAlert"];
+    };
 
 export interface SessionInboxDeliveryItemMeta {
   readonly id: string;
@@ -1577,6 +1647,7 @@ export interface SessionInboxDeliveryItemMeta {
   readonly childSessionId?: string;
   readonly refUrl?: string;
   readonly truncated?: boolean;
+  readonly originalChars?: number;
   readonly reportedEarly?: boolean;
   readonly completed?: boolean;
   /** Chinese reason for the lead's context; UIs render `reasonCode` + `reasonParams` via i18n. */
@@ -3717,11 +3788,8 @@ export class SessionService {
   }
 
   private sendOutcomeReminder(managed: ManagedSession, turn: MissingOutcomeTurnInfo): void {
-    const configStore = this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
     const text =
-      resolvePromptLanguage(configStore?.read().language) === "en"
-        ? "Your last turn ended without a reported result. Check the actual state, then: if everything is finished, call `report_outcome` with `done`; if work remains, finish it first and then report; if only the user can unblock it, report `needs_user` or `blocked` and say exactly what is needed. Do not repeat a conclusion you already gave."
-        : "上一轮结束时没有汇报结果。请核对实际状态：已全部完成，调用 `report_outcome` 标记 `done`；还没做完，先继续做完再汇报；确实只有用户才能解决，标记 `needs_user` 或 `blocked` 并写明需要什么。已经给出过的结论不要重复。";
+      "Your last turn ended without a reported result. Check the actual state, then: if everything is finished, call `report_outcome` with `done`; if work remains, finish it first and then report; if only the user can unblock it, report `needs_user` or `blocked` and say exactly what is needed. Do not repeat a conclusion you already gave.";
     // The turn end kept the session `running` so nobody acted on a gap between the two turns.
     managed.status = "idle";
     try {
@@ -4492,11 +4560,10 @@ export class SessionService {
     return {
       presence: away ? "away" : "present",
       // Read per turn so a Settings language change applies to an already-running session.
-      reply_language: isEnglishUiLanguage(
+      reply_language: createScopedTranslator(
+        SESSION_LOCALE_CATALOGS,
         this.kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read()?.language,
-      )
-        ? "en"
-        : "zh-CN",
+      )("replyLanguage"),
       permission_mode: away ? "turbo" : managed.permissionMode,
       ...(teamStatus
         ? { team_mode: toolLess ? "unavailable" : teamOn ? "on" : "off" }
@@ -4996,17 +5063,18 @@ export class SessionService {
   private formatReloginDisplayError(
     managed: ManagedSession,
     errorMessage: string,
-    isEn: boolean,
   ): string {
+    const t = createScopedTranslator(
+      SESSION_LOCALE_CATALOGS,
+      this.getConfigStore()?.read().language,
+    );
     const stripped = errorMessage
       .replace(/\s*Run\s+\/login\s+to\s+sign\s+in\s+again\.?\s*$/i, "")
       .trim();
     const base = stripped || errorMessage.trim();
     const provider = managed.model?.provider?.trim();
-    const p = provider ? ` ${provider}` : "";
-    return isEn
-      ? `${base} (Sign-in expired or credential refresh failed; please sign in again${p} under Settings -> Models, or run mira model provider login${p})`
-      : `${base}（登录状态已失效或凭据刷新失败，请在「设置 → 模型」中重新登录${p}，或运行 mira model provider login${p}）`;
+    const providerSuffix = provider ? ` ${provider}` : "";
+    return t("error.relogin", { base, providerSuffix });
   }
 
   /**
@@ -5072,23 +5140,24 @@ export class SessionService {
   ): { readonly scheduled: boolean; readonly displayError: string } {
     const classified = classifyModelError(errorMessage);
     const configStore = this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
-    const isEn = resolvePromptLanguage(configStore?.read().language) === "en";
+    const t = createScopedTranslator(
+      SESSION_LOCALE_CATALOGS,
+      configStore?.read().language,
+    );
 
     if (classified.kind === "quota-exhausted") {
       if (!alreadyRecordedGlobalFailure) {
-        this.recordGlobalModelFailure(managed, "quota-exhausted", errorMessage, isEn);
+        this.recordGlobalModelFailure(managed, "quota-exhausted", errorMessage);
       }
-      const displayError = isEn
-        ? `${errorMessage} (Model quota exhausted; please switch to another model or role model and retry)`
-        : `${errorMessage}（当前模型配额已耗尽，请切换其他模型或角色模型后重试）`;
+      const displayError = t("error.quotaExhausted", { error: errorMessage });
       return { scheduled: false, displayError };
     }
     if (classified.kind === "auth-or-region") {
       if (!alreadyRecordedGlobalFailure) {
-        this.recordGlobalModelFailure(managed, "auth-or-region", errorMessage, isEn);
+        this.recordGlobalModelFailure(managed, "auth-or-region", errorMessage);
       }
       const displayError = classified.requiresRelogin
-        ? this.formatReloginDisplayError(managed, errorMessage, isEn)
+        ? this.formatReloginDisplayError(managed, errorMessage)
         : errorMessage;
       return { scheduled: false, displayError };
     }
@@ -5107,7 +5176,6 @@ export class SessionService {
         managed,
         classified.kind === "rate-limit" ? "rate-limit" : "upstream-down",
         errorMessage,
-        isEn,
       );
       // If consecutive failures tripped the global circuit breaker and this session has fallback
       // routing available, skip local retry loops and hand straight to the fallback chain.
@@ -5159,12 +5227,8 @@ export class SessionService {
 
     const continuationText =
       classified.kind === "rate-limit"
-        ? isEn
-          ? "The previous turn hit a provider rate limit and is now resuming. Please continue from where you left off."
-          : "上一轮因模型限流中断，现已自动恢复重试，请接着刚才的进度继续完成任务。"
-        : isEn
-          ? "The previous turn hit a temporary upstream or network error and is now resuming. Please continue from where you left off."
-          : "上一轮因模型上游短暂故障或网络超时中断，现已自动恢复重试，请接着刚才的进度继续完成任务。";
+        ? "The previous turn hit a provider rate limit and is now resuming. Please continue from where you left off."
+        : "The previous turn hit a temporary upstream or network error and is now resuming. Please continue from where you left off.";
     const continuationInput: UserInput = {
       text: continuationText,
     };
@@ -5267,7 +5331,6 @@ export class SessionService {
     managed: ManagedSession,
     kind: "quota-exhausted" | "auth-or-region" | "rate-limit" | "upstream-down",
     errorMessage: string,
-    isEn: boolean,
   ): boolean {
     const provider = managed.model?.provider;
     const modelId = managed.model?.id;
@@ -5323,40 +5386,55 @@ export class SessionService {
     }
 
     if (entered && (kind === "quota-exhausted" || kind === "auth-or-region")) {
+      const t = createScopedTranslator(
+        SESSION_LOCALE_CATALOGS,
+        this.getConfigStore()?.read().language,
+      );
       const targetLabel = scope === "model" && modelId ? `${provider}/${modelId}` : provider;
       const untilText =
         entryUntil !== undefined
-          ? new Date(entryUntil).toLocaleString(isEn ? "en-US" : "zh-CN")
+          ? new Date(entryUntil).toLocaleString(t("dateLocale"))
           : "";
       const isAuth = kind === "auth-or-region";
       const requiresRelogin = isAuth && isCredentialReloginError(errorMessage);
       const loginCmd = `mira model provider login ${provider}`;
+      const title = requiresRelogin
+        ? t("notification.modelReloginTitle", { target: targetLabel })
+        : isAuth
+          ? t("notification.modelUnavailableTitle", { target: targetLabel })
+          : t("notification.modelQuotaTitle", { target: targetLabel });
+      const message = requiresRelogin
+        ? untilText
+          ? t("notification.modelReloginMessageUntil", {
+              target: targetLabel,
+              loginCmd,
+              until: untilText,
+            })
+          : t("notification.modelReloginMessage", {
+              target: targetLabel,
+              loginCmd,
+            })
+        : isAuth
+          ? untilText
+            ? t("notification.modelUnavailableMessageUntil", {
+                target: targetLabel,
+                until: untilText,
+              })
+            : t("notification.modelUnavailableMessage", {
+                target: targetLabel,
+              })
+          : untilText
+            ? t("notification.modelQuotaMessageUntil", {
+                target: targetLabel,
+                until: untilText,
+              })
+            : t("notification.modelQuotaMessage", { target: targetLabel });
       void this.kernel.services
         .tryGet<SessionNotificationSink>(NOTIFICATION_SERVICE_KEY)
         ?.notify({
           source: "core",
-          title: requiresRelogin
-            ? isEn
-              ? `Model provider sign-in expired: ${targetLabel}`
-              : `模型渠道登录已失效：${targetLabel}`
-            : isAuth
-              ? isEn
-                ? `Model provider unavailable: ${targetLabel}`
-                : `模型渠道不可用：${targetLabel}`
-              : isEn
-                ? `Model quota exhausted: ${targetLabel}`
-                : `模型额度已用尽：${targetLabel}`,
-          message: requiresRelogin
-            ? isEn
-              ? `${targetLabel} sign-in expired or credential refresh failed; please sign in again under Settings -> Models or run ${loginCmd}. New tasks will skip it${untilText ? ` until ${untilText}` : ""} and use backup models instead.`
-              : `${targetLabel} 登录状态已失效或凭据刷新失败，请在「设置 → 模型」中重新登录或运行 ${loginCmd}。新任务将${untilText ? `在 ${untilText} 前` : ""}自动避让并改用备用模型。`
-            : isAuth
-              ? isEn
-                ? `${targetLabel} hit an auth or region error. New tasks will skip it${untilText ? ` until ${untilText}` : ""} and use backup models instead.`
-                : `${targetLabel} 遇到鉴权或地区限制，新任务将${untilText ? `在 ${untilText} 前` : ""}自动避让并改用备用模型。`
-              : isEn
-                ? `New tasks skip ${targetLabel}${untilText ? ` until ${untilText}` : ""} and use backup models instead.`
-                : `${untilText ? `在 ${untilText} 之前，` : ""}新任务不再使用 ${targetLabel}，改用备用模型。`,
+          title,
+          message,
           tone: "warning",
           level: "warning",
           code: isAuth ? "model.auth-or-region" : "model.quota-exhausted",
@@ -5652,7 +5730,6 @@ export class SessionService {
     const resetAt = parseErrorResetAt(errorMessage, now);
     if (resetAt === undefined || resetAt <= now) return false;
 
-    const isEn = resolvePromptLanguage(configStore?.read().language) === "en";
     const delayMs = resetAt - now;
     managed.status = "running";
     managed.lastError = undefined;
@@ -5668,9 +5745,7 @@ export class SessionService {
     } satisfies SessionRuntimeEventPayload);
 
     const continuationInput: UserInput = {
-      text: isEn
-        ? "The provider usage window has reset and this turn is now resuming. Please continue from where you left off."
-        : "模型额度窗口已重置，现已自动恢复，请接着刚才的进度继续完成任务。",
+      text: "The provider usage window has reset and this turn is now resuming. Please continue from where you left off.",
     };
 
     const MAX_TIMEOUT_CHUNK_MS = 2_147_000_000;
@@ -5870,11 +5945,8 @@ export class SessionService {
       })
       .catch(ignoreError("events.append.modelFallback"));
 
-    const isEn = resolvePromptLanguage(configStore?.read().language) === "en";
     const continuationInput: UserInput = {
-      text: isEn
-        ? `The previous turn failed on model ${fromRef} and has switched to backup model ${toRef}. Please continue from where you left off.`
-        : `上一轮在模型 ${fromRef} 上失败，已自动切换到备用模型 ${toRef}，请接着刚才的进度继续完成任务。`,
+      text: `The previous turn failed on model ${fromRef} and has switched to backup model ${toRef}. Please continue from where you left off.`,
     };
     const fail = (cur: ManagedSession, err: unknown): void => {
       const msg = err instanceof Error ? err.message : String(err);
@@ -7836,7 +7908,10 @@ export class SessionService {
         .then((res) =>
           res?.turn?.catch((err: unknown) => {
             logIgnoredError("session.autoResume.turn", err);
-            const isEn = isEnglishUiLanguage(this.getConfigStore()?.read().language);
+            const t = createScopedTranslator(
+              SESSION_LOCALE_CATALOGS,
+              this.getConfigStore()?.read().language,
+            );
             const errMsg = err instanceof Error ? err.message : String(err);
             this.kernel.services
               .tryGet<SessionNotificationSink>(NOTIFICATION_SERVICE_KEY)
@@ -7845,12 +7920,11 @@ export class SessionService {
                 category: "session",
                 level: "error",
                 tone: "danger",
-                title: isEn
-                  ? "Auto-resumed session failed"
-                  : "重启自动续跑会话失败",
-                message: isEn
-                  ? `Session ${id} failed after restart resume: ${errMsg.slice(0, 180)}`
-                  : `会话 ${id} 重启续跑后执行失败：${errMsg.slice(0, 180)}`,
+                title: t("notification.autoResumeTurnFailedTitle"),
+                message: t("notification.autoResumeTurnFailedMessage", {
+                  id,
+                  error: errMsg.slice(0, 180),
+                }),
                 navigate: { kind: "session", sessionId: id },
                 details: { sessionId: id, event: "restart_resume_turn_failed", error: errMsg.slice(0, 240) },
                 read: false,
@@ -7859,7 +7933,10 @@ export class SessionService {
         )
         .catch((err: unknown) => {
           logIgnoredError("session.autoResume", err);
-          const isEn = isEnglishUiLanguage(this.getConfigStore()?.read().language);
+          const t = createScopedTranslator(
+            SESSION_LOCALE_CATALOGS,
+            this.getConfigStore()?.read().language,
+          );
           const errMsg = err instanceof Error ? err.message : String(err);
           this.kernel.services
             .tryGet<SessionNotificationSink>(NOTIFICATION_SERVICE_KEY)
@@ -7868,12 +7945,11 @@ export class SessionService {
               category: "session",
               level: "error",
               tone: "danger",
-              title: isEn
-                ? "Failed to auto-resume session"
-                : "重启自动续跑会话启动失败",
-              message: isEn
-                ? `Failed to auto-resume session ${id}: ${errMsg.slice(0, 180)}`
-                : `会话 ${id} 重启自动续跑启动失败：${errMsg.slice(0, 180)}`,
+              title: t("notification.autoResumeFailedTitle"),
+              message: t("notification.autoResumeFailedMessage", {
+                id,
+                error: errMsg.slice(0, 180),
+              }),
               navigate: { kind: "session", sessionId: id },
               details: { sessionId: id, event: "restart_resume_failed", error: errMsg.slice(0, 240) },
               read: false,
@@ -7881,7 +7957,10 @@ export class SessionService {
         });
     }
     if (resumed.length > 0) {
-      const isEn = isEnglishUiLanguage(this.getConfigStore()?.read().language);
+      const t = createScopedTranslator(
+        SESSION_LOCALE_CATALOGS,
+        this.getConfigStore()?.read().language,
+      );
       this.kernel.services
         .tryGet<SessionNotificationSink>(NOTIFICATION_SERVICE_KEY)
         ?.recordEvent?.({
@@ -7889,12 +7968,10 @@ export class SessionService {
           category: "runtime",
           level: "info",
           tone: "brand",
-          title: isEn
-            ? "Auto-resumed interrupted sessions"
-            : "已自动续跑中断会话",
-          message: isEn
-            ? `Resumed ${resumed.length} session(s) interrupted by restart`
-            : `Core 重启后自动续跑了 ${resumed.length} 个中断会话`,
+          title: t("notification.autoResumedTitle"),
+          message: t("notification.autoResumedMessage", {
+            count: resumed.length,
+          }),
           ...(resumed.length === 1
             ? { navigate: { kind: "session", sessionId: resumed[0]! } }
             : {}),
@@ -8168,18 +8245,11 @@ export class SessionService {
                 const target =
                   typeof call.arguments.path === "string" ? call.arguments.path : "";
                 if (!parseInternalUrl(target)) {
-                  const isEn = isEnglishUiLanguage(
-                    this.kernel.services
-                      .tryGet<MiraConfigStore>("mira.config.store")
-                      ?.read().language,
-                  );
                   return {
                     content: [
                       {
                         type: "text" as const,
-                        text: isEn
-                          ? `Read-only reviewer role cannot write workspace files ("${target}"); use write("agent://<author>/fix", json) for peer direct-fix.`
-                          : `只读评审角色不可写入工作区文件（"${target}"）；返修请使用 write("agent://<原作者>/fix", json)。`,
+                        text: `Read-only reviewer role cannot write workspace files ("${target}"); use write("agent://<author>/fix", json) for peer direct-fix.`,
                       },
                     ],
                     isError: true,
@@ -8210,13 +8280,7 @@ export class SessionService {
                   content: [
                     {
                       type: "text" as const,
-                      text: isEnglishUiLanguage(
-                        this.kernel.services
-                          .tryGet<MiraConfigStore>("mira.config.store")
-                          ?.read().language,
-                      )
-                        ? `Team mode is on: the lead can only write virtual URLs (agent://, team://plan, proc://). Delegate writing "${target}" via \`task\`.`
-                        : `团队模式已开启：主控仅可写入虚拟 URL（agent://、team://plan、proc://）。请通过 \`task\` 委派写入 "${target}"。`,
+                      text: `Team mode is on: the lead can only write virtual URLs (agent://, team://plan, proc://). Delegate writing "${target}" via \`task\`.`,
                     },
                   ],
                   isError: true,
@@ -8554,7 +8618,8 @@ export class SessionService {
     this.kernel.events.emit(SESSION_COMPACTED_TOPIC, payload);
 
     if (!managed.parentSessionId) {
-      const isEn = isEnglishUiLanguage(
+      const t = createScopedTranslator(
+        SESSION_LOCALE_CATALOGS,
         this.kernel.services
           .tryGet<MiraConfigStore>("mira.config.store")
           ?.read().language,
@@ -8563,10 +8628,8 @@ export class SessionService {
         .tryGet<SessionNotificationSink>(NOTIFICATION_SERVICE_KEY)
         ?.notify({
           source: "core",
-          title: isEn ? "Context restored as summary" : "上下文已降级为摘要",
-          message: isEn
-            ? "Original session transcript could not be restored; continuing with a summary."
-            : "原会话记录无法恢复，上下文已降级为摘要继续。",
+          title: t("notification.contextDegradedTitle"),
+          message: t("notification.contextDegradedMessage"),
           tone: "warning",
           level: "info",
           skipInboxAlert: true,
@@ -11944,12 +12007,9 @@ export class SessionService {
       });
 
     if (shouldAutoContinue) {
-      const isEn = isEnglishUiLanguage(this.getConfigStore()?.read().language);
       const res = await this.continueSession(sessionId, {
         noticeKind: "cwd-moved",
-        prompt: isEn
-          ? `Working directory moved from ${previousCwd} to ${resolvedCwd}. Please continue.`
-          : `工作目录已从 ${previousCwd} 移动到 ${resolvedCwd}，请继续。`,
+        prompt: `Working directory moved from ${previousCwd} to ${resolvedCwd}. Please continue.`,
       });
       void res.turn.catch(ignoreError("move.autoContinue"));
     }
@@ -15368,28 +15428,32 @@ export class SessionService {
       }
     };
 
-    const compactPersistedToolOutput = (output: unknown): unknown => {
-      const MAX_PERSISTED_TOOL_OUTPUT_CHARS = 32_768;
-      if (typeof output === "string") {
-        if (output.length <= MAX_PERSISTED_TOOL_OUTPUT_CHARS) return output;
-        const head = output.slice(0, 24_576);
-        const tail = output.slice(-8_192);
-        return `${head}\n…[truncated ${output.length - 32_768} chars]…\n${tail}`;
+    const compactPersistedToolPayload = (
+      value: unknown,
+      maxChars = 16_384,
+    ): unknown => {
+      const headChars = Math.floor(maxChars * 0.75);
+      const tailChars = maxChars - headChars;
+      if (typeof value === "string") {
+        if (value.length <= maxChars) return value;
+        const head = value.slice(0, headChars);
+        const tail = value.slice(-tailChars);
+        return `${head}\n…[truncated ${value.length - maxChars} chars]…\n${tail}`;
       }
-      if (output && typeof output === "object") {
+      if (value && typeof value === "object") {
         try {
-          const serialized = JSON.stringify(output);
-          if (serialized.length <= MAX_PERSISTED_TOOL_OUTPUT_CHARS) {
-            return output;
+          const serialized = JSON.stringify(value);
+          if (serialized.length <= maxChars) {
+            return value;
           }
-          const head = serialized.slice(0, 24_576);
-          const tail = serialized.slice(-8_192);
-          return `${head}\n…[truncated ${serialized.length - 32_768} chars]…\n${tail}`;
+          const head = serialized.slice(0, headChars);
+          const tail = serialized.slice(-tailChars);
+          return `${head}\n…[truncated ${serialized.length - maxChars} chars]…\n${tail}`;
         } catch {
-          return output;
+          return value;
         }
       }
-      return output;
+      return value;
     };
 
     const pendingNonStructuralPayloads: SessionRuntimeEventPayload[] = [];
@@ -16275,14 +16339,10 @@ export class SessionService {
                   earlyClassified.kind === "quota-exhausted" ||
                   earlyClassified.kind === "auth-or-region"
                 ) {
-                  const cfgStore =
-                    this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
-                  const isEn = resolvePromptLanguage(cfgStore?.read().language) === "en";
                   this.recordGlobalModelFailure(
                     managed,
                     earlyClassified.kind,
                     endedWithError,
-                    isEn,
                   );
                   preRecordedHardCooldown = true;
                 }
@@ -16336,7 +16396,7 @@ export class SessionService {
                 event.input !== undefined
                   ? {
                       ...enrichedEvent,
-                      input: compactPersistedToolOutput(event.input),
+                      input: compactPersistedToolPayload(event.input, 16_384),
                     }
                   : enrichedEvent;
               await flushDeltaBuffers({
@@ -16344,13 +16404,28 @@ export class SessionService {
                 event: compactedStart,
               });
             } else if (event.type === "tool.end") {
-              const compactedEvent =
-                "output" in enrichedEvent
-                  ? {
-                      ...enrichedEvent,
-                      output: compactPersistedToolOutput(enrichedEvent.output),
-                    }
-                  : enrichedEvent;
+              let compactedEvent = enrichedEvent;
+              if ("output" in compactedEvent) {
+                compactedEvent = {
+                  ...compactedEvent,
+                  output: compactPersistedToolPayload(
+                    compactedEvent.output,
+                    16_384,
+                  ),
+                };
+              }
+              if (
+                "error" in compactedEvent &&
+                typeof compactedEvent.error === "string"
+              ) {
+                compactedEvent = {
+                  ...compactedEvent,
+                  error: compactPersistedToolPayload(
+                    compactedEvent.error,
+                    8_192,
+                  ) as string,
+                };
+              }
               await flushDeltaBuffers({
                 ...payload,
                 event: compactedEvent,
@@ -16624,14 +16699,10 @@ export class SessionService {
               earlyClassified.kind === "quota-exhausted" ||
               earlyClassified.kind === "auth-or-region"
             ) {
-              const cfgStore =
-                this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
-              const isEn = resolvePromptLanguage(cfgStore?.read().language) === "en";
               this.recordGlobalModelFailure(
                 managed,
                 earlyClassified.kind,
                 message,
-                isEn,
               );
               preRecordedHardCooldown = true;
             }
@@ -17425,9 +17496,10 @@ export class SessionService {
     if (detail?.customized && detail.content.trim().length > 0) {
       return detail.content.trim();
     }
-    return isEnglishUiLanguage(this.getConfigStore()?.read().language)
-      ? DEFAULT_CONTINUE_PROMPT
-      : DEFAULT_CONTINUE_PROMPT_ZH;
+    return createScopedTranslator(
+      SESSION_LOCALE_CATALOGS,
+      this.getConfigStore()?.read().language,
+    )("continuePrompt");
   }
 
   private awaitTurnTerminalWithTimeout(
@@ -20132,16 +20204,9 @@ export class SessionService {
     if (!gate.gated || gate.category !== "secret-read") {
       return decision;
     }
-    const isEn = isEnglishUiLanguage(
-      this.kernel.services
-        .tryGet<MiraConfigStore>("mira.config.store")
-        ?.read()?.language,
-    );
     return {
       kind: "deny",
-      reason: isEn
-        ? `User denied secret/credential read. Do not retry with alternate commands. ${SECRET_READ_CONFIG_GUIDANCE_EN}`
-        : `用户拒绝了密钥/凭据读取请求，请勿换写法重试。${SECRET_READ_CONFIG_GUIDANCE_ZH}`,
+      reason: `User denied secret/credential read. Do not retry with alternate commands. ${SECRET_READ_CONFIG_GUIDANCE_EN}`,
     };
   }
 

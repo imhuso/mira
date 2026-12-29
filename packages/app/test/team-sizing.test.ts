@@ -159,7 +159,7 @@ describe("Team Mode v2.1 Zero-LLM Sizing Suggestion & Dynamic Tail Injection", (
     expect(escalated.recommendation).toBe("solo+verify");
     expect(escalated.signals.escalationReason).toContain("src/auth/**");
     expect(escalated.reason).toContain("team.rigor.strict");
-    expect(escalated.hintLine).toContain("严谨度预判：strict");
+    expect(escalated.hintLine).toContain("rigor preview: strict");
     expect(escalated.hintLine).not.toContain("\n");
 
     const unrelated = computeTeamSizingSuggestion({

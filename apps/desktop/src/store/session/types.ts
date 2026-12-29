@@ -1,3 +1,4 @@
+import type { ProviderAuthRecovery } from "../../lib/provider-auth-recovery.ts";
 import type {
   Decision,
   ModelInfo,
@@ -285,6 +286,8 @@ export interface InboxNoticeView {
     readonly state?: string;
     readonly detail?: string;
   }[];
+  /** Values for the localized text; the shape depends on `code`. */
+  readonly params?: Readonly<Record<string, unknown>>;
 }
 
 export interface AgentReasonParamsView {
@@ -306,6 +309,8 @@ export interface InboxDeliveryItemMeta {
   readonly childSessionId?: string;
   readonly refUrl?: string;
   readonly truncated?: boolean;
+  /** Length of the item body before Core truncated it. */
+  readonly originalChars?: number;
   readonly summary?: string;
   readonly body?: string;
   readonly reportedEarly?: boolean;
@@ -515,6 +520,7 @@ export interface DesktopProviderView {
   readonly apiKeyNotPersisted?: boolean;
   readonly accountSignIn: boolean;
   readonly runtimeAuth?: boolean;
+  readonly accountName?: string;
 }
 
 export interface DesktopProviderRefreshResult {
@@ -539,6 +545,7 @@ export interface ProviderLoginState {
   readonly deviceCode?: string;
   readonly error?: string;
   readonly rawError?: string;
+  readonly recovery?: ProviderAuthRecovery;
 }
 
 export interface DesktopTierView {
@@ -884,7 +891,11 @@ export interface SessionStoreState {
   }) => Promise<void>;
   archiveSession: (
     sessionId: string,
-    options?: { readonly force?: boolean },
+    options?: {
+      readonly force?: boolean;
+      /** No toasts and no undo offer; a failure rejects so the caller can report it. */
+      readonly silent?: boolean;
+    },
   ) => Promise<{ readonly undelivered: SessionDelivery } | undefined>;
   /** Whether pressing the archive shortcut again right now should undo the last active-session archive. */
   canUndoRecentArchiveByShortcut: () => boolean;
@@ -892,12 +903,17 @@ export interface SessionStoreState {
   undoRecentArchiveByShortcut: () => Promise<boolean>;
   unarchiveSession: (
     sessionId: string,
-    options?: { readonly activate?: boolean },
+    options?: {
+      readonly activate?: boolean;
+      /** No error toast; a failure rejects so the caller can report it. */
+      readonly silent?: boolean;
+    },
   ) => Promise<boolean>;
   /** Batch restore archived sessions (undo for bulk tidy-up). */
   unarchiveSessions: (
     sessionIds: readonly string[],
   ) => Promise<UnarchiveManyResult>;
+  /** Rejects when Core could not delete the session (it then stays listed); one already gone is fine. */
   disposeSession: (sessionId: string) => Promise<void>;
   cleanSessions: (options: {
     readonly projectCwd?: string;

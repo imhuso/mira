@@ -1,0 +1,14 @@
+{
+  "unattended": {
+    "autoAcceptEnter": "无人值守自动接受计划模式建议：{{reason}}",
+    "defaultComplexTask": "复杂任务",
+    "autoApprovePlan": "无人值守自动批准计划（执行权限：{{permission}}）"
+  },
+  "execution": {
+    "startPrompt": "按计划执行"
+  },
+  "revision": {
+    "promptHeader": "请根据以下意见修改方案，用 `plan_write` 更新 `plan.md` 后再调用 `exit_plan_mode` 提交审批：",
+    "sectionCommentsHeader": "段落评论："
+  }
+}

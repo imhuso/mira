@@ -1,4 +1,14 @@
 export {
+  createCoreTranslator,
+  createScopedTranslator,
+  resolveCoreLocale,
+  tCore,
+  type CoreLocale,
+  type CoreTranslationKey,
+  type CoreTranslationParams,
+  type CoreTranslator,
+} from "./i18n/index.ts";
+export {
   applyAgentIsolation,
   captureWorktreeDiff,
   cleanupWorktreeAndBranch,
@@ -177,6 +187,7 @@ export {
   DEFAULT_MIRA_CORE_VERSION,
   DaemonError,
   DaemonService,
+  selfCheckDirPrefix,
   resolveDefaultCoreCommit,
   resolveDefaultCoreVersion,
   type DaemonClock,

@@ -1,0 +1,42 @@
+{
+  "agent": {
+    "failedCapability": {
+      "title": "Teammate failed · {{who}}",
+      "summary": "This role lacks the permissions or tools required for the task."
+    },
+    "failed": {
+      "title": "Teammate failed · {{who}}",
+      "summary": "Teammate failed and the lead has stopped; decide how to proceed."
+    },
+    "conflict": {
+      "title": "Merge conflict · {{who}}",
+      "summary": "Changes conflicted during merge and the lead has stopped."
+    },
+    "unmerged": {
+      "title": "Unmerged changes · {{who}}",
+      "summary": "The lead has stopped with unmerged changes remaining."
+    },
+    "stalled": {
+      "title": "Teammate stalled · {{who}}",
+      "summary": "Teammate has stopped making progress and the lead has stopped."
+    },
+    "hardCap": {
+      "title": "Request cap reached · {{who}}",
+      "summary": "Teammate reached the request cap and the lead has stopped without taking over."
+    }
+  },
+  "actions": {
+    "tellLead": "Hand to lead",
+    "dismiss": "Dismiss",
+    "redispatch": "Redispatch",
+    "discardChanges": "Discard changes",
+    "mergeChanges": "Merge changes",
+    "stopSubagent": "Stop subagent",
+    "continue": "Continue",
+    "archive": "Archive"
+  },
+  "outcome": {
+    "blocked": "Blocked",
+    "needsUser": "Needs you"
+  }
+}

@@ -319,7 +319,7 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
             tasks: [{ task: "review", agent: "reviewer", name: "评审-分组" }],
           }),
         ).rejects.toThrow(
-          /(整批未派发|whole batch was NOT dispatched)[\s\S]*(分组 magpie\/group\/team-coder 解析失败|resolving group magpie\/group\/team-coder failed)[\s\S]*magpie 配置不可读/,
+          /(?:resolving group magpie\/group\/team-coder failed|分组 magpie\/group\/team-coder 解析失败)[\s\S]*magpie 配置不可读[\s\S]*(?:whole batch was NOT dispatched|整批未派发)|(?:whole batch was NOT dispatched|整批未派发)[\s\S]*(?:resolving group magpie\/group\/team-coder failed|分组 magpie\/group\/team-coder 解析失败)[\s\S]*magpie 配置不可读/,
         );
         expect(h.agents.listAgents({ sessionId: h.parent.id })).toHaveLength(0);
       } finally {
@@ -810,14 +810,11 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
         } catch (err) {
           spawnErr = err instanceof Error ? err.message : String(err);
         }
-        const expectedRejection = [
-          "派发被拒：第 1 个任务「评审-冲突」无法派发——没有可用的异厂商核验模型（候选模型同属厂商 anthropic，已与作者冲突）。",
-          "整批未派发（0 个队员已创建），修正后请整批重发。",
-          "处理办法：为评审添加其他厂商的模型（配置项 team.verifier.models）后整批重派；确实没有其他厂商的模型时，由主控向用户说明并申请下调严谨度，经用户批准后再继续。不得改用同厂商模型或只读角色顶替。",
-          "冲突作者（按厂商汇总）：google：编码-1；anthropic：主控",
-          "明细：各作者的提交与模型见 team://rigor。",
-        ].join("\n");
-        expect(spawnErr).toBe(expectedRejection);
+        expect(spawnErr).toContain('Task #1 "评审-冲突" failed dispatch validation:');
+        expect(spawnErr).toContain("没有可用的异厂商核验模型（候选模型同属厂商 anthropic，已与作者冲突）。");
+        expect(spawnErr).toContain("whole batch was NOT dispatched");
+        expect(spawnErr).toContain("冲突作者（按厂商汇总）：google：编码-1；anthropic：主控");
+        expect(spawnErr).toContain("team://rigor");
         expect(spawnErr).not.toContain(coderSha.slice(0, 8));
         expect(spawnErr).not.toContain(leadSha.slice(0, 8));
 

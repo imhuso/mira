@@ -1,0 +1,98 @@
+{
+  "core": {
+    "startedTitle": "Mira Core started",
+    "startedMessage": "Runtime ready (PID {{pid}}, {{platform}}/{{arch}})"
+  },
+  "projectPolicy": {
+    "header": "Project policy: {{cwd}}",
+    "from": "from",
+    "change": "change"
+  },
+  "notification": {
+    "openInMira": "Open in Mira",
+    "summaryHeader": "Summary ({{count}} updates)",
+    "summaryMore": "• … and {{count}} more"
+  },
+  "teamWatch": {
+    "waitingTitle": "Teammate waiting: {{name}}",
+    "stalledTitle": "Teammate stalled: {{name}}",
+    "waitingMessage": "Teammate {{name}} is waiting for external input ({{minutes}}m)",
+    "stalledMessage": "Teammate {{name}} has made no progress for over {{minutes}}m"
+  },
+  "unattended": {
+    "ledgerClearedSuffix": ", and the ledger has been cleared automatically",
+    "pendingTitle": "Pending items to review",
+    "pendingMessage": "{{repo}} has {{count}} pending item(s)"
+  },
+  "browser": {
+    "allowAccessAction": "Allow browser access to {{origin}}",
+    "waitingSignInTitle": "Browser waiting for sign-in ({{profile}})",
+    "waitingSignInSummary": "Complete sign-in or verification in the right-side browser panel, then resume.",
+    "resumeLabel": "Signed in, Resume",
+    "takeoverLabel": "Stop & Take Over",
+    "challengeReason": "This site asks for verification. Complete it in the browser and the task continues automatically."
+  },
+  "changeGate": {
+    "listSeparator": ", ",
+    "semiSeparator": "; ",
+    "touchesHighRiskPaths": "Touches high-risk paths: {{paths}}",
+    "noHighRiskPaths": "No high-risk paths touched",
+    "sqlContentUnavailable": "{{path}} (content unavailable, treated as high-risk)",
+    "sqlViolationItem": "{{path}} ({{violations}})",
+    "destructiveSql": "Destructive SQL: {{violations}}",
+    "sqlScanPassed": "Scanned {{count}} SQL/migration file(s); no destructive operations found",
+    "blockedLabelsMatched": "Carries labels that need your approval: {{labels}}",
+    "noBlockedLabels": "No labels requiring approval",
+    "extensionPassed": "Extension check passed",
+    "extensionFlagged": "Extension check flagged a risk",
+    "extensionError": "Extension check failed to run (treated as high-risk): {{error}}"
+  },
+  "git": {
+    "notRepo": "Working directory is not a git repository",
+    "pathNotInRepo": "\"{{cwd}}\" is not inside a git repository",
+    "emptyBranch": "Worktree branch name cannot be empty",
+    "invalidBranch": "Invalid git branch name \"{{branch}}\"",
+    "branchInMain": "Branch \"{{branch}}\" is already checked out in the main repository checkout \"{{path}}\"; choose a separate branch name.",
+    "worktreeExists": "Worktree directory already exists: {{path}}",
+    "worktreeCreateFailed": "Failed to create git worktree at \"{{path}}\""
+  },
+  "secretary": {
+    "instructTopic": "Instruction to {{issueId}}",
+    "releaseBatchTopic": "Release next batch of {{workspace}}",
+    "queuedCandidates": "queued candidates",
+    "completeTopic": "Complete {{issueId}}",
+    "completed": "completed"
+  },
+  "delivery": {
+    "notFinished": "Delivery check: this task is not finished yet.",
+    "branch": "Branch: {{branch}}",
+    "path": "Path: {{path}}",
+    "unpushedCommits": "Unpushed commits: {{count}}",
+    "uncommittedFiles": "Uncommitted files from this session: {{files}}",
+    "checkResult": "Check result: {{detail}}",
+    "finishRemaining": "Finish the remaining delivery steps, then report the outcome.",
+    "stepUncommitted": "Files this session wrote are not committed yet. Commit them (and only them — other changes in the checkout belong to someone else), push the branch, and open a pull request if the project delivers via PR.",
+    "stepUnpushed": "The branch has commits that are not on the remote yet. Push them and open a pull request if the project delivers via PR.",
+    "stepNoPr": "The branch is pushed but has no open or merged pull request. Open one that references the bound issue.",
+    "stepPrOpen": "The pull request is still open. Check its review and CI status and drive it to merge if you are allowed to; otherwise report what is blocking it.",
+    "stepUnknown": "The delivery status could not be determined. Check the repository and pull request state and report what is missing."
+  },
+  "interruptedBy": {
+    "user": "you",
+    "secretary": "the secretary",
+    "external": "an external tool",
+    "session": "the session itself",
+    "automation": "an automation",
+    "plugin": "a plugin",
+    "system": "Mira",
+    "withReason": "Stopped by {{name}}: {{reason}}",
+    "withoutReason": "Stopped by {{name}}"
+  },
+  "mcpSignIn": {
+    "previousFailed": "The last sign-in did not finish. You can try again.",
+    "title": "Sign in to {{server}} to continue",
+    "actionLabel": "How to proceed",
+    "signInOption": "Sign in",
+    "skipOption": "Not now"
+  }
+}

@@ -455,7 +455,7 @@ describe("Native Core Team State Injection & Read-Only team:// Endpoints", () =>
 
       const state1 = String(turn1.team_state ?? "");
       expect(state1).toContain("coder=anthropic/claude-sonnet-4-6");
-      expect(state1).toContain("reviewer=openai/gpt-5.4[只读,直返]");
+      expect(state1).toContain("reviewer=openai/gpt-5.4[ro,fix]");
       expect(state1).toContain("guard=on");
       expect(state1).toContain("userLocked=yes");
       expect(state1).toContain("directFix=on");
@@ -526,7 +526,7 @@ describe("Native Core Team State Injection & Read-Only team:// Endpoints", () =>
         "do-not-merge",
         "high-risk",
       ]);
-      expect(guardJson.userOnlyControls.note).toContain("切勿通过 bash");
+      expect(guardJson.userOnlyControls.note).toContain("must NOT execute them via bash");
 
       const slicedGuardRes = await readInternalUrl("team://guard:1-6", toolCtx, h1.kernel);
       expect(slicedGuardRes?.isError).toBeUndefined();
@@ -543,7 +543,7 @@ describe("Native Core Team State Injection & Read-Only team:// Endpoints", () =>
       ]) {
         const writeRo = await writeInternalUrl(roUri, "{}", toolCtx, h1.kernel);
         expect(writeRo?.isError).toBe(true);
-        expect(firstText(writeRo)).toContain("只读");
+        expect(firstText(writeRo)).toContain("read-only");
       }
 
       const writePlan = await writeInternalUrl(
@@ -567,7 +567,7 @@ describe("Native Core Team State Injection & Read-Only team:// Endpoints", () =>
       );
       const statusToolText = firstText(statusToolRes);
       expect(statusToolText).toContain("coder=anthropic/claude-sonnet-4-6");
-      expect(statusToolText).toContain("代理切勿自行通过 bash 执行");
+      expect(statusToolText).toContain("do NOT execute via bash yourself");
 
       // Lead attempting to turn locked team mode off gets explicit user-only warning (not telling lead to run bash)
       await expect(
@@ -578,7 +578,7 @@ describe("Native Core Team State Injection & Read-Only team:// Endpoints", () =>
           actor: "lead",
           source: "lead",
         }),
-      ).rejects.toThrow(/用户专属开关（代理切勿自行通过 bash 执行）/);
+      ).rejects.toThrow(/User-only switch \(do NOT execute via bash yourself\)/);
 
       // Lead bash guard block reason also labels `guard off` / `team off` as user-only controls
       const bashBlock = await h1.hooks.evaluate({
@@ -589,7 +589,7 @@ describe("Native Core Team State Injection & Read-Only team:// Endpoints", () =>
         args: { command: "rm -rf build/output" },
       });
       expect(bashBlock.allow).toBe(false);
-      expect(bashBlock.reason).toContain("用户专属开关（代理切勿自行通过 bash 执行）");
+      expect(bashBlock.reason).toContain("do NOT execute via bash yourself");
       expect(bashBlock.reason).toContain(`mira team guard off --session ${lead.id}`);
     } finally {
       h1.teamWatch.dispose();
@@ -619,7 +619,7 @@ describe("Native Core Team State Injection & Read-Only team:// Endpoints", () =>
         { cwd: repoDir, metadata: { sessionId: freshSession.id } },
       );
       const onText = firstText(onRes);
-      expect(onText).toContain("团队运行态快照");
+      expect(onText).toContain("Team runtime snapshot (in-process Core):");
       expect(onText).toContain("coder=anthropic/claude-sonnet-4-6");
       expect(onText).toContain("deliveryTarget=auto");
     } finally {

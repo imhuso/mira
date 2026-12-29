@@ -1373,4 +1373,173 @@ describe("T11 TeamWatchService", () => {
     });
     expect(allowed.allow).toBe(true);
   });
+
+  it("emits exact structured notice for contextHandoff (absolute and percentage thresholds)", async () => {
+    const absEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    handoffNoticeAt: 1000"].join("\n"),
+    );
+    absEnv.kernel.events.emit(SESSION_EVENT_TOPIC, {
+      sessionId: "s_child",
+      event: { type: "usage", tokens: { input: 1200, output: 0, contextTokens: 1200 } },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect((absEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "contextHandoff",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { usageTokens: 1200, thresholdTokens: 1000 },
+    });
+
+    const pctEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    handoffNoticeAt: 80"].join("\n"),
+    );
+    pctEnv.kernel.events.emit(SESSION_EVENT_TOPIC, {
+      sessionId: "s_child",
+      event: { type: "usage", tokens: { input: 102400, output: 0, contextTokens: 102400 } },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect((pctEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "contextHandoff",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: {
+        usageTokens: 102400,
+        usagePercent: 80,
+        thresholdPercent: 80,
+        contextWindow: 128000,
+      },
+    });
+  });
+
+  it("emits exact structured notice for agentStalled and agentWaitingExternal", async () => {
+    const now = Date.now();
+    const stalledEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: false", "    stallMinutes: 10"].join("\n"),
+      { status: "running", lastActivityAt: now - 15 * 60_000 },
+    );
+    await stalledEnv.watch.checkStalledAgents(now);
+    expect((stalledEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "agentStalled",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { minutes: 15, limitMinutes: 10 },
+    });
+
+    const waitEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: false", "    externalWaitMinutes: 5"].join("\n"),
+      { status: "waiting_approval", lastActivityAt: now - 12 * 60_000 },
+    );
+    await waitEnv.watch.checkStalledAgents(now);
+    expect((waitEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "agentWaitingExternal",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { minutes: 12, limitMinutes: 5 },
+    });
+  });
+
+  it("emits exact watchAlert notice for hardCap (turn.end and tool-call paths)", async () => {
+    const recEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    hardCap: 2"].join("\n"),
+      { requestCount: 3 },
+    );
+    recEnv.kernel.events.emit(SESSION_EVENT_TOPIC, {
+      sessionId: "s_child",
+      event: { type: "turn.end" },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect((recEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "watchAlert",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { rule: "hardCap", enforced: true, count: 3, limit: 2 },
+    });
+
+    const toolEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    hardCap: 2"].join("\n"),
+      { requestCount: 2 },
+    );
+    await toolEnv.hooks.evaluate({
+      phase: "tool.before",
+      sessionId: "s_child",
+      toolName: "read",
+      args: { path: "README.md" },
+    });
+    expect((toolEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "watchAlert",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { rule: "hardCap", enforced: true, count: 2, limit: 2 },
+    });
+  });
+
+  it("emits exact watchAlert notice for non-enforced repeatLimit, memberCommands, and memberDelivery", async () => {
+    const repeatEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: false", "    repeatLimit: 2"].join("\n"),
+    );
+    for (let i = 0; i < 3; i++) {
+      await repeatEnv.hooks.evaluate({
+        phase: "tool.before",
+        sessionId: "s_child",
+        toolName: "bash",
+        args: { command: "bun test" },
+      });
+    }
+    expect((repeatEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "watchAlert",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { rule: "repeatLimit", enforced: false, count: 3, limit: 2 },
+    });
+
+    const cmdEnv = setupWatchEnv(
+      [
+        "team:",
+        "  watch:",
+        "    enforce: false",
+        "    memberCommands:",
+        "      'npm publish': Do not publish",
+      ].join("\n"),
+    );
+    await cmdEnv.hooks.evaluate({
+      phase: "tool.before",
+      sessionId: "s_child",
+      toolName: "bash",
+      args: { command: "npm publish" },
+    });
+    expect((cmdEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "watchAlert",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { rule: "memberCommands", enforced: false },
+    });
+
+    const deliveryEnv = setupWatchEnv(
+      [
+        "team:",
+        "  watch:",
+        "    enforce: true",
+        "    memberDelivery:",
+        "      requiredFields:",
+        "        - summary",
+      ].join("\n"),
+    );
+    await deliveryEnv.hooks.evaluate({
+      phase: "tool.before",
+      sessionId: "s_child",
+      toolName: "yield",
+      args: { data: {} },
+    });
+    expect((deliveryEnv.inboxItems[0] as { payload: { notice: unknown } }).payload.notice).toEqual({
+      code: "watchAlert",
+      agents: [{ id: "agent_w1", name: "coder-1", role: "coder" }],
+      params: { rule: "memberDelivery", enforced: true },
+    });
+  });
+
+  it("does not enqueue inbox notice for enforced sleepPoll", async () => {
+    const sleepEnv = setupWatchEnv(
+      ["team:", "  watch:", "    enforce: true", "    repeatLimit: 50"].join("\n"),
+    );
+    await sleepEnv.hooks.evaluate({
+      phase: "tool.before",
+      sessionId: "s_child",
+      toolName: "bash",
+      args: { command: "sleep 10" },
+    });
+    expect(sleepEnv.alerts.some((a) => a.rule === "sleepPoll")).toBe(true);
+    expect(sleepEnv.inboxItems).toHaveLength(0);
+  });
 });

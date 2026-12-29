@@ -19,6 +19,7 @@ import {
   resolvePromptLanguage,
   type WritableConfigScope,
 } from "./config/index.ts";
+import { createCoreTranslator } from "./i18n/index.ts";
 import { type MiraConfigStore, resolveCanonicalProjectRoot } from "./mira-config.ts";
 import { matchPathGlob } from "./path-glob.ts";
 
@@ -539,7 +540,9 @@ export class ChangeGateService {
     const canonicalCwd = resolveCanonicalProjectRoot(subject.cwd);
     const { policy } = this.getPolicy(canonicalCwd);
     const uiLanguage = this.resolveUiLanguage();
-    const isEn = uiLanguage === "en";
+    const t = createCoreTranslator(uiLanguage);
+    const listSep = t("changeGate.listSeparator");
+    const semiSep = t("changeGate.semiSeparator");
 
     // Reuse the cached verdict for identical (key, revision, policy, subject, language).
     const curSubjectDigest = computeSubjectDigest(subject);
@@ -574,14 +577,14 @@ export class ChangeGateService {
         ? {
             source: "rule:blockedPaths",
             passed: false,
-            reason: isEn
-              ? `Touches high-risk paths: ${matchedPaths.slice(0, 5).join(", ")}`
-              : `改动了高风险路径：${matchedPaths.slice(0, 5).join("、")}`,
+            reason: t("changeGate.touchesHighRiskPaths", {
+              paths: matchedPaths.slice(0, 5).join(listSep),
+            }),
           }
         : {
             source: "rule:blockedPaths",
             passed: true,
-            reason: isEn ? "No high-risk paths touched" : "未改动高风险路径",
+            reason: t("changeGate.noHighRiskPaths"),
           },
     );
 
@@ -595,18 +598,17 @@ export class ChangeGateService {
         for (const file of sqlTargetFiles) {
           if (typeof file.patch !== "string" || file.patch.trim().length === 0) {
             sqlViolations.push(
-              isEn
-                ? `${file.path} (content unavailable, treated as high-risk)`
-                : `${file.path}（无法读取改动内容，按高风险处理）`,
+              t("changeGate.sqlContentUnavailable", { path: file.path }),
             );
             continue;
           }
           const violations = scanSqlPatch(file.patch);
           if (violations.length > 0) {
             sqlViolations.push(
-              isEn
-                ? `${file.path} (${violations.join(", ")})`
-                : `${file.path}（${violations.join("、")}）`,
+              t("changeGate.sqlViolationItem", {
+                path: file.path,
+                violations: violations.join(listSep),
+              }),
             );
           }
         }
@@ -615,16 +617,16 @@ export class ChangeGateService {
             ? {
                 source: "rule:sqlScan",
                 passed: false,
-                reason: isEn
-                  ? `Destructive SQL: ${sqlViolations.slice(0, 5).join("; ")}`
-                  : `包含破坏性 SQL：${sqlViolations.slice(0, 5).join("；")}`,
+                reason: t("changeGate.destructiveSql", {
+                  violations: sqlViolations.slice(0, 5).join(semiSep),
+                }),
               }
             : {
                 source: "rule:sqlScan",
                 passed: true,
-                reason: isEn
-                  ? `Scanned ${sqlTargetFiles.length} SQL/migration file(s); no destructive operations found`
-                  : `已扫描 ${sqlTargetFiles.length} 个 SQL/迁移文件，未发现破坏性操作`,
+                reason: t("changeGate.sqlScanPassed", {
+                  count: sqlTargetFiles.length,
+                }),
               },
         );
       }
@@ -642,14 +644,14 @@ export class ChangeGateService {
         ? {
             source: "rule:blockedLabels",
             passed: false,
-            reason: isEn
-              ? `Carries labels that need your approval: ${matchedLabels.join(", ")}`
-              : `带有需要你批准的标签：${matchedLabels.join("、")}`,
+            reason: t("changeGate.blockedLabelsMatched", {
+              labels: matchedLabels.join(listSep),
+            }),
           }
         : {
             source: "rule:blockedLabels",
             passed: true,
-            reason: isEn ? "No labels requiring approval" : "未带需要批准的标签",
+            reason: t("changeGate.noBlockedLabels"),
           },
     );
 
@@ -668,17 +670,15 @@ export class ChangeGateService {
           reason:
             result?.reason ||
             (result?.passed
-              ? isEn ? "Extension check passed" : "扩展检查通过"
-              : isEn ? "Extension check flagged a risk" : "扩展检查发现风险"),
+              ? t("changeGate.extensionPassed")
+              : t("changeGate.extensionFlagged")),
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         findings.push({
           source: `check:${checkId}`,
           passed: false,
-          reason: isEn
-            ? `Extension check failed to run (treated as high-risk): ${msg}`
-            : `扩展检查运行出错（按高风险处理）：${msg}`,
+          reason: t("changeGate.extensionError", { error: msg }),
         });
       }
     }

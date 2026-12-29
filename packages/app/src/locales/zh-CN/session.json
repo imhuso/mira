@@ -1,0 +1,28 @@
+{
+  "replyLanguage": "zh-CN",
+  "dateLocale": "zh-CN",
+  "continuePrompt": "继续刚才未完成的工作，先检查当前状态并完成剩余步骤。",
+  "error": {
+    "relogin": "{{base}}（登录状态已失效或凭据刷新失败，请在「设置 → 模型」中重新登录{{providerSuffix}}，或运行 mira model provider login{{providerSuffix}}）",
+    "quotaExhausted": "{{error}}（当前模型配额已耗尽，请切换其他模型或角色模型后重试）"
+  },
+  "notification": {
+    "modelReloginTitle": "模型渠道登录已失效：{{target}}",
+    "modelUnavailableTitle": "模型渠道不可用：{{target}}",
+    "modelQuotaTitle": "模型额度已用尽：{{target}}",
+    "modelReloginMessage": "{{target}} 登录状态已失效或凭据刷新失败，请在「设置 → 模型」中重新登录或运行 {{loginCmd}}。新任务将自动避让并改用备用模型。",
+    "modelReloginMessageUntil": "{{target}} 登录状态已失效或凭据刷新失败，请在「设置 → 模型」中重新登录或运行 {{loginCmd}}。新任务将在 {{until}} 前自动避让并改用备用模型。",
+    "modelUnavailableMessage": "{{target}} 遇到鉴权或地区限制，新任务将自动避让并改用备用模型。",
+    "modelUnavailableMessageUntil": "{{target}} 遇到鉴权或地区限制，新任务将在 {{until}} 前自动避让并改用备用模型。",
+    "modelQuotaMessage": "新任务不再使用 {{target}}，改用备用模型。",
+    "modelQuotaMessageUntil": "在 {{until}} 之前，新任务不再使用 {{target}}，改用备用模型。",
+    "autoResumeTurnFailedTitle": "重启自动续跑会话失败",
+    "autoResumeTurnFailedMessage": "会话 {{id}} 重启续跑后执行失败：{{error}}",
+    "autoResumeFailedTitle": "重启自动续跑会话启动失败",
+    "autoResumeFailedMessage": "会话 {{id}} 重启自动续跑启动失败：{{error}}",
+    "autoResumedTitle": "已自动续跑中断会话",
+    "autoResumedMessage": "Core 重启后自动续跑了 {{count}} 个中断会话",
+    "contextDegradedTitle": "上下文已降级为摘要",
+    "contextDegradedMessage": "原会话记录无法恢复，上下文已降级为摘要继续。"
+  }
+}

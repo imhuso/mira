@@ -1,0 +1,14 @@
+{
+  "unattended": {
+    "autoAcceptEnter": "Auto-accepted plan mode suggestion: {{reason}}",
+    "defaultComplexTask": "complex task",
+    "autoApprovePlan": "Auto-approved plan under unattended mode (permission: {{permission}})"
+  },
+  "execution": {
+    "startPrompt": "Execute according to the approved plan."
+  },
+  "revision": {
+    "promptHeader": "Please revise the plan based on the following feedback, update `plan.md` with `plan_write`, and submit again with `exit_plan_mode`:",
+    "sectionCommentsHeader": "Section comments:"
+  }
+}

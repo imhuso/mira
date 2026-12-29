@@ -242,11 +242,11 @@ function ServedModelLabel({ agent }: { readonly agent: AgentModelInfo }) {
 export function formatRoleDisplayLabel(
   role: string,
   roleLabels: RoleLabelLookup,
-  isZh: boolean,
+  locale: string = i18n.language || "en",
 ): string {
-  const locale = isZh ? "zh-CN" : "en";
-  const fixedT = i18n.getFixedT(locale);
-  return getLocalizedRoleLabel(role, fixedT, roleLabels, locale);
+  const resolvedLocale = locale || i18n.language || "en";
+  const fixedT = i18n.getFixedT(resolvedLocale);
+  return getLocalizedRoleLabel(role, fixedT, roleLabels, resolvedLocale);
 }
 
 export function resolveRoleDescriptionKey(role: string): string {
@@ -310,8 +310,7 @@ export const SessionAgentTabs = memo(function SessionAgentTabs({
   activeSessionId,
   onSelectSession,
 }: SessionAgentTabsProps) {
-  const { t, i18n } = useTranslation();
-  const isZh = i18n.language.toLowerCase().startsWith("zh");
+  const { t } = useTranslation();
   const parentAgents = useAgentHubStore((s) => s.agentsByParent[rootSessionId] ?? EMPTY_AGENTS);
   const alerts = useAgentHubStore((s) => s.alerts);
   const attentionById = useAgentAttentionMap();
@@ -433,7 +432,7 @@ export const SessionAgentTabs = memo(function SessionAgentTabs({
     }
 
     return [...byChildSession.values()].sort(compareSessionAgentTabs);
-  }, [parentAgents, alerts, attentionById, sessions, sessionsById, rootSessionId, roleLabels, t, isZh]);
+  }, [parentAgents, alerts, attentionById, sessions, sessionsById, rootSessionId, roleLabels, t]);
 
   // Cap DOM nodes mounted in the horizontal rail so 500–5000+ agents stay O(1)
   const visibleRailTabs = useMemo(() => {

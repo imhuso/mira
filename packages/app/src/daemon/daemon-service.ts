@@ -165,6 +165,7 @@ export interface DaemonSelfCheckOutput {
   readonly version: string;
   readonly commit?: string;
   readonly error?: string;
+  readonly timedOut?: boolean;
 }
 
 export type DaemonSelfCheckRunner = (
@@ -222,18 +223,60 @@ export interface DaemonServiceOptions {
 
 export class DaemonError extends Error {}
 
-function defaultRunSelfCheck(
+/** The candidate version did not start correctly; nothing was switched. */
+export class DaemonSelfCheckError extends DaemonError {
+  readonly timedOut: boolean;
+
+  constructor(result: DaemonSelfCheckOutput) {
+    super(`Upgrade self-check failed: ${result.error ?? "candidate binary exited with an error"}`);
+    this.timedOut = result.timedOut === true;
+  }
+}
+
+/** Cold start of a large production instance measured up to ~30s; leave generous headroom. */
+const SELF_CHECK_TIMEOUT_MS = 120_000;
+
+/** Names the scratch directory of a `serve --self-check` process. */
+export function selfCheckDirPrefix(pid: number): string {
+  return `mira-selfcheck-${pid}-`;
+}
+
+/** A killed check leaves its copy of the user's data behind. */
+function removeSelfCheckDirs(pid: number | undefined): void {
+  if (pid === undefined) return;
+  const root = os.tmpdir();
+  try {
+    for (const name of fs.readdirSync(root)) {
+      if (name.startsWith(selfCheckDirPrefix(pid))) {
+        fs.rmSync(path.join(root, name), { recursive: true, force: true });
+      }
+    }
+  } catch (err) {
+    console.warn("[daemon] Could not remove self-check data:", err);
+  }
+}
+
+export function runSelfCheck(
   stagedBinaryPath: string,
   env: NodeJS.ProcessEnv,
+  timeoutMs = SELF_CHECK_TIMEOUT_MS,
 ): Promise<DaemonSelfCheckOutput> {
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       stagedBinaryPath,
       ["serve", "--self-check"],
-      // Cold start of a large production instance (config, plugins, SQLite dry-run,
-      // search index) measured up to ~30s; leave generous headroom.
-      { env, encoding: "utf8", timeout: 120_000 },
+      { env, encoding: "utf8", timeout: timeoutMs },
       (err, stdout, stderr) => {
+        removeSelfCheckDirs(child.pid);
+        if (err?.killed) {
+          resolve({
+            ok: false,
+            version: DEFAULT_MIRA_CORE_VERSION,
+            timedOut: true,
+            error: `did not finish within ${Math.round(timeoutMs / 1000)} seconds`,
+          });
+          return;
+        }
         const combined = `${stdout ?? ""}\n${stderr ?? ""}`;
         for (const rawLine of combined.split(/\r?\n/).reverse()) {
           const line = rawLine.trim();
@@ -347,7 +390,7 @@ export class DaemonService {
         ? Number(process.env.MIRA_UPGRADE_CONFIRM_SECONDS)
         : DEFAULT_DAEMON_CONFIRM_SECONDS);
     this.supervisorEnv = options.supervisorEnv;
-    this.selfCheckRunner = options.selfCheckRunner ?? defaultRunSelfCheck;
+    this.selfCheckRunner = options.selfCheckRunner ?? runSelfCheck;
     this.clock = options.clock ?? {
       now: () => Date.now(),
       setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -1073,6 +1116,8 @@ export class DaemonService {
     readonly confirmSeconds?: number;
     /** Do not notify once the upgrade is confirmed: the caller reports the outcome itself. */
     readonly quiet?: boolean;
+    /** The new version passed its self-check; only running turns still hold up the switch. */
+    readonly onSelfCheckPassed?: () => void;
   }): Promise<DaemonUpgradeResult> {
     const supervisor = this.getSupervisor();
     if (!supervisor?.supported || !this.isDefaultMiraHome()) {
@@ -1108,9 +1153,7 @@ export class DaemonService {
       // 2. Run `<staged>/mira-core serve --self-check` (config, plugins, SQLite dry-run).
       const checkRes = await this.selfCheck(stagedBin);
       if (!checkRes.ok) {
-        throw new DaemonError(
-          `Upgrade self-check failed: ${checkRes.error ?? "candidate binary exited with an error"}`,
-        );
+        throw new DaemonSelfCheckError(checkRes);
       }
 
       targetVersion = checkRes.version;
@@ -1149,6 +1192,7 @@ export class DaemonService {
     }
 
     try {
+      options.onSelfCheckPassed?.();
       // 3. Drain (unless `--no-wait-idle`): start no new turns, let in-flight turns
       //    finish. Prompts/automations/teammates/inbox wait in persistent queues for the
       //    new Core. At the deadline cut over anyway; interrupted turns auto-resume.

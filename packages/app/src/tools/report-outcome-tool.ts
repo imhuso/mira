@@ -12,7 +12,6 @@ import type {
   SessionOutcomeOption,
   SessionOutcomeState,
 } from "@mira/ui-api";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import type { TodoManager } from "./todo-tool.ts";
 
 /** The part of the `asks` service (AskManager) used here; local to keep session-service out of an import cycle. */
@@ -171,7 +170,6 @@ function openOutcomeDecision(
   sessionId: string,
   outcome: SessionOutcome,
   options: readonly SessionOutcomeOption[],
-  isEn: boolean,
   existingAskId?: string,
 ): string {
   const askOptions = options.map((o) => ({
@@ -201,7 +199,7 @@ function openOutcomeDecision(
       fields: [
         {
           name: OUTCOME_DECISION_FIELD,
-          label: isEn ? "Choose how to proceed" : "选择下一步",
+          label: "Choose how to proceed",
           type: "single",
           required: true,
           options: askOptions,
@@ -225,12 +223,8 @@ function openOutcomeDecision(
       if (stillThisAsk) sessions.setSessionOutcome(sessionId, null);
       const picked = askOptions.find((o) => o.value === choice);
       const prompt = picked
-        ? isEn
-          ? `The user chose: ${picked.label}${picked.value !== picked.label ? ` (${picked.value})` : ""}. Continue accordingly.`
-          : `用户选择了：${picked.label}${picked.value !== picked.label ? `（${picked.value}）` : ""}。请据此继续。`
-        : isEn
-          ? `The user replied: ${choice}. Continue accordingly.`
-          : `用户回复：${choice}。请据此继续。`;
+        ? `The user chose: ${picked.label}${picked.value !== picked.label ? ` (${picked.value})` : ""}. Continue accordingly.`
+        : `The user replied: ${choice}. Continue accordingly.`;
       void sessions.continueSession(sessionId, { prompt, force: true }).catch(() => {});
     },
   );
@@ -256,42 +250,30 @@ export function restoreOutcomeDecision(
     sessionsOverride ?? kernel.services.tryGet<OutcomeSessionServiceLike>("sessions");
   if (!asks || !sessions) return undefined;
   if (asks.hasPending?.(outcome.askId)) return outcome.askId;
-  const isEn = isEnglishUiLanguage(
-    kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-  );
   return openOutcomeDecision(
     asks,
     sessions,
     sessionId,
     outcome,
     outcome.options,
-    isEn,
     outcome.askId,
   );
 }
 
 export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
-  const isEnglish = () =>
-    isEnglishUiLanguage(
-      kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-    );
-
   return {
     id: CORE_OUTCOME_TOOL_PROVIDER_ID,
     listTools(): readonly ToolDefinition[] {
       return [REPORT_OUTCOME_TOOL_DEFINITION];
     },
     async callTool(call: ToolCall, ctx?: ToolContext): Promise<ToolResult> {
-      const isEn = isEnglish();
       if (call.name !== REPORT_OUTCOME_TOOL_DEFINITION.name) {
         return {
           isError: true,
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Unknown outcome tool: ${call.name}`
-                : `未知的结论回报工具：${call.name}`,
+              text: `Unknown outcome tool: ${call.name}`,
             },
           ],
         };
@@ -311,9 +293,7 @@ export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? "report_outcome requires an active session context"
-                : "report_outcome 需要在有效会话上下文中调用",
+              text: "report_outcome requires an active session context",
             },
           ],
         };
@@ -325,7 +305,7 @@ export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn ? "SessionService is not available" : "会话服务不可用",
+              text: "SessionService is not available",
             },
           ],
         };
@@ -337,9 +317,7 @@ export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? "report_outcome is only available in main sessions"
-                : "report_outcome 仅可在主会话中调用",
+              text: "report_outcome is only available in main sessions",
             },
           ],
         };
@@ -352,9 +330,7 @@ export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Invalid outcome state "${String(rawState)}": expected ${VALID_SESSION_OUTCOME_STATES.join(" | ")}`
-                : `无效的结论状态「${String(rawState)}」：期望为 ${VALID_SESSION_OUTCOME_STATES.join(" | ")}`,
+              text: `Invalid outcome state "${String(rawState)}": expected ${VALID_SESSION_OUTCOME_STATES.join(" | ")}`,
             },
           ],
         };
@@ -366,9 +342,7 @@ export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? 'Parameter "summary" must be a non-empty string'
-                : "参数「summary」必须为非空字符串",
+              text: 'Parameter "summary" must be a non-empty string',
             },
           ],
         };
@@ -381,9 +355,7 @@ export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? 'Parameter "userTodo" must be an array of strings'
-                  : "参数「userTodo」必须为字符串数组",
+                text: 'Parameter "userTodo" must be an array of strings',
               },
             ],
           };
@@ -410,9 +382,7 @@ export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Cannot report "${rawState}": ${unfinished.length} unfinished todo item(s) remain:\n${listText}\nMark each as "done" or "drop" via the todo tool first, or report "background" / "needs_user" / "blocked" instead.`
-                  : `无法上报「${rawState}」：仍有 ${unfinished.length} 项未完成待办：\n${listText}\n请先用 todo 工具逐项标记为 done 或 drop；确实无法完成请改报 background / needs_user / blocked。`,
+                text: `Cannot report "${rawState}": ${unfinished.length} unfinished todo item(s) remain:\n${listText}\nMark each as "done" or "drop" via the todo tool first, or report "background" / "needs_user" / "blocked" instead.`,
               },
             ],
           };
@@ -460,9 +430,7 @@ export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
                 content: [
                   {
                     type: "text",
-                    text: isEn
-                      ? `Cannot report "${rawState}" for deliveryTarget=pr: rigor (${readiness.level}) verification is incomplete — PR delivery does not waive verification or offload it to human reviewers.\n${detailLines}\nRead \`team://rigor\`, dispatch the required verifier(s) (\`qa\` and/or cross-vendor \`reviewer\`) to submit structured \`pass\` verdicts via top-level \`yield.verdict\`, or request user approval via \`team_mode\` (\`lower_rigor\`). If genuinely blocked by environment/policy, report "blocked" or "needs_user" instead.`
-                      : `无法上报「${rawState}」（deliveryTarget=pr）：严谨度（${readiness.level}）核验尚未齐全——停在 PR 绝不免除核验，也严禁把核验甩给人工评审：\n${detailLines}\n请先调用 \`read("team://rigor")\` 查看就绪状态，派齐所需核验员（\`qa\` 与跨厂商评审员）并通过 \`yield\` 顶层 \`verdict\` 提交 \`pass\` 结论后再收尾；确需降级请调用 \`team_mode\`（action: "lower_rigor"）请用户批准。如确遇外部不可恢复阻塞，请改报 \`blocked\` 或 \`needs_user\`。`,
+                    text: `Cannot report "${rawState}" for deliveryTarget=pr: rigor (${readiness.level}) verification is incomplete — PR delivery does not waive verification or offload it to human reviewers.\n${detailLines}\nRead \`team://rigor\`, dispatch the required verifier(s) (\`qa\` and/or cross-vendor \`reviewer\`) to submit structured \`pass\` verdicts via top-level \`yield.verdict\`, or request user approval via \`team_mode\` (\`lower_rigor\`). If genuinely blocked by environment/policy, report "blocked" or "needs_user" instead.`,
                   },
                 ],
               };
@@ -487,9 +455,7 @@ export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? 'Cannot report "can_close" while "userTodo" is non-empty. If the user still needs to decide or act, call `ask` or report "needs_user"; if work stopped at an external handoff point, report "done" instead.'
-                : "存在待用户处理事项（userTodo）时无法上报「can_close」。若仍需用户决策或操作，请调用 `ask` 或改报「needs_user」；若属于外部交接点，请改报「done」。",
+              text: 'Cannot report "can_close" while "userTodo" is non-empty. If the user still needs to decide or act, call `ask` or report "needs_user"; if work stopped at an external handoff point, report "done" instead.',
             },
           ],
         };
@@ -500,9 +466,7 @@ export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Cannot report "${rawState}" with "options": providing choices means a user decision is still pending. Prefer calling \`ask\`, or report "needs_user" / "blocked" with those options.`
-                : `携带选项（options）说明仍需用户做选择，无法上报「${rawState}」。请优先调用 \`ask\`，或改报「needs_user」/「blocked」并附带选项。`,
+              text: `Cannot report "${rawState}" with "options": providing choices means a user decision is still pending. Prefer calling \`ask\`, or report "needs_user" / "blocked" with those options.`,
             },
           ],
         };
@@ -523,7 +487,7 @@ export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
       const asks = kernel.services.tryGet<OutcomeAskService>("asks");
       const askId =
         isDecision && options.length >= 2 && asks
-          ? openOutcomeDecision(asks, sessions, sessionId, baseOutcome, options, isEn)
+          ? openOutcomeDecision(asks, sessions, sessionId, baseOutcome, options)
           : undefined;
       const outcome: SessionOutcome = askId ? { ...baseOutcome, askId } : baseOutcome;
       sessions.setSessionOutcome(sessionId, outcome);
@@ -532,12 +496,8 @@ export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
           {
             type: "text",
             text: askId
-              ? isEn
-                ? `Outcome recorded (${outcome.state}) and turned into a question; waiting for the user's choice. End the turn now; do not add or repeat a reply.`
-                : `已记录结论状态（${outcome.state}），已转为提问，等待用户选择。请立即结束本轮，不要补充或重复回复。`
-              : isEn
-                ? `Outcome recorded (${outcome.state}). If you have already written your final reply to the user in this turn, end the turn now without repeating it; otherwise write a brief final reply now and stop.`
-                : `已记录结论状态（${outcome.state}）。若本轮已向用户输出结论回复，请立即结束本轮，不要重复；若尚未回复，请紧接着给出简洁结论后结束。`,
+              ? `Outcome recorded (${outcome.state}) and turned into a question; waiting for the user's choice. End the turn now; do not add or repeat a reply.`
+              : `Outcome recorded (${outcome.state}). If you have already written your final reply to the user in this turn, end the turn now without repeating it; otherwise write a brief final reply now and stop.`,
           },
         ],
       };

@@ -55,7 +55,8 @@ import { GitService } from "./git-service.ts";
 import { ENCODING_GUARD_SERVICE } from "@mira/tool-api";
 import { createEncodingGuardService } from "./encoding-guard.ts";
 import { HookService } from "./hook-service.ts";
-import { inferMiraHomeDir, isEnglishUiLanguage } from "./mira-config.ts";
+import { createCoreTranslator, resolveCoreLocale, type CoreLocale } from "./i18n/index.ts";
+import { inferMiraHomeDir } from "./mira-config.ts";
 import { MemoryService } from "./memory-service.ts";
 import { HABIT_SERVICE_NAME, HabitService } from "./habit-service.ts";
 import { PRESENCE_SERVICE_NAME, PresenceService } from "./presence-service.ts";
@@ -393,11 +394,15 @@ export class CoreRpcRouter {
     if (!kernel.services.has("inbox")) {
       kernel.services.register("inbox", this.inbox, "core");
     }
-    this.hydrationPromises.push(
-      this.inbox.hydratePending().catch((err: unknown) => {
-        console.error("[rpc-router] inbox.hydratePending failed:", err);
-      }),
-    );
+    // Work started here would die with a one-shot process; the next Core picks it up.
+    if (options?.probe) this.sessions.setDraining(true);
+    if (!options?.headless) {
+      this.hydrationPromises.push(
+        this.inbox.hydratePending().catch((err: unknown) => {
+          console.error("[rpc-router] inbox.hydratePending failed:", err);
+        }),
+      );
+    }
     bashJobs.onNotification(({ sessionId, job, reason, matchedLine }) => {
       if (!sessionId || sessionId === "default") return;
       const title =
@@ -555,9 +560,11 @@ export class CoreRpcRouter {
     if (!kernel.services.has("agents")) {
       kernel.services.register("agents", this.agents, "core");
     }
-    const agentsHydrated = this.agents.hydrateFromStore().catch((err: unknown) => {
-      console.error("[rpc-router] agents.hydrateFromStore failed:", err);
-    });
+    const agentsHydrated = this.agents
+      .hydrateFromStore({ resumeWork: !options?.headless })
+      .catch((err: unknown) => {
+        console.error("[rpc-router] agents.hydrateFromStore failed:", err);
+      });
     this.hydrationPromises.push(agentsHydrated);
     this.hydrationPromises.push(
       this.teams.hydrateFromStore().catch((err: unknown) => {
@@ -570,12 +577,9 @@ export class CoreRpcRouter {
       kernel.services.register("hooks", this.hooks, "core");
     }
     if (!kernel.services.has(ENCODING_GUARD_SERVICE)) {
-      const configStore = this.models.configStore;
       kernel.services.register(
         ENCODING_GUARD_SERVICE,
-        createEncodingGuardService({
-          isEnglish: () => isEnglishUiLanguage(configStore.read().language),
-        }),
+        createEncodingGuardService(),
         "core",
       );
     }
@@ -638,16 +642,18 @@ export class CoreRpcRouter {
         .hydrateFromStore()
         .then(() => {
           if (!options?.headless) {
-            const isEn = this.isEnglishUi();
+            const t = createCoreTranslator(this.getUiLocale());
             this.notifications.recordEvent({
               source: "core",
               category: "runtime",
               level: "info",
               tone: "default",
-              title: isEn ? "Mira Core started" : "Mira 核心服务已启动",
-              message: isEn
-                ? `Runtime ready (PID ${process.pid}, ${process.platform}/${process.arch})`
-                : `服务已就绪（PID ${process.pid}，${process.platform}/${process.arch}）`,
+              title: t("core.startedTitle"),
+              message: t("core.startedMessage", {
+                pid: process.pid,
+                platform: process.platform,
+                arch: process.arch,
+              }),
               details: {
                 pid: process.pid,
                 platform: process.platform,
@@ -788,7 +794,7 @@ export class CoreRpcRouter {
         configService: this.configService,
         getAgentQueue: (cwd) =>
           this.agents.isHydrating() ? undefined : this.agents.getQueueSnapshot(cwd),
-        isEnglish: () => isEnglishUiLanguage(this.getConfigStore().read().language),
+        getLanguage: () => this.getConfigStore().read().language,
         dispatchCommand: (command, args) =>
           this.dispatch(command, args, { kind: "local" }),
         hasCommand: (id) => this.commands.has(id),
@@ -798,13 +804,16 @@ export class CoreRpcRouter {
     }
     // Wait for AgentService to restore its teammate queue before AutopilotService
     // evaluates any persisted queue hold on restart.
-    this.hydrationPromises.push(
-      agentsHydrated
-        .then(() => this.autopilot.hydrateFromStore())
-        .catch((err: unknown) => {
-          console.error("[rpc-router] autopilot.hydrateFromStore failed:", err);
-        }),
-    );
+    // Restoring a run continues it and may start new sessions.
+    if (!options?.probe) {
+      this.hydrationPromises.push(
+        agentsHydrated
+          .then(() => this.autopilot.hydrateFromStore())
+          .catch((err: unknown) => {
+            console.error("[rpc-router] autopilot.hydrateFromStore failed:", err);
+          }),
+      );
+    }
     this.pluginWatcher =
       kernel.services.tryGet<PluginUpdateWatcher>("plugin.watcher") ??
       new PluginUpdateWatcher(kernel);
@@ -941,9 +950,9 @@ export class CoreRpcRouter {
     this.registerBuiltinCommands();
   }
 
-  /** Whether Core's user-facing text (including the local jump page) should be English. */
-  isEnglishUi(): boolean {
-    return isEnglishUiLanguage(this.getConfigStore().read().language);
+  /** Resolved locale for Core's user-facing text (including the local jump page). */
+  getUiLocale(): CoreLocale {
+    return resolveCoreLocale(this.getConfigStore().read().language);
   }
 
   private getConfigStore(): MiraConfigStore {

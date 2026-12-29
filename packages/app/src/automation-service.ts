@@ -56,6 +56,9 @@ import {
 } from "./automation-command-source.ts";
 import type { ChannelService } from "./channel-service.ts";
 import { AppError } from "./errors.ts";
+import { createScopedTranslator } from "./i18n/index.ts";
+import automationEn from "./locales/en/automation.json";
+import automationZhCn from "./locales/zh-CN/automation.json";
 import {
   NOTIFICATION_SERVICE_NAME,
   type NotificationService,
@@ -64,7 +67,6 @@ import {
   type AutomationBudgetWeights,
   computeProjectStorageId,
   DEFAULT_AUTOMATION_BUDGET_WEIGHTS,
-  isEnglishUiLanguage,
   type MiraConfigStore,
   resolveAutomationBudgetWeights,
   resolveCanonicalProjectRoot,
@@ -109,42 +111,10 @@ export function isCompletedOnceAutomation(
   );
 }
 
-/** User-facing explanations for a one-shot automation that came due but did not start. */
-const ONCE_SKIP_REASON_TEXT: Readonly<
-  Record<Exclude<AutomationSkipReason, "no_items">, { readonly en: string; readonly zh: string }>
-> = {
-  overlap: { en: "the previous run is still in progress", zh: "上一次运行还未结束" },
-  active_sessions_full: { en: "too many sessions are already running", zh: "同时运行的会话已满" },
-  outside_window: { en: "it was outside the allowed time window", zh: "不在允许的运行时段内" },
-  paused: { en: "all automations are paused", zh: "所有自动化已暂停" },
-  quota_exceeded: { en: "today's run limit was reached", zh: "已达今日运行次数上限" },
-  budget_exceeded: { en: "today's token limit was reached", zh: "已达今日 token 上限" },
-  claim_conflict: { en: "the issue is already being handled", zh: "该 Issue 已有会话在处理" },
-  claim_expired: { en: "the previous claim on the issue has expired", zh: "该 Issue 的原认领已过期" },
-  claim_bind_failed: { en: "the issue could not be claimed", zh: "认领该 Issue 失败" },
-  blocked_by_dependencies: {
-    en: "the issue has unfinished dependencies",
-    zh: "该 Issue 还有未完成的依赖",
-  },
-  blocking_label: { en: "the issue has a hold label", zh: "该 Issue 带有暂缓处理的标签" },
-  unauthorized: { en: "the issue is not authorized to start", zh: "该 Issue 未获授权开工" },
-  pending_review: { en: "the issue is awaiting review", zh: "该 Issue 正在等待审核" },
-  already_claimed: { en: "the issue is already claimed", zh: "该 Issue 已被认领" },
-  branch_or_pr_exists: {
-    en: "the issue already has a branch or pull request",
-    zh: "该 Issue 已有分支或 PR",
-  },
-  parent_issue: { en: "the issue has open sub-issues", zh: "该 Issue 还有未完成的子 Issue" },
-  missing_required_comment: {
-    en: "the issue lacks the comment its project requires before starting",
-    zh: "该 Issue 还缺本项目开工前要求的评论",
-  },
-  path_overlap: {
-    en: "its files overlap with other work in progress",
-    zh: "涉及的文件与进行中的工作重叠",
-  },
-  not_ready: { en: "the issue is not ready to start", zh: "该 Issue 当前不可开工" },
-};
+const AUTOMATION_CATALOGS = {
+  en: automationEn,
+  "zh-CN": automationZhCn,
+} as const;
 
 const TRANSIENT_SOURCE_POLL_ERROR_RE =
   /\b(poll timed out|timed?\s*out|timeout|etimedout|econnreset|econnrefused|enotfound|eai_again|ehostunreach|enetunreach|epipe|fetch failed|network|socket hang up|tls connect error|connection reset|bad gateway|service unavailable|gateway timeout|http\s*(?:408|502|503|504))\b|超时|网络|连接失败|连接重置/i;
@@ -1091,8 +1061,11 @@ export class AutomationService {
     );
   }
 
-  private isEnglishLocale(): boolean {
-    return isEnglishUiLanguage(this.getConfigStore()?.read()?.language);
+  private t() {
+    return createScopedTranslator(
+      AUTOMATION_CATALOGS,
+      this.getConfigStore()?.read()?.language,
+    );
   }
 
   private getGlobalMaxTokensPerDay(): number | undefined {
@@ -1406,14 +1379,14 @@ export class AutomationService {
             ) {
               this.budgetWarnedKeys.add(warnKey);
               const pct = Math.min(999, Math.round((nextAuto / autoLimit) * 100));
-              const en = this.isEnglishLocale();
+              const t = this.t();
               await this.notifyBudgetAlert({
-                title: en
-                  ? `Automation "${latestAuto.name}" token budget warning`
-                  : `自动化「${latestAuto.name}」今日用量预警`,
-                message: en
-                  ? `Used ${formatTokenCount(nextAuto)} / ${formatTokenCount(autoLimit)} tokens today (${pct}%), approaching the daily limit.`
-                  : `今日已消耗 ${formatTokenCount(nextAuto)} / ${formatTokenCount(autoLimit)} tokens（${pct}%），接近每日上限。`,
+                title: t("budget.autoWarnTitle", { name: latestAuto.name }),
+                message: t("budget.autoWarnMessage", {
+                  used: formatTokenCount(nextAuto),
+                  limit: formatTokenCount(autoLimit),
+                  pct,
+                }),
                 channelId: latestAuto.policy.notify.channel,
               });
             }
@@ -1433,14 +1406,14 @@ export class AutomationService {
                 999,
                 Math.round((nextGlobal / globalLimit) * 100),
               );
-              const en = this.isEnglishLocale();
+              const t = this.t();
               await this.notifyBudgetAlert({
-                title: en
-                  ? "Global automation token budget warning"
-                  : "自动化全局今日用量预警",
-                message: en
-                  ? `All automations used ${formatTokenCount(nextGlobal)} / ${formatTokenCount(globalLimit)} tokens today (${pct}%), approaching the global daily limit.`
-                  : `所有自动化今日累计消耗 ${formatTokenCount(nextGlobal)} / ${formatTokenCount(globalLimit)} tokens（${pct}%），接近全局每日上限。`,
+                title: t("budget.globalWarnTitle"),
+                message: t("budget.globalWarnMessage", {
+                  used: formatTokenCount(nextGlobal),
+                  limit: formatTokenCount(globalLimit),
+                  pct,
+                }),
               });
             }
           }
@@ -1494,9 +1467,9 @@ export class AutomationService {
       }
     }
 
+    const t = this.t();
     const unattended = this.kernel.services.tryGet<UnattendedService>("unattended");
     if (unattended) {
-      const en = this.isEnglishLocale();
       for (const sid of rootSessionsToAbort) {
         if (unattended.isActiveForSession(sid)) {
           try {
@@ -1504,10 +1477,12 @@ export class AutomationService {
               sessionId: sid,
               kind: "blocker",
               source: "system",
-              point: en ? "Per-run token budget exceeded" : "超出单次运行 token 上限",
-              summary: en
-                ? `Automation "${tracker.automation.name}" exceeded per-run token limit (${formatTokenCount(tracker.tokens)} / ${formatTokenCount(limit)} tokens)`
-                : `自动化「${tracker.automation.name}」超出单次运行 token 上限（${formatTokenCount(tracker.tokens)} / ${formatTokenCount(limit)} tokens）`,
+              point: t("budget.perRunBlockerPoint"),
+              summary: t("budget.perRunBlockerSummary", {
+                name: tracker.automation.name,
+                used: formatTokenCount(tracker.tokens),
+                limit: formatTokenCount(limit),
+              }),
             });
           } catch {
             // Best-effort unattended ledger recording
@@ -1521,14 +1496,12 @@ export class AutomationService {
 
     const latestAuto =
       this.automations.get(tracker.automation.id) ?? tracker.automation;
-    const en = this.isEnglishLocale();
     await this.notifyBudgetAlert({
-      title: en
-        ? `Automation "${latestAuto.name}" stopped (token limit)`
-        : `自动化「${latestAuto.name}」超出单次用量上限`,
-      message: en
-        ? `Run used ${formatTokenCount(tracker.tokens)} tokens (limit ${formatTokenCount(limit)}); sessions were stopped.`
-        : `本次运行已消耗 ${formatTokenCount(tracker.tokens)} tokens（单次上限 ${formatTokenCount(limit)}），会话已自动中断。`,
+      title: t("budget.perRunStoppedTitle", { name: latestAuto.name }),
+      message: t("budget.perRunStoppedMessage", {
+        used: formatTokenCount(tracker.tokens),
+        limit: formatTokenCount(limit),
+      }),
       channelId: latestAuto.policy.notify.channel,
     });
 
@@ -3032,14 +3005,12 @@ export class AutomationService {
     ) {
       return;
     }
-    const en = this.isEnglishLocale();
-    const text = ONCE_SKIP_REASON_TEXT[reason][en ? "en" : "zh"];
+    const t = this.t();
+    const text = t(`onceSkipReason.${reason}`);
     void this.sendPolicyNotification(
       auto,
       "failed",
-      en
-        ? `The scheduled time arrived but the task did not start: ${text}. It will not retry automatically.`
-        : `已到执行时间，但任务没有开始：${text}。不会自动重试。`,
+      t("onceSkippedMessage", { reason: text }),
       { code: "automation.onceSkipped", params: { name: auto.name, reason: text } },
     );
   }
@@ -3161,39 +3132,41 @@ export class AutomationService {
         const isDueOnce = isScheduledTrigger && currentAuto.trigger.kind === "once";
         if (!isDueOnce && !this.budgetExceededNotifiedKeys.has(notifyKey)) {
           this.budgetExceededNotifiedKeys.add(notifyKey);
-          const en = this.isEnglishLocale();
+          const t = this.t();
           if (gate.scope === "global") {
             await this.notifyBudgetAlert({
-              title: en
-                ? "Automations paused (global daily token limit)"
-                : "已达所有自动化今日 token 上限",
-              message: en
-                ? `All automations used ${formatTokenCount(gate.used)} / ${formatTokenCount(gate.limit)} tokens today. "${currentAuto.name}" will resume automatically tomorrow.`
-                : `所有自动化今日已累计使用 ${formatTokenCount(gate.used)} / ${formatTokenCount(gate.limit)} tokens，「${currentAuto.name}」已暂停新运行，明天自动恢复。`,
+              title: t("budget.globalDailyPausedTitle"),
+              message: t("budget.globalDailyPausedMessage", {
+                used: formatTokenCount(gate.used),
+                limit: formatTokenCount(gate.limit),
+                name: currentAuto.name,
+              }),
               channelId: currentAuto.policy.notify.channel,
             });
           } else {
             await this.notifyBudgetAlert({
-              title: en
-                ? `Automation "${currentAuto.name}" reached today's token limit`
-                : `自动化「${currentAuto.name}」已达今日 token 上限`,
-              message: en
-                ? `Used ${formatTokenCount(gate.used)} / ${formatTokenCount(gate.limit)} tokens today. New runs will resume automatically tomorrow.`
-                : `今日已使用 ${formatTokenCount(gate.used)} / ${formatTokenCount(gate.limit)} tokens，已暂停新运行，明天自动恢复。`,
+              title: t("budget.autoDailyPausedTitle", { name: currentAuto.name }),
+              message: t("budget.autoDailyPausedMessage", {
+                used: formatTokenCount(gate.used),
+                limit: formatTokenCount(gate.limit),
+              }),
               channelId: currentAuto.policy.notify.channel,
             });
           }
         }
         if (trigger === "manual") {
-          const en = this.isEnglishLocale();
+          const t = this.t();
           const errMsg =
             gate.scope === "global"
-              ? en
-                ? `Global daily automation token limit exceeded (${formatTokenCount(gate.used)} / ${formatTokenCount(gate.limit)} tokens)`
-                : `已达所有自动化每日 token 上限（${formatTokenCount(gate.used)} / ${formatTokenCount(gate.limit)} tokens）`
-              : en
-                ? `Automation "${currentAuto.name}" exceeded its daily token limit (${formatTokenCount(gate.used)} / ${formatTokenCount(gate.limit)} tokens)`
-                : `自动化「${currentAuto.name}」已达今日 token 上限（${formatTokenCount(gate.used)} / ${formatTokenCount(gate.limit)} tokens）`;
+              ? t("budget.globalDailyManualError", {
+                  used: formatTokenCount(gate.used),
+                  limit: formatTokenCount(gate.limit),
+                })
+              : t("budget.autoDailyManualError", {
+                  name: currentAuto.name,
+                  used: formatTokenCount(gate.used),
+                  limit: formatTokenCount(gate.limit),
+                });
           throw new AppError("AUTOMATION_BUDGET_EXCEEDED", -32020, errMsg, {
             id: currentAuto.id,
             reason: "budget_exceeded",

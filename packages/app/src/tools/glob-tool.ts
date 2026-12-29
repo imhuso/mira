@@ -4,7 +4,6 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import type { Kernel } from "@mira/kernel";
 import type { ToolContext, ToolDefinition, ToolResult } from "@mira/tool-api";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import { compilePathGlob } from "../path-glob.ts";
 
 const execFileAsync = promisify(execFile);
@@ -66,11 +65,8 @@ function globToRegExp(glob: string): RegExp {
 export async function executeGlobTool(
   args: Readonly<Record<string, unknown>>,
   ctx?: ToolContext,
-  kernel?: Kernel,
+  _kernel?: Kernel,
 ): Promise<ToolResult> {
-  const isEn = isEnglishUiLanguage(
-    kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-  );
   const rawPattern = typeof args.pattern === "string" ? args.pattern.trim() : "";
   if (!rawPattern) {
     return {
@@ -115,7 +111,7 @@ export async function executeGlobTool(
   } catch (err: unknown) {
     const e = err as { code?: number | string };
     if (e.code === 1) {
-      return { content: [{ type: "text", text: isEn ? "No files matched." : "未找到匹配的文件。" }] };
+      return { content: [{ type: "text", text: "No files matched." }] };
     }
     if (e.code === "ENOENT") {
       files = fallbackJsGlob(baseDir, searchPaths, patterns, hidden);
@@ -133,7 +129,7 @@ export async function executeGlobTool(
   }
 
   if (files.length === 0) {
-    return { content: [{ type: "text", text: isEn ? "No files matched." : "未找到匹配的文件。" }] };
+    return { content: [{ type: "text", text: "No files matched." }] };
   }
 
   let ordered: string[];

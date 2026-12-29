@@ -2,7 +2,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Kernel } from "@mira/kernel";
 import type { ToolContext, ToolDefinition, ToolResult } from "@mira/tool-api";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import { buildFileOutlineText } from "./code-outline.ts";
 import { defaultSessionFileLedger } from "./file-ledger.ts";
 import { computeContentTag, formatHashLine } from "./hashline.ts";
@@ -319,9 +318,6 @@ async function executeSingleReadTarget(
   kernel: Kernel | undefined,
   byteBudget: number,
 ): Promise<ToolResult> {
-  const isEn = isEnglishUiLanguage(
-    kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-  );
   // Handle internal / plugin virtual URL schemes
   const internal = parseInternalUrl(rawPath);
   if (internal) {
@@ -350,7 +346,7 @@ async function executeSingleReadTarget(
   const parsed = parseReadTarget(effectiveRawPath);
 
   if (parsed.isUrl) {
-    return readUrl(parsed.target, ctx?.signal, isEn);
+    return readUrl(parsed.target, ctx?.signal);
   }
 
   const baseDir = ctx?.cwd ? path.resolve(ctx.cwd) : process.cwd();
@@ -365,13 +361,9 @@ async function executeSingleReadTarget(
       content: [
         {
           type: "text",
-          text: isEn
-            ? `Ambiguous path "${parsed.target}" matches multiple files:\n${pathResolution.candidates
-                .map((c) => `  - ${c}`)
-                .join("\n")}\nPass the full workspace-relative path.`
-            : `路径 "${parsed.target}" 存在歧义，匹配多个文件：\n${pathResolution.candidates
-                .map((c) => `  - ${c}`)
-                .join("\n")}\n请传入完整的工作区相对路径。`,
+          text: `Ambiguous path "${parsed.target}" matches multiple files:\n${pathResolution.candidates
+            .map((c) => `  - ${c}`)
+            .join("\n")}\nPass the full workspace-relative path.`,
         },
       ],
       isError: true,
@@ -390,15 +382,13 @@ async function executeSingleReadTarget(
       : relFallback;
     const hint =
       pathResolution.suggestions && pathResolution.suggestions.length > 0
-        ? `\n${isEn ? "Did you mean:" : "你是不是想找："}\n${pathResolution.suggestions.map((s) => `  - ${s}`).join("\n")}`
+        ? `\nDid you mean:\n${pathResolution.suggestions.map((s) => `  - ${s}`).join("\n")}`
         : "";
     return {
       content: [
         {
           type: "text",
-          text: isEn
-            ? `File or directory not found: ${displayFallback}${hint}`
-            : `文件或目录不存在：${displayFallback}${hint}`,
+          text: `File or directory not found: ${displayFallback}${hint}`,
         },
       ],
       isError: true,
@@ -729,7 +719,7 @@ export async function executeReadTool(
 
 const MAX_IMAGE_URL_BYTES = 10 * 1024 * 1024;
 
-async function readUrl(url: string, signal?: AbortSignal, isEn = false): Promise<ToolResult> {
+async function readUrl(url: string, signal?: AbortSignal): Promise<ToolResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), URL_FETCH_TIMEOUT_MS);
   const onAbort = () => controller.abort();
@@ -748,9 +738,7 @@ async function readUrl(url: string, signal?: AbortSignal, isEn = false): Promise
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Failed to fetch ${url}: HTTP ${resp.status} ${resp.statusText}`
-              : `获取 ${url} 失败：HTTP ${resp.status} ${resp.statusText}`,
+            text: `Failed to fetch ${url}: HTTP ${resp.status} ${resp.statusText}`,
           },
         ],
         isError: true,
@@ -822,7 +810,7 @@ async function readUrl(url: string, signal?: AbortSignal, isEn = false): Promise
       content: [
         {
           type: "text",
-          text: isEn ? `Failed to fetch ${url}: ${message}` : `获取 ${url} 失败：${message}`,
+          text: `Failed to fetch ${url}: ${message}`,
         },
       ],
       isError: true,

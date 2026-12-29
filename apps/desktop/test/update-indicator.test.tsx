@@ -43,7 +43,7 @@ describe("UpdateIndicator", () => {
     expect(installUpdate).toHaveBeenCalledWith({ allowDowngrade: false });
   });
 
-  it.each(["checking", "downloading", "installing", "switching"] as const)(
+  it.each(["checking", "downloading", "installing", "verifying", "switching"] as const)(
     "cannot start a second update while %s",
     (phase) => {
       show({ phase });
@@ -54,6 +54,19 @@ describe("UpdateIndicator", () => {
   it("shows the download progress", () => {
     show({ phase: "downloading", progress: { received: 42, total: 100 } });
     expect(screen.getByRole("button").textContent).toContain("42%");
+  });
+
+  it("keeps a failed installation visible, but not a failed check", () => {
+    show({});
+    const normal = screen.getByRole("button").textContent;
+    cleanup();
+    show({ error: { code: "network", message: "" } });
+    expect(screen.getByRole("button").textContent).toBe(normal);
+    cleanup();
+    show({ error: { code: "self-check-timeout", message: "" } });
+    const button = screen.getByRole<HTMLButtonElement>("button");
+    expect(button.textContent).not.toBe(normal);
+    expect(button.disabled).toBe(false);
   });
 
   it.each<[string, Partial<UpdateStatus>]>([

@@ -1,4 +1,4 @@
-import type { UpdateStatus } from "@mira/ui-api";
+import type { UpdateErrorCode, UpdateStatus } from "@mira/ui-api";
 import type { TFunction } from "i18next";
 import { CircleArrowUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -11,6 +11,20 @@ import { Tooltip } from "../ui/tooltip.tsx";
 
 const REQUIRED_COMMANDS = ["update.status", "update.install"] as const;
 
+/** Failures of the last installation. The check that found the version reports its own elsewhere. */
+const INSTALL_ERRORS: ReadonlySet<UpdateErrorCode> = new Set([
+  "verification-failed",
+  "install-failed",
+  "self-check-failed",
+  "self-check-timeout",
+  "rolled-back",
+]);
+
+function installError(status: UpdateStatus): UpdateErrorCode | undefined {
+  const code = status.error?.code;
+  return code && INSTALL_ERRORS.has(code) ? code : undefined;
+}
+
 /** Undefined while there is nothing to point out. */
 function describeUpdate(status: UpdateStatus, t: TFunction): string | undefined {
   switch (status.phase) {
@@ -19,15 +33,20 @@ function describeUpdate(status: UpdateStatus, t: TFunction): string | undefined 
       return t("settings.general.updateDownloading", { percent: Math.floor((received / total) * 100) });
     }
     case "installing":
-    case "switching":
       return t("settings.general.updateInstalling");
+    case "verifying":
+      return t("sidebar.updateVerifying");
+    case "switching":
+      return t("sidebar.updateSwitching");
     case "restart-required":
       return undefined;
     // A repeated check must not make the indicator blink.
     case "checking":
     case "idle":
       return status.supported && status.available && !status.available.downgrade
-        ? t("sidebar.updateAvailable", { version: status.available.version })
+        ? t(installError(status) ? "sidebar.updateFailed" : "sidebar.updateAvailable", {
+            version: status.available.version,
+          })
         : undefined;
   }
 }
@@ -45,6 +64,7 @@ export function UpdateIndicator({ className }: { readonly className: string }) {
   const label = allowed && status ? describeUpdate(status, t) : undefined;
   if (!status || !label) return null;
 
+  const failure = installError(status);
   const waiting = status.phase === "idle" || status.phase === "checking";
   const install = () => {
     installUpdate({ allowDowngrade: false }).catch((err: unknown) => {
@@ -64,8 +84,16 @@ export function UpdateIndicator({ className }: { readonly className: string }) {
     >
       <CircleArrowUp className="size-[15px] shrink-0" strokeWidth={1.5} />
       <span className="truncate tabular-nums">{label}</span>
-      {waiting && <span className="ml-auto shrink-0">{t("sidebar.updateAction")}</span>}
+      {waiting && <span className="ml-auto shrink-0">{t(failure ? "sidebar.updateRetry" : "sidebar.updateAction")}</span>}
     </button>
   );
-  return waiting ? <Tooltip content={t("settings.general.updateInstall")}>{button}</Tooltip> : button;
+  return waiting ? (
+    <Tooltip
+      content={t(failure ? `settings.general.updateErrors.${failure}` : "settings.general.updateInstall")}
+    >
+      {button}
+    </Tooltip>
+  ) : (
+    button
+  );
 }

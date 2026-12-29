@@ -133,7 +133,7 @@ describe("agent modelSwitch, termination reasons, and concise cross-vendor rejec
       const readRes = await readInternalUrl(`agent://${reviewer.id}`, toolCtx, h.kernel);
       expect(readRes).toBeDefined();
       const text = readRes!.content[0]?.type === "text" ? readRes!.content[0].text : "";
-      expect(text).toContain("模型已自动更换");
+      expect(text).toContain("Model switched (cross_vendor)");
       expect(text).toContain("openai/gpt-5.4");
     } finally {
       await h.cleanup();
@@ -170,7 +170,7 @@ describe("agent modelSwitch, termination reasons, and concise cross-vendor rejec
       expect(coderKillOut).toBeDefined();
       const coderKillText =
         coderKillOut!.content[0]?.type === "text" ? coderKillOut!.content[0].text : "";
-      expect(coderKillText).toContain("主控");
+      expect(coderKillText).toContain("by lead");
       expect(coderKillText).toContain(coderReason);
 
       const killedCoder = h.agents.findAgent(coder.id)!;
@@ -209,7 +209,7 @@ describe("agent modelSwitch, termination reasons, and concise cross-vendor rejec
       expect(revKillOut).toBeDefined();
       const revKillText =
         revKillOut!.content[0]?.type === "text" ? revKillOut!.content[0].text : "";
-      expect(revKillText).toContain("主控");
+      expect(revKillText).toContain("by lead");
       expect(revKillText).toContain(reviewerReason);
 
       const inboxAfterRev = await h.inbox.list(h.parent.id);
@@ -218,9 +218,14 @@ describe("agent modelSwitch, termination reasons, and concise cross-vendor rejec
       );
       expect(verifierNotice).toBeDefined();
       const noticeMsg = String((verifierNotice!.payload as Record<string, unknown>).message ?? "");
-      expect(noticeMsg).toContain("主控");
+      expect(noticeMsg).toContain("terminated by lead");
       expect(noticeMsg).toContain(reviewerReason);
-      expect(noticeMsg).not.toContain("被 user 终止");
+      expect(noticeMsg).not.toContain("terminated by user");
+      expect((verifierNotice!.payload as Record<string, unknown>).notice).toMatchObject({
+        code: "verifierTerminated",
+        agents: [{ id: reviewer.id, name: reviewer.name, role: reviewer.role }],
+        params: { missingKind: "review" },
+      });
     } finally {
       await h.cleanup();
     }
@@ -380,9 +385,8 @@ describe("agent modelSwitch, termination reasons, and concise cross-vendor rejec
         errMsg = err instanceof Error ? err.message : String(err);
       }
       const lines = errMsg.split("\n");
-      expect(lines[0]).toMatch(/^派发被拒：第 1 个任务「评审-被拒」无法派发——/);
-      expect(lines[0]).not.toMatch(/派发被拒.*派发被拒/);
-      expect(lines[1]).toBe("整批未派发（0 个队员已创建），修正后请整批重发。");
+      expect(lines[0]).toMatch(/^Task #1 "评审-被拒" failed dispatch validation:/);
+      expect(errMsg).toContain("whole batch was NOT dispatched");
       expect(errMsg).toContain("处理办法：");
       expect(errMsg).toContain("team://rigor");
     } finally {

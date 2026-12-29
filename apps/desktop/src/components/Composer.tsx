@@ -2661,7 +2661,7 @@ export const Composer = memo(function Composer() {
                 }}
                 onClear={() => {
                   if (!activeSessionId) return;
-                  void getCoreClient().dispatch({
+                  return getCoreClient().dispatch({
                     name: "session.todo.clear",
                     payload: { sessionId: activeSessionId },
                   });

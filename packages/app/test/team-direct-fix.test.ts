@@ -16,7 +16,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
 import { CoreCommandRegistry } from "../src/command-registry.ts";
 import {
-  BUILTIN_PROMPT_TEMPLATES,
   LayeredConfigService,
   PromptTemplateRegistry,
 } from "../src/config/index.ts";
@@ -390,20 +389,7 @@ async function waitForCondition(
 }
 
 describe("Team Mode v2.1 Direct-Fix Loop, agent.cc, and role capabilities", () => {
-  it("keeps team.subagent byte-identical while declaring reviewsPeers on builtin reviewer, security-reviewer, and qa", async () => {
-    expect(BUILTIN_PROMPT_TEMPLATES["team.subagent"].defaultContent).toBe(
-      [
-        "# Subagent Collaboration Contract",
-        "",
-        "- Stay strictly within your assigned role, working directory, and task scope.",
-        "- Deliver your final result using the `yield` tool with structured data or a concise summary.",
-        "- If you are blocked or need clarification, ask the lead agent via `ask` rather than guessing.",
-        "- You may inspect sibling teammates in the same session via `read agent://<peer-name>/assignment|yield|diff|files`.",
-        "- Never use `sleep` to poll or wait: run the command in the foreground with a larger bash `timeout` (max 600s), or use bash with `notify` regex or a `ready` probe.",
-        "- Keep output focused and avoid redundant narration.",
-      ].join("\n"),
-    );
-
+  it("declares reviewsPeers on builtin reviewer, security-reviewer, and qa", async () => {
     const h = setupTeamHarness();
     try {
       const discovered = await h.roles.discoverRoles(h.repoDir);
@@ -859,7 +845,7 @@ describe("Team Mode v2.1 Direct-Fix Loop, agent.cc, and role capabilities", () =
       expect(reclaimedRes?.isError).toBeFalsy();
       const reclaimedText =
         reclaimedRes?.content[0]?.type === "text" ? reclaimedRes.content[0].text : "";
-      expect(reclaimedText).toContain("作者已回收，已转主控重派");
+      expect(reclaimedText).toContain("Author working copy was reclaimed; routed to the lead session for re-dispatch");
       const reclaimedInbox = await h.inbox.list(lead.id);
       expect(reclaimedInbox).toHaveLength(1);
       expect(reclaimedInbox[0]?.payload.authorReclaimed).toBe(true);

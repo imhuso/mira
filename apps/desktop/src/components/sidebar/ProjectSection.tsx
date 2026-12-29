@@ -16,6 +16,7 @@ import {
   PinOff,
   Plus,
   Sliders,
+  Square,
   Trash2,
 } from "lucide-react";
 import {
@@ -685,10 +686,11 @@ export const ProjectSection = memo(function ProjectSection({
                       )}
                       {onToggleAutopilot && (!autopilotUnavailable || autopilotOn) && (
                         <DropdownMenuItem
+                          danger={autopilotOn}
                           disabled={!connected}
                           onSelect={onToggleAutopilot}
                         >
-                          <Bot strokeWidth={1.5} />
+                          {autopilotOn ? <Square strokeWidth={1.5} /> : <Bot strokeWidth={1.5} />}
                           <span className="flex-1">
                             {autopilotOn
                               ? t("hosting.entry.menuStopNow")
@@ -812,8 +814,12 @@ export const ProjectSection = memo(function ProjectSection({
             </ContextMenuItem>
           )}
           {onToggleAutopilot && (!autopilotUnavailable || autopilotOn) && (
-            <ContextMenuItem disabled={!connected} onSelect={onToggleAutopilot}>
-              <Bot strokeWidth={1.5} />
+            <ContextMenuItem
+              danger={autopilotOn}
+              disabled={!connected}
+              onSelect={onToggleAutopilot}
+            >
+              {autopilotOn ? <Square strokeWidth={1.5} /> : <Bot strokeWidth={1.5} />}
               <span className="flex-1">
                 {autopilotOn
                   ? t("hosting.entry.menuStopNow")

@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import * as crypto from "node:crypto";
 import type { Kernel } from "@mira/kernel";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import {
   TOOL_EXTENSION_POINT,
   type ToolCall,
@@ -197,11 +196,8 @@ export class DebugSessionManager {
   async execute(
     args: Readonly<Record<string, unknown>>,
     ctx?: ToolContext,
-    kernel?: Kernel,
+    _kernel?: Kernel,
   ): Promise<ToolResult> {
-    const isEn = isEnglishUiLanguage(
-      kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-    );
     const action =
       typeof args.action === "string" ? args.action.trim().toLowerCase() : "";
 
@@ -211,7 +207,7 @@ export class DebugSessionManager {
           content: [
             {
               type: "text",
-              text: isEn ? "No active debug sessions." : "没有活动的调试会话。",
+              text: "No active debug sessions.",
             },
           ],
         };
@@ -268,9 +264,7 @@ export class DebugSessionManager {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `DAP initialize failed: ${err instanceof Error ? err.message : String(err)}`
-                : `DAP 初始化失败：${err instanceof Error ? err.message : String(err)}`,
+              text: `DAP initialize failed: ${err instanceof Error ? err.message : String(err)}`,
             },
           ],
           isError: true,
@@ -285,9 +279,7 @@ export class DebugSessionManager {
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Debug session "${debugId}" not found.`
-              : `未找到调试会话 "${debugId}"。`,
+            text: `Debug session "${debugId}" not found.`,
           },
         ],
         isError: true,
@@ -308,7 +300,7 @@ export class DebugSessionManager {
         content: [
           {
             type: "text",
-            text: isEn ? `Stopped debug session ${debugId}.` : `已停止调试会话 ${debugId}。`,
+            text: `Stopped debug session ${debugId}.`,
           },
         ],
       };
@@ -337,9 +329,7 @@ export class DebugSessionManager {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `DAP request "${command}" failed: ${err instanceof Error ? err.message : String(err)}`
-                : `DAP 请求 "${command}" 失败：${err instanceof Error ? err.message : String(err)}`,
+              text: `DAP request "${command}" failed: ${err instanceof Error ? err.message : String(err)}`,
             },
           ],
           isError: true,
@@ -351,7 +341,7 @@ export class DebugSessionManager {
       content: [
         {
           type: "text",
-          text: isEn ? `Unknown debug action "${action}".` : `未知的调试操作 "${action}"。`,
+          text: `Unknown debug action "${action}".`,
         },
       ],
       isError: true,

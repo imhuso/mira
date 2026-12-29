@@ -9,7 +9,8 @@ import {
   type ToolResult,
 } from "@mira/tool-api";
 import { CAPABILITY_UPDATED_TOPIC, type WorkspaceCapabilityService } from "../capability-service.ts";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
+import { createCoreTranslator } from "../i18n/index.ts";
+import type { MiraConfigStore } from "../mira-config.ts";
 import type { SessionService } from "../session-service.ts";
 import type { UnattendedService } from "../unattended-service.ts";
 import type { AskManager } from "./ask-tool.ts";
@@ -74,16 +75,14 @@ export function createCoreMcpSignInToolProvider(kernel: Kernel): ToolProvider {
       readonly isConnected: () => Promise<boolean>;
     },
   ): Promise<SignInOutcome> => {
-    const isEn = isEnglishUiLanguage(
+    const t = createCoreTranslator(
       kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
     );
     let resolve!: (outcome: SignInOutcome) => void;
     const promise = new Promise<SignInOutcome>((r) => {
       resolve = r;
     });
-    const failure = isEn
-      ? "The last sign-in did not finish. You can try again."
-      : "上次登录没有完成，可以再试一次。";
+    const failure = t("mcpSignIn.previousFailed");
     const description = [input.failed ? failure : undefined, input.reason]
       .filter(Boolean)
       .join("\n");
@@ -91,18 +90,18 @@ export function createCoreMcpSignInToolProvider(kernel: Kernel): ToolProvider {
     const view = asks.openDecision(
       {
         sessionId: input.sessionId,
-        title: isEn ? `Sign in to ${input.server} to continue` : `登录 ${input.server} 后继续`,
+        title: t("mcpSignIn.title", { server: input.server }),
         ...(description ? { description } : {}),
         fields: [
           {
             name: ACTION_FIELD,
-            label: isEn ? "How to proceed" : "如何继续",
+            label: t("mcpSignIn.actionLabel"),
             type: "single",
             required: true,
             allowCustom: false,
             options: [
-              { value: ACTION_SIGN_IN, label: isEn ? "Sign in" : "去登录" },
-              { value: "skip", label: isEn ? "Not now" : "暂不登录" },
+              { value: ACTION_SIGN_IN, label: t("mcpSignIn.signInOption") },
+              { value: "skip", label: t("mcpSignIn.skipOption") },
             ],
           },
         ],

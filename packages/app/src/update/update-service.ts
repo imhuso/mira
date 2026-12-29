@@ -10,7 +10,7 @@ import {
   type UpdateStatus,
 } from "@mira/ui-api";
 import type { LayeredConfigService } from "../config/layered-config-service.ts";
-import type { DaemonService } from "../daemon/daemon-service.ts";
+import { type DaemonService, DaemonSelfCheckError } from "../daemon/daemon-service.ts";
 import {
   CORE_BINARY_FILENAME,
   coreCurrentLinkPath,
@@ -92,6 +92,15 @@ export interface UpdateServiceOptions {
   readonly bundle?: AppBundleOperations;
   readonly settleDelayMs?: number;
 }
+
+/** Outcomes of an installation, as opposed to a check: they stay visible until the next attempt. */
+const INSTALL_ERRORS: ReadonlySet<UpdateErrorCode> = new Set([
+  "verification-failed",
+  "install-failed",
+  "self-check-failed",
+  "self-check-timeout",
+  "rolled-back",
+]);
 
 function toUpdateInfo(version: string, currentVersion: string): UpdateInfo {
   return {
@@ -285,7 +294,14 @@ export class UpdateService {
     const error =
       err instanceof UpdateError
         ? err
-        : new UpdateError(fallback, err instanceof Error ? err.message : String(err));
+        : new UpdateError(
+            err instanceof DaemonSelfCheckError
+              ? err.timedOut
+                ? "self-check-timeout"
+                : "self-check-failed"
+              : fallback,
+            err instanceof Error ? err.message : String(err),
+          );
     this.error = { code: error.code, message: error.message };
     this.setPhase("idle");
     return error;
@@ -350,19 +366,19 @@ export class UpdateService {
     const last = this.readCheckRecord();
     const age = last?.channel === this.getChannel() ? Date.now() - last.checkedAt : -1;
     if (age >= 0 && age < interval) return;
-    // Nobody asked for this check: it must not hide that the last update was rolled back.
-    const rolledBack = this.error?.code === "rolled-back" ? this.error : undefined;
+    // Nobody asked for this check: it must not hide that the last update failed.
+    const installError = this.error && INSTALL_ERRORS.has(this.error.code) ? this.error : undefined;
     let available: UpdateInfo | undefined;
     try {
       available = (await this.check()).available;
     } catch {
       // Leave no error behind and try again at the next poll.
-      this.error = rolledBack;
+      this.error = installError;
       this.emitChanged();
       return;
     }
-    if (rolledBack) {
-      this.error = rolledBack;
+    if (installError) {
+      this.error = installError;
       this.emitChanged();
     }
     const found = available && !available.downgrade ? available : undefined;
@@ -418,7 +434,7 @@ export class UpdateService {
 
   /** Stops waiting for running tasks and switches versions; does nothing unless an update is waiting. */
   switchNow(): UpdateStatus {
-    if (this.phase === "switching") this.daemon.cutoverNow();
+    if (this.phase === "verifying" || this.phase === "switching") this.daemon.cutoverNow();
     return this.getStatus();
   }
 
@@ -499,8 +515,9 @@ export class UpdateService {
     const resident = (await this.daemon.getStatus()).installed;
     if (!resident) {
       // The resident upgrade below runs this check itself.
+      this.setPhase("verifying");
       const check = await this.daemon.selfCheck(path.join(newApp, "Contents", "MacOS", CORE_BINARY_FILENAME));
-      if (!check.ok) throw new UpdateError("install-failed", check.error ?? "The new version failed its self-check");
+      if (!check.ok) throw new DaemonSelfCheckError(check);
     }
     const pending: PendingAppUpdate = { appPath: destApp, fromVersion: this.version, toVersion: version };
     writeJsonAtomic(this.pendingFile, pending);
@@ -511,9 +528,13 @@ export class UpdateService {
       throw err;
     }
     if (resident) {
-      this.setPhase("switching");
+      this.setPhase("verifying");
       try {
-        await this.daemon.upgrade({ from: destApp, quiet: true });
+        await this.daemon.upgrade({
+          from: destApp,
+          quiet: true,
+          onSelfCheckPassed: () => this.setPhase("switching"),
+        });
       } catch (err) {
         restoreAppBundle(destApp);
         fs.rmSync(this.pendingFile, { force: true });

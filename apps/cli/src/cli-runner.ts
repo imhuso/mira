@@ -272,9 +272,13 @@ async function tryConnectRunningCore(
       resolve({
         call(method, params) {
           const id = nextId++;
-          const timeoutMs = isLongRunningMethod(method)
-            ? longRpcTimeoutMs
-            : defaultRpcTimeoutMs;
+          const timeoutMs =
+            method === "runtime.install"
+              ? // Runtime packages can be hundreds of MB.
+                Math.max(defaultRpcTimeoutMs, 1_800_000)
+              : isLongRunningMethod(method)
+                ? longRpcTimeoutMs
+                : defaultRpcTimeoutMs;
           return new Promise((res, rej) => {
             const callTimer = setTimeout(() => {
               if (pending.delete(id)) {

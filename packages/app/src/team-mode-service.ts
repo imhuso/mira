@@ -76,11 +76,13 @@ import {
   type PromptTemplateRegistry,
   type TeamConfig,
 } from "./config/index.ts";
+import { createScopedTranslator } from "./i18n/index.ts";
+import teamModeEn from "./locales/en/team-mode.json";
+import teamModeZh from "./locales/zh-CN/team-mode.json";
 import {
   DEFAULT_MIRA_HOME_DIR,
   externalProjectTeamProfilePath,
   globalTeamProfilePath,
-  isEnglishUiLanguage,
   type MiraConfigStore,
   projectTeamProfilePath,
 } from "./mira-config.ts";
@@ -135,6 +137,7 @@ const execFileAsync = promisify(execFile);
 const TEAM_MODE_KV_PREFIX = "team_mode:";
 const TEAM_PLAN_KV_PREFIX = "team_plan:";
 const TEAM_RIGOR_KV_PREFIX = "team_rigor:";
+const TEAM_MODE_CATALOGS = { en: teamModeEn, "zh-CN": teamModeZh } as const;
 export const TEAM_PLAN_UPDATED_TOPIC = "team.plan.updated";
 export const MAX_TEAM_PLAN_BYTES = 32 * 1024;
 const TEAM_TOOLS = new Set(["task", "wait", "team_mode"]);
@@ -919,23 +922,15 @@ function extractMutatingSegmentTargets(segment: string): readonly string[] | nul
 function formatLeadBashBlockReason(
   seg: string,
   kind: "mutating" | "xargs" = "mutating",
-  isEn = true,
   unlockHint?: string,
 ): string {
   const compact = seg.trim().replace(/\s+/g, " ");
   const snippet = compact.length > 80 ? `${compact.slice(0, 77)}...` : compact;
-  if (isEn) {
-    const label = kind === "xargs" ? "mutating `xargs` command" : "mutating bash command";
-    const hint =
-      unlockHint ??
-      "User-only switch (do NOT execute via bash yourself): ask the user to toggle in the UI, or have the user run `mira team guard off --session <id>` (keep team mode, disable only the lead guard) or `mira session team off --session <id>` (exit team mode) in their terminal.";
-    return `Team lead guard blocked ${label} while team mode is on. Blocked segment: "${snippet}". Delegate via \`task\` (coder/coder-pro) for workspace changes; Issue/PR metadata writes (\`gh issue edit|comment|close\`) are always allowed for the lead. ${hint}`;
-  }
-  const label = kind === "xargs" ? "修改类 `xargs` 命令" : "修改类 bash 命令";
+  const label = kind === "xargs" ? "mutating `xargs` command" : "mutating bash command";
   const hint =
     unlockHint ??
-    "用户专属开关（代理切勿自行通过 bash 执行）：请提示用户在界面切换，或由用户在终端运行 `mira team guard off --session <id>`（保留团队模式、仅关闭主控护栏）或 `mira session team off --session <id>`（退出团队模式）。";
-  return `团队主控护栏已拦截团队模式下的${label}。被拦截片段：「${snippet}」。工作区改动请通过 \`task\` 委派给 coder/coder-pro 队员；Issue/PR 元数据写回（\`gh issue edit|comment|close\`）主控可直接执行。${hint}`;
+    "User-only switch (do NOT execute via bash yourself): ask the user to toggle in the UI, or have the user run `mira team guard off --session <id>` (keep team mode, disable only the lead guard) or `mira session team off --session <id>` (exit team mode) in their terminal.";
+  return `Team lead guard blocked ${label} while team mode is on. Blocked segment: "${snippet}". Delegate via \`task\` (coder/coder-pro) for workspace changes; Issue/PR metadata writes (\`gh issue edit|comment|close\`) are always allowed for the lead. ${hint}`;
 }
 
 function expandHomePath(raw: string, cwd: string): string {
@@ -1052,7 +1047,6 @@ export function checkLeadBashCommand(
   cmd: string,
   cwd: string,
   allowList: readonly string[],
-  isEn = true,
   unlockHint?: string,
   projectWorktreeDir?: string,
 ): HookVerdict {
@@ -1074,7 +1068,7 @@ export function checkLeadBashCommand(
     if (ALWAYS_BLOCKED_LEAD_MUTATION_RE.test(normalized) || isMutatingGhApiSegment(normalized)) {
       return {
         allow: false,
-        reason: formatLeadBashBlockReason(seg, "mutating", isEn, unlockHint),
+        reason: formatLeadBashBlockReason(seg, "mutating", unlockHint),
       };
     }
     const strippedSeg = stripHarmlessRedirections(normalized);
@@ -1082,14 +1076,14 @@ export function checkLeadBashCommand(
       if (/^xargs\b/i.test(normalized)) {
         return {
           allow: false,
-          reason: formatLeadBashBlockReason(seg, "xargs", isEn, unlockHint),
+          reason: formatLeadBashBlockReason(seg, "xargs", unlockHint),
         };
       }
       const targets = extractMutatingSegmentTargets(normalized);
       if (!targets?.every((t) => isAllowedTarget(t, cwd, allowList))) {
         return {
           allow: false,
-          reason: formatLeadBashBlockReason(seg, "mutating", isEn, unlockHint),
+          reason: formatLeadBashBlockReason(seg, "mutating", unlockHint),
         };
       }
     }
@@ -1161,7 +1155,6 @@ function checkLeadEvalCode(
   code: string,
   cwd: string,
   allowList: readonly string[],
-  isEn = true,
   unlockHint?: string,
 ): HookVerdict {
   if (!code.trim()) return { allow: true };
@@ -1171,21 +1164,17 @@ function checkLeadEvalCode(
     if (hasDynamicCall || commands.length === 0) {
       return {
         allow: false,
-        reason: isEn
-          ? `Team lead guard blocked dynamic shell execution inside \`eval\` while team mode is on. Delegate workspace mutations to a teammate via \`task\`. ${unlockHint ?? "User-only switch (do NOT execute via bash yourself): ask the user to toggle in the UI or run `mira team guard off --session <id>` in their terminal."}`
-          : `团队主控护栏已拦截团队模式下 \`eval\` 中的动态 shell 执行。请通过 \`task\` 将工作区修改委派给队员。${unlockHint ?? "用户专属开关（代理切勿自行通过 bash 执行）：请提示用户在界面切换，或由用户在终端运行 `mira team guard off --session <id>`。"}`,
+        reason: `Team lead guard blocked dynamic shell execution inside \`eval\` while team mode is on. Delegate workspace mutations to a teammate via \`task\`. ${unlockHint ?? "User-only switch (do NOT execute via bash yourself): ask the user to toggle in the UI or run `mira team guard off --session <id>` in their terminal."}`,
       };
     }
     for (const shCmd of commands) {
-      const verdict = checkLeadBashCommand(shCmd, cwd, allowList, isEn, unlockHint);
+      const verdict = checkLeadBashCommand(shCmd, cwd, allowList, unlockHint);
       if (!verdict.allow) {
         return {
           allow: false,
           reason:
             verdict.reason ??
-            (isEn
-              ? `Team lead guard blocked mutating \`eval\` shell call (\`sh()\`) while team mode is on. Delegate workspace mutations to a teammate via \`task\`.`
-              : `团队主控护栏已拦截团队模式下 \`eval\` 中的修改类 shell 调用（\`sh()\`）。请通过 \`task\` 将工作区修改委派给队员。`),
+            `Team lead guard blocked mutating \`eval\` shell call (\`sh()\`) while team mode is on. Delegate workspace mutations to a teammate via \`task\`.`,
         };
       }
     }
@@ -1196,9 +1185,7 @@ function checkLeadEvalCode(
     if (!targets?.every((t) => isAllowedTarget(t, cwd, allowList))) {
       return {
         allow: false,
-        reason: isEn
-          ? `Team lead guard blocked file mutation via \`eval\` while team mode is on. Delegate file edits to a teammate via \`task\`. ${unlockHint ?? "User-only switch (do NOT execute via bash yourself): ask the user to toggle in the UI or run `mira team guard off --session <id>` in their terminal."}`
-          : `团队主控护栏已拦截团队模式下通过 \`eval\` 修改文件。请通过 \`task\` 将文件修改委派给队员。${unlockHint ?? "用户专属开关（代理切勿自行通过 bash 执行）：请提示用户在界面切换，或由用户在终端运行 `mira team guard off --session <id>`。"}`,
+        reason: `Team lead guard blocked file mutation via \`eval\` while team mode is on. Delegate file edits to a teammate via \`task\`. ${unlockHint ?? "User-only switch (do NOT execute via bash yourself): ask the user to toggle in the UI or run `mira team guard off --session <id>` in their terminal."}`,
       };
     }
   }
@@ -2073,15 +2060,11 @@ export class TeamModeService {
     if (actor === "lead" && options.mode === "off" && current.userLocked) {
       // Name the exact user-owned switches instead of leaving the lead
       // to retry the same blocked action or execute CLI unlocks via bash.
-      const unlock = this.isEnglish()
-        ? `User-only switch (do NOT execute via bash yourself): ask the user to toggle team mode in the UI, or have the user run \`mira session team off --session ${sessionId}\` (exit team mode) or \`mira team guard off --session ${sessionId}\` (keep team mode, disable only the lead guard) in their terminal. Issue/PR metadata writes (\`gh issue edit|comment|close\`) are already allowed for the lead.`
-        : `用户专属开关（代理切勿自行通过 bash 执行）：请提示用户在界面切换团队模式，或由用户在终端运行 \`mira session team off --session ${sessionId}\`（退出团队模式）或 \`mira team guard off --session ${sessionId}\`（保留团队模式、仅关闭主控护栏）。Issue/PR 元数据写回（\`gh issue edit|comment|close\`）主控已可直接执行。`;
+      const unlock = `User-only switch (do NOT execute via bash yourself): ask the user to toggle team mode in the UI, or have the user run \`mira session team off --session ${sessionId}\` (exit team mode) or \`mira team guard off --session ${sessionId}\` (keep team mode, disable only the lead guard) in their terminal. Issue/PR metadata writes (\`gh issue edit|comment|close\`) are already allowed for the lead.`;
       throw new AppError(
         "TEAM_MODE_LOCKED",
         -32005,
-        this.isEnglish()
-          ? `Cannot turn team mode off: this session was explicitly locked by the user. ${unlock}`
-          : `无法关闭团队模式：当前会话已由用户显式锁定为团队模式，主控不得自行关闭。${unlock}`,
+        `Cannot turn team mode off: this session was explicitly locked by the user. ${unlock}`,
         { sessionId, userLocked: true, source: current.source },
       );
     }
@@ -2789,7 +2772,6 @@ export class TeamModeService {
       ...(rootId && this.getSessionShape(rootId)
         ? { explicitShape: this.getSessionShape(rootId) }
         : {}),
-      isEn: this.isEnglish(),
     });
   }
 
@@ -2997,7 +2979,6 @@ export class TeamModeService {
       ...(rootId && this.getSessionShape(rootId)
         ? { explicitShape: this.getSessionShape(rootId) }
         : {}),
-      isEn: this.isEnglish(),
     });
   }
 
@@ -3713,8 +3694,13 @@ export class TeamModeService {
     });
     const conflictSummary =
       authorAttributions.length > 0 ? formatConflictingAuthors(authorAttributions) : "";
+    const t = this.t();
+    const shortSha = headSha.slice(0, 8);
+    const conflictPart = conflictSummary
+      ? t("rigor.lowerConflictPart", { conflictSummary })
+      : "";
     const decisionPromise = sessions.requestInteractiveApproval(sid, {
-      action: `下调严谨度至 ${to}`,
+      action: t("rigor.lowerAction", { to }),
       detail: {
         kind: "rigor-lower",
         userOnly: true,
@@ -3725,7 +3711,12 @@ export class TeamModeService {
         ...(authorAttributions.length > 0
           ? { conflictingAuthors: authorAttributions }
           : {}),
-        summary: `请求将当前提交 ${headSha.slice(0, 8)} 的严谨度下调为「${to}」，理由：${reason}${conflictSummary ? `；涉及提交与作者模型：${conflictSummary}` : ""}（提交变更后自动失效）。`,
+        summary: t("rigor.lowerSummary", {
+          shortSha,
+          to,
+          reason,
+          conflictPart,
+        }),
       },
     });
     if (input.wait === false) {
@@ -3750,7 +3741,7 @@ export class TeamModeService {
         headSha,
         to,
         reason,
-        message: `已发起严谨度下调审批卡片（${headSha.slice(0, 8)} → ${to}），等待用户在会话中批准。`,
+        message: t("rigor.lowerPendingMessage", { shortSha, to }),
       };
     }
     const decision = await decisionPromise;
@@ -3760,7 +3751,7 @@ export class TeamModeService {
         approved: false,
         sessionId: sid,
         headSha,
-        message: "用户未批准下调严谨度。",
+        message: t("rigor.lowerDeniedMessage"),
       };
     }
     const override: TeamRigorOverride = {
@@ -4221,16 +4212,14 @@ export class TeamModeService {
     }
 
     const discovered = rolesSvc ? await rolesSvc.discoverRoles(cwd) : [];
-    const isEn = this.isEnglish();
     return {
       kind: "list",
       sessionId: rootId,
       cwd,
       total: discovered.length,
       roles: discovered.map((r) => this.toRoleSummaryItem(r)),
-      detailHint: isEn
-        ? 'Read "team://roles/<name>" for full prompt body, tools, and guardrail details.'
-        : '如需查看某个角色的完整提示词正文、工具与护栏详情，请调用 read("team://roles/<角色名>")。',
+      detailHint:
+        'Read "team://roles/<name>" for full prompt body, tools, and guardrail details.',
     };
   }
 
@@ -4321,7 +4310,6 @@ export class TeamModeService {
     const { team, configErrors } = this.resolveTeamConfig(cwd);
     const profile = this.getTeamProfile(cwd);
     const deliveryPolicy = await this.resolveDeliveryPolicySummary(cwd, rootId);
-    const isEn = this.isEnglish();
 
     return {
       sessionId: rootId,
@@ -4353,9 +4341,7 @@ export class TeamModeService {
       userOnlyControls: {
         guardOff: `mira team guard off --session ${rootId}`,
         teamOff: `mira session team off --session ${rootId}`,
-        note: isEn
-          ? "User-only controls in the UI or user terminal; the agent must NOT execute them via bash."
-          : "仅限用户在界面或终端执行的用户专属开关；代理切勿通过 bash 自行运行。",
+        note: "User-only controls in the UI or user terminal; the agent must NOT execute them via bash.",
       },
       configErrors,
     };
@@ -4369,7 +4355,6 @@ export class TeamModeService {
     readonly roles: readonly TeamRoleSummaryItem[] | null;
     readonly deliveryPolicy: TeamDeliveryPolicySummary;
     readonly boundIssueNumbers: readonly number[];
-    readonly isEn: boolean;
   }): string {
     const {
       rootId,
@@ -4379,7 +4364,6 @@ export class TeamModeService {
       roles,
       deliveryPolicy,
       boundIssueNumbers,
-      isEn,
     } = params;
     const rigor = this.getRigorStatus({
       ...(rootId && rootId !== "default" ? { sessionId: rootId } : {}),
@@ -4396,9 +4380,8 @@ export class TeamModeService {
 
     let rolesLine: string;
     if (roles === null) {
-      rolesLine = isEn
-        ? '- Roles: call `read("team://roles")` (or `read("team://roles/<name>")`) for discovered roles and resolved provider/model mappings.'
-        : '- 可用角色：请调用 `read("team://roles")`（或 `read("team://roles/<角色名>")`）查看角色及实际解析的提供商/模型映射。';
+      rolesLine =
+        '- Roles: call `read("team://roles")` (or `read("team://roles/<name>")`) for discovered roles and resolved provider/model mappings.';
     } else {
       const dispatchable = roles.filter((r) => !r.disabled && !r.forbiddenByGuard);
       const blockedNames = roles
@@ -4413,15 +4396,11 @@ export class TeamModeService {
               ? `unresolved(${r.modelSpec[0]})`
               : "default");
         const flags: string[] = [];
-        if (r.readOnly) flags.push(isEn ? "ro" : "只读");
-        if (r.reviewsPeers) flags.push(isEn ? "fix" : "直返");
+        if (r.readOnly) flags.push("ro");
+        if (r.reviewsPeers) flags.push("fix");
         return `${r.name}=${modelStr}${flags.length > 0 ? `[${flags.join(",")}]` : ""}`;
       });
-      if (isEn) {
-        rolesLine = `- Roles (role=provider/model): ${formattedRoles.length > 0 ? formattedRoles.join(", ") : "none"}${blockedNames.length > 0 ? ` · disabled/forbidden=[${blockedNames.join(", ")}]` : ""}`;
-      } else {
-        rolesLine = `- 可用角色（角色=提供商/模型）：${formattedRoles.length > 0 ? formattedRoles.join(", ") : "无"}${blockedNames.length > 0 ? ` · 已禁用/禁派=[${blockedNames.join(", ")}]` : ""}`;
-      }
+      rolesLine = `- Roles (role=provider/model): ${formattedRoles.length > 0 ? formattedRoles.join(", ") : "none"}${blockedNames.length > 0 ? ` · disabled/forbidden=[${blockedNames.join(", ")}]` : ""}`;
     }
 
     const boundIssuesPart =
@@ -4430,9 +4409,7 @@ export class TeamModeService {
         : "";
     const flowAllowPart =
       flowAllow.length > 0 ? `, flowAllow=[${flowAllow.join(",")}]` : "";
-    const guardLine = isEn
-      ? `- Guard & switches: guard=${status.guardEnabled ? "on" : "off"}, userLocked=${status.userLocked ? "yes" : "no"}, ${rigorPart}, directFix=${directFixEnabled ? "on" : "off"}, forbidRoles=[${forbidRoles.join(",") || "none"}]${flowAllowPart}, allowPaths=[${allowPaths.join(",")}]${boundIssuesPart}`
-      : `- 护栏与开关：guard=${status.guardEnabled ? "on" : "off"}, userLocked=${status.userLocked ? "yes" : "no"}, ${rigorPart}, directFix=${directFixEnabled ? "on" : "off"}, forbidRoles=[${forbidRoles.join(",") || "无"}]${flowAllowPart}, allowPaths=[${allowPaths.join(",")}]${boundIssuesPart}`;
+    const guardLine = `- Guard & switches: guard=${status.guardEnabled ? "on" : "off"}, userLocked=${status.userLocked ? "yes" : "no"}, ${rigorPart}, directFix=${directFixEnabled ? "on" : "off"}, forbidRoles=[${forbidRoles.join(",") || "none"}]${flowAllowPart}, allowPaths=[${allowPaths.join(",")}]${boundIssuesPart}`;
 
     const cg = deliveryPolicy.changeGate;
     const shownPaths = cg.blockedPaths.slice(0, 8);
@@ -4443,17 +4420,12 @@ export class TeamModeService {
     const deliveryTargetStr = deliveryPolicy.deliveryTarget ?? "unconfigured";
     const claimModeStr = deliveryPolicy.claimMode ?? "unconfigured";
     const repoPart = deliveryPolicy.repo ? `repo=${deliveryPolicy.repo}, ` : "";
-    const deliveryLine = isEn
-      ? `- Delivery & merge-gate: ${repoPart}deliveryTarget=${deliveryTargetStr}, claimMode=${claimModeStr}, changeGate={sqlScan:${cg.sqlScan ? "on" : "off"}, blockedLabels:[${cg.blockedLabels.join(",")}], blockedPaths:[${shownPaths.join(",")}${morePaths}]} (high-risk PR -> \`mira github merge-gate request <pr>\`)`
-      : `- 交付与高风险闸门：${repoPart}deliveryTarget=${deliveryTargetStr}, claimMode=${claimModeStr}, changeGate={sqlScan:${cg.sqlScan ? "on" : "off"}, blockedLabels:[${cg.blockedLabels.join(",")}], blockedPaths:[${shownPaths.join(",")}${morePaths}]}（命中高风险 PR 执行 \`mira github merge-gate request <pr>\`）`;
+    const deliveryLine = `- Delivery & merge-gate: ${repoPart}deliveryTarget=${deliveryTargetStr}, claimMode=${claimModeStr}, changeGate={sqlScan:${cg.sqlScan ? "on" : "off"}, blockedLabels:[${cg.blockedLabels.join(",")}], blockedPaths:[${shownPaths.join(",")}${morePaths}]} (high-risk PR -> \`mira github merge-gate request <pr>\`)`;
 
-    const urlsLine = isEn
-      ? '- Native virtual URLs (do NOT run `mira` CLI via bash to inspect state; `guard off` / locked `team off` are user-only): `read("team://roles")` (`team://roles/<name>`), `read("team://sizing")` (`?issue=<n>`), `read("team://guard")`, `read("team://rigor")` (merge readiness for this session), `read("team://plan")`, `read("team://timeline")`; rigor changes go through `team_mode` (`raise_rigor`, or `lower_rigor` which asks the user)'
-      : '- 原生虚拟地址（严禁在 bash 调 `mira` CLI 查状态；关闭护栏或解锁团队模式仅限用户操作）：`read("team://roles")`（单角色详情 `team://roles/<角色名>`）、`read("team://sizing")`（`?issue=<编号>`）、`read("team://guard")`、`read("team://rigor")`（本会话合并就绪状态）、`read("team://plan")`、`read("team://timeline")`；调整严谨度用 `team_mode`（`raise_rigor`，或由用户批准的 `lower_rigor`）';
+    const urlsLine =
+      '- Native virtual URLs (do NOT run `mira` CLI via bash to inspect state; `guard off` / locked `team off` are user-only): `read("team://roles")` (`team://roles/<name>`), `read("team://sizing")` (`?issue=<n>`), `read("team://guard")`, `read("team://rigor")` (merge readiness for this session), `read("team://plan")`, `read("team://timeline")`; rigor changes go through `team_mode` (`raise_rigor`, or `lower_rigor` which asks the user)';
 
-    const header = isEn
-      ? "Team runtime snapshot (in-process Core):"
-      : "团队运行态快照（Core 进程内直出）：";
+    const header = "Team runtime snapshot (in-process Core):";
 
     return [header, rolesLine, guardLine, deliveryLine, urlsLine].join("\n");
   }
@@ -4492,7 +4464,6 @@ export class TeamModeService {
       roles: null,
       deliveryPolicy,
       boundIssueNumbers: bound.issueNumbers,
-      isEn: this.isEnglish(),
     });
   }
 
@@ -4535,7 +4506,6 @@ export class TeamModeService {
       roles: roleItems,
       deliveryPolicy,
       boundIssueNumbers: bound.issueNumbers,
-      isEn: this.isEnglish(),
     });
     this.leadStateSnapshots.set(rootId, teamState);
     return { sizing, teamState };
@@ -4819,7 +4789,7 @@ export class TeamModeService {
     // Detect newly published or version-bumped contracts -> record timeline events & notify referencing teammates
     const nextContracts = manifest.contracts ?? [];
     if (nextContracts.length > 0) {
-      const isEn = this.isEnglish();
+      const t = this.t();
       const prevById = new Map<string, TeamContract>();
       for (const prev of prevPlan?.contracts ?? []) {
         prevById.set(prev.id.toLowerCase(), prev);
@@ -4836,9 +4806,10 @@ export class TeamModeService {
             at: now,
             kind: "contract",
             from: "lead",
-            summary: isEn
-              ? `Contract "${next.id}" published (v${next.version})`
-              : `契约 ${next.id} 已发布 (v${next.version})`,
+            summary: t("timeline.contractPublished", {
+              id: next.id,
+              version: next.version,
+            }),
             ref: `contract://${next.id}@${next.version}`,
           });
         } else if (next.version > prev.version) {
@@ -4846,9 +4817,10 @@ export class TeamModeService {
             at: now,
             kind: "contract",
             from: "lead",
-            summary: isEn
-              ? `Contract "${next.id}" updated to v${next.version}`
-              : `契约 ${next.id} 已更新到 v${next.version}`,
+            summary: t("timeline.contractUpdated", {
+              id: next.id,
+              version: next.version,
+            }),
             ref: `contract://${next.id}@${next.version}`,
           });
 
@@ -4859,9 +4831,7 @@ export class TeamModeService {
             `contract://${escapeRegExp(next.id)}(?:@\\d+)?(?![a-z0-9._-])`,
             "i",
           );
-          const noticeText = isEn
-            ? `Contract \`${next.id}\` has been updated to v${next.version}; inspect \`contract://${next.id}@${next.version}\` (契约 \`${next.id}\` 已更新到 v${next.version}).`
-            : `契约 \`${next.id}\` 已更新到 v${next.version}，差异见 \`contract://${next.id}@${next.version}\``;
+          const noticeText = `Contract \`${next.id}\` has been updated to v${next.version}; inspect \`contract://${next.id}@${next.version}\`.`;
 
           for (const teammate of cachedTreeAgents) {
             if (
@@ -5326,14 +5296,11 @@ export class TeamModeService {
       }
 
       if (triggered) {
-        const isEn = this.isEnglish();
         return {
           allow: false,
           reason:
             reason ??
-            (isEn
-              ? `Team guard gate "${gateKey}" has not been passed yet. Complete the required gate before running "${toolName}".`
-              : `团队护栏闸门「${gateKey}」尚未通过，请先完成对应闸门检查后再执行「${toolName}」。`),
+            `Team guard gate "${gateKey}" has not been passed yet. Complete the required gate before running "${toolName}".`,
         };
       }
     }
@@ -5407,7 +5374,6 @@ export class TeamModeService {
         if (!input.sessionId || !input.toolName) return { allow: true };
         // The lead guard limits what the lead agent does itself, not the human at the keyboard.
         if (input.actor === "user") return { allow: true };
-        const isEn = this.isEnglish();
         const toolName = input.toolName.toLowerCase();
         const cwd = this.resolveSessionCwd(input.sessionId, input.cwd);
         const { team } = this.resolveTeamConfig(cwd);
@@ -5416,9 +5382,7 @@ export class TeamModeService {
         if (team?.enabled === false && TEAM_TOOLS.has(toolName)) {
           return {
             allow: false,
-            reason: isEn
-              ? `Tool "${toolName}" is disabled because team.enabled is false in configuration.`
-              : `工具「${toolName}」已禁用，因为配置中 team.enabled 为 false。`,
+            reason: `Tool "${toolName}" is disabled because team.enabled is false in configuration.`,
           };
         }
 
@@ -5442,9 +5406,7 @@ export class TeamModeService {
               if (role && isRoleForbiddenByList(role, forbidRoles)) {
                 return {
                   allow: false,
-                  reason: isEn
-                    ? `Team guard blocked dispatching role "${role}": forbidden in this project by team.guard.forbidRoles ([${forbidRoles.join(", ")}]).`
-                    : `团队护栏已拦截派发角色「${role}」：该项目配置 team.guard.forbidRoles 禁止使用（[${forbidRoles.join(", ")}]）。`,
+                  reason: `Team guard blocked dispatching role "${role}": forbidden in this project by team.guard.forbidRoles ([${forbidRoles.join(", ")}]).`,
                 };
               }
             }
@@ -5468,9 +5430,7 @@ export class TeamModeService {
               );
               return {
                 allow: false,
-                reason: isEn
-                  ? `Team lead guard blocked ${toolName} on "${target}" (matched team.guard.leadPathsAlways prefix "${matchedPrefix}"). Delegate work on this path via \`task\` (suggested role: \`${suggested}\`).`
-                  : `团队主控护栏已拦截对「${target}」的 ${toolName} 操作（命中 team.guard.leadPathsAlways 前缀「${matchedPrefix}」）。请通过 \`task\` 委派该路径的工作（建议角色：\`${suggested}\`）。`,
+                reason: `Team lead guard blocked ${toolName} on "${target}" (matched team.guard.leadPathsAlways prefix "${matchedPrefix}"). Delegate work on this path via \`task\` (suggested role: \`${suggested}\`).`,
               };
             }
           }
@@ -5489,9 +5449,7 @@ export class TeamModeService {
         if (typeof blockedToolHint === "string" && blockedToolHint.trim()) {
           return {
             allow: false,
-            reason: isEn
-              ? `Team lead guard blocked tool "${toolName}": delegate to ${blockedToolHint.trim()}. ${unlockHint}`
-              : `团队主控护栏已拦截工具「${toolName}」：请委派给 ${blockedToolHint.trim()}。${unlockHint}`,
+            reason: `Team lead guard blocked tool "${toolName}": delegate to ${blockedToolHint.trim()}. ${unlockHint}`,
           };
         }
 
@@ -5520,9 +5478,7 @@ export class TeamModeService {
               if (targetAgent && targetAgent.continuationCount >= limit) {
                 return {
                   allow: false,
-                  reason: isEn
-                    ? `Team guard blocked follow-up to "${targetAgent.name}": continuation count (${targetAgent.continuationCount}) reached team.guard.continuationLimit (${limit}). Spawn a fresh agent instead.`
-                    : `团队护栏已拦截对「${targetAgent.name}」的续写：续写次数（${targetAgent.continuationCount}）已达到 team.guard.continuationLimit 上限（${limit}），请改派新队员。`,
+                  reason: `Team guard blocked follow-up to "${targetAgent.name}": continuation count (${targetAgent.continuationCount}) reached team.guard.continuationLimit (${limit}). Spawn a fresh agent instead.`,
                 };
               }
             }
@@ -5548,9 +5504,7 @@ export class TeamModeService {
               if (role && !flowAllow.includes(role)) {
                 return {
                   allow: false,
-                  reason: isEn
-                    ? `Team guard blocked dispatching role "${role}": allowed roles in team.flow.allow are [${flowAllow.join(", ")}].`
-                    : `团队护栏已拦截派发角色「${role}」：team.flow.allow 允许的角色为 [${flowAllow.join(", ")}]。`,
+                  reason: `Team guard blocked dispatching role "${role}": allowed roles in team.flow.allow are [${flowAllow.join(", ")}].`,
                 };
               }
             }
@@ -5565,7 +5519,7 @@ export class TeamModeService {
             input.args,
           );
           if (briefBlock) {
-            return { allow: false, reason: formatDispatchGateBlock(briefBlock, isEn) };
+            return { allow: false, reason: formatDispatchGateBlock(briefBlock) };
           }
           // At the context hard gate, hand off to a fresh window
           // (with summary) and keep going — never block or ask the user.
@@ -5612,18 +5566,14 @@ export class TeamModeService {
             if (matched) {
               return {
                 allow: false,
-                reason: isEn
-                  ? `Team lead guard blocked writing "${target}" (matched "${matched.pattern}"): ${matched.hint} ${unlockHint}`
-                  : `团队主控护栏已拦截写入「${target}」（命中「${matched.pattern}」）：${matched.hint}${unlockHint}`,
+                reason: `Team lead guard blocked writing "${target}" (matched "${matched.pattern}"): ${matched.hint} ${unlockHint}`,
               };
             }
             // Default lead boundary in team mode: delegate business file edits via `task`
             const suggested = suggestLeadDelegationRole(team, "write");
             return {
               allow: false,
-              reason: isEn
-                ? `Team lead guard blocked direct ${toolName} to "${target}" while team mode is on. Delegate implementation edits via \`task\` (suggested role: \`${suggested}\`). ${unlockHint}`
-                : `团队主控护栏已拦截团队模式下直接对「${target}」执行 ${toolName}。请通过 \`task\` 委派实现改动（建议角色：\`${suggested}\`）。${unlockHint}`,
+              reason: `Team lead guard blocked direct ${toolName} to "${target}" while team mode is on. Delegate implementation edits via \`task\` (suggested role: \`${suggested}\`). ${unlockHint}`,
             };
           }
           return { allow: true };
@@ -5637,18 +5587,14 @@ export class TeamModeService {
           if (matchedRead) {
             return {
               allow: false,
-              reason: isEn
-                ? `Team lead guard blocked reading "${target}" (matched "${matchedRead.pattern}"): ${matchedRead.hint}`
-                : `团队主控护栏已拦截读取「${target}」（命中「${matchedRead.pattern}」）：${matchedRead.hint}`,
+              reason: `Team lead guard blocked reading "${target}" (matched "${matchedRead.pattern}"): ${matchedRead.hint}`,
             };
           }
           const matchedSkill = matchPathRuleMap(target, cwd, team?.guard.readSkills);
           if (matchedSkill) {
             return {
               allow: false,
-              reason: isEn
-                ? `Team lead guard blocked reading skill "${target}" (matched "${matchedSkill.pattern}"): ${matchedSkill.hint}`
-                : `团队主控护栏已拦截读取技能「${target}」（命中「${matchedSkill.pattern}」）：${matchedSkill.hint}`,
+              reason: `Team lead guard blocked reading skill "${target}" (matched "${matchedSkill.pattern}"): ${matchedSkill.hint}`,
             };
           }
           return { allow: true };
@@ -5668,9 +5614,7 @@ export class TeamModeService {
           ) {
             return {
               allow: false,
-              reason: isEn
-                ? `Team lead guard blocked local HTTP request in bash: delegate to ${localHttpHint.trim()}. ${unlockHint}`
-                : `团队主控护栏已拦截 bash 中的本地 HTTP 请求：请委派给 ${localHttpHint.trim()}。${unlockHint}`,
+              reason: `Team lead guard blocked local HTTP request in bash: delegate to ${localHttpHint.trim()}. ${unlockHint}`,
             };
           }
           if (team?.guard.commands) {
@@ -5681,9 +5625,7 @@ export class TeamModeService {
               if (new RegExp(`(?:^|[;&|()\\s])${escaped}(?=$|[\\s;&|)])`).test(cmd)) {
                 return {
                   allow: false,
-                  reason: isEn
-                    ? `Team lead guard blocked command "${w}": delegate to ${hint.trim()}. ${unlockHint}`
-                    : `团队主控护栏已拦截命令「${w}」：请委派给 ${hint.trim()}。${unlockHint}`,
+                  reason: `Team lead guard blocked command "${w}": delegate to ${hint.trim()}. ${unlockHint}`,
                 };
               }
             }
@@ -5694,7 +5636,6 @@ export class TeamModeService {
             cmd,
             cwd,
             allowList,
-            isEn,
             unlockHint,
             projectWtDir,
           );
@@ -5708,7 +5649,7 @@ export class TeamModeService {
               : typeof input.args?.script === "string"
                 ? input.args.script
                 : input.command ?? "";
-          return checkLeadEvalCode(code, cwd, allowList, isEn, unlockHint);
+          return checkLeadEvalCode(code, cwd, allowList, unlockHint);
         }
 
         return { allow: true };
@@ -5720,14 +5661,11 @@ export class TeamModeService {
    */
   private leadGuardUnblockHint(sessionId: string): string {
     const sid = sessionId.trim() || "<id>";
-    if (this.isEnglish()) {
-      return `User-only switch (do NOT execute via bash yourself): ask the user to toggle in the UI, or have the user run \`mira team guard off --session ${sid}\` (keep team mode, disable only the lead guard) or \`mira session team off --session ${sid}\` (exit team mode) in their terminal.`;
-    }
-    return `用户专属开关（代理切勿自行通过 bash 执行）：请提示用户在界面切换，或由用户在终端运行 \`mira team guard off --session ${sid}\`（保留团队模式、仅关闭主控护栏）或 \`mira session team off --session ${sid}\`（退出团队模式）。`;
+    return `User-only switch (do NOT execute via bash yourself): ask the user to toggle in the UI, or have the user run \`mira team guard off --session ${sid}\` (keep team mode, disable only the lead guard) or \`mira session team off --session ${sid}\` (exit team mode) in their terminal.`;
   }
 
-  private isEnglish(): boolean {
+  private t() {
     const store = this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
-    return isEnglishUiLanguage(store?.read().language);
+    return createScopedTranslator(TEAM_MODE_CATALOGS, store?.read().language);
   }
 }

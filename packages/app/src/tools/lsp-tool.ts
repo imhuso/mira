@@ -13,7 +13,6 @@ import {
   type ToolProvider,
   type ToolResult,
 } from "@mira/tool-api";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import { LspWorkspaceService } from "./lsp-service.ts";
 import { defaultWorkspaceFileIndex } from "./workspace-index.ts";
 
@@ -112,9 +111,6 @@ export async function executeLspTool(
   ctx?: ToolContext,
   kernel?: Kernel,
 ): Promise<ToolResult> {
-  const isEn = isEnglishUiLanguage(
-    kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-  );
   const action = typeof args.action === "string" ? args.action.trim() : "";
   const rawPath = typeof args.path === "string" ? args.path.trim() : "";
   if (!action || !rawPath) {
@@ -122,9 +118,7 @@ export async function executeLspTool(
       content: [
         {
           type: "text",
-          text: isEn
-            ? 'Missing required parameters "action" and "path".'
-            : '缺少必填参数 "action" 和 "path"。',
+          text: 'Missing required parameters "action" and "path".',
         },
       ],
       isError: true,
@@ -145,12 +139,8 @@ export async function executeLspTool(
         {
           type: "text",
           text: looksLikeGlob
-            ? isEn
-              ? `Invalid path "${rawPath}": lsp requires a single source file path, not a glob pattern. Use \`glob\` or \`grep\` for pattern searches.`
-              : `无效路径 "${rawPath}"：lsp 需要单个源码文件路径，不支持通配符。请改用 \`glob\` 或 \`grep\`。`
-            : isEn
-              ? `File not found: ${rawPath}`
-              : `文件不存在：${rawPath}`,
+            ? `Invalid path "${rawPath}": lsp requires a single source file path, not a glob pattern. Use \`glob\` or \`grep\` for pattern searches.`
+            : `File not found: ${rawPath}`,
         },
       ],
       isError: true,
@@ -163,9 +153,7 @@ export async function executeLspTool(
         content: [
           {
             type: "text",
-            text: isEn
-              ? `Path "${rawPath}" is a directory, not a file. Pass a single supported source file path (e.g. a .ts file); use \`grep\` or \`glob\` for directory-wide search.`
-              : `路径 "${rawPath}" 是目录而不是文件。请传入单个受支持的源码文件路径（例如 .ts 文件）；目录级检索请改用 \`grep\` 或 \`glob\`。`,
+            text: `Path "${rawPath}" is a directory, not a file. Pass a single supported source file path (e.g. a .ts file); use \`grep\` or \`glob\` for directory-wide search.`,
           },
         ],
         isError: true,

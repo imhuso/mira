@@ -14,7 +14,7 @@ import {
   type MutatedFileRecord,
 } from "@mira/tool-api";
 import type { LayeredConfigService } from "../config/layered-config-service.ts";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
+import type { MiraConfigStore } from "../mira-config.ts";
 import { commitFileMutations, type StagedFileMutation } from "./file-pipeline.ts";
 import {
   lineColToOffset,
@@ -934,9 +934,6 @@ export class LspWorkspaceService {
     readonly sessionId?: string;
   }): Promise<{ readonly text: string; readonly isError?: boolean }> {
     const cfg = readEffectiveLspConfig(this.kernel, params.cwd);
-    const isEn = isEnglishUiLanguage(
-      this.kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-    );
     const ext = path.extname(params.absPath).toLowerCase();
     const rel = (f: string) => {
       const r = path.relative(params.cwd, f) || f;
@@ -946,9 +943,7 @@ export class LspWorkspaceService {
     if (TS_EXTENSIONS.has(ext)) {
       if (!isTypeScriptInstalled()) {
         return {
-          text: isEn
-            ? "TypeScript compiler package is not installed."
-            : "未安装 TypeScript 编译器包。",
+          text: "TypeScript compiler package is not installed.",
           isError: true,
         };
       }
@@ -960,7 +955,6 @@ export class LspWorkspaceService {
           cwd: params.cwd,
           line: params.line,
           col: params.col,
-          isEn,
           ...(params.query !== undefined ? { query: params.query } : {}),
           ...(params.newName !== undefined ? { newName: params.newName } : {}),
           ...(params.apply !== undefined ? { apply: params.apply } : {}),
@@ -994,18 +988,14 @@ export class LspWorkspaceService {
         (s) => s.extensions.some((e) => e.toLowerCase() === ext),
       );
       if (candidateSpecs.length > 0) {
-        const cmds = candidateSpecs.map((s) => `\`${s.command}\``).join(isEn ? " or " : " 或 ");
+        const cmds = candidateSpecs.map((s) => `\`${s.command}\``).join(" or ");
         return {
-          text: isEn
-            ? `Language server for "${ext}" (${cmds}) is not installed on PATH.`
-            : `"${ext}" 的语言服务器（${cmds}）未安装在 PATH 中。`,
+          text: `Language server for "${ext}" (${cmds}) is not installed on PATH.`,
           isError: true,
         };
       }
       return {
-        text: isEn
-          ? `Unsupported file extension "${ext}" for lsp. Use \`grep\`/\`glob\` for this file type, or configure \`tools.lsp.servers\` / install a language server plugin.`
-          : `lsp 不支持文件扩展名 "${ext}"。请对该类型文件改用 \`grep\`/\`glob\`，或配置 \`tools.lsp.servers\` / 安装语言服务器插件。`,
+        text: `Unsupported file extension "${ext}" for lsp. Use \`grep\`/\`glob\` for this file type, or configure \`tools.lsp.servers\` / install a language server plugin.`,
         isError: true,
       };
     }
@@ -1164,9 +1154,7 @@ export class LspWorkspaceService {
       }
 
       return {
-        text: isEn
-          ? `Unsupported LSP action: "${params.action}"`
-          : `不支持的 LSP 操作："${params.action}"`,
+        text: `Unsupported LSP action: "${params.action}"`,
         isError: true,
       };
     } catch (err) {

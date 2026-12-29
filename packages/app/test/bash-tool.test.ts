@@ -529,7 +529,7 @@ describe("WP-3 Core bash tool (background jobs, services, notify, status, CLI)",
         .map((b) => (b.type === "text" ? b.text : ""))
         .join("\n");
       expect(seenSessions).toContain("sess-recover");
-      expect(text).toContain("已在恢复后的目录");
+      expect(text).toContain("ran in recovered directory");
       expect(text).toContain(fs.realpathSync(recovered));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
@@ -555,10 +555,10 @@ describe("WP-3 Core bash tool (background jobs, services, notify, status, CLI)",
       expect(res.isError).toBe(true);
       const text = res.content[0]?.type === "text" ? res.content[0].text : "";
       expect(text).toContain(missing);
-      expect(text).toContain("无法自动恢复");
-      expect(text).toContain(`最近存在的上级目录：${root}`);
-      expect(text).toContain("请勿重复调用 bash");
-      expect(text).toContain("`git -C` 也无效");
+      expect(text).toContain("could not be recovered automatically");
+      expect(text).toContain(`Nearest existing parent directory: ${root}`);
+      expect(text).toContain("Do not retry bash in this session");
+      expect(text).toContain("even with `cd` or `git -C`");
       expect(text).toContain(`mira session move sess-missing ${root}`);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });

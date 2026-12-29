@@ -64,7 +64,12 @@ export function UpdateRestartOverlay() {
   }, [allowed, connected, phase, resident, stage, target]);
 
   useEffect(() => {
-    if (phase === "downloading" || phase === "installing" || phase === "switching") {
+    if (
+      phase === "downloading" ||
+      phase === "installing" ||
+      phase === "verifying" ||
+      phase === "switching"
+    ) {
       installingRef.current = true;
     } else if (phase && installingRef.current) {
       installingRef.current = false;

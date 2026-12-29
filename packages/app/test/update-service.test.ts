@@ -5,7 +5,7 @@ import { createKernel } from "@mira/kernel";
 import type { UpdateStatus } from "@mira/ui-api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LayeredConfigService } from "../src/config/layered-config-service.ts";
-import type { DaemonService } from "../src/daemon/daemon-service.ts";
+import { type DaemonService, DaemonSelfCheckError } from "../src/daemon/daemon-service.ts";
 import { appBackupPath, DESKTOP_BUNDLE_ID, replaceAppBundle } from "../src/update/app-bundle.ts";
 import { UpdateService } from "../src/update/update-service.ts";
 import { writeUpdateManifest } from "../../../scripts/write-update-manifest.ts";
@@ -33,6 +33,7 @@ interface HarnessOptions {
   /** Core keeps waiting for running tasks until it is told to switch. */
   readonly busy?: boolean;
   readonly selfCheckError?: string;
+  readonly selfCheckTimedOut?: boolean;
   readonly failReplace?: boolean;
   readonly status?: number;
 }
@@ -71,9 +72,13 @@ function harness(options: HarnessOptions = {}) {
     getStatus: async () => ({ installed: resident }),
     selfCheck: async () =>
       options.selfCheckError ? { ok: false, version: "", error: options.selfCheckError } : { ok: true, version: latest },
-    upgrade: async ({ from }: { from: string }) => {
+    upgrade: async ({ from, onSelfCheckPassed }: { from: string; onSelfCheckPassed?: () => void }) => {
       upgrades.push(from);
+      if (options.selfCheckError || options.selfCheckTimedOut) {
+        throw new DaemonSelfCheckError({ ok: false, version: "", timedOut: options.selfCheckTimedOut });
+      }
       if (options.upgradeError) throw new Error(options.upgradeError);
+      onSelfCheckPassed?.();
       if (options.busy) await vi.waitUntil(() => cutovers > 0);
     },
     waitForRunningTurns: async () => {
@@ -164,9 +169,10 @@ describe("UpdateService", () => {
     expect((await h.service.install({ wait: true })).phase).toBe("restart-required");
     expect(h.installed()).toBe("0.0.10");
     expect(h.upgrades).toEqual([h.appPath]);
-    expect(h.events.map((e) => e.phase)).toEqual(
-      expect.arrayContaining(["checking", "downloading", "installing", "switching", "restart-required"]),
-    );
+    const phases = h.events.map((e) => e.phase);
+    expect(phases.filter((p, i) => p !== phases[i - 1])).toEqual([
+      "checking", "idle", "downloading", "installing", "verifying", "switching", "restart-required",
+    ]);
     await expect(h.service.check()).rejects.toMatchObject({ code: "restart-required" });
 
     expect(fs.existsSync(appBackupPath(h.appPath))).toBe(true);
@@ -198,13 +204,17 @@ describe("UpdateService", () => {
     ["an app of another version", { packagedVersion: "0.0.8" }, "verification-failed"],
     ["a failed copy", { failReplace: true }, "install-failed"],
     ["a refused Core upgrade", { upgradeError: "self-check failed" }, "install-failed"],
-    ["a failed self-check without a resident Core", { resident: false, selfCheckError: "bad" }, "install-failed"],
+    ["a failed self-check without a resident Core", { resident: false, selfCheckError: "bad" }, "self-check-failed"],
+    ["a failed self-check", { selfCheckError: "bad" }, "self-check-failed"],
+    ["a self-check that hangs", { selfCheckTimedOut: true }, "self-check-timeout"],
   ])("keeps the current app for %s", async (_name, options, code) => {
     const h = harness(options);
     await expect(h.service.install({ wait: true })).rejects.toMatchObject({ code });
     expect(h.installed()).toBe("0.0.9");
     expect(h.leftovers()).toEqual([]);
     expect(h.service.getStatus().phase).toBe("idle");
+    // The restart is announced only for a version that can start.
+    if (code.startsWith("self-check")) expect(h.events.map((e) => e.phase)).not.toContain("switching");
   });
 
   it.each([true, false])("switches on request only while an update is waiting (resident: %s)", async (resident) => {
@@ -354,6 +364,18 @@ describe("UpdateService", () => {
     next.start();
     await vi.waitFor(() => expect(h.notices).toHaveLength(1));
     expect(next.getStatus().error?.code).toBe("rolled-back");
+  });
+
+  it("keeps reporting a failed self-check after the automatic check", async () => {
+    const h = harness({ selfCheckTimedOut: true });
+    h.config.set("updates.autoCheck", true, { scope: "global" });
+    await expect(h.service.install({ wait: true })).rejects.toMatchObject({ code: "self-check-timeout" });
+    fs.rmSync(path.join(path.dirname(path.dirname(h.appPath)), ".mira", "updates", "auto-check.json"));
+    const before = h.requests.length;
+    h.service.start();
+    await vi.waitFor(() => expect(h.requests.length).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(h.service.getStatus().phase).toBe("idle"));
+    expect(h.service.getStatus().error?.code).toBe("self-check-timeout");
   });
 
   it("keeps a failed automatic check silent", async () => {

@@ -1,3 +1,5 @@
+import { i18n } from "../i18n/index.ts";
+
 export interface PresentedMemoryItem {
   readonly content: string;
   readonly context?: string;
@@ -185,14 +187,15 @@ export function formatMemoryRetainPreview(
   const first = data.items[0]?.content.replace(/\s+/g, " ").trim() ?? "";
   const clipped =
     first.length > maxChars ? `${first.slice(0, maxChars - 1).trimEnd()}…` : first;
-  const isZh = locale.toLowerCase().startsWith("zh");
+  const t = i18n.getFixedT(locale || i18n.language || "en");
   if (!clipped) {
-    return isZh ? `${data.count} 条记忆` : `${data.count} memory item(s)`;
+    return t("stream.memoryRetain.countOnly", { count: data.count });
   }
   if (data.count <= 1) {
     return clipped;
   }
-  return isZh
-    ? `${data.count} 条 · ${clipped}`
-    : `${data.count} items · ${clipped}`;
+  return t("stream.memoryRetain.countWithPreview", {
+    count: data.count,
+    preview: clipped,
+  });
 }

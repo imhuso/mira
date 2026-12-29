@@ -1,6 +1,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { createCoreTranslator } from "./i18n/index.ts";
 import type { Kernel, Unsubscribe } from "@mira/kernel";
 import type { Decision, ModelRef } from "@mira/runtime-api";
 import type {
@@ -1138,12 +1139,10 @@ export class UnattendedService {
 
   buildRecoveryInstruction(report: UnattendedReport, cwd?: string): string {
     const open = report.unresolvedBlockers;
-    const isEn = this.resolveLang() === "en";
+    const t = createCoreTranslator(this.resolveLang());
     if (open.length === 0) {
       const clearedSuffix = report.clearedLedger
-        ? isEn
-          ? ", and the ledger has been cleared automatically"
-          : "，台账已自动清理"
+        ? t("unattended.ledgerClearedSuffix")
         : "";
       return this.renderPrompt(
         "unattended.recovery.clean",
@@ -4059,12 +4058,13 @@ export class UnattendedService {
         count: blockers.length,
         blockers,
       });
-      const isEn = this.resolveLang() === "en";
+      const t = createCoreTranslator(this.resolveLang());
       this.emitNotification({
-        title: isEn ? "Pending items to review" : "存在待处理阻塞项",
-        message: isEn
-          ? `${path.basename(repoRoot)} has ${blockers.length} pending item(s)`
-          : `${path.basename(repoRoot)} 有 ${blockers.length} 项待处理事项`,
+        title: t("unattended.pendingTitle"),
+        message: t("unattended.pendingMessage", {
+          repo: path.basename(repoRoot),
+          count: blockers.length,
+        }),
         tone: "warning",
         navigate: { kind: "page", pageId: UNATTENDED_PAGE_ID },
       });
