@@ -71,11 +71,21 @@ export interface ParsedFileDiff {
 export const OPEN_DIFF_EVENT = "mira:open-diff";
 export const OPEN_FILE_EVENT = "mira:open-file";
 
+/** 1-based, inclusive line range in a file. */
+export interface FileLineRange {
+  readonly start: number;
+  readonly end: number;
+}
+
 export interface OpenFileRequest {
   readonly path: string;
   readonly startLine?: number;
   readonly endLine?: number;
   readonly nonce?: number;
+  /** Every range of this file the source message refers to; the viewer steps through them. */
+  readonly ranges?: readonly FileLineRange[];
+  /** Index in `ranges` to land on first. */
+  readonly activeRangeIndex?: number;
 }
 
 let openFileNonce = 0;
