@@ -1,4 +1,5 @@
 import { formatUserErrorOptional } from "../../lib/humanize-error.ts";
+import { discardSessionDrafts, draftScopeFor, reviveDraft } from "../../lib/composer-drafts.ts";
 import type {
   ModelRef,
   RuntimeEvent,
@@ -816,6 +817,13 @@ export function createUiEventHandler(
             ...(shouldSyncModel ? { selectedModel: summary.model } : {}),
           };
         });
+        if (summary.status === "disposed") {
+          discardSessionDrafts(disposedIdsToPurge);
+        } else if (summary.archived) {
+          discardSessionDrafts([summary.id]);
+        } else {
+          reviveDraft(draftScopeFor(summary.id, ""));
+        }
         if (disposedIdsToPurge.length > 0) {
           useStatusStore.getState().removeSessions(disposedIdsToPurge);
         }

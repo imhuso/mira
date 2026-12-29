@@ -46,15 +46,7 @@ import { Button } from "./ui/button.tsx";
 import { FileTypeIcon } from "./ui/file-type-icon.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 import { CodeSkeleton } from "./ui/skeleton.tsx";
-
-export interface LineReviewComment {
-  readonly id: string;
-  readonly filePath: string;
-  readonly lineNumber: number;
-  readonly lineKind: "add" | "del" | "context";
-  readonly lineContent: string;
-  readonly comment: string;
-}
+import type { LineReviewComment } from "../lib/draft-items.ts";
 
 export interface DiffViewerProps {
   readonly filePath: string;
