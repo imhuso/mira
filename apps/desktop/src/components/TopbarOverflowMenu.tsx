@@ -7,14 +7,15 @@ import {
   MoreHorizontal,
   StickyNote,
 } from "lucide-react";
+import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
   extractMenuSelectModifierEvent,
   type ModifierKeyEventLike,
 } from "../lib/session-links.ts";
+import { useAutomationQuickStore } from "../store/automation-quick-store.ts";
 import { usePowerStore } from "../store/power-store.ts";
 import { useSessionStore } from "../store/session-store.ts";
-import { useSettingsStore } from "../store/settings-store.ts";
 import { useUnattendedStore } from "../store/unattended-store.ts";
 import { openHostingFlow, useAllowedHostingModes } from "./hosting/entry/hosting-entry-store.ts";
 import { PluginAppIcon } from "./plugin-page/plugin-page-primitives.tsx";
@@ -68,7 +69,9 @@ export function TopbarOverflowMenu({
 }: TopbarOverflowMenuProps) {
   const { t } = useTranslation();
   const connected = useSessionStore((s) => s.connectionState === "connected");
-  const openSettings = useSettingsStore((s) => s.openSettings);
+  const setAutomationsOpen = useAutomationQuickStore((s) => s.setOpen);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const openAutomationsOnClose = useRef(false);
 
   const unattendedOn = useUnattendedStore((s) => Boolean(s.status?.globalOn));
   const hosting = useAllowedHostingModes();
@@ -90,6 +93,7 @@ export function TopbarOverflowMenu({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <IconButton
+          ref={triggerRef}
           label={t("common.moreActions")}
           data-testid="topbar-overflow-menu"
           active={anyPageActive}
@@ -97,7 +101,17 @@ export function TopbarOverflowMenu({
           <MoreHorizontal strokeWidth={1.5} />
         </IconButton>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
+      <DropdownMenuContent
+        align="end"
+        className="w-56"
+        onCloseAutoFocus={(event) => {
+          // Open only once the menu is gone: its focus return would dismiss the popover.
+          if (!openAutomationsOnClose.current) return;
+          openAutomationsOnClose.current = false;
+          event.preventDefault();
+          setAutomationsOpen(true, triggerRef.current);
+        }}
+      >
         <DropdownMenuLabel>{t("app.topbarControlsLabel")}</DropdownMenuLabel>
         {(hosting.standard || hosting.full) && (
           <DropdownMenuItem disabled={!connected} onSelect={openHostingFlow}>
@@ -108,7 +122,7 @@ export function TopbarOverflowMenu({
         )}
         <DropdownMenuItem
           onSelect={() => {
-            openSettings("automation");
+            openAutomationsOnClose.current = true;
           }}
         >
           <CalendarClock className="size-3.5" strokeWidth={1.5} />

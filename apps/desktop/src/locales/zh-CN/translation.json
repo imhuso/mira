@@ -6216,7 +6216,6 @@
       "resumeEverywhereHint": "恢复所有项目与全局的定时和事件触发",
       "emptyProject": "本项目暂无自动化",
       "emptyGlobal": "暂无全局自动化",
-      "emptyOtherProjects": "其他项目暂无自动化",
       "openLastSession": "查看最近一次运行会话",
       "openRunningSession": "查看运行中会话",
       "cancelRun": "停止运行"

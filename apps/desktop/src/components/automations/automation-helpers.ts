@@ -6,6 +6,7 @@ import type {
   AutomationRunView,
   AutomationSourceView,
   AutomationTriggerView,
+  AutomationView,
 } from "../../store/automations-store.ts";
 
 export type TemplateIconKind = "github" | "briefing" | "tests" | "deps";
@@ -434,6 +435,16 @@ export function extractDefaultSourceConfig(schema: unknown): Record<string, unkn
     }
   }
   return defaults;
+}
+
+/** One-shot task that already ran; kept as history until it is pruned. */
+export function isCompletedOnceTask(auto: AutomationView): boolean {
+  return (
+    !auto.metadata?.ownerSessionId &&
+    auto.trigger.kind === "once" &&
+    !auto.enabled &&
+    typeof auto.state.completedAt === "number"
+  );
 }
 
 export function sortAutomationsEnabledFirst<
