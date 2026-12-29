@@ -1061,6 +1061,7 @@ export const AUTOMATION_SKIP_REASONS = [
   "already_claimed",
   "branch_or_pr_exists",
   "parent_issue",
+  "missing_required_comment",
   "path_overlap",
   "not_ready",
 ] as const;

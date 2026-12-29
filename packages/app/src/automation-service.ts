@@ -135,6 +135,10 @@ const ONCE_SKIP_REASON_TEXT: Readonly<
     zh: "该 Issue 已有分支或 PR",
   },
   parent_issue: { en: "the issue has open sub-issues", zh: "该 Issue 还有未完成的子 Issue" },
+  missing_required_comment: {
+    en: "the issue lacks the comment its project requires before starting",
+    zh: "该 Issue 还缺本项目开工前要求的评论",
+  },
   path_overlap: {
     en: "its files overlap with other work in progress",
     zh: "涉及的文件与进行中的工作重叠",
