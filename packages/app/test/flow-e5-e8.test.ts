@@ -801,6 +801,15 @@ describe("E5-E8: Flow Parity", () => {
     });
     expect(calls[calls.length - 1]?.text).toBe("Start the next task.");
 
+    // Launch options cannot change a session that already exists
+    await expect(
+      router.dispatch("commands.startWork", {
+        cwd: proj,
+        sessionId: session.id,
+        teamMode: true,
+      }),
+    ).rejects.toThrow(/only apply to a new session/);
+
     await store.close();
   });
 

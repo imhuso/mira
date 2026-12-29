@@ -61,6 +61,9 @@ import {
   type SessionPullRequestLink,
   type SessionPullRequestState,
   type SessionSourceBinding,
+  isValidTeamShape,
+  type TeamShape,
+  VALID_TEAM_SHAPES,
 } from "@mira/ui-api";
 import { z } from "zod";
 import {
@@ -766,7 +769,7 @@ interface ScopedAppLike {
       readonly permissionMode?: string;
       readonly teamMode?: boolean;
       readonly rigor?: "strict";
-      readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+      readonly shape?: TeamShape;
       readonly rigorPredictionInput?: {
         readonly text?: string;
         readonly files?: readonly string[];
@@ -1511,7 +1514,7 @@ export function buildTriageStartCommand(
     readonly modelSpec?: string;
     readonly teamMode?: boolean;
     readonly rigor?: "strict";
-    readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+    readonly shape?: TeamShape;
     /** Triage session ID: on start, its triage lock is upgraded to a work lock in place. */
     readonly fromTriage?: string;
   },
@@ -3884,7 +3887,7 @@ export function createGithubIssuesPlugin(
           readonly thinkingLevel?: string;
           readonly teamMode?: boolean;
           readonly rigor?: "strict";
-          readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+          readonly shape?: TeamShape;
           readonly worktree?: boolean;
           readonly worktreeBranch?: string;
           readonly permissionMode?: string;
@@ -4460,7 +4463,7 @@ export function createGithubIssuesPlugin(
           readonly thinkingLevel?: string;
           readonly teamMode?: boolean;
           readonly rigor?: "strict";
-          readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+          readonly shape?: TeamShape;
           readonly permissionMode?: string;
           readonly extraPrompt?: string;
           readonly promptFile?: string;
@@ -4952,7 +4955,7 @@ export function createGithubIssuesPlugin(
           readonly thinkingLevel?: string;
           readonly teamMode?: boolean;
           readonly rigor?: "strict";
-          readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+          readonly shape?: TeamShape;
           readonly worktree?: boolean;
           readonly worktreeBranch?: string;
           readonly permissionMode?: string;
@@ -5192,7 +5195,7 @@ export function createGithubIssuesPlugin(
           readonly thinkingLevel?: string;
           readonly teamMode?: boolean;
           readonly rigor?: "strict";
-          readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+          readonly shape?: TeamShape;
           readonly worktree?: boolean;
           readonly worktreeBranch?: string;
           readonly permissionMode?: string;
@@ -5722,7 +5725,7 @@ export function createGithubIssuesPlugin(
           readonly thinkingLevel?: string;
           readonly teamMode?: boolean;
           readonly rigor?: "strict";
-          readonly shape?: "solo" | "delegate" | "boost" | "swarm" | "milestone";
+          readonly shape?: TeamShape;
           readonly worktree?: boolean;
           readonly permissionMode?: string;
           /** Desktop configure payload marker; CLI never sets it. */
@@ -8425,7 +8428,7 @@ export function createGithubIssuesPlugin(
             },
             shape: {
               type: "string",
-              enum: ["solo", "delegate", "boost", "swarm", "milestone"],
+              enum: VALID_TEAM_SHAPES,
               description: "Optional explicit team shape (solo | delegate | boost | swarm | milestone)",
             },
             worktree: {
@@ -8516,14 +8519,7 @@ export function createGithubIssuesPlugin(
                   : undefined;
           const rigor = p.rigor === "strict" ? ("strict" as const) : undefined;
           const rawShape = typeof p.shape === "string" ? p.shape.trim() : undefined;
-          const shape =
-            rawShape === "solo" ||
-            rawShape === "delegate" ||
-            rawShape === "boost" ||
-            rawShape === "swarm" ||
-            rawShape === "milestone"
-              ? rawShape
-              : undefined;
+          const shape = isValidTeamShape(rawShape) ? rawShape : undefined;
           const worktree =
             typeof p.worktree === "boolean"
               ? p.worktree
@@ -8657,7 +8653,7 @@ export function createGithubIssuesPlugin(
             },
             shape: {
               type: "string",
-              enum: ["solo", "delegate", "boost", "swarm", "milestone"],
+              enum: VALID_TEAM_SHAPES,
               description: "Optional explicit team shape (solo | delegate | boost | swarm | milestone)",
             },
             permission: {
@@ -8713,14 +8709,7 @@ export function createGithubIssuesPlugin(
                   : undefined;
           const rigor = p.rigor === "strict" ? ("strict" as const) : undefined;
           const rawShape = typeof p.shape === "string" ? p.shape.trim() : undefined;
-          const shape =
-            rawShape === "solo" ||
-            rawShape === "delegate" ||
-            rawShape === "boost" ||
-            rawShape === "swarm" ||
-            rawShape === "milestone"
-              ? rawShape
-              : undefined;
+          const shape = isValidTeamShape(rawShape) ? rawShape : undefined;
           const rawPromptFile = p.promptFile ?? p["prompt-file"];
           const promptFile =
             typeof rawPromptFile === "string" && rawPromptFile.trim()
@@ -8980,7 +8969,7 @@ export function createGithubIssuesPlugin(
             },
             shape: {
               type: "string",
-              enum: ["solo", "delegate", "boost", "swarm", "milestone"],
+              enum: VALID_TEAM_SHAPES,
               description: "Optional explicit team shape",
             },
             worktree: {
@@ -9056,14 +9045,7 @@ export function createGithubIssuesPlugin(
             p.deliveryTarget ?? p["delivery-target"] ?? p.delivery,
           );
           const rigor = p.rigor === "strict" ? ("strict" as const) : undefined;
-          const shape =
-            p.shape === "solo" ||
-            p.shape === "delegate" ||
-            p.shape === "boost" ||
-            p.shape === "swarm" ||
-            p.shape === "milestone"
-              ? p.shape
-              : undefined;
+          const shape = isValidTeamShape(p.shape) ? p.shape : undefined;
           if (!rigor && !shape) {
             const workspace = await forwardGithubWorkspace(cwd);
             if (workspace) {
