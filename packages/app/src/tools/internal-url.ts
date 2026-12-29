@@ -1597,10 +1597,31 @@ function extractStructuredSessionTurns(
         | {
             text?: unknown;
             source?: unknown;
+            addedToTurn?: unknown;
             checkpoint?: { turnIndex?: unknown };
           }
         | undefined;
       if (payload?.source === "inbox" || payload?.source === "system") {
+        continue;
+      }
+      const rawText = typeof payload?.text === "string" ? payload.text : "";
+      const cleanedText = cleanUserPromptReferences(rawText);
+      if (payload?.addedToTurn === true) {
+        if (current) {
+          if (cleanedText) {
+            current.user = current.user
+              ? `${current.user}\n\n${cleanedText}`
+              : cleanedText;
+          }
+        } else {
+          current = {
+            turnIndex: turns.length,
+            user: cleanedText,
+            tools: [],
+            extraToolCount: 0,
+            assistant: "",
+          };
+        }
         continue;
       }
       if (current) {
@@ -1612,10 +1633,9 @@ function extractStructuredSessionTurns(
         payload.checkpoint.turnIndex >= 0
           ? payload.checkpoint.turnIndex
           : turns.length;
-      const rawText = typeof payload?.text === "string" ? payload.text : "";
       current = {
         turnIndex: explicitIdx,
-        user: cleanUserPromptReferences(rawText),
+        user: cleanedText,
         tools: [],
         extraToolCount: 0,
         assistant: "",

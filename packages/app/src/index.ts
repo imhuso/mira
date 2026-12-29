@@ -769,6 +769,7 @@ export {
   SESSION_USER_PROMPT_TOPIC,
   SessionService,
   type SessionServiceOptions,
+  type AddToTurnResult,
   type AppErrorCode,
   type CreateSessionOptions,
   type EditSessionOptions,

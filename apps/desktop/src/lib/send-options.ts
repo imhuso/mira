@@ -1,4 +1,4 @@
-export type SendOptionId = "send" | "queue" | "steer" | "newThread";
+export type SendOptionId = "send" | "queue" | "addToTurn" | "steer" | "newThread";
 
 export type SendBlocker =
   | "disconnected"
@@ -7,6 +7,8 @@ export type SendBlocker =
   | "empty"
   | "noProject"
   | "sending"
+  | "addToTurnUnsupported"
+  | "addToTurnAttachmentsUnsupported"
   | "steerUnsupported"
   | "creatingThread"
   | "localCommand";
@@ -31,6 +33,9 @@ export interface SendContext {
   /** There is a thread or project to send into. */
   readonly hasTarget: boolean;
   readonly submitting: boolean;
+  readonly supportsAddToTurn: boolean;
+  readonly supportsAddToTurnAttachments: boolean;
+  readonly hasAttachments: boolean;
   readonly supportsSteer: boolean;
   /** There is an existing thread whose settings a new one can take over. */
   readonly hasSourceThread: boolean;
@@ -56,9 +61,15 @@ export function sendOptions(ctx: SendContext): readonly SendOption[] {
     blocker: SendBlocker | undefined,
   ): SendOption => (blocker ? { id, keys, blocker } : { id, keys });
 
+  const addToTurnBlocker: SendBlocker | undefined = !ctx.supportsAddToTurn
+    ? "addToTurnUnsupported"
+    : ctx.hasAttachments && !ctx.supportsAddToTurnAttachments
+      ? "addToTurnAttachmentsUnsupported"
+      : current;
   const options = ctx.isRunning
     ? [
         option("queue", "Enter", current),
+        option("addToTurn", "", addToTurnBlocker),
         option("steer", "Mod+Enter", ctx.supportsSteer ? current : "steerUnsupported"),
       ]
     : [

@@ -1,4 +1,6 @@
 export {
+  collectAddedToTurnEntryIds,
+  PI_ADDED_TO_TURN_CUSTOM_TYPE,
   PROTECTED_SHAKE_TOOL_NAMES,
   serializeToolResultForSpill,
   shakePiSession,

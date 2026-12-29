@@ -445,18 +445,25 @@ export class SecretaryService {
         if (!payload?.sessionId) return;
         const secSession = deps.sessions.getSession(payload.sessionId);
         if (secSession?.metadata?.role !== "secretary") return;
-        const isUserPrompt =
-          (payload.source ?? "user") === "user" &&
-          payload.programmatic !== true &&
-          !this.untrustedTurnSessions.has(payload.sessionId);
-        if (isUserPrompt) {
-          this.userTurnSessions.set(payload.sessionId, payload.text ?? "");
-        } else {
-          this.userTurnSessions.delete(payload.sessionId);
+        const isAddedToTurn = payload.addedToTurn === true;
+        if (!isAddedToTurn) {
+          const isUserPrompt =
+            (payload.source ?? "user") === "user" &&
+            payload.programmatic !== true &&
+            !this.untrustedTurnSessions.has(payload.sessionId);
+          if (isUserPrompt) {
+            this.userTurnSessions.set(payload.sessionId, payload.text ?? "");
+          } else {
+            this.userTurnSessions.delete(payload.sessionId);
+          }
         }
         if (!payload.text) return;
         // A new turn starts clean; web results taint only the turn that read them.
-        if (!this.untrustedTurnSessions.has(payload.sessionId)) {
+        // Mid-turn additions stay in the active turn and must not clear taint.
+        if (
+          !isAddedToTurn &&
+          !this.untrustedTurnSessions.has(payload.sessionId)
+        ) {
           this.taintedTurnSessions.delete(payload.sessionId);
         }
         if ((payload.source ?? "user") !== "user") return;

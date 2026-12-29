@@ -63,7 +63,7 @@ export function mergePromptDisplayIntoMessages(
 ): readonly ChatMessage[] {
   const fields = pickPromptDisplayFields(payload);
   if (!fields.display) return list;
-  const users = list.filter((m) => m.role === "user");
+  const users = list.filter((m) => m.role === "user" && !m.addedToTurn);
   const target =
     (turnIndex !== undefined
       ? (users.find((m) => m.checkpoint?.turnIndex === turnIndex) ?? users[turnIndex])
@@ -1186,6 +1186,7 @@ export function reconstructFromHistoryEvents(
   };
 
   const shellIndexByRunId = new Map<string, number>();
+  const seenAddedMessageIds = new Set<string>();
 
   for (let ei = 0; ei < events.length; ei++) {
     const row = events[ei]!;
@@ -1200,8 +1201,46 @@ export function reconstructFromHistoryEvents(
         inboxMeta?: import("./types.ts").InboxDeliveryMeta;
         display?: UserPromptDisplay;
         programmatic?: boolean;
+        addedToTurn?: boolean;
+        messageId?: string;
         model?: ModelRef;
       };
+      if (p?.addedToTurn === true) {
+        if (typeof p.messageId === "string" && p.messageId.length > 0) {
+          if (seenAddedMessageIds.has(p.messageId)) {
+            continue;
+          }
+          seenAddedMessageIds.add(p.messageId);
+        }
+        commitCurrentAssistant();
+        lastUserPromptTs = row.timestamp;
+        if (p.model) {
+          turnModel = p.model;
+        }
+        messages.push({
+          id: nextMessageId(),
+          role: "user",
+          addedToTurn: true,
+          ...(typeof p.messageId === "string" ? { messageId: p.messageId } : {}),
+          ...(p.source ? { source: p.source } : {}),
+          ...(p.noticeKind ? { noticeKind: p.noticeKind } : {}),
+          ...(p.inboxMeta ? { inboxMeta: p.inboxMeta } : {}),
+          ...pickPromptDisplayFields(p),
+          text:
+            typeof p.text === "string"
+              ? stripSubagentPromptBoilerplate(p.text)
+              : "",
+          ...(Array.isArray(p.attachments) && p.attachments.length > 0
+            ? { attachments: p.attachments }
+            : {}),
+          thinking: "",
+          toolCalls: [],
+          changedFiles: [],
+          status: "done",
+          timestamp: row.timestamp,
+        });
+        continue;
+      }
       const turnIndex =
         typeof p?.checkpoint?.turnIndex === "number"
           ? p.checkpoint.turnIndex

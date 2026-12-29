@@ -4,9 +4,13 @@ import type {
   SessionShakeTarget,
 } from "@mira/runtime-api";
 
+export const PI_ADDED_TO_TURN_CUSTOM_TYPE = "mira.added_to_turn";
+
 export interface PiShakeEntry {
   readonly id: string;
   readonly type: string;
+  readonly customType?: string;
+  readonly data?: unknown;
   readonly targetId?: string;
   readonly replacement?: { readonly content: unknown } | null;
   readonly message?: {
@@ -22,10 +26,38 @@ export interface PiShakeSessionManager {
   getLeafId?(): string | null;
   buildContextEntries?(): ReadonlyArray<PiShakeEntry>;
   buildSessionContext?(): { readonly messages: unknown[] };
+  appendCustomEntry?(customType: string, data?: unknown): string;
   appendContextEdit?(
     targetId: string,
     replacement: { readonly content: unknown } | null,
   ): string;
+}
+
+/**
+ * Reads persisted `mira.added_to_turn` custom entries from a PI branch and
+ * returns the exact entry IDs of user messages added mid-turn so turn counting
+ * (rewind, context shake) skips them without relying on message text or memory.
+ */
+export function collectAddedToTurnEntryIds(
+  branch: ReadonlyArray<PiShakeEntry>,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const entry of branch) {
+    if (
+      entry.type !== "custom" ||
+      entry.customType !== PI_ADDED_TO_TURN_CUSTOM_TYPE
+    ) {
+      continue;
+    }
+    const data =
+      entry.data && typeof entry.data === "object"
+        ? (entry.data as { readonly targetEntryId?: unknown })
+        : undefined;
+    if (typeof data?.targetEntryId === "string" && data.targetEntryId.length > 0) {
+      ids.add(data.targetEntryId);
+    }
+  }
+  return ids;
 }
 
 export interface PiShakeAgentLike {
@@ -274,6 +306,7 @@ export async function shakePiSession(
   >();
   const messageEntries: PiShakeEntry[] = [];
   const userTurnEntryIndices: number[] = [];
+  const addedToTurnEntryIds = collectAddedToTurnEntryIds(branch);
 
   for (const entry of branch) {
     if (entry.type !== "message" || !entry.message) continue;
@@ -281,7 +314,7 @@ export async function shakePiSession(
     const idx = messageEntries.length;
     messageEntries.push(entry);
 
-    if (msg.role === "user") {
+    if (msg.role === "user" && !addedToTurnEntryIds.has(entry.id)) {
       userTurnEntryIndices.push(idx);
     } else if (msg.role === "assistant" && Array.isArray(msg.content)) {
       for (const block of msg.content) {
