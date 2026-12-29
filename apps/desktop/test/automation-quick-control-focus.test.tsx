@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import "../src/i18n/index.ts";
 import { AutomationsPanel } from "../src/components/automations/AutomationsPanel.tsx";
 import { AutomationQuickControl } from "../src/components/AutomationQuickControl.tsx";
-import { TopbarOverflowMenu } from "../src/components/TopbarOverflowMenu.tsx";
+import { TopbarOverflowMenu } from "../src/components/topbar/TopbarOverflowMenu.tsx";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 import { useAutomationQuickStore } from "../src/store/automation-quick-store.ts";
 import { type AutomationView, useAutomationsStore } from "../src/store/automations-store.ts";
@@ -133,7 +133,13 @@ describe("AutomationQuickControl keyboard focus", () => {
         <AutomationQuickControl hideWhenIdle />
         <TopbarOverflowMenu
           isSecretarySession={false}
-          showIssuesEntry={false}
+          sessionId={null}
+          streamSessionId={null}
+          noteEditing={false}
+          onNoteEditingChange={() => {}}
+          openInTarget={null}
+          issuesAvailable={false}
+          controlIds={["automations"]}
           issuesActive={false}
           onIssuesAction={() => {}}
           pluginPages={[]}

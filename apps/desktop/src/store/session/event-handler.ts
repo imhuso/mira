@@ -62,6 +62,7 @@ import {
   useSettingsStore,
 } from "../settings-store.ts";
 import { useStatusStore } from "../status-store.ts";
+import { useTopbarStore } from "../topbar-store.ts";
 import {
   appendToolSegment,
   applyTurnUsage,
@@ -476,6 +477,8 @@ export function createUiEventHandler(
                 ? INSPECTOR_DEFAULT
                 : Number(payload.value),
           });
+        } else if (payload?.key === "topbar") {
+          useTopbarStore.getState().applyRemote(payload.value);
         } else if (
           payload?.key === "keybindings" &&
           payload.value &&

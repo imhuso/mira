@@ -129,6 +129,7 @@ import { StorageSettingsTab } from "./settings/StorageSettingsTab.tsx";
 import { TeamSettingsTab } from "./settings/TeamSettingsTab.tsx";
 import { ThemePresetPicker } from "./settings/ThemePresetGrid.tsx";
 import { ToolsSettingsTab } from "./settings/ToolsSettingsTab.tsx";
+import { useTopbarStore } from "../store/topbar-store.ts";
 import { Button } from "./ui/button.tsx";
 import {
   DropdownMenu,
@@ -351,6 +352,8 @@ export function SettingsModal() {
   const fontSize = useSettingsStore((s) => s.fontSize);
   const showTurnMetrics = useSettingsStore((s) => s.showTurnMetrics);
   const compactStream = useSettingsStore((s) => s.compactStream);
+  const canCustomizeTopbar = useConfigKeyWritable("topbar");
+  const setTopbarCustomizeOpen = useTopbarStore((s) => s.setCustomizeOpen);
   const defaultCwd = useSettingsStore((s) => s.defaultCwd);
   const autoScroll = useSettingsStore((s) => s.autoScroll);
   const sidebarRatio = useSettingsStore((s) => s.sidebarRatio);
@@ -1590,6 +1593,30 @@ export function SettingsModal() {
                             ]}
                           />
                         </div>
+
+                        {canCustomizeTopbar && (
+                          <div
+                            data-setting-id="general.topbar"
+                            className="flex items-center justify-between gap-4 px-4 py-3"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-medium text-[var(--fg)]">
+                                {t("topbarLayout.settingLabel")}
+                              </div>
+                              <div className="mt-0.5 text-[11.5px] text-[var(--fg-muted)]">
+                                {t("topbarLayout.settingHint")}
+                              </div>
+                            </div>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="shrink-0"
+                              onClick={() => setTopbarCustomizeOpen(true)}
+                            >
+                              {t("topbarLayout.customize")}
+                            </Button>
+                          </div>
+                        )}
                       </div>
                     </section>
 

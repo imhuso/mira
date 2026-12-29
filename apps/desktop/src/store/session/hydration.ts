@@ -30,6 +30,7 @@ import { useUpdateStore } from "../update-store.ts";
 import { useSecretaryStore } from "../secretary-store.ts";
 import { usePerfStore } from "../perf-store.ts";
 import { useSettingsStore } from "../settings-store.ts";
+import { type TopbarLayout, useTopbarStore } from "../topbar-store.ts";
 import {
   clearSessionHistoryStale,
   isDraftSessionId,
@@ -588,6 +589,7 @@ export interface CoreSettingsSnapshot {
   showTurnMetrics?: boolean | null;
   compactStream?: boolean | null;
   secretaryWidth?: number | null;
+  topbar?: TopbarLayout | null;
   defaultCwd?: string | null;
   systemPrompt?: string | null;
   defaultModel?: string | null;
@@ -693,6 +695,9 @@ export async function syncCoreSettingsFromCore(
     },
     { migrateLegacy },
   );
+  if (cfg.topbar !== undefined) {
+    useTopbarStore.getState().applyRemote(cfg.topbar);
+  }
   if (cfg.projectSortOrder) {
     useProjectsStore.getState().applyRemoteSortOrder(cfg.projectSortOrder);
   }
