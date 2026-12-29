@@ -148,6 +148,40 @@ function trimValueAtLimits(
   return value;
 }
 
+/**
+ * Cuts `value` so that its JSON-escaped representation (without surrounding quotes)
+ * fits within `maxEscapedLen` characters, without splitting UTF-16 surrogate pairs.
+ */
+function trimStringToEscapedJsonLength(value: string, maxEscapedLen: number): string {
+  if (maxEscapedLen <= 0 || value.length === 0) return "";
+  const fullEscapedLen = JSON.stringify(value).length - 2;
+  if (fullEscapedLen <= maxEscapedLen) return value;
+  if (maxEscapedLen === 1) return "…";
+
+  // Binary search the largest raw prefix length `mid` such that `value.slice(0, mid) + "…"`
+  // fits in `maxEscapedLen` escaped characters.
+  const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+  let lo = 0;
+  let hi = value.length;
+  let best = "";
+  while (lo <= hi) {
+    let mid = (lo + hi) >> 1;
+    // Never cut between a high and low surrogate.
+    if (mid > 0 && mid < value.length && isLowSurrogate(value.charCodeAt(mid))) {
+      mid -= 1;
+    }
+    const candidate = `${value.slice(0, mid)}…`;
+    const escapedLen = JSON.stringify(candidate).length - 2;
+    if (escapedLen <= maxEscapedLen) {
+      best = candidate;
+      lo = ((lo + hi) >> 1) + 1;
+    } else {
+      hi = ((lo + hi) >> 1) - 1;
+    }
+  }
+  return best;
+}
+
 function attachPriorityTextFields(
   base: Record<string, unknown>,
   content: Record<string, unknown>,
@@ -170,25 +204,21 @@ function attachPriorityTextFields(
     return fullCandidate;
   }
 
-  // Give priority text fields all remaining budget after content + metadata.
-  const baseObj: Record<string, unknown> = { ...content, ...meta };
-  for (const [k] of priorityEntries) {
-    baseObj[k] = "";
-  }
-  const overhead = serializeYieldText(baseObj).length;
-  const remaining = Math.max(0, safeBudget - overhead);
-
-  // Allocate budget starting with the first priority key (e.g. `summary`).
-  let left = remaining;
+  // Give priority text fields all remaining budget after content + metadata,
+  // measuring escaped JSON length and omitting non-empty fields that would trim to "".
   const result: Record<string, unknown> = { ...content, ...meta };
   for (const [k, v] of priorityEntries) {
-    if (left <= 0) {
+    if (v.length === 0) {
       result[k] = "";
       continue;
     }
-    const trimmed = trimString(v, left);
-    result[k] = trimmed;
-    left = Math.max(0, left - trimmed.length);
+    const emptyFieldOverhead = serializeYieldText({ ...result, [k]: "" }).length;
+    const availEscaped = safeBudget - emptyFieldOverhead;
+    if (availEscaped <= 0) continue;
+    const trimmed = trimStringToEscapedJsonLength(v, availEscaped);
+    if (trimmed.length > 0) {
+      result[k] = trimmed;
+    }
   }
   return result;
 }

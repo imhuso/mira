@@ -198,4 +198,39 @@ describe("structural yield and inbox trimming", () => {
     expect(bodyMatch).not.toBeNull();
     expect(() => JSON.parse(bodyMatch![1]!)).not.toThrow();
   });
+
+  it("measures escaped JSON length and preserves surrogate pairs when trimming summary", () => {
+    const cases = [
+      { label: "newlines/quotes/backslashes", summary: 'line1\n"quoted"\\path\t'.repeat(80) },
+      { label: "chinese with newlines", summary: "中文摘要内容\n第二行测试\n".repeat(60) },
+      { label: "emoji at cut", summary: `prefix ${"🚀".repeat(200)}` },
+    ];
+
+    for (const c of cases) {
+      const payload = { summary: c.summary, changed_files: ["a.ts", "b.ts"] };
+      const out = yieldDeliveryView(payload, 260, "agent_esc") as Record<string, unknown>;
+      const serialized = JSON.stringify(out);
+      expect(serialized.length, c.label).toBeLessThanOrEqual(260);
+      expect(out.truncated, c.label).toBe(true);
+      expect(typeof out.summary, c.label).toBe("string");
+      expect((out.summary as string).length, c.label).toBeGreaterThan(0);
+      // No lone UTF-16 surrogates
+      expect(out.summary as string, c.label).not.toMatch(
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+      );
+      expect(() => JSON.parse(serialized), c.label).not.toThrow();
+    }
+  });
+
+  it("omits non-empty priority fields that would trim down to empty string", () => {
+    const payload = {
+      summary: "x".repeat(500),
+      result: "y".repeat(500),
+    };
+    const out = yieldDeliveryView(payload, 140, "agent_pri") as Record<string, unknown>;
+    expect(JSON.stringify(out).length).toBeLessThanOrEqual(140);
+    expect(typeof out.summary).toBe("string");
+    expect((out.summary as string).length).toBeGreaterThan(0);
+    expect(out.result).toBeUndefined();
+  });
 });
