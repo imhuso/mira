@@ -1645,6 +1645,13 @@ export class CoreRpcRouter {
     if (effectiveCaller.kind === "remote" && effectiveCaller.deviceId) {
       void this.devices.touchDeviceSeen(effectiveCaller.deviceId);
     }
+    if (
+      isExternalAutopilotStartCall(method, params) &&
+      typeof params?.cwd === "string" &&
+      params.cwd.trim()
+    ) {
+      this.autopilot.assertExternalStartAllowed(params.cwd);
+    }
     const result = await this.callerStorage.run(effectiveCaller, () =>
       cmd.handler(params ?? {}, effectiveCaller),
     );
