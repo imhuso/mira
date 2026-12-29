@@ -1,18 +1,23 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { type CoreLocale, resolveCoreLocale } from "../i18n/index.ts";
 import {
   DEFAULT_MIRA_HOME_DIR,
-  isEnglishUiLanguage,
   type LanguagePreference,
 } from "../mira-config.ts";
 import { buildCoreToolPolicy } from "../tools/tool-policy.ts";
 
 export type PromptLanguage = "zh" | "en";
 
+const PROMPT_LANG_BY_LOCALE: Readonly<Record<CoreLocale, PromptLanguage>> = {
+  en: "en",
+  "zh-CN": "zh",
+};
+
 export function resolvePromptLanguage(
   preference?: LanguagePreference,
 ): PromptLanguage {
-  return isEnglishUiLanguage(preference) ? "en" : "zh";
+  return PROMPT_LANG_BY_LOCALE[resolveCoreLocale(preference)];
 }
 
 export function renderPromptTemplate(

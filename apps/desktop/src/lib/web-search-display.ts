@@ -1,3 +1,5 @@
+import { i18n } from "../i18n/index.ts";
+
 export interface PresentedWebSearchSource {
   readonly title: string;
   readonly url: string;
@@ -59,30 +61,30 @@ export function formatLocalizedSearchAge(
   publishedDate: string | undefined,
   locale: string,
 ): string | undefined {
-  const isZh = locale.toLowerCase().startsWith("zh");
+  const t = i18n.getFixedT(locale || i18n.language || "en");
   if (ageSeconds !== undefined && Number.isFinite(ageSeconds) && ageSeconds >= 60) {
     if (ageSeconds < 3_600) {
       const m = Math.max(1, Math.floor(ageSeconds / 60));
-      return isZh ? `${m}分钟前` : `${m}m ago`;
+      return t("stream.webSearch.ageMinutes", { count: m });
     }
     if (ageSeconds < 86_400) {
       const h = Math.max(1, Math.floor(ageSeconds / 3_600));
-      return isZh ? `${h}小时前` : `${h}h ago`;
+      return t("stream.webSearch.ageHours", { count: h });
     }
     if (ageSeconds < 14 * 86_400) {
       const d = Math.max(1, Math.floor(ageSeconds / 86_400));
-      return isZh ? `${d}天前` : `${d}d ago`;
+      return t("stream.webSearch.ageDays", { count: d });
     }
     if (ageSeconds < 60 * 86_400) {
       const w = Math.max(1, Math.floor(ageSeconds / 604_800));
-      return isZh ? `${w}周前` : `${w}w ago`;
+      return t("stream.webSearch.ageWeeks", { count: w });
     }
     if (ageSeconds < 365 * 86_400) {
       const mo = Math.max(1, Math.floor(ageSeconds / 2_592_000));
-      return isZh ? `${mo}个月前` : `${mo}mo ago`;
+      return t("stream.webSearch.ageMonths", { count: mo });
     }
     const y = Math.max(1, Math.floor(ageSeconds / 31_536_000));
-    return isZh ? `${y}年前` : `${y}y ago`;
+    return t("stream.webSearch.ageYears", { count: y });
   }
 
   if (publishedDate?.trim()) {
@@ -191,7 +193,7 @@ export function extractWebSearchData(
   toolName: string,
   input: unknown,
   output: unknown,
-  locale = "zh-CN",
+  locale = i18n.language || "en",
 ): PresentedWebSearchData | null {
   const normalizedName = toolName.trim().toLowerCase();
   if (normalizedName !== "web_search" && normalizedName !== "search_web") {

@@ -5,7 +5,8 @@ import {
   getConfigKeyMetadata,
   type ConfigKeyText,
 } from "../config/index.ts";
-import { isEnglishUiLanguage } from "../mira-config.ts";
+import { createCoreTranslator } from "../i18n/index.ts";
+import { resolvePromptLanguage } from "../config/prompt-registry.ts";
 import { requireString } from "./params.ts";
 import { RpcParamError, type RpcContext } from "./types.ts";
 
@@ -255,11 +256,12 @@ export function registerProjectRpcCommands(ctx: RpcContext): void {
         push(id, key, title, shown, explained);
       }
 
-      const en = isEnglishUiLanguage(ctx.getConfigStore().read().language);
-      const lang = en ? "en" : "zh";
-      const header = en ? `Project policy: ${cwd}` : `项目策略：${cwd}`;
-      const fromLabel = en ? "from" : "来源";
-      const changeLabel = en ? "change" : "修改";
+      const language = ctx.getConfigStore().read().language;
+      const t = createCoreTranslator(language);
+      const lang = resolvePromptLanguage(language);
+      const header = t("projectPolicy.header", { cwd });
+      const fromLabel = t("projectPolicy.from");
+      const changeLabel = t("projectPolicy.change");
       const lines = [header, ""];
       for (const item of items) {
         lines.push(`• ${item.title[lang]}: ${item.summary[lang]}`);

@@ -259,7 +259,9 @@
     "loading": "加载中…",
     "enabled": "已启用",
     "disabled": "已禁用",
-    "fieldHint": "查看「{{label}}」的说明"
+    "fieldHint": "查看「{{label}}」的说明",
+    "justNow": "刚刚",
+    "justNowCap": "刚刚"
   },
   "app": {
     "expandSidebar": "展开侧栏",
@@ -919,7 +921,13 @@
       "authEndpoint": "自建实例",
       "answerHeading": "检索摘要",
       "sourcesHeading": "来源",
-      "openSource": "在浏览器中打开 {{url}}"
+      "openSource": "在浏览器中打开 {{url}}",
+      "ageMinutes": "{{count}}分钟前",
+      "ageHours": "{{count}}小时前",
+      "ageDays": "{{count}}天前",
+      "ageWeeks": "{{count}}周前",
+      "ageMonths": "{{count}}个月前",
+      "ageYears": "{{count}}年前"
     },
     "memoryRetain": {
       "savingTitle": "正在保存记忆…",
@@ -929,7 +937,11 @@
       "scopeGlobal": "全局",
       "showMoreItems_one": "展开其余 {{count}} 条记忆",
       "showMoreItems_other": "展开其余 {{count}} 条记忆",
-      "collapseItems": "收起其余记忆"
+      "collapseItems": "收起其余记忆",
+      "countOnly_one": "{{count}} 条记忆",
+      "countOnly_other": "{{count}} 条记忆",
+      "countWithPreview_one": "{{count}} 条 · {{preview}}",
+      "countWithPreview_other": "{{count}} 条 · {{preview}}"
     },
     "changedFilesCount_one": "{{count}} 个文件改动",
     "changedFilesCount_other": "{{count}} 个文件改动",
@@ -1470,7 +1482,8 @@
       "miraSettings": "设置",
       "miraWorkspace": "工作区",
       "miraNewSession": "新建会话",
-      "miraPlugin": "插件"
+      "miraPlugin": "插件",
+      "openConversation": "打开会话：{{title}}"
     },
     "table": {
       "chart": "图表",

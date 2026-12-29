@@ -1,0 +1,211 @@
+{
+  "title": {
+    "projectAutopilot": "Project Autopilot"
+  },
+  "activity": {
+    "thinking": "Thinking",
+    "runningCommands": "Running commands",
+    "editingFiles": "Editing files",
+    "readingCode": "Reading the code",
+    "searchingWeb": "Searching the web",
+    "working": "Working",
+    "waitingTeammates": "Waiting for teammates",
+    "waitingAnswer": "Waiting for your answer",
+    "waitingApproval": "Waiting for your approval",
+    "stalled": "No progress for a while",
+    "interrupted": "Interrupted"
+  },
+  "duration": {
+    "lessThanMinute": "<1m",
+    "minutes": "{{mins}}m",
+    "hours": "{{hours}}h",
+    "hoursMinutes": "{{hours}}h {{mins}}m"
+  },
+  "prompts": {
+    "retry": "Your previous run failed or stalled. Continue working on the assigned issue from where it stopped, then finish and report completion.",
+    "issueResumed": "The issue is open again. Re-read it and its comments, then continue from where you stopped."
+  },
+  "background": {
+    "taskFailedTitle": "Autopilot background task failed",
+    "taskFailedMessage": "Project {{cwd}}: background task failed ({{error}})"
+  },
+  "heldByLabel": {
+    "itemWithLabel": "{{ref}} ({{label}})",
+    "separator": ", ",
+    "moreSuffix": ", …",
+    "summary": "{{count}} held back by a label: {{items}}{{more}}"
+  },
+  "standby": {
+    "message": "Project {{cwd}}: nothing is ready to start, new issues will be picked up automatically",
+    "messageWithHeld": "Project {{cwd}}: nothing is ready to start, new issues will be picked up automatically. {{held}}"
+  },
+  "driver": {
+    "superseded": "This autopilot run has been taken over by driver \"{{label}}\" ({{id}}).",
+    "unavailableTitle": "Autopilot driver unavailable",
+    "unavailableEventMessage": "Driver \"{{driverId}}\" is disabled or missing; event {{eventKind}} was not delivered. Enable it or switch driver.",
+    "unavailableAttachMessage": "Driver \"{{driverId}}\" is disabled or missing; session attach hook was skipped. Enable it or switch driver.",
+    "unavailableNotifyMessage": "Project {{cwd}} is using driver \"{{driverId}}\", which is currently disabled or missing. Events cannot be delivered until it is re-enabled or switched.",
+    "unknown": "Unknown autopilot driver \"{{id}}\". Run `mira autopilot drivers` to see available drivers.",
+    "hookFailedTitle": "Autopilot driver hook failed",
+    "hookFailedMessage": "Driver \"{{driverId}}\" onEvent({{eventKind}}) failed: {{error}}",
+    "eventDeliveryFailedTitle": "Autopilot event delivery failed",
+    "eventDeliveryFailedMessage": "Project {{cwd}}: failed to record {{eventKind}} ({{error}})",
+    "attachFailedTitle": "Autopilot driver attach failed",
+    "attachFailedMessage": "Driver \"{{driverId}}\" onAttach failed for {{cwd}}: {{error}}",
+    "detachFailedTitle": "Autopilot driver detach failed",
+    "detachFailedMessage": "Driver \"{{driverId}}\" onDetach failed for {{cwd}}: {{error}}",
+    "notExternal": "Heartbeats apply only to an external driver; this project is driven by \"{{label}}\" ({{id}}).",
+    "notRespondingTitle": "External autopilot driver not responding",
+    "notRespondingMessage": "Project {{cwd}}: {{dutyCount}} item(s) have waited {{minutes}} min and the secretary is unavailable, so the driver was kept. Handle them or switch the driver.",
+    "secretaryTookOverTitle": "Secretary took over autopilot",
+    "secretaryTookOverMessage": "Project {{cwd}}: the external driver \"{{fromLabel}}\" did not respond for {{minutes}} min with {{dutyCount}} item(s) pending. The secretary is now driving.",
+    "rollbackFailedTitle": "Autopilot driver rollback failed",
+    "rollbackFailedLogMessage": "Project {{cwd}}: failed to reattach previous driver \"{{label}}\" after switch failure ({{error}}). Keeping previous driver as recorded.",
+    "rollbackFailedNotifyMessage": "Project {{cwd}}: could not reattach driver \"{{label}}\" after switch error. Please check the project status.",
+    "switchFailedTitle": "Autopilot driver switch failed",
+    "switchFailedLogMessage": "Project {{cwd}}: could not switch from \"{{from}}\" to \"{{to}}\". Previous driver \"{{from}}\" is still in charge.",
+    "switchFailedLogMessageWithRollbackError": "Project {{cwd}}: could not switch from \"{{from}}\" to \"{{to}}\". Previous driver \"{{from}}\" is still in charge. Rollback also reported an error.",
+    "switchFailedError": "Could not switch to driver \"{{to}}\". Previous driver \"{{from}}\" is still in charge.",
+    "postSwitchErrorTitle": "Autopilot post-switch follow-up error",
+    "postSwitchErrorMessage": "Project {{cwd}}: driver switched to \"{{label}}\", but follow-up step \"{{step}}\" reported an error.",
+    "switchedTitle": "Autopilot driver switched",
+    "switchedMessage": "Project {{cwd}}: switched driver from \"{{from}}\" to \"{{to}}\"",
+    "switchUnexpectedErrorTitle": "Autopilot driver switch error",
+    "switchUnexpectedErrorLogMessage": "Project {{cwd}}: an unexpected error occurred while switching the autopilot driver.",
+    "switchUnexpectedError": "An unexpected error occurred while switching the autopilot driver."
+  },
+  "start": {
+    "alreadyRunningDriver": "Autopilot is already running with driver \"{{label}}\" ({{id}}); it was not switched. To switch drivers without interrupting active sessions, run: {{switchCommand}}",
+    "issueBoardRequired": "Project autopilot requires the issue board plugin. Install and enable it to continue.",
+    "startedTitle": "Autopilot started",
+    "startedMessage": "Project {{cwd}}: started ({{mode}}, batchSize={{batchSize}}, driver={{driver}})",
+    "startedMessageConfirmBatches": "Project {{cwd}}: started ({{mode}}, batchSize={{batchSize}}, driver={{driver}}, confirmBatches)",
+    "alreadyRunningPrefix": "Autopilot is already running.",
+    "ignoredLiveOptions": "Not applied: {{names}}. Change them on the running Autopilot with: {{commands}}",
+    "ignoredRestartOptions": "Not applied: {{names}}. These only take effect on a new run: finish the current one with {{restart}}, then start again with them.",
+    "stillScopedToIds": "This run is still limited to the issues it was started with. To work on all issues without stopping, run: mira autopilot clear-scope {{cwdArg}}"
+  },
+  "errors": {
+    "noProjectEnabled": "No project currently has autopilot enabled.",
+    "notRunning": "Project autopilot is not currently enabled for this project.",
+    "targetTooSmall": "Target cannot be less than {{committed}} (already delivered and running). Use stop with afterCurrent to finish current work without starting new issues.",
+    "sessionNotManaged": "Session \"{{sessionId}}\" is not currently managed by an active autopilot run.",
+    "sessionAlreadySettled": "Session \"{{sessionId}}\" has already settled in autopilot.",
+    "sessionNotFoundAdopt": "Session \"{{sessionId}}\" was not found and cannot be handed back to autopilot.",
+    "subagentNotAdoptable": "Subagent session \"{{sessionId}}\" cannot be handed back to autopilot.",
+    "archivedNotAdoptable": "Session \"{{sessionId}}\" is archived or disposed and cannot be handed back to autopilot.",
+    "itemAlreadySettledAdopt": "Session \"{{sessionId}}\" ({{issueId}}) is already {{state}} and cannot be handed back.",
+    "mergedPrNotAdoptable": "Session \"{{sessionId}}\" already has a merged PR and cannot be handed back to autopilot.",
+    "issueAlreadySettledAdopt": "Issue {{issueId}} is already {{state}} in autopilot.",
+    "issueManagedByOtherSession": "Issue {{issueId}} is already managed by another live session ({{otherSessionId}}).",
+    "sessionNoIssueAdopt": "Session \"{{sessionId}}\" is not bound to an issue and cannot be handed back to autopilot.",
+    "globalCapAdopt": "Global concurrency limit ({{limit}}) reached; cannot adopt session \"{{sessionId}}\" right now.",
+    "attachDriverFailed": "Failed to attach session \"{{sessionId}}\" to autopilot driver.",
+    "attachDriverFailedWithDetail": "Failed to attach session \"{{sessionId}}\" to autopilot driver: {{detail}}.",
+    "noIssueSource": "No issue source is available for this project. Configure an issue source or pass provider:key ids.",
+    "multipleIssueSources": "Multiple issue sources are available ({{names}}). Use provider:key ids.",
+    "noPendingBatch": "No next batch is currently waiting for approval."
+  },
+  "config": {
+    "targetUpdatedTitle": "Autopilot target updated",
+    "targetUpdatedUnlimited": "Project {{cwd}}: no delivery limit",
+    "targetUpdatedValue": "Project {{cwd}}: target set to {{target}}",
+    "scopeClearedTitle": "Autopilot now covers all issues",
+    "scopeClearedMessage": "Project {{cwd}}: no longer limited to the issues it was started with",
+    "batchSizeUpdatedTitle": "Autopilot concurrency updated",
+    "batchSizeUpdatedMessage": "Project {{cwd}}: up to {{batchSize}} at a time"
+  },
+  "session": {
+    "driverPromptFailedTitle": "Autopilot driver prompt failed",
+    "driverPromptFailedMessage": "Failed to send driver prompt to {{issueId}} ({{sessionId}}): {{error}}",
+    "driverPromptSentTitle": "Autopilot driver sent prompt",
+    "driverPromptSentMessage": "Sent instruction to {{issueId}}: {{preview}}",
+    "reattachedTitle": "Session handed back to autopilot",
+    "reattachedMessage": "Batch {{batch}} reattached session {{sessionId}} for {{issueId}}",
+    "attachFailedTitle": "Autopilot session attach failed",
+    "attachFailedMessage": "Driver \"{{driverId}}\" failed to attach session {{sessionId}} ({{issueId}}): {{error}}",
+    "adoptedExistingTitle": "Autopilot adopted existing session",
+    "adoptedExistingMessage": "Batch {{batch}} adopted session {{sessionId}} for {{issueId}}"
+  },
+  "drain": {
+    "finishingTitle": "Autopilot finishing up",
+    "finishingMessage": "Project {{cwd}}: no new issues will be started; stops once current work is done",
+    "resumedTitle": "Autopilot picking up issues again",
+    "resumedMessage": "Project {{cwd}}: finishing up was cancelled"
+  },
+  "source": {
+    "configInvalidTitle": "Autopilot source config invalid",
+    "configInvalidMessage": "Invalid config for source \"{{sourceId}}\" in {{cwd}}: {{error}}",
+    "pollFailedTitle": "Autopilot issue poll failed",
+    "pollFailedMessage": "Failed to poll \"{{sourceId}}\" for {{cwd}}: {{error}}"
+  },
+  "dispatch": {
+    "waitingTitle": "Autopilot waiting for session slot",
+    "waitingMessage": "Project {{cwd}}: batch {{batch}} waiting for active sessions to settle",
+    "resumedFromWaitingTitle": "Autopilot resumed from waiting",
+    "resumedFromWaitingMessage": "Project {{cwd}}: resuming batch {{batch}}",
+    "failedTitle": "Autopilot issue dispatch failed",
+    "failedMessage": "Batch {{batch}} failed to start {{issueId}}: {{error}}",
+    "skippedTitle": "Autopilot issue skipped",
+    "skippedMessage": "Batch {{batch}} skipped {{issueId}}",
+    "skippedMessageWithReason": "Batch {{batch}} skipped {{issueId}} ({{reason}})",
+    "noSessionTitle": "Autopilot dispatch returned no session",
+    "noSessionMessage": "Batch {{batch}} issue.start returned no session for {{issueId}}",
+    "batchApprovedTitle": "Autopilot batch approved",
+    "batchApprovedMessage": "Project {{cwd}}: advancing to batch {{nextBatch}} ({{count}} issues)"
+  },
+  "queueHold": {
+    "heldTitle": "Autopilot dispatch held",
+    "heldMessage": "Project {{cwd}}: holding new issues ({{queued}} teammates queued, {{occupancy}} in use; resumes at <= {{resumeAt}})",
+    "clearedTitle": "Autopilot queue hold cleared",
+    "resumedTitle": "Autopilot dispatch resumed",
+    "resumedDisabledMessage": "Project {{cwd}}: queue hold disabled by configuration ({{queued}} queued, {{occupancy}} in use), resuming dispatch",
+    "clearedNothingToStartMessage": "Project {{cwd}}: queue hold cleared — nothing left to start ({{queued}} queued, {{occupancy}} in use)",
+    "resumedEasedMessage": "Project {{cwd}}: teammate queue eased ({{queued}} queued, {{occupancy}} in use), resuming dispatch"
+  },
+  "retry": {
+    "retryingTitle": "Autopilot retrying failed item",
+    "retryingMessage": "Batch {{batch}} retrying {{issueId}} (attempt #1)",
+    "sendFailedTitle": "Autopilot retry prompt failed",
+    "sendFailedMessage": "Retry prompt failed for {{issueId}} ({{sessionId}}): {{error}}",
+    "rejectedTitle": "Autopilot retry prompt failed",
+    "rejectedMessage": "Retry prompt rejected for {{issueId}} ({{sessionId}}): {{error}}"
+  },
+  "preparation": {
+    "startedTitle": "Autopilot is preparing an issue",
+    "startedMessage": "{{issueId}} cannot start yet; session {{sessionId}} is preparing it"
+  },
+  "issueOnHold": {
+    "closedReason": "The issue was closed",
+    "blockedReason": "The issue was marked as blocked"
+  },
+  "userWait": {
+    "title": "Waiting for your action",
+    "kindApproval": "approval",
+    "kindQuestion": "question",
+    "singleMessage": "[{{proj}}] \"{{title}}\" is waiting for your {{kind}} (waiting {{wait}}).",
+    "sameProjectItem": "\"{{title}}\" ({{wait}})",
+    "multiProjectItem": "[{{proj}}] \"{{title}}\" ({{wait}})",
+    "listSeparator": ", ",
+    "overflowSuffix": ", +{{overflow}} more",
+    "sameProjectMessage": "[{{proj}}] {{count}} tasks are waiting for you: {{items}}{{suffix}}.",
+    "multiProjectMessage": "{{count}} tasks across {{projects}} projects are waiting for you: {{items}}{{suffix}}."
+  },
+  "batch": {
+    "startedWithTarget": "Project {{cwd}}: autopilot started {{count}} issue(s), target {{target}}",
+    "startedRollingWithTotal": "Project {{cwd}}: rolling autopilot started ({{count}} running, {{total}} total issues)",
+    "startedRolling": "Project {{cwd}}: rolling autopilot started ({{count}} issues)",
+    "startedBatch": "Project {{cwd}}: batch {{batch}} started ({{count}} issues)",
+    "completedMessage": "Batch {{batch}} finished: {{merged}} merged, {{completed}} completed, {{prOpen}} PR open, {{failed}} failed, {{takenOver}} taken over, {{skipped}} skipped"
+  },
+  "stop": {
+    "reasonUser": "stopped by user",
+    "reasonTargetReached": "target reached, {{done}} delivered",
+    "reasonDrained": "current work finished, {{done}} delivered",
+    "reasonNoItems": "no more issues available",
+    "reasonFailureRateRolling": "failure rate above 50% in recent completed issues",
+    "reasonFailureRateBatch": "failure rate above 50% for two consecutive batches",
+    "message": "Project {{cwd}}: autopilot stopped ({{reason}})",
+    "messageWithHeld": "Project {{cwd}}: autopilot stopped ({{reason}}). {{held}}"
+  }
+}

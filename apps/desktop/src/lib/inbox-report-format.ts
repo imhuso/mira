@@ -54,16 +54,13 @@ export function cleanReportDisplayName(title: string, name?: string, role?: stri
   return cleaned || title.trim();
 }
 
-/** The UI loads only the active language, which is also the one `isZh` describes. */
-function fixedT(isZh: boolean): TFunction {
-  return i18n.getFixedT(isZh ? "zh-CN" : "en");
-}
-
-export function formatDurationMs(durationMs?: number, isZh = false): string | undefined {
+export function formatDurationMs(
+  durationMs?: number,
+  t: TFunction = i18n.t.bind(i18n),
+): string | undefined {
   if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) {
     return undefined;
   }
-  const t = fixedT(isZh);
   const key = "stream.inboxReport.duration";
   if (durationMs < 59_950) return t(`${key}.seconds`, { seconds: (durationMs / 1000).toFixed(1) });
   const total = Math.round(durationMs / 1000);
@@ -77,12 +74,15 @@ export function formatDurationMs(durationMs?: number, isZh = false): string | un
 }
 
 /** Localizes a duration written by Core (`6.4s`, `23m26s`); other text is returned as is. */
-export function localizeDurationText(text: string, isZh: boolean): string {
+export function localizeDurationText(
+  text: string,
+  t: TFunction = i18n.t.bind(i18n),
+): string {
   const match = /^(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+(?:\.\d+)?)s)?$/.exec(text.trim());
   if (!match?.[0]) return text;
   const [, hours = 0, minutes = 0, seconds = 0] = match;
   const total = Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
-  return formatDurationMs(total * 1000, isZh) ?? text;
+  return formatDurationMs(total * 1000, t) ?? text;
 }
 
 export function formatShortModel(model?: string): string | undefined {
@@ -245,13 +245,14 @@ const INFORMAL_DELIVERY_LINE_RE = /^_?\(?\s*Informal delivery\b[^)\n]*\)?_?$/i;
 export function parseReportItemBody(
   item: InboxDeliveryItemMeta | undefined,
   rawBody: string,
-  isZh: boolean,
+  t: TFunction = i18n.t.bind(i18n),
+  language?: string,
 ): ParsedReportBody {
   const parsed = unwrapStructuredReportBody(rawBody, item?.title);
   if (item?.kind !== "system.notice" || parsed.kind !== "markdown") return parsed;
   return {
     ...parsed,
-    content: humanizeReportNoticeText(stripLeadInstructions(parsed.content), isZh),
+    content: humanizeReportNoticeText(stripLeadInstructions(parsed.content), t, language),
   };
 }
 
@@ -260,15 +261,18 @@ export function parseReportItemBody(
  * system messages into concise one-line summaries without leaking internal config keys or
  * repeating the agent name.
  */
-export function humanizeReportNoticeText(text: string, isZh: boolean): string {
+export function humanizeReportNoticeText(
+  text: string,
+  t: TFunction = i18n.t.bind(i18n),
+  language?: string,
+): string {
   const trimmed = text.trim();
   if (!trimmed) return "";
 
   // 1-3. Context handoff, stall and external wait share the structured notice wording.
-  const t = fixedT(isZh);
   const key = "stream.inboxReport.legacyText";
   const legacyNotice = parseLegacyNoticeText(trimmed);
-  const described = legacyNotice && describeNotice(legacyNotice, { t, isZh });
+  const described = legacyNotice && describeNotice(legacyNotice, { t, language });
   if (described) return described.line;
 
   // 4. Blocked sleep polling:
@@ -348,11 +352,11 @@ export function humanizeReportNoticeText(text: string, isZh: boolean): string {
 export function extractReportPreview(
   item: InboxDeliveryItemMeta | undefined,
   rawText: string,
-  isZh = false,
+  t: TFunction = i18n.t.bind(i18n),
   roleLabels?: RoleLabelLookup,
+  language?: string,
 ): string {
-  const t = fixedT(isZh);
-  const notice = resolveItemNotice(item, { t, isZh, roleLabels });
+  const notice = resolveItemNotice(item, { t, language, roleLabels });
   if (notice) return notice.line || (notice.title ?? "");
 
   const rawBody = item?.body || stripDeliveryEnvelope(rawText).body || item?.summary || "";
@@ -376,7 +380,7 @@ export function extractReportPreview(
           !INFORMAL_DELIVERY_LINE_RE.test(l),
       ) ?? "";
   const unwrapped = firstLine.replace(/^_\((.*)\)_$/, "$1").trim();
-  return humanizeReportNoticeText(unwrapped, isZh).slice(0, 140);
+  return humanizeReportNoticeText(unwrapped, t, language).slice(0, 140);
 }
 
 export type ReportStatusBucket = "completed" | "notice" | "error" | "running" | "other";

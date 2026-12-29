@@ -1,4 +1,5 @@
 import type { TFunction } from "i18next";
+import { i18n } from "../../i18n/index.ts";
 import { pathKey, useProjectsStore } from "../../store/projects-store.ts";
 import {
   useSessionStore,
@@ -39,13 +40,13 @@ export function formatRelativeTimestamp(
 ): string {
   const diffSec = Math.round((timestamp - Date.now()) / 1000);
   const absSec = Math.abs(diffSec);
-  const isZh = language.toLowerCase().startsWith("zh");
+  const locale = language || i18n.language || "en";
   if (absSec < 45) {
-    return isZh ? "刚刚" : "just now";
+    return i18n.getFixedT(locale)("common.justNow");
   }
-  const rtf = new Intl.RelativeTimeFormat(isZh ? "zh-CN" : "en", {
+  const rtf = new Intl.RelativeTimeFormat(locale, {
     numeric: "auto",
-    style: isZh ? "long" : "narrow",
+    style: "narrow",
   });
   if (absSec < 3600) {
     return rtf.format(Math.round(diffSec / 60), "minute");
@@ -56,7 +57,7 @@ export function formatRelativeTimestamp(
   if (absSec < 86400 * 30) {
     return rtf.format(Math.round(diffSec / 86400), "day");
   }
-  return new Intl.DateTimeFormat(isZh ? "zh-CN" : "en-US", {
+  return new Intl.DateTimeFormat(locale, {
     month: "short",
     day: "numeric",
   }).format(new Date(timestamp));
@@ -66,8 +67,8 @@ export function formatFullTimestamp(
   timestamp: number,
   language: string,
 ): string {
-  const isZh = language.toLowerCase().startsWith("zh");
-  return new Intl.DateTimeFormat(isZh ? "zh-CN" : "en-US", {
+  const locale = language || i18n.language || "en";
+  return new Intl.DateTimeFormat(locale, {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",

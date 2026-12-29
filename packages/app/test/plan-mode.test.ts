@@ -300,7 +300,7 @@ describe("Session Plan Mode", () => {
     ).toMatchObject({
       valid: false,
       missingSections: [],
-      emptySections: ["现状证据"],
+      emptySections: ["Current Evidence"],
     });
     expect(validatePlanStructure(VALID_PLAN_MD).valid).toBe(true);
     expect(extractPlanChangeItems(VALID_PLAN_MD)).toHaveLength(3);

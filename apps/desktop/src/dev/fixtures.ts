@@ -306,21 +306,85 @@ reconcile() {
 | 类型与依赖检查 | 通过 | 412ms |
 | 并发重入单测 | 12/12 通过 | 18ms |`;
 
+interface DemoFixtureCopy {
+  readonly doneIntro: string;
+  readonly doneReply: string;
+  readonly doneThinking: string;
+  readonly runningThinking: string;
+  readonly runningReply: string;
+  readonly titles: {
+    readonly done: string;
+    readonly running: string;
+    readonly i18n: string;
+    readonly error: string;
+    readonly apidocs: string;
+  };
+  readonly prompts: {
+    readonly done: string;
+    readonly running: string;
+    readonly error: string;
+  };
+  readonly errorHeadline: string;
+}
+
+const DEMO_FIXTURE_COPY: Readonly<Record<string, DemoFixtureCopy>> = {
+  en: {
+    doneIntro: DONE_INTRO_EN,
+    doneReply: DONE_REPLY_EN,
+    doneThinking:
+      "First find where the three reconcile phases can interleave, then check when dispose exits…",
+    runningThinking: "Check how the Composer dropdown works today…",
+    runningReply:
+      "I've read `Composer.tsx` and the replacement is ready. Next I'll run the type check:",
+    titles: {
+      done: "Fix concurrent reconcile",
+      running: "Move model menu to RailPicker",
+      i18n: "Test i18n key parity",
+      error: "Gateway key rotation fails",
+      apidocs: "Update the API docs",
+    },
+    prompts: {
+      done: "Concurrent reconcile() calls corrupt kernel state. Serialize them and add a concurrency test.",
+      running:
+        "Replace the hand-written model dropdown in Composer with RailPicker, grouped by provider.",
+      error: "Why does the gateway key rotation fail?",
+    },
+    errorHeadline:
+      "Cannot reach the gateway (127.0.0.1:8787): connection refused.",
+  },
+  "zh-CN": {
+    doneIntro: DONE_INTRO_ZH,
+    doneReply: DONE_REPLY_ZH,
+    doneThinking:
+      "先确认 reconcile 的三个阶段在哪里可能交错，并核对 dispose 的退出条件……",
+    runningThinking: "需要先看 Composer 现在的下拉实现……",
+    runningReply:
+      "已读取 `Composer.tsx` 并准备好替换入口，接下来执行类型检查验证改动：",
+    titles: {
+      done: "修复 reconcile 并发重入",
+      running: "模型选择器改用 RailPicker",
+      i18n: "补 i18n key 一致性测试",
+      error: "网关密钥轮换失败",
+      apidocs: "更新 API 文档",
+    },
+    prompts: {
+      done: "kernel 的 reconcile() 并发调用会把状态搞乱，给它加串行化，并补一个并发测试。",
+      running: "把 Composer 里手写的模型下拉换成 RailPicker，按供应商与上游分组。",
+      error: "网关密钥轮换为什么失败？",
+    },
+    errorHeadline: "无法连接到网关（127.0.0.1:8787）：连接被拒绝。",
+  },
+};
+
 /** Covers every message-stream element in the spec: bubble, thinking, tool group, files, code, running, error. */
 export function loadDemoFixture(): void {
-  const zh = i18n.language === "zh-CN";
-  const text = (en: string, zhCn: string) => (zh ? zhCn : en);
-  const DONE_INTRO = zh ? DONE_INTRO_ZH : DONE_INTRO_EN;
-  const DONE_REPLY = zh ? DONE_REPLY_ZH : DONE_REPLY_EN;
-  const doneThinking = text(
-    "First find where the three reconcile phases can interleave, then check when dispose exits…",
-    "先确认 reconcile 的三个阶段在哪里可能交错，并核对 dispose 的退出条件……",
-  );
-  const runningThinking = text("Check how the Composer dropdown works today…", "需要先看 Composer 现在的下拉实现……");
-  const runningReply = text(
-    "I've read `Composer.tsx` and the replacement is ready. Next I'll run the type check:",
-    "已读取 `Composer.tsx` 并准备好替换入口，接下来执行类型检查验证改动：",
-  );
+  const locale = i18n.resolvedLanguage ?? i18n.language ?? "en";
+  const copy = DEMO_FIXTURE_COPY[locale] ?? DEMO_FIXTURE_COPY.en!;
+  const DONE_INTRO = copy.doneIntro;
+  const DONE_REPLY = copy.doneReply;
+  const doneThinking = copy.doneThinking;
+  const runningThinking = copy.runningThinking;
+  const runningReply = copy.runningReply;
   const mira = "/Users/me/mira";
   const webApp = "/Users/me/web-app";
   const now = Date.now();
@@ -342,23 +406,16 @@ export function loadDemoFixture(): void {
       session("apidocs", webApp, "idle", 1500),
     ],
     sessionTitles: {
-      done: text("Fix concurrent reconcile", "修复 reconcile 并发重入"),
-      running: text("Move model menu to RailPicker", "模型选择器改用 RailPicker"),
-      i18n: text("Test i18n key parity", "补 i18n key 一致性测试"),
-      error: text("Gateway key rotation fails", "网关密钥轮换失败"),
-      apidocs: text("Update the API docs", "更新 API 文档"),
+      done: copy.titles.done,
+      running: copy.titles.running,
+      i18n: copy.titles.i18n,
+      error: copy.titles.error,
+      apidocs: copy.titles.apidocs,
     },
     activeSessionId: "done",
     messagesBySession: {
       done: [
-        message(
-          "d1",
-          "user",
-          text(
-            "Concurrent reconcile() calls corrupt kernel state. Serialize them and add a concurrency test.",
-            "kernel 的 reconcile() 并发调用会把状态搞乱，给它加串行化，并补一个并发测试。",
-          ),
-        ),
+        message("d1", "user", copy.prompts.done),
         message("d2", "assistant", `${DONE_INTRO}\n\n${DONE_REPLY}`, {
           thinking: doneThinking,
           toolCalls: [
@@ -421,14 +478,7 @@ export function loadDemoFixture(): void {
         }),
       ],
       running: [
-        message(
-          "r1",
-          "user",
-          text(
-            "Replace the hand-written model dropdown in Composer with RailPicker, grouped by provider.",
-            "把 Composer 里手写的模型下拉换成 RailPicker，按供应商与上游分组。",
-          ),
-        ),
+        message("r1", "user", copy.prompts.running),
         message("r2", "assistant", runningReply, {
           status: "streaming",
           hasEvent: true,
@@ -461,10 +511,10 @@ export function loadDemoFixture(): void {
         }),
       ],
       error: [
-        message("e1", "user", text("Why does the gateway key rotation fail?", "网关密钥轮换为什么失败？")),
+        message("e1", "user", copy.prompts.error),
         message("e2", "assistant", "", {
           status: "error",
-          error: `${text("Cannot reach the gateway (127.0.0.1:8787): connection refused.", "无法连接到网关（127.0.0.1:8787）：连接被拒绝。")}\n    at Socket.onConnectError (node:net:1678:14)\n    at GatewayClient.request (src/client.ts:88:11)`,
+          error: `${copy.errorHeadline}\n    at Socket.onConnectError (node:net:1678:14)\n    at GatewayClient.request (src/client.ts:88:11)`,
           toolCalls: [tool("t7", "bash", { command: "curl -sS http://127.0.0.1:8787/v1/keys" }, "error", { error: "connect ECONNREFUSED 127.0.0.1:8787" })],
         }),
       ],

@@ -444,8 +444,7 @@ export const AgentBatchCard = memo(function AgentBatchCard({
   readonly entries: readonly AgentBatchEntry[];
   readonly onOpenSession?: (childSessionId: string) => void;
 }) {
-  const { t, i18n } = useTranslation();
-  const isZh = (i18n.language || "").toLowerCase().startsWith("zh");
+  const { t } = useTranslation();
   // Subscribe only to this batch's own entries so updates in unrelated sessions don't re-render historical cards.
   const liveAgents = useAgentHubStore(
     useShallow((s) =>
@@ -514,7 +513,7 @@ export const AgentBatchCard = memo(function AgentBatchCard({
     const stalled = isAgentStalled(statusSubject, agentAlert);
     const active = isAgentEffectivelyActive(statusSubject);
     const rawActivity = live ? (liveActivityTexts[idx] ?? live.lastActivity) : undefined;
-    const liveActivity = rawActivity ? humanizeReportNoticeText(rawActivity, isZh) : undefined;
+    const liveActivity = rawActivity ? humanizeReportNoticeText(rawActivity, t) : undefined;
     const attention = live ? attentionById.get(live.id) : undefined;
     return {
       key,
@@ -675,7 +674,7 @@ export const AgentBatchCard = memo(function AgentBatchCard({
                   reasonParams: live?.reasonParams,
                 }) ??
                 (agentAlert?.message
-                  ? humanizeReportNoticeText(agentAlert.message, isZh)
+                  ? humanizeReportNoticeText(agentAlert.message, t)
                   : t("agentHub.attention.stalledFallback")))
               : undefined;
             const verdictModelDiverged = hasDivergedVerdictModel(live?.verdict, modelName);

@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Kernel } from "@mira/kernel";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import type {
   ToolContext,
   ToolDefinition,
@@ -397,9 +396,6 @@ export async function executeEditTool(
   ctx?: ToolContext,
   kernel?: Kernel,
 ): Promise<ToolResult> {
-  const isEn = isEnglishUiLanguage(
-    kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-  );
   const baseDir = ctx?.cwd ? path.resolve(ctx.cwd) : process.cwd();
   const sessionId = extractSessionId(ctx);
   const editCfg = readEffectiveEditConfig(kernel, baseDir);
@@ -508,9 +504,7 @@ export async function executeEditTool(
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? "Unrecognized patch format. Provide a `[path#TAG]` hashline patch, `old_string`/`new_string`, or a unified diff (`@@ ... @@`)."
-                  : "无法识别的补丁格式。请提供 `[path#TAG]` hashline 补丁、`old_string`/`new_string`，或统一 diff（`@@ ... @@`）。",
+                text: "Unrecognized patch format. Provide a `[path#TAG]` hashline patch, `old_string`/`new_string`, or a unified diff (`@@ ... @@`).",
               },
             ],
             isError: true,
@@ -630,7 +624,7 @@ export async function executeEditTool(
           const parsed = parseHashlinePatch(rawPatchStr);
           if (parsed.length === 0) {
             return {
-              content: [{ type: "text", text: isEn ? "Empty hashline patch." : "hashline 补丁为空。" }],
+              content: [{ type: "text", text: "Empty hashline patch." }],
               isError: true,
             };
           }

@@ -29,6 +29,7 @@ import type { InFlightStartTracker } from "./claim-reclaim.ts";
 import type { IssueBoardSettings } from "./config.ts";
 import { ISSUE_BOARD_DEFAULT_LIMIT, ISSUE_BOARD_PAGE_ID } from "./config.ts";
 import { checkIssuePathOverlap } from "./paths.ts";
+import { ISSUE_BOARD_PROMPT_LOCALES } from "./locales.ts";
 import type { IssueProviderSource } from "./registry.ts";
 
 /** Formats a provider-local key as a concise display tag (`owner/repo#2349` -> `#2349`). */
@@ -769,11 +770,6 @@ export function parseIssueModelSpec(raw: unknown): ParsedModelSpec {
   };
 }
 
-const EMPTY_BODY: Readonly<Record<UiLanguage, string>> = {
-  zh: "（需求正文为空，请根据标题理解需求。）",
-  en: "(The issue body is empty; work from the title.)",
-};
-
 function appendExtraPrompt(
   prompt: string,
   extraPrompt: string | undefined,
@@ -781,7 +777,7 @@ function appendExtraPrompt(
 ): string {
   const extra = extraPrompt?.trim();
   if (!extra) return prompt;
-  const heading = language === "en" ? "## Additional requirements" : "## 补充要求";
+  const heading = ISSUE_BOARD_PROMPT_LOCALES[language].additionalRequirementsHeading;
   return `${prompt}\n\n${heading}\n\n${extra}`;
 }
 
@@ -794,60 +790,36 @@ export function buildIssuePrompt(
   },
   language: UiLanguage = "zh",
 ): string {
-  const en = language === "en";
-  const separator = en ? ", " : "、";
+  const t = ISSUE_BOARD_PROMPT_LOCALES[language];
   const lines: string[] = [
-    en
-      ? `Please work on issue #${detail.ref.key}: ${detail.title}`
-      : `请处理需求 #${detail.ref.key}：${detail.title}`,
+    t.workOnIssueHeading(detail.ref.key, detail.title),
     "",
-    en
-      ? `Source: ${options.providerLabel} (ID ${detail.id})`
-      : `来源：${options.providerLabel}（编号 ${detail.id}）`,
-    en ? `Project directory: ${options.cwd}` : `项目目录：${options.cwd}`,
+    t.sourceLine(options.providerLabel, detail.id),
+    t.projectDirLine(options.cwd),
   ];
   if (detail.labels.length > 0) {
-    lines.push(`${en ? "Labels: " : "标签："}${detail.labels.join(separator)}`);
+    lines.push(`${t.labelsPrefix}${detail.labels.join(t.listSeparator)}`);
   }
   if (detail.parent) {
-    lines.push(`${en ? "Parent issue: " : "上级需求："}${detail.parent}`);
+    lines.push(`${t.parentIssuePrefix}${detail.parent}`);
   }
   if (detail.blockedBy.length > 0) {
-    lines.push(`${en ? "Depends on: " : "依赖需求："}${detail.blockedBy.join(separator)}`);
+    lines.push(`${t.dependsOnPrefix}${detail.blockedBy.join(t.listSeparator)}`);
   }
-  const body = detail.body.trim() || EMPTY_BODY[language];
+  const body = detail.body.trim() || t.emptyBody;
   if (options.promptMode === "minimal") {
     lines.push("", body);
   } else {
-    lines.push("", en ? "## Issue body" : "## 需求正文", "", body);
+    lines.push("", t.issueBodyHeading, "", body);
     if (detail.comments.length > 0) {
       const recent = detail.comments.slice(-10);
-      lines.push("", en ? "## Recent comments" : "## 最近评论");
+      lines.push("", t.recentCommentsHeading);
       for (const comment of recent) {
         lines.push("", `### ${comment.author}${comment.createdAt ? ` · ${comment.createdAt}` : ""}`, "", comment.body.trim());
       }
     }
   }
-  lines.push(
-    "",
-    ...(en
-      ? [
-          "## How to work",
-          "",
-          "- Learn the project conventions and related code before implementing; do not change anything unrelated to the issue.",
-          "- Run the relevant checks and tests when done and confirm the results.",
-          `- Add a comment to the issue explaining what you did and how you verified it, then update its status with the issue command (e.g. #${detail.ref.key}).`,
-          "- If the repository has a remote, commit and push your changes; otherwise just keep the commit.",
-        ]
-      : [
-          "## 工作方式",
-          "",
-          "- 先了解项目约定和相关代码，再开始实现；不要改动与需求无关的内容。",
-          "- 完成后运行相关检查与测试，确认结果。",
-          `- 在需求下追加评论说明做了什么、如何验证；然后用需求命令更新状态（例如 #${detail.ref.key}）。`,
-          "- 如果仓库配置了远端，提交并推送你的改动；没有远端就保留提交即可。",
-        ]),
-  );
+  lines.push("", ...t.howToWorkLines(detail.ref.key));
   return lines.join("\n");
 }
 
@@ -860,40 +832,18 @@ export function buildIssueTriagePrompt(
   },
   language: UiLanguage = "zh",
 ): string {
-  const body = detail.body.trim() || EMPTY_BODY[language];
-  if (language === "en") {
-    return [
-      `Please triage issue #${detail.ref.key}: ${detail.title}`,
-      "",
-      `Source: ${options.providerLabel} (ID ${detail.id})`,
-      `Project directory: ${options.cwd}`,
-      ...(detail.url ? [`Link: ${detail.url}`] : []),
-      "",
-      "## Triage scope",
-      "",
-      "- Read the issue body and existing comments; confirm the goal, acceptance criteria, dependencies, and risks.",
-      "- Do not modify source code or create a worktree; only extend the issue description or add a triage comment when needed.",
-      `- The triage conclusion must contain the marker ${options.marker}; update labels, dependencies, or status if necessary.`,
-      "",
-      "## Issue body",
-      "",
-      body,
-    ].join("\n");
-  }
+  const t = ISSUE_BOARD_PROMPT_LOCALES[language];
+  const body = detail.body.trim() || t.emptyBody;
   return [
-    `请对需求 #${detail.ref.key} 做分诊评估：${detail.title}`,
+    t.triageHeading(detail.ref.key, detail.title),
     "",
-    `来源：${options.providerLabel}（编号 ${detail.id}）`,
-    `项目目录：${options.cwd}`,
-    ...(detail.url ? [`链接：${detail.url}`] : []),
+    t.sourceLine(options.providerLabel, detail.id),
+    t.projectDirLine(options.cwd),
+    ...(detail.url ? [t.linkLine(detail.url)] : []),
     "",
-    "## 分诊范围",
+    ...t.triageScopeLines(options.marker),
     "",
-    "- 阅读需求正文和已有评论，确认需求目标、验收标准、依赖关系和风险。",
-    "- 不要修改源码，不要创建 worktree；只在需要时补充需求描述或追加分诊评论。",
-    `- 分诊结论需包含标记 ${options.marker}，必要时更新标签、依赖或状态。`,
-    "",
-    "## 需求正文",
+    t.issueBodyHeading,
     "",
     body,
   ].join("\n");

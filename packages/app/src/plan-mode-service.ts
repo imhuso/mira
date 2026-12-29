@@ -15,8 +15,10 @@ import {
   type HookInvocation,
   type HookVerdict,
 } from "./hook-service.ts";
+import { createScopedTranslator } from "./i18n/index.ts";
+import planModeEn from "./locales/en/plan-mode.json";
+import planModeZh from "./locales/zh-CN/plan-mode.json";
 import {
-  isEnglishUiLanguage,
   type MiraConfigStore,
   resolveMiraHomeDir,
 } from "./mira-config.ts";
@@ -46,6 +48,7 @@ export {
 
 const PLAN_KV_PREFIX = "session.plan:";
 const MAX_PLAN_REVISIONS = 20;
+const PLAN_MODE_CATALOGS = { en: planModeEn, "zh-CN": planModeZh } as const;
 
 export interface PlanComment {
   readonly id: string;
@@ -218,15 +221,12 @@ export function isValidPlanState(value: unknown): value is PlanState {
  */
 export function validatePlanStructure(
   content: string,
-  isEn = false,
 ): PlanStructureValidationResult {
   const trimmed = content.trim();
   if (!trimmed) {
     return {
       valid: false,
-      missingSections: REQUIRED_PLAN_SECTIONS.map((s) =>
-        isEn ? s.labelEn : s.labelZh,
-      ),
+      missingSections: REQUIRED_PLAN_SECTIONS.map((s) => s.labelEn),
       emptySections: [],
     };
   }
@@ -270,7 +270,7 @@ export function validatePlanStructure(
   const missingSections: string[] = [];
   const emptySections: string[] = [];
   for (const sec of REQUIRED_PLAN_SECTIONS) {
-    const label = isEn ? sec.labelEn : sec.labelZh;
+    const label = sec.labelEn;
     if (!sectionBodies.has(sec.key)) {
       missingSections.push(label);
       continue;
@@ -621,6 +621,7 @@ export class PlanModeService {
         updatedAt: Date.now(),
       };
       await this.saveRecord(next);
+      const t = this.t();
       await unattended
         .logEntry({
           kind: "decision",
@@ -628,9 +629,9 @@ export class PlanModeService {
           topic: "plan_mode_enter",
           choice: "planning",
           basis: trimmedReason || "Model suggested entering plan mode under unattended mode",
-          summary: this.isEnglish()
-            ? `Auto-accepted plan mode suggestion: ${trimmedReason || "complex task"}`
-            : `无人值守自动接受计划模式建议：${trimmedReason || "复杂任务"}`,
+          summary: t("unattended.autoAcceptEnter", {
+            reason: trimmedReason || t("unattended.defaultComplexTask"),
+          }),
         })
         .catch(() => {});
       return {
@@ -722,7 +723,7 @@ export class PlanModeService {
       updatedAt: now,
     });
 
-    const validation = validatePlanStructure(content, this.isEnglish());
+    const validation = validatePlanStructure(content);
     return { planPath, version: nextVersion, validation };
   }
 
@@ -746,23 +747,14 @@ export class PlanModeService {
 
     const planPath = this.getPlanPath(sessionId);
     const content = this.readPlanContent(sessionId);
-    const isEn = this.isEnglish();
-    const validation = validatePlanStructure(content, isEn);
+    const validation = validatePlanStructure(content);
     if (!validation.valid) {
       const parts: string[] = [];
       if (validation.missingSections.length > 0) {
-        parts.push(
-          isEn
-            ? `Missing sections: ${validation.missingSections.join(", ")}`
-            : `缺少必填段落：${validation.missingSections.join("、")}`,
-        );
+        parts.push(`Missing sections: ${validation.missingSections.join(", ")}`);
       }
       if (validation.emptySections.length > 0) {
-        parts.push(
-          isEn
-            ? `Empty sections: ${validation.emptySections.join(", ")}`
-            : `以下段落内容为空：${validation.emptySections.join("、")}`,
-        );
+        parts.push(`Empty sections: ${validation.emptySections.join(", ")}`);
       }
       throw new AppError(
         "INVALID_PLAN_STRUCTURE",
@@ -797,6 +789,7 @@ export class PlanModeService {
       const sessions = this.getSessionService();
       const currentPerm = sessions?.getSession(sessionId)?.permissionMode;
       const targetPerm = minimumAutoPermission(currentPerm);
+      const t = this.t();
       await unattended
         .logEntry({
           kind: "decision",
@@ -804,9 +797,7 @@ export class PlanModeService {
           topic: "plan_mode_approve",
           choice: targetPerm,
           basis: summary?.trim() || "Unattended mode auto-approved submitted plan",
-          summary: isEn
-            ? `Auto-approved plan under unattended mode (permission: ${targetPerm})`
-            : `无人值守自动批准计划（执行权限：${targetPerm}）`,
+          summary: t("unattended.autoApprovePlan", { permission: targetPerm }),
         })
         .catch(() => {});
 
@@ -923,7 +914,7 @@ export class PlanModeService {
   private startExecutionTurn(sessionId: string): void {
     const sessions = this.getSessionService();
     if (!sessions?.getSession(sessionId)) return;
-    const text = this.isEnglish() ? "Execute according to the approved plan." : "按计划执行";
+    const text = this.t()("execution.startPrompt");
     let turn: Promise<unknown> | undefined;
     try {
       turn = sessions.enqueuePrompt
@@ -1012,19 +1003,15 @@ export class PlanModeService {
 
     const sessions = this.getSessionService();
     if (options?.autoStart !== false && sessions?.prompt && sessions.getSession(sessionId)) {
-      const isEn = this.isEnglish();
-      const lines: string[] = [
-        isEn
-          ? "Please revise the plan based on the following feedback, update `plan.md` with `plan_write`, and submit again with `exit_plan_mode`:"
-          : "请根据以下意见修改方案，用 `plan_write` 更新 `plan.md` 后再调用 `exit_plan_mode` 提交审批：",
-      ];
+      const t = this.t();
+      const lines: string[] = [t("revision.promptHeader")];
       if (trimmedFeedback) {
         lines.push("", trimmedFeedback);
       }
       if (comments.length > 0) {
         lines.push(
           "",
-          isEn ? "Section comments:" : "段落评论：",
+          t("revision.sectionCommentsHeader"),
           ...comments.map((c) => `- [${c.section}] ${c.text}`),
         );
       }
@@ -1168,10 +1155,8 @@ export class PlanModeService {
         }
 
         const toolName = (input.toolName ?? "").toLowerCase();
-        const isEn = this.isEnglish();
-        const readOnlyReason = isEn
-          ? "Plan mode is read-only. Write your proposal with `plan_write` and submit it with `exit_plan_mode` for approval."
-          : "计划阶段只读，请写入方案后提交审批。";
+        const readOnlyReason =
+          "Plan mode is read-only. Write your proposal with `plan_write` and submit it with `exit_plan_mode` for approval.";
 
         if (PLAN_MODE_STRIPPED_TOOLS.has(toolName)) {
           return { allow: false, reason: readOnlyReason };
@@ -1183,7 +1168,7 @@ export class PlanModeService {
               ? input.args.command
               : (input.command ?? "");
           const cwd = input.cwd ?? sess?.cwd ?? process.cwd();
-          const verdict = checkLeadBashCommand(cmd, cwd, [], isEn);
+          const verdict = checkLeadBashCommand(cmd, cwd, []);
           if (!verdict.allow) {
             return { allow: false, reason: readOnlyReason };
           }
@@ -1207,9 +1192,7 @@ export class PlanModeService {
               if (!isReadOnlyRole) {
                 return {
                   allow: false,
-                  reason: isEn
-                    ? `Plan mode only allows read-only research subagents (blocked writable role "${roleName}"). Write your proposal with \`plan_write\` and submit for approval first.`
-                    : `计划阶段仅允许派发只读调研子代理（已拦截可写角色「${roleName}」）。请先用 \`plan_write\` 写入方案并提交审批。`,
+                  reason: `Plan mode only allows read-only research subagents (blocked writable role "${roleName}"). Write your proposal with \`plan_write\` and submit for approval first.`,
                 };
               }
             }
@@ -1357,8 +1340,8 @@ export class PlanModeService {
     return this.kernel.services.tryGet<UnattendedServiceLike>("unattended");
   }
 
-  private isEnglish(): boolean {
+  private t() {
     const store = this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
-    return isEnglishUiLanguage(store?.read().language);
+    return createScopedTranslator(PLAN_MODE_CATALOGS, store?.read().language);
   }
 }

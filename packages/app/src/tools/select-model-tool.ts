@@ -8,7 +8,7 @@ import {
   type ToolProvider,
   type ToolResult,
 } from "@mira/tool-api";
-import { isEnglishUiLanguage, isValidThinkingLevel, type MiraConfigStore } from "../mira-config.ts";
+import { isValidThinkingLevel } from "../mira-config.ts";
 import type { SessionSummary } from "../session-service.ts";
 
 export const CORE_SELECT_MODEL_TOOL_PROVIDER_ID = "mira.core.select-model";
@@ -65,9 +65,6 @@ export async function executeSelectModelTool(
   ctx: ToolContext | undefined,
   kernel: Kernel,
 ): Promise<ToolResult> {
-  const isEn = isEnglishUiLanguage(
-    kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-  );
   const sessionId =
     (typeof ctx?.metadata?.sessionId === "string" && ctx.metadata.sessionId) ||
     (typeof args.sessionId === "string" && args.sessionId) ||
@@ -80,9 +77,7 @@ export async function executeSelectModelTool(
       content: [
         {
           type: "text",
-          text: isEn
-            ? "Model or session service is unavailable."
-            : "模型或会话服务不可用。",
+          text: "Model or session service is unavailable.",
         },
       ],
       isError: true,
@@ -135,9 +130,7 @@ export async function executeSelectModelTool(
       content: [
         {
           type: "text",
-          text: isEn
-            ? `Invalid tier "${requestedTier}". Expected "fast", "default", or "strong".`
-            : `无效的模型档位 "${requestedTier}"。期望 "fast"、"default" 或 "strong"。`,
+          text: `Invalid tier "${requestedTier}". Expected "fast", "default", or "strong".`,
         },
       ],
       isError: true,
@@ -149,9 +142,7 @@ export async function executeSelectModelTool(
       content: [
         {
           type: "text",
-          text: isEn
-            ? "Active session context not found."
-            : "未找到当前活动会话上下文。",
+          text: "Active session context not found.",
         },
       ],
       isError: true,
@@ -166,9 +157,7 @@ export async function executeSelectModelTool(
       content: [
         {
           type: "text",
-          text: isEn
-            ? `Model is manually pinned by the user (${pinned}); keeping user selection unchanged.`
-            : `模型已由用户手动锁定（${pinned}）；保持用户选择不变。`,
+          text: `Model is manually pinned by the user (${pinned}); keeping user selection unchanged.`,
         },
       ],
     };
@@ -180,9 +169,7 @@ export async function executeSelectModelTool(
       content: [
         {
           type: "text",
-          text: isEn
-            ? `Tier "${requestedTier}" is not configured or unavailable.\nConfigured tiers:\n${tierLines.join("\n")}`
-            : `档位 "${requestedTier}" 未配置或不可用。\n已配置的档位：\n${tierLines.join("\n")}`,
+          text: `Tier "${requestedTier}" is not configured or unavailable.\nConfigured tiers:\n${tierLines.join("\n")}`,
         },
       ],
     };
@@ -210,9 +197,7 @@ export async function executeSelectModelTool(
       content: [
         {
           type: "text",
-          text: isEn
-            ? `Could not switch model tier: ${detail}`
-            : `无法切换模型档位：${detail}`,
+          text: `Could not switch model tier: ${detail}`,
         },
       ],
       isError: true,
@@ -228,9 +213,7 @@ export async function executeSelectModelTool(
     content: [
       {
         type: "text",
-        text: isEn
-          ? `Switched active session model to tier "${requestedTier}" -> ${refStr}${validThinking ? ` [thinking: ${validThinking}]` : ""}${reasonNote}.`
-          : `已将当前会话模型切换至档位 "${requestedTier}" -> ${refStr}${validThinking ? ` [thinking: ${validThinking}]` : ""}${reasonNote}。`,
+        text: `Switched active session model to tier "${requestedTier}" -> ${refStr}${validThinking ? ` [thinking: ${validThinking}]` : ""}${reasonNote}.`,
       },
     ],
   };
@@ -244,16 +227,11 @@ export function createCoreSelectModelToolProvider(kernel: Kernel): ToolProvider 
     },
     async callTool(call: ToolCall, ctx?: ToolContext): Promise<ToolResult> {
       if (call.name !== "select_model") {
-        const isEn = isEnglishUiLanguage(
-          kernel.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-        );
         return {
           content: [
             {
               type: "text",
-              text: isEn
-                ? `Unknown select_model tool: "${call.name}"`
-                : `未知的 select_model 工具："${call.name}"`,
+              text: `Unknown select_model tool: "${call.name}"`,
             },
           ],
           isError: true,

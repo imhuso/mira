@@ -259,7 +259,9 @@
     "loading": "Loading…",
     "enabled": "Enabled",
     "disabled": "Disabled",
-    "fieldHint": "Show explanation for {{label}}"
+    "fieldHint": "Show explanation for {{label}}",
+    "justNow": "just now",
+    "justNowCap": "Just now"
   },
   "app": {
     "expandSidebar": "Show sidebar",
@@ -919,7 +921,13 @@
       "authEndpoint": "Self-hosted",
       "answerHeading": "Summary",
       "sourcesHeading": "Sources",
-      "openSource": "Open {{url}} in browser"
+      "openSource": "Open {{url}} in browser",
+      "ageMinutes": "{{count}}m ago",
+      "ageHours": "{{count}}h ago",
+      "ageDays": "{{count}}d ago",
+      "ageWeeks": "{{count}}w ago",
+      "ageMonths": "{{count}}mo ago",
+      "ageYears": "{{count}}y ago"
     },
     "memoryRetain": {
       "savingTitle": "Saving memory…",
@@ -929,7 +937,11 @@
       "scopeGlobal": "Global",
       "showMoreItems_one": "Show {{count}} more memory",
       "showMoreItems_other": "Show {{count}} more memories",
-      "collapseItems": "Show fewer memories"
+      "collapseItems": "Show fewer memories",
+      "countOnly_one": "{{count}} memory item",
+      "countOnly_other": "{{count}} memory items",
+      "countWithPreview_one": "{{count}} item · {{preview}}",
+      "countWithPreview_other": "{{count}} items · {{preview}}"
     },
     "changedFilesCount_one": "{{count}} file changed",
     "changedFilesCount_other": "{{count}} files changed",
@@ -1470,7 +1482,8 @@
       "miraSettings": "Settings",
       "miraWorkspace": "Workspace",
       "miraNewSession": "New Session",
-      "miraPlugin": "Plugin"
+      "miraPlugin": "Plugin",
+      "openConversation": "Open conversation: {{title}}"
     },
     "table": {
       "chart": "Chart",

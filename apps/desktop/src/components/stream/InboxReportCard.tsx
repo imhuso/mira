@@ -164,7 +164,6 @@ function getStatusTextColorClass(status?: string, isNotice?: boolean): string {
 function formatReportStatus(
   t: (key: string) => string,
   status: string,
-  _isZh: boolean,
 ): string {
   switch (status) {
     case "notice":
@@ -234,7 +233,6 @@ function SecondaryReportList({
   readonly onOpenSession: (sessionId: string) => void;
 }) {
   const { t, i18n } = useTranslation();
-  const isZh = (i18n.language || "").toLowerCase().startsWith("zh");
   const roleLabels = useAgentHubStore((s) => s.roleLabels);
   const [expandedSubId, setExpandedSubId] = useState<string | null>(null);
 
@@ -251,10 +249,10 @@ function SecondaryReportList({
         {items.map((sub) => {
           const isNotice = isReportNoticeItem(sub);
           const status = resolveReportItemStatus(sub, liveAgentStatus);
-          const statusLabel = status ? formatReportStatus(t, status, isZh) : undefined;
-          const preview = extractReportPreview(sub, "", isZh, roleLabels);
-          const notice = resolveItemNotice(sub, { t, isZh, roleLabels });
-          const parsed = parseReportItemBody(sub, sub.body ?? sub.summary ?? "", isZh);
+          const statusLabel = status ? formatReportStatus(t, status) : undefined;
+          const preview = extractReportPreview(sub, "", t, roleLabels, i18n.language);
+          const notice = resolveItemNotice(sub, { t, language: i18n.language, roleLabels });
+          const parsed = parseReportItemBody(sub, sub.body ?? sub.summary ?? "", t, i18n.language);
           const truncation = itemTruncation(sub);
           const previewShowsAll = notice
             ? notice.details.length === 0 && !notice.termination && !notice.title
@@ -329,7 +327,6 @@ export const InboxReportCard = memo(function InboxReportCard({
   inboxMeta,
 }: InboxReportCardProps) {
   const { t, i18n } = useTranslation();
-  const isZh = (i18n.language || "").toLowerCase().startsWith("zh");
   const groupRows = useStreamDisclosureRows(`inbox-group:${disclosureId}:`);
   const [showAllGroups, setShowAllGroups] = useState(false);
   const [followUpKey, setFollowUpKey] = useState<string | null>(null);
@@ -542,7 +539,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                   item.agentId ??
                   (item.kind.startsWith("agent.") ? item.sourceId : undefined);
                 const liveAgent = targetAgentId ? agentById[targetAgentId] : undefined;
-                const rowNotice = resolveItemNotice(item, { t, isZh, roleLabels });
+                const rowNotice = resolveItemNotice(item, { t, language: i18n.language, roleLabels });
                 const displayName =
                   rowNotice?.title ??
                   cleanReportDisplayName(
@@ -561,15 +558,15 @@ export const InboxReportCard = memo(function InboxReportCard({
                     : displayName;
                 const notice = isReportNoticeItem(item);
                 const status = resolveReportItemStatus(item, liveAgent?.status, liveAgent);
-                const statusLabel = status ? formatReportStatus(t, status, isZh) : undefined;
+                const statusLabel = status ? formatReportStatus(t, status) : undefined;
                 const isFailureRow = !notice && isReportFailureOrInterruptStatus(status);
-                const durationText = formatDurationMs(item.durationMs, isZh);
+                const durationText = formatDurationMs(item.durationMs, t);
                 const childSessionId =
                   resolveChildSessionId(item) ??
                   group.secondaryItems.map(resolveChildSessionId).find(Boolean);
                 const rawPreview = rowNotice
                   ? rowNotice.line
-                  : extractReportPreview(item, "", isZh, roleLabels);
+                  : extractReportPreview(item, "", t, roleLabels, i18n.language);
                 const terminationText = isFailureRow
                   ? formatAgentTermination(t, {
                       status,
@@ -599,7 +596,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                   failureReason ?? (isPreviewRedundant(rawPreview, statusLabel) ? "" : rawPreview);
                 if (!preview && group.secondaryItems.length > 0) {
                   const fallbackSecondary = group.secondaryItems[group.secondaryItems.length - 1];
-                  const secPreview = extractReportPreview(fallbackSecondary, "", isZh, roleLabels);
+                  const secPreview = extractReportPreview(fallbackSecondary, "", t, roleLabels, i18n.language);
                   if (!isPreviewRedundant(secPreview, statusLabel)) {
                     preview = secPreview;
                   }
@@ -811,7 +808,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                       <div className="ui-disclosure-inner">
                         <InboxReportBody
                           className="border-t border-[var(--border)] py-2 pr-3 pl-9"
-                          parsed={parseReportItemBody(item, itemBodyText, isZh)}
+                          parsed={parseReportItemBody(item, itemBodyText, t, i18n.language)}
                           notice={rowNotice}
                           raw={rawItemText(item)}
                           models={[item.model, liveAgent?.servedModel, liveAgent?.model]}
@@ -862,7 +859,7 @@ export const InboxReportCard = memo(function InboxReportCard({
   const liveAgent = targetAgentId ? agentById[targetAgentId] : undefined;
   const fallbackEnvelope = primary?.body ? undefined : stripDeliveryEnvelope(text);
   const rawBody = primary?.body ?? fallbackEnvelope?.body ?? text;
-  const primaryNotice = resolveItemNotice(primary, { t, isZh, roleLabels });
+  const primaryNotice = resolveItemNotice(primary, { t, language: i18n.language, roleLabels });
   const displayName = primary
     ? (primaryNotice?.title ??
       cleanReportDisplayName(
@@ -884,17 +881,17 @@ export const InboxReportCard = memo(function InboxReportCard({
   const status = primary
     ? resolveReportItemStatus(primary, liveAgent?.status, liveAgent)
     : undefined;
-  const statusLabel = status ? formatReportStatus(t, status, isZh) : undefined;
+  const statusLabel = status ? formatReportStatus(t, status) : undefined;
   const isFailureCard = !notice && isReportFailureOrInterruptStatus(status);
   const durationText =
-    formatDurationMs(primary?.durationMs, isZh) ??
+    formatDurationMs(primary?.durationMs, t) ??
     (fallbackEnvelope?.durationText
-      ? localizeDurationText(fallbackEnvelope.durationText, isZh)
+      ? localizeDurationText(fallbackEnvelope.durationText, t)
       : undefined);
   const childSessionId = resolveChildSessionId(primary);
   const rawPreview = primaryNotice
     ? primaryNotice.line
-    : extractReportPreview(primary, text, isZh, roleLabels);
+    : extractReportPreview(primary, text, t, roleLabels, i18n.language);
   const terminationText = isFailureCard
     ? formatAgentTermination(t, {
         status,
@@ -1094,7 +1091,7 @@ export const InboxReportCard = memo(function InboxReportCard({
         <div className="ui-disclosure-inner">
           <InboxReportBody
             className="border-t border-[var(--border)] py-2 pr-3 pl-9"
-            parsed={parseReportItemBody(primary, rawBody, isZh)}
+            parsed={parseReportItemBody(primary, rawBody, t, i18n.language)}
             notice={primaryNotice}
             raw={rawEnvelopeText(text, primary)}
             models={[primary?.model, liveAgent?.servedModel, liveAgent?.model]}

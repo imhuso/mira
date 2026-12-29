@@ -1,6 +1,7 @@
 import type { StorageKeepReason, StorageLabel, StorageRun } from "@mira/ui-api";
 import type { TFunction } from "i18next";
 import { i18n } from "../../i18n/index.ts";
+import { pickLocalizedText } from "../../i18n/index.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import { formatBytesCompact } from "../perf/perf-format.ts";
 
@@ -31,7 +32,7 @@ const KEEP_REASONS: Readonly<Record<StorageKeepReason, true>> = {
 export const STORAGE_KEEP_REASONS = Object.keys(KEEP_REASONS) as readonly StorageKeepReason[];
 
 export function storageLabel(label: StorageLabel, language: string): string {
-  return language.startsWith("zh") ? label.zh : label.en;
+  return pickLocalizedText(label, language);
 }
 
 export function storageBytes(bytes: number | null, t: TFunction): string {

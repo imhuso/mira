@@ -35,11 +35,11 @@ import {
 import { AppError } from "../errors.ts";
 import type { GitService } from "../git-service.ts";
 import type { MemoryService } from "../memory-service.ts";
+import { createCoreTranslator } from "../i18n/index.ts";
 import {
   inferMiraHomeDir,
   isValidThinkingLevel,
   resolveMiraHomeDir,
-  isEnglishUiLanguage,
 } from "../mira-config.ts";
 import { parseModelRefString } from "../model-service.ts";
 import type { NotificationService } from "../notification-service.ts";
@@ -3047,8 +3047,8 @@ export class SecretaryService {
         autopilot: () => this.deps.autopilot,
         asks: () => this.deps.kernel.services.tryGet<AskManager>("asks"),
         assertEnabled: () => this.assertEnabled(),
-        isEnglish: () =>
-          isEnglishUiLanguage(
+        getTranslator: () =>
+          createCoreTranslator(
             this.deps.kernel.services
               .tryGet<{ read(): { readonly language?: unknown } }>("mira.config.store")
               ?.read().language,

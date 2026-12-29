@@ -18,7 +18,7 @@ export interface NoticeDescription {
 
 export interface NoticeFormatContext {
   readonly t: TFunction;
-  readonly isZh: boolean;
+  readonly language?: string;
   readonly roleLabels?: RoleLabelLookup;
 }
 
@@ -26,11 +26,11 @@ const NOTICE_KEY = "stream.inboxReport.notices";
 
 function describeContextHandoff(
   params: Record<string, unknown>,
-  { t, isZh }: NoticeFormatContext,
+  { t, language }: NoticeFormatContext,
 ): string | undefined {
   const { usageTokens, thresholdTokens, usagePercent, thresholdPercent, contextWindow } = params;
   if (typeof usageTokens !== "number") return undefined;
-  const tokens = (count: number) => formatTokenCount(count, isZh ? "zh-CN" : "en");
+  const tokens = (count: number) => formatTokenCount(count, language ?? i18n.language ?? "en");
   const usage = tokens(usageTokens);
   if (typeof usagePercent === "number" && typeof thresholdPercent === "number") {
     return typeof contextWindow === "number" && contextWindow > 0

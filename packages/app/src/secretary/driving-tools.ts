@@ -7,6 +7,7 @@ import type {
 } from "@mira/runtime-api";
 import type { AutopilotService } from "../autopilot/autopilot-service.ts";
 import { AppError } from "../errors.ts";
+import type { CoreTranslator } from "../i18n/index.ts";
 import type { SessionService } from "../session-service.ts";
 import { type AskManager, validateTimeoutAnswers } from "../tools/ask-tool.ts";
 import type { DecisionActorHint } from "../unattended-attribution.ts";
@@ -37,8 +38,8 @@ export interface SecretaryDrivingDeps {
   readonly dispatch: DispatchService;
   readonly autopilot: () => AutopilotService | undefined;
   readonly asks: () => AskManager | undefined;
-  /** Language of the ledger entries the user reads. */
-  readonly isEnglish: () => boolean;
+  /** Translator for the ledger entries the user reads. */
+  readonly getTranslator: () => CoreTranslator;
   /** Throws while the secretary plugin is off; sessions can outlive a disable. */
   readonly assertEnabled: () => void;
 }
@@ -402,13 +403,12 @@ export function buildSecretaryDrivingTools(
           driverEpoch,
           enforceDriverEpoch: true,
         });
+        const t = deps.getTranslator();
         await record(secretarySessionId, {
           action: "autopilot_instruct",
           sessionId,
           targetId: sessionId,
-          topic: deps.isEnglish()
-            ? `Instruction to ${sent.issueId}`
-            : `向 ${sent.issueId} 下达指令`,
+          topic: t("secretary.instructTopic", { issueId: sent.issueId }),
           choice: instruction,
           basis: text(args, "basis"),
         });
@@ -441,19 +441,16 @@ export function buildSecretaryDrivingTools(
           driverEpoch,
           enforceDriverEpoch: true,
         });
+        const t = deps.getTranslator();
         await record(secretarySessionId, {
           action: "autopilot_release_batch",
           sessionId: secretarySessionId,
           targetId: workspace.path,
           repoRoot: workspace.path,
-          topic: deps.isEnglish()
-            ? `Release next batch of ${workspace.name}`
-            : `放行 ${workspace.name} 的下一批`,
+          topic: t("secretary.releaseBatchTopic", { workspace: workspace.name }),
           choice: ids?.length
             ? ids.join(", ")
-            : deps.isEnglish()
-              ? "queued candidates"
-              : "排队中的候选任务",
+            : t("secretary.queuedCandidates"),
           basis: text(args, "basis"),
         });
         return { status };
@@ -481,14 +478,13 @@ export function buildSecretaryDrivingTools(
           driverEpoch,
           enforceDriverEpoch: true,
         });
+        const t = deps.getTranslator();
         await record(secretarySessionId, {
           action: "autopilot_complete",
           sessionId,
           targetId: sessionId,
-          topic: deps.isEnglish()
-            ? `Complete ${completed.issueId}`
-            : `标记 ${completed.issueId} 完成`,
-          choice: deps.isEnglish() ? "completed" : "已完成",
+          topic: t("secretary.completeTopic", { issueId: completed.issueId }),
+          choice: t("secretary.completed"),
           basis: reason,
         });
         return completed;

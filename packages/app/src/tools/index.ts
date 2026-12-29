@@ -1,5 +1,4 @@
 import type { Kernel } from "@mira/kernel";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import {
   TOOL_EXTENSION_POINT,
   type ToolCall,
@@ -365,22 +364,16 @@ export function createCoreFileToolsProvider(kernel?: Kernel): ToolProvider {
           return executeGrepTool(call.arguments, ctx, kernel);
         case "glob":
           return executeGlobTool(call.arguments, ctx, kernel);
-        default: {
-          const isEn = isEnglishUiLanguage(
-            kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-          );
+        default:
           return {
             content: [
               {
                 type: "text",
-                text: isEn
-                  ? `Unknown core file tool: "${call.name}"`
-                  : `未知的核心文件工具："${call.name}"`,
+                text: `Unknown core file tool: "${call.name}"`,
               },
             ],
             isError: true,
           };
-        }
       }
     },
   };

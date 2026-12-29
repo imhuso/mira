@@ -239,7 +239,8 @@ describe("InboxReportCard", () => {
           for (const [params, line] of cases) {
             const notice = params && { code: "watchAlert", agents: [AGENT], params };
             const sub = noticeItem(notice, { sourceId });
-            expect(extractReportPreview(sub, "", isZh)).toBe(line);
+            const lang = isZh ? "zh-CN" : "en";
+            expect(extractReportPreview(sub, "", i18n.getFixedT(lang), undefined, lang)).toBe(line);
             for (const items of [[sub], [sub, item({ id: "i2", body: "42" })]]) {
               const text = renderCard(items);
               expect(text).toContain("worker-1");
@@ -460,7 +461,15 @@ describe("InboxReportCard", () => {
     for (const body of ["{placeholder} is replaced", "[docs](a.md) updated", "[x] done"]) {
       expect(unwrapStructuredReportBody(body)).toEqual({ kind: "markdown", content: body });
     }
-    expect(extractReportPreview(item({ body: '{"exitCode":0,"passed":true}' }), "", true)).toBe(
+    expect(
+      extractReportPreview(
+        item({ body: '{"exitCode":0,"passed":true}' }),
+        "",
+        i18n.getFixedT("zh-CN"),
+        undefined,
+        "zh-CN",
+      ),
+    ).toBe(
       "退出码：0 · 通过：是",
     );
   });

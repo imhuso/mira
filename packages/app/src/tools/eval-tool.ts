@@ -2,7 +2,6 @@ import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:chil
 import * as crypto from "node:crypto";
 import * as readline from "node:readline";
 import type { Kernel } from "@mira/kernel";
-import { isEnglishUiLanguage, type MiraConfigStore } from "../mira-config.ts";
 import {
   TOOL_EXTENSION_POINT,
   type ToolCall,
@@ -391,7 +390,7 @@ export function wrapSpawnError(err: Error, cmd: string, lang: EvalLang): Error {
   if ((err as NodeJS.ErrnoException).code === "ENOENT") {
     const altLang = lang === "python" ? "bun" : "python";
     return new Error(
-      `eval: 未找到 ${cmd} 解释器（${lang} 内核需要 ${cmd} 在 PATH 中）。请安装 ${cmd}，或改用 lang: "${altLang}" 内核。`,
+      `eval: interpreter "${cmd}" not found (${lang} kernel requires ${cmd} in PATH). Install ${cmd} or use lang: "${altLang}".`,
     );
   }
   return err;
@@ -968,7 +967,7 @@ export class EvalKernelManager {
 
 export function createCoreEvalToolProvider(
   manager = new EvalKernelManager(),
-  kernel?: Kernel,
+  _kernel?: Kernel,
 ): { provider: ToolProvider; manager: EvalKernelManager } {
   const provider: ToolProvider = {
     id: CORE_EVAL_TOOL_PROVIDER_ID,
@@ -977,14 +976,11 @@ export function createCoreEvalToolProvider(
     },
     async callTool(call: ToolCall, ctx?: ToolContext): Promise<ToolResult> {
       if (call.name !== "eval") {
-        const isEn = isEnglishUiLanguage(
-          kernel?.services.tryGet<MiraConfigStore>("mira.config.store")?.read().language,
-        );
         return {
           content: [
             {
               type: "text",
-              text: isEn ? `Unknown eval tool: "${call.name}"` : `未知的 eval 工具："${call.name}"`,
+              text: `Unknown eval tool: "${call.name}"`,
             },
           ],
           isError: true,

@@ -117,11 +117,18 @@ import {
   type PendingGitCommitObservation,
 } from "./commit-attribution.ts";
 import type { TeamPlanView } from "@mira/ui-api";
+import { createScopedTranslator } from "./i18n/index.ts";
+import agentEnCatalog from "./locales/en/agent.json";
+import agentZhCnCatalog from "./locales/zh-CN/agent.json";
 import {
-  isEnglishUiLanguage,
   resolveSessionProjectRoot,
   type MiraConfigStore,
 } from "./mira-config.ts";
+
+const AGENT_LOCALE_CATALOGS = {
+  en: agentEnCatalog,
+  "zh-CN": agentZhCnCatalog,
+} as const;
 import { appendTeamStoredEvent } from "./team-events.ts";
 import type { PromptTemplateRegistry } from "./config/index.ts";
 import {
@@ -405,7 +412,7 @@ export function resolveAgentOutcomeReason(
     case "failed": {
       const fr = record.failureReason;
       const reasonTag = fr
-        ? `（${formatFailureReasonLabel(fr, false)} / ${fr}）`
+        ? `（${formatFailureReasonLabel(fr, "zh-CN")} / ${fr}）`
         : "";
       return {
         reasonCode: "failed",
@@ -3210,31 +3217,14 @@ export class AgentService {
     const blockingIds: string[] = [];
     const autoIsolatedAgentIds: string[] = [];
     const warnings: string[] = [];
-    const isEn = isEnglishUiLanguage(this.configStore?.read().language);
     // Atomic batch: every check that can reject a task (role, model, name,
     // cross-vendor verifier) runs before anything is persisted. One failure rejects
     // the whole batch and no agent is created.
     const batchFailure = (index: number, label: string | undefined, err: unknown): Error => {
       const reason = err instanceof Error ? err.message : String(err);
-      const who = label ? (isEn ? ` "${label}"` : `「${label}」`) : "";
-      if (isEn) {
-        return new Error(
-          `Task #${index + 1}${who} failed dispatch validation: ${reason} The whole batch was NOT dispatched (0 agents created); fix it and resend the whole batch.`,
-        );
-      }
-      if (reason.includes("\n")) {
-        const lines = reason.split("\n");
-        const firstLine = (lines[0] ?? "").replace(/^派发被拒[：:]\s*/, "");
-        const headline = label
-          ? `派发被拒：第 ${index + 1} 个任务「${label}」无法派发——${firstLine}`
-          : `派发被拒：第 ${index + 1} 个任务无法派发——${firstLine}`;
-        const rest = lines.slice(1);
-        return new Error(
-          [headline, "整批未派发（0 个队员已创建），修正后请整批重发。", ...rest].join("\n"),
-        );
-      }
+      const who = label ? ` "${label}"` : "";
       return new Error(
-        `第 ${index + 1} 个任务${who}派发校验未通过：${reason} 整批未派发（0 个队员已创建），修正后请整批重发。`,
+        `Task #${index + 1}${who} failed dispatch validation: ${reason} The whole batch was NOT dispatched (0 agents created); fix it and resend the whole batch.`,
       );
     };
 
@@ -3286,14 +3276,9 @@ export class AgentService {
                 declaredCapabilities,
                 parentAgent ? parentRoleSpawns : undefined,
               );
-              const capableList = formatCapableRoleCandidates(
-                capableCandidates,
-                isEn,
-              );
+              const capableList = formatCapableRoleCandidates(capableCandidates);
               throw new Error(
-                isEn
-                  ? `role "${resolved.role.name}" lacks required capabilities [${missing.join(", ")}] (declared: [${declaredCapabilities.join(", ")}]). Available roles satisfying all requirements: ${capableList}.`
-                  : `角色「${resolved.role.name}」缺少所需能力 [${missing.join(", ")}]（声明需要：[${declaredCapabilities.join(", ")}]）。当前满足全部条件的可用角色：${capableList}。`,
+                `role "${resolved.role.name}" lacks required capabilities [${missing.join(", ")}] (declared: [${declaredCapabilities.join(", ")}]). Available roles satisfying all requirements: ${capableList}.`,
               );
             }
           }
@@ -3324,9 +3309,7 @@ export class AgentService {
         const authors = batchAuthors + activeRoles.filter((r) => r && isAuthorRole(r)).length;
         if (authors > 1 && !(await teamModeSvc.getPlan(rootSessionIdForSpawn)).plan?.shape) {
           throw new Error(
-            isEn
-              ? `Dispatching ${authors} parallel authors requires a plan with a shape. Write team://plan first, e.g. {"shape":"swarm","goal":{"title":"..."},"threads":[...]}, then resend the whole batch (0 agents created).`
-              : `并行派发 ${authors} 名作者前，须先在 team://plan 写明形态，例如 {"shape":"swarm","goal":{"title":"..."},"threads":[...]}，然后整批重发（0 个队员已创建）。`,
+            `Dispatching ${authors} parallel authors requires a plan with a shape. Write team://plan first, e.g. {"shape":"swarm","goal":{"title":"..."},"threads":[...]}, then resend the whole batch (0 agents created).`,
           );
         }
       }
@@ -3349,9 +3332,7 @@ export class AgentService {
         throw batchFailure(
           index,
           requested,
-          isEn
-            ? `name "${base}" appears more than once in this batch.`
-            : `队员名「${base}」在本批内重复。`,
+          `name "${base}" appears more than once in this batch.`,
         );
       }
       const sibling = siblingsByName.get(base);
@@ -3359,17 +3340,13 @@ export class AgentService {
         throw batchFailure(
           index,
           requested,
-          isEn
-            ? `name "${base}" is held by sibling ${sibling.id} which is still ${sibling.status}. Message it via agent://${base} to continue it, or pick a different name.`
-            : `队员名「${base}」已被仍在${sibling.status}状态的队员 ${sibling.id} 占用；要续派请给 agent://${base} 发消息，确需另派请换名。`,
+          `name "${base}" is held by sibling ${sibling.id} which is still ${sibling.status}. Message it via agent://${base} to continue it, or pick a different name.`,
         );
       }
       const name = takenNames.has(base) ? uniqueAgentName(base, takenNames) : base;
       if (sibling && requested && sibling.id !== input.supersedesAgentId) {
         warnings.push(
-          isEn
-            ? `Name "${base}" already belongs to sibling ${sibling.id} (${sibling.status}); the new agent is named "${name}". To continue the old agent, message agent://${base} or redispatch it instead.`
-            : `队员名「${base}」已属于队员 ${sibling.id}（${sibling.status}），新队员命名为「${name}」。如本意是续派原队员，请改为给 agent://${base} 发消息或 redispatch。`,
+          `Name "${base}" already belongs to sibling ${sibling.id} (${sibling.status}); the new agent is named "${name}". To continue the old agent, message agent://${base} or redispatch it instead.`,
         );
       }
       takenNames.add(name);
@@ -3390,9 +3367,7 @@ export class AgentService {
         throw batchFailure(
           index,
           name,
-          isEn
-            ? `duplicate task for role "${resolved.role.name}" inside this batch.`
-            : `本批内存在相同角色「${resolved.role.name}」与相同任务书的重复项。`,
+          `duplicate task for role "${resolved.role.name}" inside this batch.`,
         );
       }
       batchRoleTaskKeys.add(batchKey);
@@ -3407,7 +3382,7 @@ export class AgentService {
         const formatInFlight = (list: readonly AgentRecord[]) =>
           list
             .map((a) => `${a.name} (${a.id}, ${a.role}, ${a.status})`)
-            .join(isEn ? ", " : "、");
+            .join(", ");
         const sameRoleActive = activeSameTask.filter(
           (sib) => sib.role.trim().toLowerCase() === roleLower,
         );
@@ -3415,15 +3390,11 @@ export class AgentService {
           throw batchFailure(
             index,
             name,
-            isEn
-              ? `the same task is already in progress under role "${resolved.role.name}": ${formatInFlight(sameRoleActive)}. Wait for it or message agent://${sameRoleActive[0]!.name} instead of dispatching a duplicate.`
-              : `相同角色「${resolved.role.name}」已有在途队员在做同一工作：${formatInFlight(sameRoleActive)}。请等待其完成或通过 agent://${sameRoleActive[0]!.name} 沟通，不要重复派发。`,
+            `the same task is already in progress under role "${resolved.role.name}": ${formatInFlight(sameRoleActive)}. Wait for it or message agent://${sameRoleActive[0]!.name} instead of dispatching a duplicate.`,
           );
         }
         warnings.push(
-          isEn
-            ? `Another teammate is already working on the same task under a different role: ${formatInFlight(activeSameTask)}. Confirm this is an intentional role switch rather than duplicate work.`
-            : `已有其他角色的在途队员在做同一工作：${formatInFlight(activeSameTask)}。请确认这是有意改派，避免多方重复执行。`,
+          `Another teammate is already working on the same task under a different role: ${formatInFlight(activeSameTask)}. Confirm this is an intentional role switch rather than duplicate work.`,
         );
       }
 
@@ -3435,7 +3406,7 @@ export class AgentService {
             demanded,
             parentAgent ? parentRoleSpawns : undefined,
           );
-          const capableList = formatCapableRoleCandidates(capableCandidates, true);
+          const capableList = formatCapableRoleCandidates(capableCandidates);
           warnings.push(
             `Role "${resolved.role.name}" (teammate "${name}") is read-only (no bash/shell and cannot write workspace files), but the brief appears to request [${demanded.join(", ")}]. If workspace writes or shell commands are required, dispatch a capable role instead (${capableList}) or declare capabilities: [${demanded.map((c) => JSON.stringify(c)).join(", ")}].`,
           );
@@ -3468,30 +3439,20 @@ export class AgentService {
                   parentAgent ? parentRoleSpawns : undefined,
                 );
                 return capCandidates.length > 0
-                  ? isEn
-                    ? ` Recommended capable roles: ${formatCapableRoleCandidates(capCandidates, true)}.`
-                    : ` 推荐可用角色：${formatCapableRoleCandidates(capCandidates, false)}。`
+                  ? ` Recommended capable roles: ${formatCapableRoleCandidates(capCandidates)}.`
                   : "";
               })()
             : "";
         const advice =
           fr === "capability"
-            ? isEn
-              ? `Switch to a role with the required capabilities.${extraRolesHint}`
-              : `请改派具备所需能力的角色。${extraRolesHint}`
+            ? `Switch to a role with the required capabilities.${extraRolesHint}`
             : fr === "permission"
-              ? isEn
-                ? "Switch roles or adjust the task/permissions before retrying."
-                : "请换角色或调整任务书/权限后再派发。"
-              : isEn
-                ? "Add missing context, narrow the task brief, or switch roles before retrying."
-                : "请先补充信息、缩小任务范围（修改任务书）或更换角色后再派发。";
+              ? "Switch roles or adjust the task/permissions before retrying."
+              : "Add missing context, narrow the task brief, or switch roles before retrying.";
         throw batchFailure(
           index,
           name,
-          isEn
-            ? `previous teammate "${priorNonTransientFailure.name}" (${priorNonTransientFailure.id}, role "${priorNonTransientFailure.role}") already failed on this exact task with non-transient failureReason="${fr}". Re-dispatching the same role and brief is blocked. ${advice}`
-            : `先前的队员「${priorNonTransientFailure.name}」（${priorNonTransientFailure.id}，角色「${priorNonTransientFailure.role}」）已因非临时原因 failureReason="${fr}" 在相同任务书上失败，禁止同角色同任务书原样重派。${advice}`,
+          `previous teammate "${priorNonTransientFailure.name}" (${priorNonTransientFailure.id}, role "${priorNonTransientFailure.role}") already failed on this exact task with non-transient failureReason="${fr}". Re-dispatching the same role and brief is blocked. ${advice}`,
         );
       }
     }
@@ -3621,9 +3582,7 @@ export class AgentService {
           if (!modelSvc?.resolveModelTarget) {
             if (!quiet) {
               resolutionErrors.push(
-                isEn
-                  ? `cannot resolve group ${label}: no model service can resolve routing groups`
-                  : `分组 ${label} 无法解析：没有可解析路由分组的模型服务`,
+                `cannot resolve group ${label}: no model service can resolve routing groups`,
               );
             }
             resolvedCache.set(label, undefined);
@@ -3636,9 +3595,7 @@ export class AgentService {
           } catch (err) {
             if (!quiet) {
               resolutionErrors.push(
-                isEn
-                  ? `resolving group ${label} failed: ${err instanceof Error ? err.message : String(err)}`
-                  : `分组 ${label} 解析失败：${err instanceof Error ? err.message : String(err)}`,
+                `resolving group ${label} failed: ${err instanceof Error ? err.message : String(err)}`,
               );
             }
             resolvedCache.set(label, undefined);
@@ -5504,7 +5461,10 @@ export class AgentService {
             finalized.isolation.status === "applied" &&
             cur.isolation.status !== "applied"
           ) {
-            const isEn = isEnglishUiLanguage(this.configStore?.read().language);
+            const t = createScopedTranslator(
+              AGENT_LOCALE_CATALOGS,
+              this.configStore?.read().language,
+            );
             await appendTeamStoredEvent(
               this.kernel,
               this.resolveRootSessionId(cur.parentSessionId),
@@ -5512,9 +5472,10 @@ export class AgentService {
                 at: now,
                 kind: "applied",
                 from: cur.name,
-                summary: isEn
-                  ? `Auto-merged isolated changes (+${linesAdded}/-${linesRemoved})`
-                  : `已自动合入独立副本改动 (+${linesAdded}/-${linesRemoved})`,
+                summary: t("event.autoMerged", {
+                  added: linesAdded,
+                  removed: linesRemoved,
+                }),
                 ref: `agent://${cur.name}/files`,
               },
             );
@@ -5688,7 +5649,10 @@ export class AgentService {
       };
       await this.persist(idleRec, true);
 
-      const isEn = isEnglishUiLanguage(this.configStore?.read().language);
+      const t = createScopedTranslator(
+        AGENT_LOCALE_CATALOGS,
+        this.configStore?.read().language,
+      );
       const rootId = this.resolveRootSessionId(idleRec.parentSessionId);
       let wokenReviewerCount = 0;
       for (const [revId] of pendingRecheckEntries) {
@@ -5702,16 +5666,15 @@ export class AgentService {
             kind: "recheck",
             from: idleRec.name,
             to: reviewer.name,
-            summary: isEn
-              ? `${idleRec.name} submitted fix -> ${reviewer.name} recheck`
-              : `${idleRec.name} 已提交返修 → ${reviewer.name} 复核`,
+            summary: t("event.submittedFixRecheck", {
+              author: idleRec.name,
+              reviewer: reviewer.name,
+            }),
             ref: `agent://${idleRec.name}`,
           });
           await this.message(
             reviewer.id,
-            isEn
-              ? `\`${idleRec.name}\` submitted fixes; please recheck \`agent://${idleRec.name}/diff\` and deliver via \`yield\` if approved (or write \`agent://${idleRec.name}/fix\` if defects remain).`
-              : `\`${idleRec.name}\` 已提交返修，请复核 \`agent://${idleRec.name}/diff\`；验证通过请直接 \`yield\` 交付结论，仍有问题可继续写 \`agent://${idleRec.name}/fix\`。`,
+            `\`${idleRec.name}\` submitted fixes; please recheck \`agent://${idleRec.name}/diff\` and deliver via \`yield\` if approved (or write \`agent://${idleRec.name}/fix\` if defects remain).`,
             {
               parentSessionId: idleRec.parentSessionId,
               fromAgentId: idleRec.id,
@@ -6937,11 +6900,14 @@ export class AgentService {
     if (record.status === "failed") {
       const baseErr = reasonText ?? `Error: ${record.error ?? "Unknown error"}`;
       if (record.failureReason) {
-        const isEn = isEnglishUiLanguage(this.configStore?.read().language);
-        const label = formatFailureReasonLabel(record.failureReason, isEn);
-        body = isEn
-          ? `Failure reason: ${record.failureReason} (${label})\n${baseErr}`
-          : `失败原因：${record.failureReason}（${label}）\n${baseErr}`;
+        const language = this.configStore?.read().language;
+        const t = createScopedTranslator(AGENT_LOCALE_CATALOGS, language);
+        const label = formatFailureReasonLabel(record.failureReason, language);
+        body = t("delivery.failureReason", {
+          reason: record.failureReason,
+          label,
+          error: baseErr,
+        });
       } else {
         body = baseErr;
       }
@@ -7083,20 +7049,15 @@ export class AgentService {
     if (!rec) {
       throw new Error(`Agent "${idOrName}" not found.`);
     }
-    const isEn = isEnglishUiLanguage(this.configStore?.read().language);
+    const t = createScopedTranslator(
+      AGENT_LOCALE_CATALOGS,
+      this.configStore?.read().language,
+    );
     if (this.isolationLocks.has(rec.id)) {
-      throw new Error(
-        isEn
-          ? "Changes are currently being merged in; please retry shortly."
-          : "正在合入，请稍后。",
-      );
+      throw new Error(t("error.mergingInProgress"));
     }
     if (this.reclaimingWorktrees.has(rec.id)) {
-      throw new Error(
-        isEn
-          ? "Separate working copy is being reclaimed; please dispatch a new teammate."
-          : "独立工作副本正在回收，请重新派发。",
-      );
+      throw new Error(t("error.reclaimingWorktree"));
     }
     if (TERMINAL_AGENT_STATUSES.has(rec.status)) {
       if (rec.status !== "failed" || !this.isAgentInPlaceRecoverable(rec)) {
@@ -7109,35 +7070,24 @@ export class AgentService {
           const failedChildCheck = this.inspectChildSessionResumability(rec);
           if (!failedChildCheck.ok) {
             throw new Error(
-              failedChildCheck.reason === "incomplete_metadata"
-                ? isEn
-                  ? `Agent "${rec.name}" (${rec.id}) cannot be continued in-place because its child session is missing role and permission restrictions (history remains readable via history://${rec.id}). Check for partial changes, then run \`mira agents redispatch ${rec.id}\` to start fresh.`
-                  : `队员 "${rec.name}"（${rec.id}）的子会话缺少角色与权限限制，无法原地继续（历史仍可通过 history://${rec.id} 查看）。请先检查工作区是否已有部分改动，再运行 \`mira agents redispatch ${rec.id}\` 从头重新派发。`
-                : isEn
-                  ? `Agent "${rec.name}" (${rec.id}) is in terminal state "failed" and cannot be continued in-place because its child session is missing or disposed (history remains readable via history://${rec.id}). Run \`mira agents redispatch ${rec.id}\` or spawn a new agent to start fresh.`
-                  : `队员 "${rec.name}"（${rec.id}）已失败且子会话缺失或已释放，无法原地继续（历史仍可通过 history://${rec.id} 查看）。请运行 \`mira agents redispatch ${rec.id}\` 或重新派发新队员。`,
+              t(
+                failedChildCheck.reason === "incomplete_metadata"
+                  ? "error.cannotContinueMissingRestrictions"
+                  : "error.cannotContinueFailedMissingSession",
+                { name: rec.name, id: rec.id },
+              ),
             );
           }
           if (isAgentIsolationInfo(rec.isolation)) {
             if (rec.isolation.status === "discarded") {
-              throw new Error(
-                isEn
-                  ? "Separate working copy changes were discarded; please dispatch a new teammate."
-                  : "独立工作副本改动已放弃，请重新派发。",
-              );
+              throw new Error(t("error.worktreeDiscarded"));
             }
             if (!fs.existsSync(rec.isolation.worktreePath)) {
-              throw new Error(
-                isEn
-                  ? "Separate working copy has been cleaned up; please dispatch a new teammate."
-                  : "工作副本已清理，请重新派发。",
-              );
+              throw new Error(t("error.worktreeCleanedUp"));
             }
           }
           throw new Error(
-            isEn
-              ? `Agent "${rec.name}" (${rec.id}) is in terminal state "failed" and cannot be continued in-place on its runtime (history remains readable via history://${rec.id}). Run \`mira agents redispatch ${rec.id}\` or spawn a new agent to start fresh.`
-              : `队员 "${rec.name}"（${rec.id}）当前运行时不支持失败后原地继续（历史仍可通过 history://${rec.id} 查看）。请运行 \`mira agents redispatch ${rec.id}\` 或重新派发新队员。`,
+            t("error.cannotContinueFailedRuntime", { name: rec.name, id: rec.id }),
           );
         }
         throw new Error(
@@ -7213,9 +7163,10 @@ export class AgentService {
             kind: "resumed",
             from: "lead",
             to: rec.name,
-            summary: isEn
-              ? `Resumed ${rec.name}: ${cleanText.replace(/\s+/g, " ").slice(0, 96)}`
-              : `续写唤醒 ${rec.name}：${cleanText.replace(/\s+/g, " ").slice(0, 96)}`,
+            summary: t("event.resumed", {
+              name: rec.name,
+              snippet: cleanText.replace(/\s+/g, " ").slice(0, 96),
+            }),
             ref: `agent://${rec.name}`,
           },
         );
@@ -7235,13 +7186,15 @@ export class AgentService {
     const childCheck = this.inspectChildSessionResumability(rec);
     if (!childCheck.ok) {
       throw new Error(
-        childCheck.reason === "incomplete_metadata"
-          ? isEn
-            ? `Agent "${rec.name}" (${rec.id}) cannot be continued in-place because its child session is missing role and permission restrictions (history remains readable via history://${rec.id}). Check for partial changes, then run \`mira agents redispatch ${rec.id}\` to start fresh.`
-            : `队员 "${rec.name}"（${rec.id}）的子会话缺少角色与权限限制，无法原地继续（历史仍可通过 history://${rec.id} 查看）。请先检查工作区是否已有部分改动，再运行 \`mira agents redispatch ${rec.id}\` 从头重新派发。`
-          : isEn
-            ? `Agent "${rec.name}" (${rec.id}) cannot be continued in-place because its child session is missing or disposed (history remains readable via history://${rec.id}). Run \`mira agents redispatch ${rec.id}\` or spawn a new agent to start fresh.`
-            : `队员 "${rec.name}"（${rec.id}）的子会话缺失或已释放，无法原地继续（历史仍可通过 history://${rec.id} 查看）。请运行 \`mira agents redispatch ${rec.id}\` 或重新派发新队员。`,
+        t(
+          childCheck.reason === "incomplete_metadata"
+            ? "error.cannotContinueMissingRestrictions"
+            : "error.cannotContinueMissingSession",
+          {
+            name: rec.name,
+            id: rec.id,
+          },
+        ),
       );
     }
 
@@ -7261,18 +7214,10 @@ export class AgentService {
     let nextIsolation = rec.isolation;
     if (isAgentIsolationInfo(rec.isolation)) {
       if (rec.isolation.status === "discarded") {
-        throw new Error(
-          isEn
-            ? "Separate working copy changes were discarded; please dispatch a new teammate."
-            : "独立工作副本改动已放弃，请重新派发。",
-        );
+        throw new Error(t("error.worktreeDiscarded"));
       }
       if (!fs.existsSync(rec.isolation.worktreePath)) {
-        throw new Error(
-          isEn
-            ? "Separate working copy has been cleaned up; please dispatch a new teammate."
-            : "工作副本已清理，请重新派发。",
-        );
+        throw new Error(t("error.worktreeCleanedUp"));
       }
       if (rec.isolation.status !== "active") {
         nextIsolation = {
@@ -7317,9 +7262,10 @@ export class AgentService {
           kind: "resumed",
           from: "lead",
           to: resumed.name,
-          summary: isEn
-            ? `Continued ${resumed.name}: ${cleanText.replace(/\s+/g, " ").slice(0, 96)}`
-            : `续写唤醒 ${resumed.name}：${cleanText.replace(/\s+/g, " ").slice(0, 96)}`,
+          summary: t("event.continued", {
+            name: resumed.name,
+            snippet: cleanText.replace(/\s+/g, " ").slice(0, 96),
+          }),
           ref: `agent://${resumed.name}`,
         },
       );
@@ -7463,7 +7409,10 @@ export class AgentService {
     }
     const at = params.at ?? Date.now();
     const hhmm = formatLocalHHMM(at);
-    const isEn = isEnglishUiLanguage(this.configStore?.read().language);
+    const t = createScopedTranslator(
+      AGENT_LOCALE_CATALOGS,
+      this.configStore?.read().language,
+    );
     const primary = targets[0]!;
     const formatTargetList = (
       list: readonly Pick<AgentRecord, "name" | "role">[],
@@ -7471,11 +7420,12 @@ export class AgentService {
       const shown = list.slice(0, 3).map((a) => `${a.name}(${a.role})`);
       const suffix =
         list.length > 3
-          ? isEn
-            ? ` +${list.length - 3} more`
-            : ` 等共 ${list.length} 名`
+          ? t("userAction.moreTargets", {
+              more: list.length - 3,
+              total: list.length,
+            })
           : "";
-      return `${shown.join(isEn ? ", " : "、")}${suffix}`;
+      return `${shown.join(t("userAction.listSeparator"))}${suffix}`;
     };
 
     let summary: string;
@@ -7483,53 +7433,71 @@ export class AgentService {
       case "redispatch":
         if (params.inPlace) {
           const modelPart = params.model
-            ? isEn
-              ? ` (model ${params.model})`
-              : `（模型 ${params.model}）`
+            ? t("userAction.modelSuffix", { model: params.model })
             : "";
-          summary = isEn
-            ? `${hhmm} User redispatched teammate "${primary.name}" (${primary.role}) in-place${modelPart}`
-            : `${hhmm} 用户原地重派队员「${primary.name}」（${primary.role}）${modelPart}`;
+          summary = t("userAction.redispatchInPlace", {
+            time: hhmm,
+            name: primary.name,
+            role: primary.role,
+            modelPart,
+          });
         } else if (resultAgent) {
-          summary = isEn
-            ? `${hhmm} User redispatched teammate "${primary.name}" (${primary.role}) -> ${resultAgent.role} (${resultAgent.name}, ${resultAgent.id})`
-            : `${hhmm} 用户重新派发队员「${primary.name}」（${primary.role}）→ ${resultAgent.role}（${resultAgent.name}）`;
+          summary = t("userAction.redispatchToResult", {
+            time: hhmm,
+            name: primary.name,
+            role: primary.role,
+            resultRole: resultAgent.role,
+            resultName: resultAgent.name,
+            resultId: resultAgent.id,
+          });
         } else {
-          summary = isEn
-            ? `${hhmm} User redispatched teammate "${primary.name}" (${primary.role})`
-            : `${hhmm} 用户重新派发队员「${primary.name}」（${primary.role}）`;
+          summary = t("userAction.redispatch", {
+            time: hhmm,
+            name: primary.name,
+            role: primary.role,
+          });
         }
         break;
       case "stop":
-        summary = isEn
-          ? `${hhmm} User stopped teammate "${primary.name}" (${primary.role})`
-          : `${hhmm} 用户停止队员「${primary.name}」（${primary.role}）`;
+        summary = t("userAction.stop", {
+          time: hhmm,
+          name: primary.name,
+          role: primary.role,
+        });
         break;
       case "stopAll":
-        summary = isEn
-          ? `${hhmm} User stopped ${targets.length} teammate(s): ${formatTargetList(targets)}`
-          : `${hhmm} 用户全部停止 ${targets.length} 名队员：${formatTargetList(targets)}`;
+        summary = t("userAction.stopAll", {
+          time: hhmm,
+          count: targets.length,
+          targets: formatTargetList(targets),
+        });
         break;
       case "switchModel": {
-        const contPart = params.continued
-          ? isEn
-            ? " (and continued)"
-            : "（并继续运行）"
+        const continuedPart = params.continued
+          ? t("userAction.continuedSuffix")
           : "";
-        summary = isEn
-          ? `${hhmm} User switched model for teammate "${primary.name}" (${primary.role}) -> ${params.model ?? "unknown"}${contPart}`
-          : `${hhmm} 用户切换队员「${primary.name}」（${primary.role}）模型 → ${params.model ?? "未知"}${contPart}`;
+        summary = t("userAction.switchModel", {
+          time: hhmm,
+          name: primary.name,
+          role: primary.role,
+          model: params.model ?? t("userAction.unknownModel"),
+          continuedPart,
+        });
         break;
       }
       case "kill":
-        summary = isEn
-          ? `${hhmm} User killed teammate "${primary.name}" (${primary.role})`
-          : `${hhmm} 用户终止队员「${primary.name}」（${primary.role}）`;
+        summary = t("userAction.kill", {
+          time: hhmm,
+          name: primary.name,
+          role: primary.role,
+        });
         break;
       case "killAll":
-        summary = isEn
-          ? `${hhmm} User killed ${targets.length} teammate(s): ${formatTargetList(targets)}`
-          : `${hhmm} 用户全部终止 ${targets.length} 名队员：${formatTargetList(targets)}`;
+        summary = t("userAction.killAll", {
+          time: hhmm,
+          count: targets.length,
+          targets: formatTargetList(targets),
+        });
         break;
     }
 
@@ -7594,32 +7562,45 @@ export class AgentService {
     if (!rootSess || rootSess.status === "disposed") {
       throw new Error(`Parent lead session "${rootSessionId}" is not available.`);
     }
-    const isEn = isEnglishUiLanguage(this.configStore?.read().language);
+    const t = createScopedTranslator(
+      AGENT_LOCALE_CATALOGS,
+      this.configStore?.read().language,
+    );
     const trimmedNote = note?.trim();
     const takeoverLabel = (() => {
       if (!rec.takenOverBy) return "";
       if (rec.takenOverBy === "lead") {
-        return isEn ? ", already taken over by lead" : "，已由主控接手";
+        return t("notifyLead.takenOverByLead");
       }
       const taker = this.findAgent(rec.takenOverBy);
       const takerDesc = taker
         ? `${taker.name} (${taker.role}, ${taker.id})`
         : rec.takenOverBy;
-      return isEn
-        ? `, already taken over by ${takerDesc}`
-        : `，已由 ${takerDesc} 接手`;
+      return t("notifyLead.takenOverByAgent", { taker: takerDesc });
     })();
     const reasonLabel = rec.failureReason
-      ? isEn
-        ? `, failureReason=${rec.failureReason}`
-        : `，失败原因=${rec.failureReason}`
+      ? t("notifyLead.failureReasonPart", { reason: rec.failureReason })
       : "";
-    const title = isEn
-      ? `User asked lead to handle "${rec.name}" (${rec.role})`
-      : `用户请求主控处理队员「${rec.name}」（${rec.role}）`;
-    const body = isEn
-      ? `The user asked you to handle or confirm the work of teammate "${rec.name}" (role: ${rec.role}, status: ${rec.status}${reasonLabel}${takeoverLabel}). Do not duplicate work that is already in progress.${trimmedNote ? `\n\nUser note: ${trimmedNote}` : ""}`
-      : `用户要求你处理或确认队员「${rec.name}」（角色：${rec.role}，状态：${rec.status}${reasonLabel}${takeoverLabel}）的工作，请不要重复派发已在进行的同一工作。${trimmedNote ? `\n\n用户备注：${trimmedNote}` : ""}`;
+    const title = t("notifyLead.title", {
+      name: rec.name,
+      role: rec.role,
+    });
+    const body = trimmedNote
+      ? t("notifyLead.bodyWithNote", {
+          name: rec.name,
+          role: rec.role,
+          status: rec.status,
+          reasonLabel,
+          takeoverLabel,
+          note: trimmedNote,
+        })
+      : t("notifyLead.body", {
+          name: rec.name,
+          role: rec.role,
+          status: rec.status,
+          reasonLabel,
+          takeoverLabel,
+        });
 
     const at = Date.now();
     if (this.inbox) {
@@ -7659,9 +7640,18 @@ export class AgentService {
       kind: "user_action",
       from: "user",
       to: rec.name,
-      summary: isEn
-        ? `${hhmm} User notified lead about teammate "${rec.name}" (${rec.role})${trimmedNote ? `: ${trimmedNote.slice(0, 80)}` : ""}`
-        : `${hhmm} 用户通知主控处理队员「${rec.name}」（${rec.role}）${trimmedNote ? `：${trimmedNote.slice(0, 80)}` : ""}`,
+      summary: trimmedNote
+        ? t("notifyLead.eventSummaryWithNote", {
+            time: hhmm,
+            name: rec.name,
+            role: rec.role,
+            note: trimmedNote.slice(0, 80),
+          })
+        : t("notifyLead.eventSummary", {
+            time: hhmm,
+            name: rec.name,
+            role: rec.role,
+          }),
       ref: `agent://${rec.name}`,
     }).catch(() => {});
 
@@ -7967,14 +7957,13 @@ export class AgentService {
     if (!rec) {
       throw new Error(`Agent "${idOrName}" not found.`);
     }
-    const isEn = isEnglishUiLanguage(this.configStore?.read().language);
-    const inspected = await inspectSanitizedAgentDiff(rec, isEn);
+    const t = createScopedTranslator(
+      AGENT_LOCALE_CATALOGS,
+      this.configStore?.read().language,
+    );
+    const inspected = await inspectSanitizedAgentDiff(rec);
     if (!inspected) {
-      throw new Error(
-        isEn
-          ? `Agent "${rec.name}" (${rec.id}) does not use an isolated worktree.`
-          : `队员 "${rec.name}"（${rec.id}）未使用独立工作副本。`,
-      );
+      throw new Error(t("error.notIsolated", { name: rec.name, id: rec.id }));
     }
     return inspected;
   }
@@ -8001,27 +7990,20 @@ export class AgentService {
       };
     }
 
-    const isEn = isEnglishUiLanguage(this.configStore?.read().language);
+    const t = createScopedTranslator(
+      AGENT_LOCALE_CATALOGS,
+      this.configStore?.read().language,
+    );
     if (action === "apply" && ACTIVE_AGENT_STATUSES.has(rec.status)) {
       throw new Error(
-        isEn
-          ? `Agent "${rec.name}" is currently active (${rec.status}); wait for delivery before merging changes.`
-          : `队员 "${rec.name}" 正在运行中（${rec.status}），请先等它交付后再合入。`,
+        t("error.activeCannotMerge", { name: rec.name, status: rec.status }),
       );
     }
     if (this.isolationLocks.has(rec.id)) {
-      throw new Error(
-        isEn
-          ? "Changes are currently being merged in; please retry shortly."
-          : "正在合入，请稍后。",
-      );
+      throw new Error(t("error.mergingInProgress"));
     }
     if (this.reclaimingWorktrees.has(rec.id)) {
-      throw new Error(
-        isEn
-          ? "Separate working copy is being reclaimed; please retry shortly."
-          : "独立工作副本正在回收，请稍后。",
-      );
+      throw new Error(t("error.reclaimingWorktreeRetry"));
     }
 
     const git = this.kernel.services.tryGet<GitService>("git");
@@ -8037,9 +8019,10 @@ export class AgentService {
       parentSid = latest.parentSessionId;
       if (action === "apply" && ACTIVE_AGENT_STATUSES.has(latest.status)) {
         throw new Error(
-          isEn
-            ? `Agent "${latest.name}" is currently active (${latest.status}); wait for delivery before merging changes.`
-            : `队员 "${latest.name}" 正在运行中（${latest.status}），请先等它交付后再合入。`,
+          t("error.activeCannotMerge", {
+            name: latest.name,
+            status: latest.status,
+          }),
         );
       }
 
@@ -8091,9 +8074,7 @@ export class AgentService {
           at: Date.now(),
           kind: "applied",
           from: appliedRec.name,
-          summary: isEn
-            ? `Merged isolated changes (+${added}/-${removed})`
-            : `已合入独立副本改动 (+${added}/-${removed})`,
+          summary: t("event.merged", { added, removed }),
           ref: `agent://${appliedRec.name}/files`,
         },
       );
@@ -8565,29 +8546,20 @@ export class AgentService {
 
   private resolveContinuationIsolation(
     rec: AgentRecord,
-    isEn: boolean,
   ): AgentRecord["isolation"] {
     if (!isAgentIsolationInfo(rec.isolation)) return rec.isolation;
+    const t = createScopedTranslator(
+      AGENT_LOCALE_CATALOGS,
+      this.configStore?.read().language,
+    );
     if (this.reclaimingWorktrees.has(rec.id)) {
-      throw new Error(
-        isEn
-          ? "Separate working copy is being reclaimed; please dispatch a new teammate."
-          : "独立工作副本正在回收，请重新派发。",
-      );
+      throw new Error(t("error.reclaimingWorktree"));
     }
     if (rec.isolation.status === "discarded") {
-      throw new Error(
-        isEn
-          ? "Separate working copy changes were discarded; please dispatch a new teammate."
-          : "独立工作副本改动已放弃，请重新派发。",
-      );
+      throw new Error(t("error.worktreeDiscarded"));
     }
     if (!fs.existsSync(rec.isolation.worktreePath)) {
-      throw new Error(
-        isEn
-          ? "Separate working copy has been cleaned up; please dispatch a new teammate."
-          : "工作副本已清理，请重新派发。",
-      );
+      throw new Error(t("error.worktreeCleanedUp"));
     }
     if (rec.isolation.status !== "active") {
       return {
@@ -8622,34 +8594,27 @@ export class AgentService {
     if (!trimmedModel) {
       throw new Error('A non-empty "model" is required.');
     }
-    const isEn = isEnglishUiLanguage(this.configStore?.read().language);
+    const t = createScopedTranslator(
+      AGENT_LOCALE_CATALOGS,
+      this.configStore?.read().language,
+    );
     if (this.isolationLocks.has(rec.id)) {
-      throw new Error(
-        isEn
-          ? "Changes are currently being merged in; please retry shortly."
-          : "正在合入，请稍后。",
-      );
+      throw new Error(t("error.mergingInProgress"));
     }
     if (this.reclaimingWorktrees.has(rec.id)) {
-      throw new Error(
-        isEn
-          ? "Separate working copy is being reclaimed; please dispatch a new teammate."
-          : "独立工作副本正在回收，请重新派发。",
-      );
+      throw new Error(t("error.reclaimingWorktree"));
     }
     if (!rec.childSessionId) {
-      throw new Error(
-        isEn
-          ? `Agent "${rec.name}" has no active child session; use redispatch instead.`
-          : `队员 "${rec.name}" 没有可复用的子会话，请重新派发。`,
-      );
+      throw new Error(t("error.noActiveChildSession", { name: rec.name }));
     }
     const childCheck = this.inspectChildSessionResumability(rec);
     if (!childCheck.ok) {
       throw new Error(
-        isEn
-          ? `Agent "${rec.name}" (${rec.id}) cannot resume or switch models in-place because its child session is missing role and permission restrictions. Check for partial changes, then run \`mira agents redispatch ${rec.id} --model ${trimmedModel}\` to start fresh.`
-          : `队员 "${rec.name}"（${rec.id}）的子会话缺少角色与权限限制，无法原地切模型或续跑。请先检查工作区是否已有部分改动，再运行 \`mira agents redispatch ${rec.id} --model ${trimmedModel}\` 从头重新派发。`,
+        t("error.cannotSwitchModelMissingRestrictions", {
+          name: rec.name,
+          id: rec.id,
+          model: trimmedModel,
+        }),
       );
     }
     if (ACTIVE_AGENT_STATUSES.has(rec.status)) {
@@ -8664,9 +8629,7 @@ export class AgentService {
         const caps = this.sessions.getRuntimeCapabilities?.(child?.runtimeId);
         if (!caps?.modelSwitching || !caps?.modelSwitchInTurn) {
           throw new Error(
-            isEn
-              ? `Runtime for agent "${rec.name}" does not support switching models during an active turn.`
-              : `队员 "${rec.name}" 当前运行时不支持在运行中切换模型。`,
+            t("error.runtimeNoInTurnModelSwitch", { name: rec.name }),
           );
         }
       }
@@ -8674,9 +8637,12 @@ export class AgentService {
     const latest = this.cache.get(rec.id) ?? rec;
     if (!ACTIVE_AGENT_STATUSES.has(latest.status) && !this.isAgentInPlaceRecoverable(latest)) {
       throw new Error(
-        isEn
-          ? `Agent "${latest.name}" (${latest.status}) cannot switch model and resume in-place on its runtime; use \`mira agents redispatch ${latest.id} --model ${trimmedModel}\` to start fresh.`
-          : `队员 "${latest.name}"（${latest.status}）当前运行时或副本不支持保留进度原地续跑，请改用重新派发从头开始。`,
+        t("error.cannotSwitchModelInPlace", {
+          name: latest.name,
+          status: latest.status,
+          id: latest.id,
+          model: trimmedModel,
+        }),
       );
     }
 
@@ -8757,14 +8723,12 @@ export class AgentService {
       return this.cache.get(switched.id) ?? switched;
     }
 
-    const nextIsolation = this.resolveContinuationIsolation(latest, isEn);
+    const nextIsolation = this.resolveContinuationIsolation(latest);
     const customPrompt = options.prompt?.trim();
     const resumePrompt =
       customPrompt && customPrompt.length > 0
         ? customPrompt
-        : isEn
-          ? "Your previous turn was interrupted or failed before delivery. The model has been switched — continue directly from your existing progress without redoing completed steps, and deliver the verified final result via `yield`."
-          : "你上一轮在交付前异常中断。现已为你切换新模型，请直接基于已有上下文与工作进度继续完成剩余步骤（无需重做已完成部分），核实后通过 `yield` 正式交付结果。";
+        : "Your previous turn was interrupted or failed before delivery. The model has been switched — continue directly from your existing progress without redoing completed steps, and deliver the verified final result via `yield`.";
 
     const resumed: AgentRecord = {
       ...latest,
@@ -8806,9 +8770,10 @@ export class AgentService {
           kind: "resumed",
           from: "lead",
           to: resumed.name,
-          summary: isEn
-            ? `Resumed ${resumed.name} in-place on ${nextModelStr}`
-            : `原地续跑 ${resumed.name}（切换模型至 ${nextModelStr}）`,
+          summary: t("event.resumedInPlaceOnModel", {
+            name: resumed.name,
+            model: nextModelStr,
+          }),
           ref: `agent://${resumed.name}`,
         },
       );
@@ -8832,17 +8797,16 @@ export class AgentService {
     if (!prev) {
       throw new Error(`Agent "${idOrName}" not found.`);
     }
-    const isEn = isEnglishUiLanguage(this.configStore?.read().language);
+    const t = createScopedTranslator(
+      AGENT_LOCALE_CATALOGS,
+      this.configStore?.read().language,
+    );
     if (overrides?.inPlace === true) {
       const roleChanged =
         Boolean(overrides.role?.trim()) &&
         overrides.role!.trim().toLowerCase() !== prev.role.trim().toLowerCase();
       if (roleChanged) {
-        throw new Error(
-          isEn
-            ? "Cannot recover in-place when changing roles; dispatch a fresh agent instead."
-            : "更换角色时无法原地保留上下文续跑，请重新派发新队员。",
-        );
+        throw new Error(t("error.cannotRecoverInPlaceRoleChange"));
       }
       if (
         prev.status === "failed" &&
@@ -8851,9 +8815,12 @@ export class AgentService {
         !overrides.prompt?.trim()
       ) {
         throw new Error(
-          isEn
-            ? `Teammate "${prev.name}" (${prev.id}, role "${prev.role}") failed with non-transient failureReason="${prev.failureReason}". Re-dispatching the same role and brief in-place is blocked; change the role or adjust the task prompt.`
-            : `队员「${prev.name}」（${prev.id}，角色「${prev.role}」）因非临时原因 failureReason="${prev.failureReason}" 失败，禁止同角色同任务书原样重派；请更换角色或修改任务书。`,
+          t("error.nonTransientInPlaceBlocked", {
+            name: prev.name,
+            id: prev.id,
+            role: prev.role,
+            reason: prev.failureReason,
+          }),
         );
       }
     }
@@ -8875,9 +8842,7 @@ export class AgentService {
     if (overrides?.inPlace === true) {
       if (!this.isAgentInPlaceRecoverable(latestPrev)) {
         throw new Error(
-          isEn
-            ? `Agent "${latestPrev.name}" cannot be recovered in-place on its runtime; omit --in-place to start fresh.`
-            : `队员 "${latestPrev.name}" 当前运行时或副本不支持原地续跑，请改用从头重新派发。`,
+          t("error.cannotRecoverInPlaceRuntime", { name: latestPrev.name }),
         );
       }
       if (latestPrev.directFix || latestPrev.reviewedTargets) {
@@ -8910,12 +8875,10 @@ export class AgentService {
         }
         return result;
       }
-      const nextIsolation = this.resolveContinuationIsolation(cleanedPrev, isEn);
+      const nextIsolation = this.resolveContinuationIsolation(cleanedPrev);
       const resumePrompt =
         overrides.prompt?.trim() ||
-        (isEn
-          ? "Continue directly from your existing progress and deliver the verified final result via `yield`."
-          : "请直接基于已有上下文与工作进度继续完成剩余步骤，并通过 `yield` 正式交付结果。");
+        "Continue directly from your existing progress and deliver the verified final result via `yield`.";
       const resumed: AgentRecord = {
         ...cleanedPrev,
         directFix: undefined,
@@ -8956,9 +8919,7 @@ export class AgentService {
             kind: "resumed",
             from: "lead",
             to: resumed.name,
-            summary: isEn
-              ? `Resumed ${resumed.name} in-place`
-              : `原地续跑 ${resumed.name}`,
+            summary: t("event.resumedInPlace", { name: resumed.name }),
             ref: `agent://${resumed.name}`,
           },
         );

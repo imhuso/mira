@@ -1,4 +1,5 @@
 import type { SessionInterruptedBy, SessionInterruptedByKind } from "@mira/ui-api";
+import { createCoreTranslator } from "./i18n/index.ts";
 import { redactSecrets } from "./secretary/sanitize.ts";
 
 const KINDS: Record<SessionInterruptedByKind, true> = {
@@ -35,19 +36,11 @@ export function parseInterruptedBy(raw: unknown): SessionInterruptedBy | undefin
 
 export function describeInterruptedBy(
   by: SessionInterruptedBy,
-  text: (en: string, zh: string) => string,
+  language: unknown = "en",
 ): string {
-  const names: Record<SessionInterruptedByKind, string> = {
-    user: text("you", "你"),
-    secretary: text("the secretary", "秘书"),
-    external: text("an external tool", "外部工具"),
-    session: text("the session itself", "会话自身"),
-    automation: text("an automation", "自动化"),
-    plugin: text("a plugin", "插件"),
-    system: "Mira",
-  };
-  const name = by.label ?? names[by.kind];
+  const t = createCoreTranslator(language);
+  const name = by.label ?? t(`interruptedBy.${by.kind}`);
   return by.reason
-    ? text(`Stopped by ${name}: ${by.reason}`, `已被${name}停止：${by.reason}`)
-    : text(`Stopped by ${name}`, `已被${name}停止`);
+    ? t("interruptedBy.withReason", { name, reason: by.reason })
+    : t("interruptedBy.withoutReason", { name });
 }

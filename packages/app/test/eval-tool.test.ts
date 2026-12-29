@@ -160,12 +160,12 @@ print(x + 2)
   it("wraps ENOENT spawn errors into actionable interpreter messages and preserves other errors", () => {
     const pyErr = Object.assign(new Error("spawn python3 ENOENT"), { code: "ENOENT" });
     const wrappedPy = wrapSpawnError(pyErr, "python3", "python");
-    expect(wrappedPy.message).toContain("未找到 python3 解释器");
+    expect(wrappedPy.message).toContain('interpreter "python3" not found');
     expect(wrappedPy.message).toContain('lang: "bun"');
 
     const bunErr = Object.assign(new Error("spawn bun ENOENT"), { code: "ENOENT" });
     const wrappedBun = wrapSpawnError(bunErr, "bun", "bun");
-    expect(wrappedBun.message).toContain("未找到 bun 解释器");
+    expect(wrappedBun.message).toContain('interpreter "bun" not found');
     expect(wrappedBun.message).toContain('lang: "python"');
 
     const otherErr = Object.assign(new Error("spawn python3 EACCES"), { code: "EACCES" });

@@ -200,20 +200,14 @@ export function checkDispatchGates(
   return undefined;
 }
 
-export function formatDispatchGateBlock(block: DispatchGateBlock, isEn: boolean): string {
+export function formatDispatchGateBlock(block: DispatchGateBlock): string {
   const hint = block.hint ? ` ${block.hint}` : "";
   switch (block.gate) {
     case "planGate":
-      return isEn
-        ? `Plan gate: the brief for "${block.role}" lacks "${block.marker}<plan path or per-file changes>" (a file path on the same line).${hint}`
-        : `改法清单闸：派给 ${block.role} 的任务书没写「${block.marker}<清单路径或逐文件改法>」（同一行要有文件路径）。${hint.trim()}`;
+      return `Plan gate: the brief for "${block.role}" lacks "${block.marker}<plan path or per-file changes>" (a file path on the same line).${hint}`;
     case "dynamicGate":
-      return isEn
-        ? `Dynamic acceptance gate: the task for "${block.role}" starts services or runs full-chain acceptance (matched ${block.hit}) but lacks "${block.marker}<trigger> <changed file>" (a file path on the same line).${hint}`
-        : `动态验收闸：派给 ${block.role} 的任务要起服务做动态验收（命中 ${block.hit}），但没写「${block.marker}<触发项> <对应改动文件>」（同一行内要有文件路径）。${hint.trim()}`;
+      return `Dynamic acceptance gate: the task for "${block.role}" starts services or runs full-chain acceptance (matched ${block.hit}) but lacks "${block.marker}<trigger> <changed file>" (a file path on the same line).${hint}`;
     case "surfaceGate":
-      return isEn
-        ? `Surface gate: the task for "${block.role}" touches UI (matched ${block.hit}); logic coders do not do UI work. Split it to a UI role or write "${block.marker}<reason>".${hint}`
-        : `工作面闸：派给 ${block.role} 的任务涉及界面（命中 ${block.hit}），逻辑类编码不做界面；拆给界面角色，或写「${block.marker}<理由>」。${hint.trim()}`;
+      return `Surface gate: the task for "${block.role}" touches UI (matched ${block.hit}); logic coders do not do UI work. Split it to a UI role or write "${block.marker}<reason>".${hint}`;
   }
 }

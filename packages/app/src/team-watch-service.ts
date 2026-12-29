@@ -18,7 +18,8 @@ import {
   type HookInvocation,
   type HookVerdict,
 } from "./hook-service.ts";
-import { isEnglishUiLanguage, type MiraConfigStore } from "./mira-config.ts";
+import { createCoreTranslator } from "./i18n/index.ts";
+import type { MiraConfigStore } from "./mira-config.ts";
 import type { ModelService } from "./model-service.ts";
 import { shellAnalysis } from "./powershell-analysis.ts";
 import { hasPathGlobMagic, matchPathGlob } from "./path-glob.ts";
@@ -1232,19 +1233,16 @@ export class TeamWatchService {
         ? agent.parentSessionId
         : undefined;
     const cfgStore = this.kernel.services.tryGet<MiraConfigStore>("mira.config.store");
-    const isEn = isEnglishUiLanguage(cfgStore?.read().language);
-    const title = isEn
-      ? code === "team.agentWaitingExternal"
-        ? `Teammate waiting: ${agent.name}`
-        : `Teammate stalled: ${agent.name}`
-      : code === "team.agentWaitingExternal"
-        ? `队员等待外部响应：${agent.name}`
-        : `队员停滞：${agent.name}`;
-    const localizedMessage = isEn
-      ? reasonText
-      : code === "team.agentWaitingExternal"
-        ? `队员 ${agent.name} 正在等待外部响应（已持续 ${minutes} 分钟）`
-        : `队员 ${agent.name} 已超过 ${minutes} 分钟无进展`;
+    const t = createCoreTranslator(cfgStore?.read().language);
+    const title =
+      code === "team.agentWaitingExternal"
+        ? t("teamWatch.waitingTitle", { name: agent.name })
+        : t("teamWatch.stalledTitle", { name: agent.name });
+    const localizedMessage =
+      code === "team.agentWaitingExternal"
+        ? t("teamWatch.waitingMessage", { name: agent.name, minutes })
+        : t("teamWatch.stalledMessage", { name: agent.name, minutes });
+    void reasonText;
     void notifications
       .notify({
         source: "team.watch",

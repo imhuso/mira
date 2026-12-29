@@ -845,7 +845,7 @@ describe("Team Mode v2.1 Direct-Fix Loop, agent.cc, and role capabilities", () =
       expect(reclaimedRes?.isError).toBeFalsy();
       const reclaimedText =
         reclaimedRes?.content[0]?.type === "text" ? reclaimedRes.content[0].text : "";
-      expect(reclaimedText).toContain("作者已回收，已转主控重派");
+      expect(reclaimedText).toContain("Author working copy was reclaimed; routed to the lead session for re-dispatch");
       const reclaimedInbox = await h.inbox.list(lead.id);
       expect(reclaimedInbox).toHaveLength(1);
       expect(reclaimedInbox[0]?.payload.authorReclaimed).toBe(true);
