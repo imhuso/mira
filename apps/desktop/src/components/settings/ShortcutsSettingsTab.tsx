@@ -26,6 +26,7 @@ const SHORTCUT_GROUPS: readonly {
       "commandPalette",
       "shortcutsHelp",
       "sessionSwitcher",
+      "recentSession",
       "historySearch",
       "archiveSession",
       "pinSession",

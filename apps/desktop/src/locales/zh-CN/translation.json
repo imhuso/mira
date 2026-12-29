@@ -581,6 +581,8 @@
       "tooltipOff": "开启团队模式，由主控自动分工并协调并行队员"
     },
     "removeSessionRef": "移除会话引用 {{title}}",
+    "removeQuote": "移除引用",
+    "quoteTruncated": "引用内容过长，已截断",
     "openSkillInInspector": "点击在右侧边栏查看此 Skill",
     "slashTokenKind": {
       "skill": "技能",
@@ -797,6 +799,7 @@
     "openFolder": "打开文件夹…"
   },
   "stream": {
+    "quote": "引用",
     "startPrompt": {
       "showIssueDetails": "展开正文与评论",
       "hideIssueDetails": "收起正文与评论",
@@ -2166,6 +2169,10 @@
         "sessionSwitcher": {
           "label": "快速切换会话",
           "desc": "搜索并瞬间跳转到任意活跃或已归档会话"
+        },
+        "recentSession": {
+          "label": "切回最近会话",
+          "desc": "按一下回到上一个会话；按住修饰键继续按可在最近会话中选择"
         },
         "historySearch": {
           "label": "搜索输入历史",
@@ -4452,7 +4459,24 @@
     "allowOnce": "仅批准本次",
     "allowSession": "本会话允许 {{name}}",
     "allowSessionShort": "本会话允许",
-    "allowAlways": "始终允许 {{name}}",
+    "allowAlways": "始终允许此网站",
+    "allowSiteForNow": "暂时允许此网站",
+    "effect": {
+      "once": {
+        "tool": "仅这一次调用",
+        "request": "仅这一次请求",
+        "site": "允许此网站，直到 Agent 的浏览器关闭"
+      },
+      "session": "本会话不再询问 {{name}}（最迟到应用重启）；高风险调用仍会询问",
+      "agentSession": "此子代理不再询问 {{name}}（最迟到应用重启）；高风险调用仍会询问",
+      "always": "对所有项目长期生效，直到手动删除",
+      "deny": {
+        "tool": "仅拦下这一次调用",
+        "request": "仅拒绝这一次请求",
+        "site": "拦截此网站，直到 Agent 的浏览器关闭"
+      },
+      "instruct": "拦下这次调用，并告诉 Agent 怎么改"
+    },
     "instructInstead": "补充指示",
     "reasonPlaceholder": "告诉 Agent 怎么改（回车发送并继续本轮）…",
     "sendInstruction": "发送指示",
@@ -4480,8 +4504,7 @@
       "subagent": "调用子代理",
       "mcp": "调用 {{name}}",
       "other": "执行 {{name}}"
-    },
-    "rememberForRepo": "本仓库以后不再询问此规则"
+    }
   },
   "errorBoundary": {
     "title": "界面出错了",
@@ -5789,6 +5812,9 @@
     "emergencyStopAllTooltip": "紧急停止主控与全部 {{count}} 个运行/排队中的队员",
     "inFlightSummary": "{{count}} 运行中"
   },
+  "recentSessions": {
+    "title": "最近会话"
+  },
   "sessionSwitcher": {
     "title": "快速切换会话",
     "placeholder": "跨项目搜索会话标题、会话 ID、回顾或对话内容…",
@@ -6921,6 +6947,7 @@
     },
     "items": {
       "findInThread": "在当前对话中查找",
+      "quoteSelection": "引用选中内容",
       "pinThread": "置顶 / 取消置顶当前会话",
       "archiveThread": "归档当前会话",
       "sendOrNewline": "发送 / 换行",

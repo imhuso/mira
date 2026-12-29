@@ -75,6 +75,7 @@ import {
   type SessionPromptSuggestion,
   type SessionRecap,
   type UserPromptDisplay,
+  type ApprovalEffects,
 } from "@mira/ui-api";
 import type { ModelExecutionPlan } from "./model-redirects.ts";
 import {
@@ -16646,9 +16647,23 @@ export class SessionService {
               ...(sessionBranches.length > 0 ? { sessionBranches } : {}),
               ...(customHardGates.length > 0 ? { customHardGates } : {}),
             });
+            const effects: ApprovalEffects = {
+              // Review mode asks every time, so a session grant changes nothing.
+              ...(managed.permissionMode === "review"
+                ? { approvalGrant: "request" as const }
+                : {}),
+              ...(this.getRuntimeCapabilities(managed.runtimeId)
+                .approvalDenyReason
+                ? {}
+                : { approvalNoteDropped: true as const }),
+            };
+            if (Object.keys(effects).length > 0) {
+              effectiveApprovalDetail = { ...(rawDetail ?? {}), ...effects };
+            }
             if (hardGate.gated) {
               effectiveApprovalDetail = {
                 ...(rawDetail ?? {}),
+                ...effects,
                 userOnly: true,
                 hardGate: true,
                 ...(hardGate.category
@@ -20985,12 +21000,18 @@ export class SessionService {
     const managed = this.requireSession(sessionId);
     const id = `appr_${crypto.randomUUID().slice(0, 8)}`;
     const now = Date.now();
+    // Core actions read only allow or deny, unless the caller says otherwise.
+    const detail: Readonly<Record<string, unknown>> = {
+      approvalGrant: "request",
+      approvalNoteDropped: true,
+      ...input.detail,
+    } satisfies ApprovalEffects & Record<string, unknown>;
     managed.pendingApprovals.add(id);
     managed.pendingApprovalDetails.set(id, {
       id,
       sessionId,
       action: input.action,
-      ...(input.detail !== undefined ? { detail: input.detail } : {}),
+      detail,
       createdAt: now,
     });
     managed.lastApprovalAction = input.action;
@@ -21001,7 +21022,7 @@ export class SessionService {
       this.coreApprovals.set(id, { sessionId, resolve });
     });
 
-    this.handleApprovalRequested(managed, id, input.action, input.detail);
+    this.handleApprovalRequested(managed, id, input.action, detail);
 
     this.kernel.events.emit(SESSION_EVENT_TOPIC, {
       sessionId,
@@ -21009,7 +21030,7 @@ export class SessionService {
         type: "approval.request",
         id,
         action: input.action,
-        detail: input.detail ?? {},
+        detail,
       },
     } satisfies SessionRuntimeEventPayload);
 

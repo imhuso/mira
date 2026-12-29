@@ -603,6 +603,8 @@ describe("P3 remote access, pairing, scopes & AttentionService", () => {
 
       // Execute approval action directly via its command reference!
       const approvalItem = items.find((i) => i.kind === "approval")!;
+      // A Core gate remembers nothing, so no session-wide choice is offered.
+      expect(approvalItem.actions.map((a) => a.id)).toEqual(["allow_once", "deny"]);
       const allowAction = approvalItem.actions.find((a) => a.id === "allow_once")!;
       await router.dispatch(allowAction.command, allowAction.params);
       expect(approvalResolved).toEqual({ kind: "allow", scope: "once" });
