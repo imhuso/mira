@@ -1383,6 +1383,7 @@ export {
   type RunUserShellResult,
   type StoredUserShellRun,
 } from "./user-shell-service.ts";
+export { installProcessGuard } from "./process-guard.ts";
 export {
   laneForAttentionKind,
   REMOTE_CONTROL_SERVICE_NAME,

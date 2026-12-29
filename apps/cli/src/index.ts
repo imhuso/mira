@@ -709,6 +709,11 @@ async function main(argv: readonly string[]): Promise<void> {
     }
   }
 
+  if (!once) {
+    const { installProcessGuard } = await import("@mira/app");
+    installProcessGuard(miraHome);
+  }
+
   const storePath = once
     ? false
     : (storePathFlag ??
