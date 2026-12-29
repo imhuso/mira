@@ -313,11 +313,16 @@ export function AutomationRunHistoryView({
       <ConfirmDialog
         open={confirmResetAll}
         title={t("automations.history.resetAllConfirmTitle")}
-        description={t("automations.history.resetAllConfirmDesc", {
-          name: automation.name,
-          items: recentItemCount,
-          max: automation.policy.maxItemsPerRun,
-        })}
+        description={t(
+          recentItemCount > 0
+            ? "automations.history.resetAllConfirmDescItems"
+            : "automations.history.resetAllConfirmDesc",
+          {
+            name: automation.name,
+            items: recentItemCount,
+            max: automation.policy.maxItemsPerRun,
+          },
+        )}
         confirmLabel={t("automations.history.resetAllSeen")}
         cancelLabel={t("common.cancel")}
         busy={resetting !== null}

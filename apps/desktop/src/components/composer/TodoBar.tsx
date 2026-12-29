@@ -418,6 +418,7 @@ export const TodoBar = memo(function TodoBar({
     setEditingText(item.text);
   };
 
+  const openCount = items.filter((i) => i.status === "pending" || i.status === "active").length;
   const confirmClear = async () => {
     if (!onClear || clearing) return;
     setClearing(true);
@@ -719,9 +720,9 @@ export const TodoBar = memo(function TodoBar({
       <ConfirmDialog
         open={confirmingClear}
         title={t("todo.clearConfirmTitle")}
-        description={t("todo.clearConfirmDesc", {
+        description={t(openCount > 0 ? "todo.clearConfirmDescOpen" : "todo.clearConfirmDesc", {
           count: items.length,
-          open: items.filter((i) => i.status === "pending" || i.status === "active").length,
+          open: openCount,
         })}
         confirmLabel={t("todo.clearConfirmAction")}
         cancelLabel={t("common.cancel")}

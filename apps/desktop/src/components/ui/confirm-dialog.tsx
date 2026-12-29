@@ -45,6 +45,7 @@ export function ConfirmDialog({
   const descId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   const { mounted, closing } = usePresence(open, 130);
   const lastCopyRef = useRef({
     title,
@@ -99,9 +100,10 @@ export function ConfirmDialog({
 
   // The buttons are disabled while busy and drop the focus; take it back when the dialog stays open.
   useEffect(() => {
-    if (!open || nested || busy) return;
-    if (!dialogRef.current?.contains(document.activeElement)) cancelBtnRef.current?.focus();
-  }, [open, nested, busy]);
+    if (!open || busy) return;
+    const dialog = cancelBtnRef.current?.closest('[role="alertdialog"], [role="dialog"]');
+    if (dialog && !dialog.contains(document.activeElement)) cancelBtnRef.current?.focus();
+  }, [open, busy]);
 
   const actions = (
     <>
@@ -137,7 +139,18 @@ export function ConfirmDialog({
         busy={busy}
         onOpenAutoFocus={(e) => {
           e.preventDefault();
+          openerRef.current = document.activeElement as HTMLElement | null;
           cancelBtnRef.current?.focus();
+        }}
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          // Runs after the exit motion: never take the focus from where it has moved since.
+          if (document.activeElement !== document.body) return;
+          openerRef.current?.focus();
+          if (document.activeElement !== document.body) return;
+          // The confirmed action removed or disabled the opener: stay in the layer below.
+          const layers = document.querySelectorAll<HTMLElement>('[role="dialog"][data-state="open"]');
+          layers[layers.length - 1]?.focus();
         }}
       >
         <DialogHeader

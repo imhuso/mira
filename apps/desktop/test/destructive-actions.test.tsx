@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentHubDrawer } from "../src/components/AgentHubDrawer.tsx";
 import { ArchivedThreadsModal } from "../src/components/ArchivedThreadsModal.tsx";
@@ -231,21 +232,44 @@ describe("archived threads batch actions", () => {
   });
 });
 
-describe("ConfirmDialog layering", () => {
-  const props = {
-    open: true,
-    title: "Sure?",
-    description: "desc",
-    confirmLabel: "Do it",
-    cancelLabel: "No",
-    onCancel: () => {},
-  };
+const confirmProps = {
+  open: true,
+  title: "Sure?",
+  description: "desc",
+  confirmLabel: "Do it",
+  cancelLabel: "No",
+  onCancel: () => {},
+};
 
+function StackedConfirm({ removeOpener }: { readonly removeOpener: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [removed, setRemoved] = useState(false);
+  return (
+    <Dialog open onClose={() => {}} ariaLabel="Parent">
+      {!removed && (
+        <button type="button" onClick={() => setOpen(true)}>
+          Open
+        </button>
+      )}
+      <ConfirmDialog
+        {...confirmProps}
+        open={open}
+        onCancel={() => setOpen(false)}
+        onConfirm={() => {
+          setRemoved(removeOpener);
+          setOpen(false);
+        }}
+      />
+    </Dialog>
+  );
+}
+
+describe("ConfirmDialog layering", () => {
   it("stacks on a modal Dialog so it stays reachable", () => {
     const onConfirm = vi.fn();
     render(
       <Dialog open onClose={() => {}} ariaLabel="Parent">
-        <ConfirmDialog {...props} onConfirm={onConfirm} />
+        <ConfirmDialog {...confirmProps} onConfirm={onConfirm} />
       </Dialog>,
     );
     const dialog = screen.getByRole("dialog", { name: "Sure?" });
@@ -257,8 +281,33 @@ describe("ConfirmDialog layering", () => {
   });
 
   it("keeps the plain alert dialog elsewhere", () => {
-    render(<ConfirmDialog {...props} onConfirm={() => {}} />);
+    render(<ConfirmDialog {...confirmProps} onConfirm={() => {}} />);
     expect(screen.getByRole("alertdialog")).toBeTruthy();
+  });
+
+  describe("focus after a stacked dialog closes", () => {
+    async function openFromButton(removeOpener: boolean) {
+      render(<StackedConfirm removeOpener={removeOpener} />);
+      const opener = button("Open");
+      opener.focus();
+      await click(opener);
+      expect(document.activeElement).toBe(button("No"));
+      return opener;
+    }
+
+    it("returns to the button that opened it", async () => {
+      const opener = await openFromButton(false);
+      await click(button("No"));
+      await waitFor(() => expect(document.activeElement).toBe(opener));
+    });
+
+    it("stays in the parent dialog when that button is gone", async () => {
+      await openFromButton(true);
+      await click(button("Do it"));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByRole("dialog", { name: "Parent" })),
+      );
+    });
   });
 });
 
@@ -319,7 +368,7 @@ describe("resetting the deduplication ledger", () => {
     expect(onResetSeen).not.toHaveBeenCalled();
     const dialog = screen.getByRole("alertdialog");
     expect(dialog.textContent).toContain(
-      t("automations.history.resetAllConfirmDesc", { name: "Triage", items: 2, max: 3 }),
+      t("automations.history.resetAllConfirmDescItems", { name: "Triage", items: 2, max: 3 }),
     );
     await click(button(t("automations.history.resetAllSeen"), dialog));
     expect(onResetSeen).toHaveBeenCalledWith(undefined);
