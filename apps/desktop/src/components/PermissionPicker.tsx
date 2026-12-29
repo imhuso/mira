@@ -18,11 +18,19 @@ import { formatUserError } from "../lib/humanize-error.ts";
 import { useIsCoarsePointer } from "../lib/layout-mode.ts";
 import {
   nextPermissionCycleKey,
-  switchSessionPermission,
   type PermissionState,
   type PermissionTarget,
 } from "../lib/permission-switch.ts";
 import { useKeybindingsStore } from "../store/keybindings-store.ts";
+import {
+  isPlanning,
+  isSwitchingPermission,
+  offerPermissionUndo,
+  type PermissionSwitchRequest,
+  requestPermissionSwitch,
+  usePermissionSwitchStore,
+  withdrawPermissionUndo,
+} from "../store/permission-switch-store.ts";
 import { getCoreClient, isDraftSessionId, useSessionStore } from "../store/session-store.ts";
 import { useSettingsStore } from "../store/settings-store.ts";
 import { toast } from "../store/toast-store.ts";
@@ -87,7 +95,6 @@ function isRealSessionId(id: string | null): id is string {
   return Boolean(id && !isDraftSessionId(id));
 }
 
-const SWITCH_TOAST_MS = 6000;
 const MODAL_SELECTOR = '[data-blocking-overlay="true"], [role="dialog"], [role="alertdialog"]';
 
 /** The session on screen right now, or `null` for a draft. */
@@ -148,36 +155,53 @@ export const PermissionPicker = memo(function PermissionPicker({
 
   const [open, setOpen] = useState(false);
   const [settingsMode, setSettingsMode] = useState<PermissionMode>("default");
+  // What Core holds, or the held choice of a draft. A switch still on its way is shown on top.
   const [mode, setMode] = useState<PermissionMode>("default");
   const [source, setSource] = useState<PermissionSource>("settings");
   const [draftPlanOn, setDraftPlanOn] = useState(false);
   const pendingModeRef = useRef<PermissionMode | null>(null);
   const pendingPlanRef = useRef(false);
   const suppressComposerFocusRef = useRef(false);
-  /** Plan choice shown while Core is still applying it. */
-  const [planOverride, setPlanOverride] = useState<{
-    readonly sessionId: string;
-    readonly on: boolean;
-    readonly token: number;
-  } | null>(null);
-  const requestSeqRef = useRef(0);
-  /** Newest request per session, keyed `plan:<id>` / `mode:<id>`. */
-  const latestRequestRef = useRef(new Map<string, { token: number; settled: boolean }>());
-  const applyToSessionRef = useRef<
-    ((sessionId: string, from: PermissionState, target: PermissionTarget) => void) | null
-  >(null);
+  const switchesInFlight = usePermissionSwitchStore((s) => s.inFlight);
+  const settledSwitches = usePermissionSwitchStore((s) => s.settled);
   const cycleBinding = useKeybindingsStore((s) => s.bindings.cyclePermission);
   const openSettings = useSettingsStore((s) => s.openSettings);
 
   const sessionMode = activeSession?.permissionMode;
+  const sessionSource = activeSession?.permissionSource;
   const sessionPlanState = activeSession?.planState ?? "off";
+  const targetsInFlight = switchesInFlight
+    .filter((r) => r.sessionId === activeSessionId)
+    .map((r) => r.target);
+  const modeInFlight = targetsInFlight.map((target) => target.mode).filter(isPermissionMode).at(-1);
   const isPlanActive =
     !isControlled &&
-    (planOverride && planOverride.sessionId === activeSessionId
-      ? planOverride.on
-      : isRealSessionId(activeSessionId)
-        ? sessionPlanState === "planning" || sessionPlanState === "awaiting_approval"
-        : draftPlanOn);
+    (targetsInFlight.at(-1)?.plan ??
+      (isRealSessionId(activeSessionId) ? isPlanning(sessionPlanState) : draftPlanOn));
+
+  const applyToSession = useCallback(
+    (sessionId: string, from: PermissionState, target: PermissionTarget) => {
+      const request = requestPermissionSwitch(sessionId, from, target);
+      const changesMode = target.mode !== undefined;
+      void request.done.then(({ state, error }) => {
+        if (changesMode && currentRealSessionId() === sessionId) {
+          setMode(state.mode);
+          setSource(state.source);
+        }
+        if (error === undefined) return;
+        // A newer choice reports its own outcome, but only for what it changes itself.
+        const superseded = usePermissionSwitchStore
+          .getState()
+          .inFlight.some(
+            (r) => r.sessionId === sessionId && (!changesMode || r.target.mode !== undefined),
+          );
+        if (superseded) return;
+        toast.error(formatUserError(error, t), { title: t("permissions.switchFailed") });
+      });
+      return request;
+    },
+    [t],
+  );
 
   // Sync draft-level pending permission mode from store (and reset when starting a fresh thread).
   useEffect(() => {
@@ -237,7 +261,15 @@ export const PermissionPicker = memo(function PermissionPicker({
     };
   }, [connectionState, activeSessionId]);
 
-  // Sync with active session's permission mode, or apply pending selection on session creation.
+  // Follow what Core announces for the session on screen.
+  useEffect(() => {
+    if (isControlled || isFixtureMode() || connectionState !== "connected") return;
+    if (!isRealSessionId(activeSessionId)) return;
+    setMode(sessionMode ?? settingsMode);
+    setSource(sessionSource ?? "settings");
+  }, [activeSessionId, connectionState, isControlled, sessionMode, sessionSource, settingsMode]);
+
+  // Ask Core for the active session's permission mode, or apply a held choice once there is a session.
   useEffect(() => {
     if (isControlled || isFixtureMode() || connectionState !== "connected") return;
     if (!isRealSessionId(activeSessionId)) {
@@ -254,25 +286,18 @@ export const PermissionPicker = memo(function PermissionPicker({
       pendingModeRef.current = null;
       pendingPlanRef.current = false;
       setDraftPlanOn(false);
-      applyToSessionRef.current?.(
+      // Its Undo would only change the held choice, which Core is being told about now.
+      withdrawPermissionUndo();
+      applyToSession(
         activeSessionId,
         {
           plan: false,
           mode: sessionMode ?? settingsMode,
-          source: pending ? "session" : "settings",
+          source: sessionSource ?? "settings",
         },
         { plan: pendingPlan, ...(pending ? { mode: pending } : {}) },
       );
     }
-    if (pending) return;
-
-    const modeRequest = () => latestRequestRef.current.get(`mode:${activeSessionId}`);
-    const tokenBefore = modeRequest()?.token;
-    const isOutdated = () => {
-      const latest = modeRequest();
-      return latest !== undefined && (!latest.settled || latest.token !== tokenBefore);
-    };
-    if (sessionMode && !isOutdated()) setMode(sessionMode);
 
     let cancelled = false;
     void getCoreClient()
@@ -281,96 +306,57 @@ export const PermissionPicker = memo(function PermissionPicker({
         params: { sessionId: activeSessionId },
       })
       .then((res) => {
-        if (cancelled || isOutdated()) return;
+        // A switch settled after the question was asked; this effect asks again.
+        if (usePermissionSwitchStore.getState().settled !== settledSwitches) return;
+        if (cancelled) return;
         if (isPermissionMode(res?.permissionMode)) {
           setMode(res.permissionMode);
           setSource(res.permissionSource === "session" ? "session" : "settings");
-        } else {
-          setMode(settingsMode);
-          setSource("settings");
         }
       })
       .catch(() => {
-        if (cancelled || isOutdated() || sessionMode) return;
-        setMode(settingsMode);
-        setSource("settings");
+        // Keep what the session list says.
       });
 
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, connectionState, isControlled, sessionMode, settingsMode]);
+  }, [
+    activeSessionId,
+    applyToSession,
+    connectionState,
+    isControlled,
+    sessionMode,
+    sessionSource,
+    settingsMode,
+    settledSwitches,
+  ]);
 
+  const shownMode = modeInFlight ?? mode;
+  const shownSource = modeInFlight ? "session" : source;
   const effectiveMode: PermissionMode = isControlled
     ? value && isPermissionMode(value)
       ? value
       : settingsMode
-    : mode;
-
-  // Each toast gets its own id: reusing one would let the exit of the old toast remove the new one.
-  const switchToastRef = useRef<string | null>(null);
-  const dismissSwitchToast = useCallback(() => {
-    if (switchToastRef.current) toast.dismiss(switchToastRef.current);
-    switchToastRef.current = null;
-  }, []);
-
-  const applyToSession = useCallback(
-    (sessionId: string, from: PermissionState, target: PermissionTarget) => {
-      const token = ++requestSeqRef.current;
-      const latest = latestRequestRef.current;
-      const changesMode = target.mode !== undefined;
-      latest.set(`plan:${sessionId}`, { token, settled: false });
-      setPlanOverride({ sessionId, on: target.plan, token });
-      if (target.mode !== undefined) {
-        latest.set(`mode:${sessionId}`, { token, settled: false });
-        setMode(target.mode);
-        setSource("session");
-      }
-      void switchSessionPermission(
-        (name, payload) => getCoreClient().dispatch({ name, payload }),
-        sessionId,
-        from,
-        target,
-      ).then(({ state, error }) => {
-        setPlanOverride((cur) => (cur?.token === token ? null : cur));
-        for (const kind of ["plan", "mode"]) {
-          if (latest.get(`${kind}:${sessionId}`)?.token === token) {
-            latest.set(`${kind}:${sessionId}`, { token, settled: true });
-          }
-        }
-        const superseded =
-          latest.get(`${changesMode ? "mode" : "plan"}:${sessionId}`)?.token !== token;
-        const onScreen = currentRealSessionId() === sessionId;
-        if (changesMode && onScreen && !superseded) {
-          setMode(state.mode);
-          setSource(state.source);
-        }
-        // A newer choice in the same session reports its own outcome.
-        if (error === undefined || superseded) return;
-        if (onScreen) dismissSwitchToast();
-        toast.error(formatUserError(error, t), { title: t("permissions.switchFailed") });
-      });
-    },
-    [dismissSwitchToast, t],
-  );
-  applyToSessionRef.current = applyToSession;
+    : shownMode;
 
   // The Undo of a session (or draft) that is no longer shown would act out of sight.
   const realSessionId = isRealSessionId(activeSessionId) ? activeSessionId : null;
-  const toastScopeRef = useRef(realSessionId);
+  const undoScopeRef = useRef(realSessionId);
   useEffect(() => {
-    if (toastScopeRef.current === realSessionId) return;
-    toastScopeRef.current = realSessionId;
-    dismissSwitchToast();
-  }, [dismissSwitchToast, realSessionId]);
+    if (undoScopeRef.current === realSessionId) return;
+    undoScopeRef.current = realSessionId;
+    withdrawPermissionUndo();
+  }, [realSessionId]);
 
   /** Switches at once, then offers Undo; a failure puts everything back and says so. */
   const change = useCallback(
     (target: PermissionTarget) => {
       setOpen(false);
       requestComposerFocus();
-      const from: PermissionState = { plan: isPlanActive, mode, source };
+      const from: PermissionState = { plan: isPlanActive, mode: shownMode, source: shownSource };
       const changesMode = target.mode !== undefined;
+      let request: PermissionSwitchRequest | undefined;
       let undo: () => void;
 
       if (realSessionId && connectionState === "connected" && !isFixtureMode()) {
@@ -378,17 +364,20 @@ export const PermissionPicker = memo(function PermissionPicker({
         pendingPlanRef.current = false;
         setDraftPlanOn(false);
         setPendingPermissionMode(null);
-        applyToSession(realSessionId, from, target);
-        undo = () =>
-          applyToSession(
-            realSessionId,
-            {
-              plan: target.plan,
-              mode: target.mode ?? from.mode,
-              source: changesMode ? "session" : from.source,
-            },
-            { plan: from.plan, ...(changesMode ? { mode: from.mode } : {}) },
-          );
+        const sent = applyToSession(realSessionId, from, target);
+        request = sent;
+        undo = () => {
+          // `from` may show an earlier switch that failed later on, so go back to what Core held.
+          void sent.done.then(({ before, state, error, changedElsewhere }) => {
+            if (error !== undefined || changedElsewhere || isSwitchingPermission(realSessionId)) {
+              return;
+            }
+            applyToSession(realSessionId, state, {
+              plan: before.plan,
+              ...(changesMode ? { mode: before.mode } : {}),
+            });
+          });
+        };
       } else {
         // No session to tell yet: hold the choice until there is one.
         const hold = (next: PermissionState, pending: PermissionMode | null) => {
@@ -416,26 +405,23 @@ export const PermissionPicker = memo(function PermissionPicker({
       const label = target.plan
         ? t("permissions.modes.plan.label")
         : t(`permissions.modes.${target.mode ?? from.mode}.label`);
-      dismissSwitchToast();
-      switchToastRef.current = toast.message(t("permissions.switched", { mode: label }), {
-        durationMs: SWITCH_TOAST_MS,
-        action: {
-          label: t("common.undo"),
-          onClick: () => {
-            if (currentRealSessionId() === realSessionId) undo();
-          },
+      offerPermissionUndo({
+        message: t("permissions.switched", { mode: label }),
+        undoLabel: t("common.undo"),
+        onUndo: () => {
+          if (currentRealSessionId() === realSessionId) undo();
         },
+        ...(request ? { request } : {}),
       });
     },
     [
       applyToSession,
-      dismissSwitchToast,
       connectionState,
       isPlanActive,
-      mode,
       realSessionId,
       setPendingPermissionMode,
-      source,
+      shownMode,
+      shownSource,
       t,
     ],
   );
@@ -697,7 +683,7 @@ export const PermissionPicker = memo(function PermissionPicker({
               Boolean(supportedPermissionModes) && !supportedPermissionModes!.includes(opt.id);
             const fromSettings =
               opt.id === settingsMode &&
-              (!isControlled && source === "settings" ? true : !selected);
+              (!isControlled && shownSource === "settings" ? true : !selected);
 
             const optionBtn = (
               <button

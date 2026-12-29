@@ -7,9 +7,9 @@ import {
   APPROVAL_BLOCKING_OVERLAY_SELECTOR,
   approvalRequiresClick,
   type DecisionSurface,
+  hasUnsentDraft,
   intentKeyForKind,
   parseApprovalInfo,
-  UNSENT_DRAFT_SELECTOR,
   resolveApprovalShortcut,
 } from "../../lib/approval-display.ts";
 import { useLayoutMode } from "../../lib/layout-mode.ts";
@@ -256,7 +256,7 @@ export const DecisionDock = memo(function DecisionDock({
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const inComposer = Boolean(target?.closest("[data-composer-dropzone]"));
-      const hasDraft = document.querySelector(UNSENT_DRAFT_SELECTOR) !== null;
+      const hasDraft = hasUnsentDraft();
       const decision = resolveApprovalShortcut(e, {
         hasBlockingOverlay: document.querySelector(APPROVAL_BLOCKING_OVERLAY_SELECTOR) !== null,
         inEditable: Boolean(target?.closest("input, textarea, [contenteditable='true']")),

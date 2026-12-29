@@ -35,9 +35,15 @@ describe("resolveApprovalShortcut", () => {
     });
   });
 
-  it("requires a click for merges and high-risk operations only", () => {
+  it("requires a click for merges, high-risk operations and approvals reserved for the user", () => {
     expect(approvalRequiresClick({ action: "bash", detail: { command: "rm -rf dist" } })).toBe(true);
     expect(approvalRequiresClick({ action: "Merge", detail: { kind: "merge-approval" } })).toBe(true);
+    expect(
+      approvalRequiresClick({ action: "bash", detail: { command: "ls", userOnly: true } }),
+    ).toBe(true);
+    expect(
+      approvalRequiresClick({ action: "bash", detail: { command: "ls", userOnly: false } }),
+    ).toBe(false);
     expect(approvalRequiresClick({ action: "bash", detail: { command: "ls" } })).toBe(false);
   });
 

@@ -202,6 +202,9 @@ describe("answering", () => {
     for (const [detail, button] of [
       [{ command: "rm -rf dist" }, /^Approve/],
       [merge, /^Approve merge/],
+      // Incomplete, so the generic card shows it.
+      [{ kind: "merge-approval", rules: ["touches CI"] }, /^Approve/],
+      [{ command: "ls", userOnly: true }, /^Approve/],
     ] as const) {
       const item = approval("risky", "s1", detail);
       render(
@@ -210,6 +213,8 @@ describe("answering", () => {
         </TooltipProvider>,
       );
       expect(screen.getByText(/Shortcuts can't approve it/)).toBeTruthy();
+      const keys = [...document.querySelectorAll("kbd")].map((kbd) => kbd.textContent);
+      expect(keys.filter((key) => key !== "Esc")).toEqual([]);
       expect(document.activeElement).toBe(document.body);
       for (const mods of [{}, { shiftKey: true }, { ctrlKey: true }, { metaKey: true, shiftKey: true }]) {
         fireEvent.keyDown(document.body, { key: "Enter", ...mods });

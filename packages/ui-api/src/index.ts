@@ -205,9 +205,10 @@ export interface CommandMetadata {
    */
   readonly automationAction?: boolean;
   /**
-   * Running the command has effects that are hard to undo: it deletes, clears, resets or stops
-   * something, or starts work that cannot be taken back. Interactive UIs that can run it ask for
-   * confirmation first; the CLI and RPC behavior is unchanged.
+   * Interactive UIs ask for confirmation before they run the command; the CLI and RPC behavior is
+   * unchanged. Set it when the effects are hard to undo (it deletes, clears, resets or stops
+   * something, or starts work that cannot be taken back), and when it lowers protection or widens
+   * access, even if it can be switched back.
    */
   readonly destructive?: boolean;
 }

@@ -3,6 +3,7 @@ import { Bot, ExternalLink, MessageSquareReply, MoreHorizontal, ShieldAlert } fr
 import { type KeyboardEvent, memo, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  approvalRequiresClick,
   type DecisionSurface,
   intentKeyForKind,
   parseApprovalInfo,
@@ -184,8 +185,8 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
       : info.risk === "sensitive"
         ? "var(--warning)"
         : toolKindColorVar(info.classified.kind);
-  // Shortcuts only reach the docked card, and never allow a high-risk operation.
-  const allowByShortcut = surface === "docked" && info.risk !== "high";
+  // Shortcuts only reach the docked card, and never allow what needs a click.
+  const allowByShortcut = surface === "docked" && !approvalRequiresClick(item);
 
   return (
     <div

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../src/i18n/index.ts";
 import { CommandPalette } from "../src/components/CommandPalette.tsx";
 import { getCoreClient, useSessionStore } from "../src/store/session-store.ts";
+import { offerPermissionUndo } from "../src/store/permission-switch-store.ts";
 import { useToastStore } from "../src/store/toast-store.ts";
 
 const COMMANDS = [
@@ -99,5 +100,23 @@ describe("Core commands in the palette", () => {
     expect(writeText).toHaveBeenLastCalledWith("mira notification clearLog");
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("withdraws the Undo of an earlier permission switch when a mode is picked here", async () => {
+    const session = { id: "s1", runtimeId: "pi", cwd: "/repo", status: "idle", createdAt: 1 };
+    useSessionStore.setState({
+      activeSessionId: "s1",
+      sessions: [session],
+      sessionsById: { s1: session },
+    } as never);
+    const onUndo = vi.fn();
+    offerPermissionUndo({ message: "Permission mode: Auto", undoLabel: "Undo", onUndo });
+    const offer = useToastStore.getState().items[0]!;
+    const row = await search("turbo", "Auto-allow all tools and commands (safety guard still applies).");
+    fireEvent.click(row);
+    expect(useToastStore.getState().items.filter((t) => t.action && !t.closing)).toEqual([]);
+    offer.action!.onClick();
+    expect(onUndo).not.toHaveBeenCalled();
+    useSessionStore.setState({ activeSessionId: null, sessions: [], sessionsById: {} });
   });
 });

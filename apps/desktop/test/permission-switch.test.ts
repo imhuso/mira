@@ -45,7 +45,10 @@ describe("switchSessionPermission", () => {
       "session.setPermissionMode",
       "session.plan.off",
     ]);
-    expect(res).toEqual({ state: { plan: false, mode: "auto", source: "session" } });
+    expect(res).toEqual({
+      before: planning,
+      state: { plan: false, mode: "auto", source: "session" },
+    });
   });
 
   it("puts the mode back when leaving the plan fails", async () => {
@@ -92,7 +95,7 @@ describe("switchSessionPermission", () => {
       { plan: false, mode: "review" },
     );
     expect((await first).state).toEqual(idle);
-    expect((await second).state).toEqual(idle);
+    expect(await second).toMatchObject({ before: idle, state: idle });
     expect(calls).toEqual(["auto", "review"]);
   });
 });

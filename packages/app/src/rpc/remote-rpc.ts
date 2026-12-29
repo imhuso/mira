@@ -47,6 +47,7 @@ export function registerRemoteRpcCommands(ctx: RpcContext): void {
     domain: "remote",
     action: "enable",
     kind: "command",
+    destructive: true,
     description:
       "Enable the remote WebSocket listener on the configured Tailscale or private network bind address",
     inputSchema: {

@@ -80,6 +80,7 @@ import {
   isDeepLinkLikeInput,
 } from "../lib/app-navigator.ts";
 import { useKeybindingsStore } from "../store/keybindings-store.ts";
+import { withdrawPermissionUndo } from "../store/permission-switch-store.ts";
 import { useOpenInStore } from "../store/open-in-store.ts";
 import { usePerfStore } from "../store/perf-store.ts";
 import {
@@ -313,6 +314,8 @@ export function CommandPalette({
   };
 
   const applyPermissionMode = (mode: PermissionMode) => {
+    // This choice is newer than the one an open Undo would revert.
+    withdrawPermissionUndo();
     const showPermissionError = (err: unknown) =>
       toast.error(formatUserError(err, t), { title: t("permissions.switchFailed") });
     if (activeSessionId && !isDraftSessionId(activeSessionId)) {

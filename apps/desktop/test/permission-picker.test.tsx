@@ -15,9 +15,14 @@ type Call = { name: string; payload: { sessionId: string; mode?: Mode } };
 const ALL_MODES: readonly Mode[] = ["review", "default", "auto", "turbo"];
 
 let core: Record<string, Mode>;
+let source: Record<string, "settings" | "session">;
 let calls: Call[];
 /** Runs inside every dispatch; throw or wait here to simulate Core. */
 let onDispatch: (call: Call) => Promise<void> | void;
+/** Runs after Core announced a change and before it answers the request. */
+let onAnnounced: (call: Call) => void;
+/** Whether `session.updated` reaches this window. */
+let announces: boolean;
 
 const session = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -26,9 +31,23 @@ const session = (id: string, extra: Record<string, unknown> = {}) => ({
   status: "idle",
   createdAt: 1,
   permissionMode: core[id],
+  permissionSource: source[id],
   planState: "off",
   ...extra,
 });
+
+/** What the store does with `session.updated`. */
+function announce(id: string, patch: Record<string, unknown>) {
+  act(() =>
+    useSessionStore.setState((s) => {
+      const next = { ...s.sessionsById[id]!, ...patch };
+      return {
+        sessions: s.sessions.map((x) => (x.id === id ? next : x)),
+        sessionsById: { ...s.sessionsById, [id]: next },
+      } as never;
+    }),
+  );
+}
 
 function show(modes: readonly Mode[], ...sessions: ReturnType<typeof session>[]) {
   useSessionStore.setState({
@@ -53,12 +72,38 @@ const shows = (label: string) => waitFor(() => expect(trigger()).toContain(label
 const toasts = () => useToastStore.getState().items.filter((t) => !t.closing);
 const undo = () => act(() => toasts().find((t) => t.action)!.action!.onClick());
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+const offersUndo = () => toasts().some((t) => t.action);
+const failed = () => toasts().some((t) => t.tone === "error");
+
+async function pick(name: RegExp) {
+  fireEvent.click(screen.getByRole("button"));
+  fireEvent.click(await screen.findByRole("option", { name }));
+}
+
+/** Keeps requests for `mode` waiting until the returned function lets them fail. */
+function holdMode(mode: Mode) {
+  let fail: ((err: Error) => void) | undefined;
+  onDispatch = (call) =>
+    call.payload.mode === mode
+      ? new Promise<void>((_, reject) => {
+          fail = reject;
+        })
+      : undefined;
+  return async () => {
+    await waitFor(() => expect(fail).toBeTypeOf("function"));
+    await act(async () => fail!(new Error("late")));
+    await settle();
+  };
+}
 
 beforeEach(() => {
   vi.stubGlobal("navigator", { platform: "Win32", userAgent: "Windows", language: "en-US" });
   core = { s1: "default", s2: "review" };
+  source = { s1: "session", s2: "session" };
   calls = [];
   onDispatch = () => {};
+  onAnnounced = () => {};
+  announces = true;
   useToastStore.setState({ items: [] });
   useKeybindingsStore.setState({ bindings: { ...DEFAULT_KEYBINDINGS } });
   vi.spyOn(getCoreClient(), "query").mockImplementation((async (q: {
@@ -66,12 +111,28 @@ beforeEach(() => {
     params: { sessionId: string };
   }) =>
     q.name === "session.get"
-      ? { permissionMode: core[q.params.sessionId], permissionSource: "session" }
+      ? {
+          permissionMode: core[q.params.sessionId],
+          permissionSource: source[q.params.sessionId],
+        }
       : { value: "default" }) as never);
   vi.spyOn(getCoreClient(), "dispatch").mockImplementation((async (call: Call) => {
     calls.push(call);
     await onDispatch(call);
-    if (call.payload.mode) core[call.payload.sessionId] = call.payload.mode;
+    const { sessionId, mode } = call.payload;
+    if (mode) {
+      core[sessionId] = mode;
+      source[sessionId] = "session";
+    }
+    if (announces) {
+      announce(
+        sessionId,
+        mode
+          ? { permissionMode: mode, permissionSource: "session" }
+          : { planState: call.name === "session.plan.on" ? "planning" : "off" },
+      );
+    }
+    onAnnounced(call);
     return {};
   }) as never);
 });
@@ -196,5 +257,130 @@ describe("permission switch failures", () => {
     await settle();
     expect(trigger()).toContain("Request Review");
     expect(toasts().some((t) => t.tone === "error")).toBe(true);
+  });
+
+  it("reports a failed mode although a plan was picked after it, and keeps that plan's Undo", async () => {
+    const failAuto = holdMode("auto");
+    show(ALL_MODES, session("s1"));
+    await shows("Default");
+    press();
+    await shows("Auto");
+    await pick(/Plan/);
+    await failAuto();
+    expect(failed()).toBe(true);
+    expect(toasts().filter((t) => t.action).map((t) => t.message).join()).toContain("Plan");
+    await shows("Plan");
+
+    undo();
+    await shows("Default");
+    await settle();
+    expect(core.s1).toBe("default");
+    expect(calls.at(-1)?.name).toBe("session.plan.off");
+  });
+
+  it("undoes to what Core held, not to a mode that never applied", async () => {
+    const failAuto = holdMode("auto");
+    show(ALL_MODES, session("s1"));
+    await shows("Default");
+    press();
+    await shows("Auto");
+    await pick(/Request Review/);
+    await failAuto();
+    await waitFor(() => expect(core.s1).toBe("review"));
+    await settle();
+    undo();
+    await shows("Default");
+    await waitFor(() => expect(core.s1).toBe("default"));
+  });
+
+  it("goes back to the default from settings when the choice made before the session fails", async () => {
+    source.s1 = "settings";
+    onDispatch = () => {
+      throw new Error("nope");
+    };
+    show(ALL_MODES);
+    act(() => useSessionStore.setState({ pendingPermissionMode: "auto" }));
+    await shows("Auto");
+    const created = session("s1");
+    act(() =>
+      useSessionStore.setState({
+        activeSessionId: "s1",
+        sessions: [created],
+        sessionsById: { s1: created },
+        pendingPermissionMode: null,
+      } as never),
+    );
+    await waitFor(() => expect(failed()).toBe(true));
+    await shows("Default");
+    await settle();
+    fireEvent.click(screen.getByRole("button"));
+    const option = await screen.findByRole("option", { name: /^Default/ });
+    expect(option.textContent).toContain("From settings");
+  });
+});
+
+describe("permission changes from elsewhere", () => {
+  it("ignores an answer that was asked for before a switch settled", async () => {
+    announces = false;
+    let finish!: () => void;
+    onDispatch = () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    show(ALL_MODES, session("s1"));
+    await shows("Default");
+    await settle();
+    press();
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+
+    const answers: (() => void)[] = [];
+    const query = vi.mocked(getCoreClient().query);
+    const answerNow = query.getMockImplementation()!;
+    query.mockImplementation(((q: { name: string }) => {
+      const answer = answerNow(q as never);
+      if (q.name !== "session.get") return answer;
+      return new Promise((resolve) => {
+        answers.push(() => resolve(answer));
+      });
+    }) as never);
+    act(() => useSessionStore.setState({ connectionState: "disconnected" } as never));
+    act(() => useSessionStore.setState({ connectionState: "connected" } as never));
+    expect(answers).toHaveLength(1);
+
+    await act(async () => finish());
+    await settle();
+    await act(async () => answers[0]!());
+    await settle();
+    expect(trigger()).toContain("Auto");
+    expect(core.s1).toBe("auto");
+  });
+
+  it("keeps the Undo through its own echo and unrelated updates, and drops it for a newer choice", async () => {
+    show(ALL_MODES, session("s1"));
+    await shows("Default");
+    press();
+    await shows("Auto");
+    await settle();
+    announce("s1", { title: "Renamed" });
+    expect(offersUndo()).toBe(true);
+
+    core.s1 = "review";
+    announce("s1", { permissionMode: "review" });
+    await shows("Request Review");
+    expect(offersUndo()).toBe(false);
+  });
+
+  it("shows a choice made elsewhere while a switch was still being answered", async () => {
+    onAnnounced = () => {
+      core.s1 = "review";
+      announce("s1", { permissionMode: "review" });
+    };
+    show(ALL_MODES, session("s1"));
+    await shows("Default");
+    press();
+    await settle();
+    await shows("Request Review");
+    expect(offersUndo()).toBe(false);
+    expect(failed()).toBe(false);
   });
 });

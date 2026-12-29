@@ -28,6 +28,7 @@ import { toast } from "../store/toast-store.ts";
 import {
   APPROVAL_BLOCKING_OVERLAY_SELECTOR,
   approvalRequiresClick,
+  hasUnsentDraft,
   resolveApprovalShortcut,
 } from "../lib/approval-display.ts";
 import {
@@ -1961,12 +1962,13 @@ export const Composer = memo(function Composer() {
         const hasBlockingOverlay =
           settingsOpen ||
           document.querySelector(APPROVAL_BLOCKING_OVERLAY_SELECTOR) !== null;
+        const hasDraft = composerHasDraft || hasUnsentDraft();
         const approvalDecision = resolveApprovalShortcut(e, {
           hasBlockingOverlay,
           inEditable: true,
           inComposer: true,
-          inEmptyComposer: !composerHasDraft,
-          hasDraft: composerHasDraft,
+          inEmptyComposer: !hasDraft,
+          hasDraft,
           clickRequired: approvalRequiresClick(dockedApproval),
         });
         if (approvalDecision) {

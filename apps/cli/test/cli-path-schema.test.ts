@@ -107,11 +107,13 @@ describe("CLI command inputSchema path format declarations", () => {
       }
       expect(undeclared).toEqual([]);
 
-      // Commands the palette runs on a single Enter must ask first when they are hard to undo.
+      // Commands the palette runs on a single Enter must ask first when they are hard to undo,
+      // lower protection or widen access.
       // Adding one here means checking what it does with an empty payload.
       expect(commands.filter((c) => c.destructive).map((c) => c.id)).toEqual([
         "agents.killAll",
         "agents.stopAll",
+        "automation.pauseAll",
         "automation.prune",
         "browser.close",
         "cli.uninstall",
@@ -129,6 +131,7 @@ describe("CLI command inputSchema path format declarations", () => {
         "privacy.model.remove",
         "privacy.record.clear",
         "remote.disable",
+        "remote.enable",
         "runtime.restart",
         "session.clean",
         "shortcut.reset",
@@ -136,6 +139,7 @@ describe("CLI command inputSchema path format declarations", () => {
         "team.plan.clear",
         "team.profile.reset",
         "team.rigor.raise",
+        "unattended.on",
         "update.install",
         "update.switchNow",
         "workspace.setDefaultOpenApp",

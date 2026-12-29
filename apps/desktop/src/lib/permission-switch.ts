@@ -44,6 +44,8 @@ export interface PermissionTarget {
 }
 
 export interface PermissionSwitchResult {
+  /** What Core held when the switch had its turn; an earlier one may have failed by then. */
+  readonly before: PermissionState;
   /** What Core is known to hold afterwards, whether or not the switch worked. */
   readonly state: PermissionState;
   readonly error?: unknown;
@@ -108,10 +110,10 @@ async function applyTarget(
           // Could not be reverted: keep reporting what Core really holds.
         }
       }
-      return { state, error };
+      return { before: from, state, error };
     }
   }
-  return { state };
+  return { before: from, state };
 }
 
 const tails = new Map<string, Promise<PermissionState>>();

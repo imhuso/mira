@@ -21,7 +21,7 @@ const DANGEROUS_PATTERNS: readonly RegExp[] = [
   command(String.raw`(?:shutdown|reboot|halt|poweroff)${END}`),
   // Git history and uncommitted work
   command(
-    String.raw`git\s(?:${REST}\s)?push\s(?:${REST}\s)?(?:--force[\w-]*|-[a-zA-Z]*[fd][a-zA-Z]*${END}|--delete|--mirror|\+\S)`,
+    String.raw`git\s(?:${REST}\s)?push\s(?:${REST}\s)?(?:--force[\w-]*|-[a-zA-Z]*[fd][a-zA-Z]*${END}|--delete|--mirror|["']?[+:]\S)`,
   ),
   command(String.raw`git\s(?:${REST}\s)?reset\s(?:${REST}\s)?--hard${END}`),
   command(String.raw`git\s(?:${REST}\s)?clean\s(?:${REST}\s)?(?:-[a-zA-Z]*f[a-zA-Z]*|--force)${END}`),
@@ -39,14 +39,32 @@ const DANGEROUS_PATTERNS: readonly RegExp[] = [
   command(String.raw`(?:docker|podman)\s(?:${REST}\s)?(?:prune|push)${END}`),
   command(String.raw`(?:kubectl|helm)\s(?:${REST}\s)?(?:delete|uninstall|push)${END}`),
   command(String.raw`(?:terraform|tofu|pulumi)\s(?:${REST}\s)?(?:apply|destroy|up)${END}`),
-  // Publishing, deploying and merging
-  /(?:^|[\s/;&|(:"'])(?:publish|deploy)(?![\w-]*\.(?:md|txt|ya?ml|json)\b)(?=$|[\s:.;&|)"'-])/,
+  // Publishing and merging
   command(String.raw`(?:gem\s+push|twine\s+upload)${END}`),
   command(String.raw`(?:vercel|netlify)\s(?:${REST}\s)?--prod`),
   command(String.raw`(?:run|make|just)\s+release(?:$|[\s:;&|])`),
   command(String.raw`gh\s+release\s+(?:create|delete|edit|upload)${END}`),
   command(String.raw`(?:git|gh|glab)\s(?:${REST}\s)?merge${END}`),
 ];
+
+/** Also matches the words in file names and search terms, so read-only commands are left out. */
+const RELEASE_WORD =
+  /(?:^|[\s/;&|(:"'])(?:publish|deploy)(?![\w-]*\.(?:md|txt|ya?ml|json)\b)(?=$|[\s:.;&|)"'-])/;
+
+const READ_ONLY_COMMAND =
+  /^(?:(?:cat|head|tail|wc|ls|stat|file|e?grep|rg|cd|pwd)(?!\S)(?!.*\s--pre\b)|git\s+(?:-C\s+\S+\s+)?(?:show|log|diff|blame|status|ls-files)(?!\S))/;
+
+/** Whether every command in the text only reads. Anything it cannot tell counts as no. */
+function isReadOnly(text: string): boolean {
+  if (text.includes("\\")) return false;
+  const unquoted = text.replace(/'[^'\n]*'|"[^"$`\n]*"/g, "_");
+  if (/["'`$(){}<>]/.test(unquoted)) return false;
+  return unquoted
+    .split(/[;&|\n]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .every((part) => READ_ONLY_COMMAND.test(part));
+}
 
 export type ShellConfirmReason = "dangerous" | "multiline";
 
@@ -60,6 +78,11 @@ export type ShellConfirmReason = "dangerous" | "multiline";
  */
 export function shellConfirmReason(shellCommand: string): ShellConfirmReason | null {
   const text = shellCommand.trim();
-  if (DANGEROUS_PATTERNS.some((re) => re.test(text))) return "dangerous";
+  if (
+    DANGEROUS_PATTERNS.some((re) => re.test(text)) ||
+    (RELEASE_WORD.test(text) && !isReadOnly(text))
+  ) {
+    return "dangerous";
+  }
   return /[\r\n]/.test(text) ? "multiline" : null;
 }

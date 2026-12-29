@@ -1045,6 +1045,7 @@ export function registerAutomationRpcCommands(ctx: RpcContext): void {
     action: "pauseAll",
     aliases: ["pause-all"],
     kind: "command",
+    destructive: true,
     description: "Pause all scheduled automations globally",
     inputSchema: { type: "object", properties: {} },
     handler: () => ctx.automations.setPausedAll(true),

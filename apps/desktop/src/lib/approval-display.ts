@@ -192,8 +192,15 @@ export type DecisionSurface = "docked" | "inline" | "sheet";
 export const APPROVAL_BLOCKING_OVERLAY_SELECTOR =
   '[data-blocking-overlay="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], .cm-panel.cm-search';
 
-/** Marks a field that holds unsent text, so Escape does not deny while the user is writing. */
-export const UNSENT_DRAFT_SELECTOR = '[data-has-draft="true"]';
+const UNSENT_DRAFT_SELECTOR = '[data-has-draft="true"]';
+
+/**
+ * Whether a field on screen (the composer or a card's reply field) holds unsent text, so Escape
+ * does not deny while the user is writing.
+ */
+export function hasUnsentDraft(): boolean {
+  return document.querySelector(UNSENT_DRAFT_SELECTOR) !== null;
+}
 
 export type ApprovalShortcutResult =
   | { readonly kind: "allow"; readonly scope: "once" | "session" }
@@ -230,14 +237,18 @@ export interface ApprovalShortcutContext {
 }
 
 /**
- * Merging and high-risk operations are only allowed by using the button on the card, never by a
- * global shortcut that also fires when the user meant something else.
+ * Merges, high-risk operations and approvals reserved for the user (`detail.userOnly`, set by the
+ * hard gate in Core) are only allowed by using the button on the card, never by a global shortcut
+ * that also fires when the user meant something else.
  */
 export function approvalRequiresClick(item: {
   readonly action: string;
   readonly detail: unknown;
 }): boolean {
-  if (isRecord(item.detail) && item.detail.kind === "merge-approval") return true;
+  const { detail } = item;
+  if (isRecord(detail) && (detail.kind === "merge-approval" || detail.userOnly === true)) {
+    return true;
+  }
   return parseApprovalInfo(item.action, item.detail).risk === "high";
 }
 
