@@ -490,7 +490,7 @@ export function formatAvailableRolesDescription(
   if (active.length === 0) return "";
   const lines = active.map((r) => {
     const flags: string[] = [];
-    if (r.readOnly) flags.push("read-only");
+    if (r.readOnly) flags.push("read-only: no bash, no workspace writes");
     if (r.blocking) flags.push("blocking");
     if (
       r.tools &&
