@@ -824,22 +824,21 @@ export const InspectorPanel = memo(function InspectorPanel({
     [openSkills, tab],
   );
 
+  const inlineOpenSeqRef = useRef(0);
   const openFileInline = useCallback(
-    (req: {
-      readonly path: string;
-      readonly startLine?: number;
-      readonly endLine?: number;
-    }) => {
+    (req: OpenFileRequest) => {
       const normKey = toWorkspaceRelativePath(req.path, effectiveCwd);
+      // Negative so it never equals a nonce from `requestOpenFile`; a repeated click lands again.
+      inlineOpenSeqRef.current -= 1;
+      const entry: OpenFileRequest = {
+        ...req,
+        path: normKey,
+        nonce: inlineOpenSeqRef.current,
+      };
       setOpenFiles((prev) => {
         const idx = prev.findIndex(
           (f) => toWorkspaceRelativePath(f.path, effectiveCwd) === normKey,
         );
-        const entry: OpenFileRequest = {
-          path: normKey,
-          ...(req.startLine !== undefined ? { startLine: req.startLine } : {}),
-          ...(req.endLine !== undefined ? { endLine: req.endLine } : {}),
-        };
         if (idx !== -1) {
           const copy = [...prev];
           copy[idx] = entry;
