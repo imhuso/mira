@@ -6913,6 +6913,7 @@
       "approvals": "审批与系统"
     },
     "items": {
+      "findInThread": "在当前对话中查找",
       "pinThread": "置顶 / 取消置顶当前会话",
       "archiveThread": "归档当前会话",
       "sendOrNewline": "发送 / 换行",
@@ -6928,6 +6929,18 @@
       "denyApproval": "审批：拒绝",
       "holdToQuit": "退出应用"
     }
+  },
+  "threadFind": {
+    "label": "在对话中查找",
+    "placeholder": "在对话中查找",
+    "count": "{{current}}/{{total}}",
+    "noMatches": "无结果",
+    "previous": "上一处",
+    "next": "下一处",
+    "close": "关闭查找",
+    "loadingOlder": "正在查找更早的消息…",
+    "loadFailed": "更早的消息没能加载出来",
+    "retry": "重试"
   },
   "teamMode": {
     "toggle": "切换团队模式"

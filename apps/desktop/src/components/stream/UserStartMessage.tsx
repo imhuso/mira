@@ -86,7 +86,7 @@ export function UserStartMessage({
               hideLabel={t("stream.startPrompt.hideInstructions")}
               triggerClassName="mx-2.5 mb-1 self-start px-1"
             >
-              <div className={START_DETAILS_CLASS}>
+              <div data-find-unit={`${messageId}:instructions`} className={START_DETAILS_CLASS}>
                 <MarkdownContent
                   content={instructions}
                   cwd={cwd}
@@ -100,6 +100,7 @@ export function UserStartMessage({
         {extraPrompt && (
           <div
             data-testid="start-extra-prompt"
+            data-find-unit={`${messageId}:extra`}
             className={`max-w-full rounded-[16px] bg-[var(--user-bubble)] px-3.5 py-2 leading-[1.55] break-words [overflow-wrap:anywhere] whitespace-pre-wrap text-[var(--fg)] select-text ${textSizeClass}`}
           >
             <InlineRichText text={extraPrompt} cwd={cwd} mode="prose" />

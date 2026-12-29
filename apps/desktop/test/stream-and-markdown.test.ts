@@ -811,7 +811,7 @@ describe("chronological message segments & rich stream rendering", () => {
           thinking: "Brief thought",
           toolCalls: [],
           segments: [
-            { kind: "thinking", id: "th-1ms", text: "Brief thought", startedAt: 1000, endedAt: 1001 },
+            { kind: "thinking", id: "th-fast", text: "Brief thought", startedAt: 1000, endedAt: 1001 },
             { kind: "text", id: "tx-1", text: "Done." },
           ],
           changedFiles: [],

@@ -6913,6 +6913,7 @@
       "approvals": "Approvals & System"
     },
     "items": {
+      "findInThread": "Find in current thread",
       "pinThread": "Pin / unpin current thread",
       "archiveThread": "Archive current thread",
       "sendOrNewline": "Send / new line",
@@ -6928,6 +6929,18 @@
       "denyApproval": "Approval: deny",
       "holdToQuit": "Quit app"
     }
+  },
+  "threadFind": {
+    "label": "Find in thread",
+    "placeholder": "Find in thread",
+    "count": "{{current}}/{{total}}",
+    "noMatches": "No results",
+    "previous": "Previous match",
+    "next": "Next match",
+    "close": "Close search",
+    "loadingOlder": "Searching earlier messages…",
+    "loadFailed": "Couldn't load earlier messages",
+    "retry": "Try again"
   },
   "teamMode": {
     "toggle": "Toggle Team Mode"
