@@ -1,3 +1,6 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createKernel, type Kernel } from "@mira/kernel";
 import type {
@@ -25,7 +28,9 @@ import {
 } from "../src/agent-scheduler.ts";
 import {
   AgentService,
+  CoreRpcRouter,
   DEFAULT_TEAM_PARITY_CONFIG,
+  MiraConfigStore,
   RoleRegistry,
   SessionInboxService,
   SessionService,
@@ -464,6 +469,61 @@ function waitForAgentSettled(
 }
 
 describe("Core restart recovery for subagents", () => {
+  it.each([true, false])("starts no work during a startup check (probe: %s)", async (probe) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-probe-"));
+    const store1 = createSnapshottableStore();
+    const core1 = createCoreInstance(store1, { holdChildIds: true, idPrefix: "rt1_", maxConcurrent: 1 });
+    try {
+      const parent = await core1.sessions.createSession({ cwd: dir });
+      const { agents: spawned } = await core1.agents.spawn({
+        parentSessionId: parent.id,
+        tasks: [
+          { agent: "scout", name: "running", task: "Read README" },
+          { agent: "scout", name: "queued", task: "Read LICENSE" },
+        ],
+      });
+      expect(spawned.map((a) => a.status)).toEqual(["running", "queued"]);
+      const store2 = store1.snapshot();
+      await store2.inbox!.insert({
+        sessionId: parent.id,
+        kind: "system.notice",
+        sourceId: "test",
+        payload: { title: "Notice", body: "Wake up" },
+      });
+
+      const kernel = createKernel();
+      const rt = makeInspectableRuntime({ idPrefix: "rt2_" });
+      kernel.services.register("store", store2);
+      kernel.services.register("runtime", rt.runtime);
+      kernel.services.register("capabilities", makeTestCapabilities(), "test");
+      kernel.services.register("config.mira", new MiraConfigStore(path.join(dir, "config.yml")), "core");
+      const sessions = new SessionService(kernel);
+      await sessions.hydrateFromStore();
+      const router = new CoreRpcRouter(kernel, sessions, undefined, undefined, {
+        headless: true,
+        probe,
+      });
+      try {
+        await router.waitForHydration();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(rt.prompts).toEqual([]);
+        // The next real Core still finds the work to continue.
+        for (const agent of spawned) {
+          expect((await store2.agents!.get(agent.id))?.status).toBe(agent.status);
+        }
+        expect(await store2.inbox!.listAllPending()).toHaveLength(1);
+      } finally {
+        await router.dispose();
+        await sessions.disposeAll();
+      }
+    } finally {
+      core1.inbox.dispose();
+      core1.agents.dispose();
+      await core1.sessions.disposeAll();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("Case 1: SIGKILL within 300ms debounce window with never-prompted parent recovers child & preserves restrictions", async () => {
     const store1 = createSnapshottableStore();
     const core1 = createCoreInstance(store1, {

@@ -59,6 +59,8 @@ export {
   type CoreRunInfo,
 } from "./run-file.ts";
 
+const SELF_CHECK_DISPOSE_TIMEOUT_MS = 10_000;
+
 export interface ServeOptions {
   readonly configPath?: string;
   readonly miraConfigPath?: string;
@@ -75,6 +77,8 @@ export interface ServeOptions {
   readonly allowedOrigins?: readonly string[];
   /** One-shot headless CLI mode: disables auto-resume, automations scheduler, and plugin watcher. */
   readonly headless?: boolean;
+  /** Startup check on a copy of the data (implies `headless`): never starts or continues work. */
+  readonly probe?: boolean;
   /** Path to write runtime connection info (0600). Pass false to skip. */
   readonly runFilePath?: string | false;
   /** Path to SQLite state DB (defaults to ~/.mira/state.sqlite when listen=true; pass false to skip). */
@@ -108,6 +112,7 @@ export interface MiraCoreHandle {
 export async function startCore(
   options: ServeOptions = {},
 ): Promise<MiraCoreHandle> {
+  const headless = options.headless === true || options.probe === true;
   let ownedLock: CoreInstanceLock | null = null;
   if (typeof options.lockFilePath === "string") {
     ownedLock = tryAcquireCoreLock(options.lockFilePath);
@@ -325,7 +330,8 @@ export async function startCore(
     undefined,
     {
       ...(options.configPath ? { pluginsConfigPath: options.configPath } : {}),
-      ...(options.headless ? { headless: true } : {}),
+      ...(headless ? { headless: true } : {}),
+      ...(options.probe ? { probe: true } : {}),
       ...(options.daemonMode ? { daemonMode: options.daemonMode } : {}),
       startedAt,
       ...(options.requestSelfShutdown
@@ -348,7 +354,7 @@ export async function startCore(
   // and start resident upgrade confirmation / rollback notification hooks.
   let pruneStartupTimer: ReturnType<typeof setTimeout> | undefined;
   let prunePeriodicTimer: ReturnType<typeof setInterval> | undefined;
-  if (!options.headless) {
+  if (!headless) {
     router.daemon.startLifecycleChecks();
     router.update.start();
     sessions.triggerAutoResume();
@@ -578,11 +584,12 @@ async function main(argv: readonly string[]): Promise<void> {
   }
 
   if (selfCheck) {
+    const appMod = await import("@mira/app");
+    // The caller removes this directory if it has to kill the check.
     const tmpSelfCheckDir = fs.mkdtempSync(
-      path.join(os.tmpdir(), "mira-selfcheck-"),
+      path.join(os.tmpdir(), appMod.selfCheckDirPrefix(process.pid)),
     );
     try {
-      const appMod = await import("@mira/app");
       const sqliteMod = await import("@mira/store-sqlite");
       const realStorePath =
         storePathFlag ??
@@ -612,7 +619,7 @@ async function main(argv: readonly string[]): Promise<void> {
         configPath: dryRunPluginsConfigPath,
         miraConfigPath: dryRunMiraConfigPath,
         listen: false,
-        headless: true,
+        probe: true,
         runFilePath: false,
         storePath: dryRunStorePath,
       });
@@ -621,7 +628,11 @@ async function main(argv: readonly string[]): Promise<void> {
         .filter((p) => p.state === "active").length;
       const probePlugins = probeCore.kernel.listPlugins().length;
       const probeApiVersion = probeCore.kernel.apiVersion;
-      await probeCore.dispose();
+      // The new version has started, which is what this checks; slow cleanup must not fail it.
+      await Promise.race([
+        probeCore.dispose(),
+        new Promise((resolve) => setTimeout(resolve, SELF_CHECK_DISPOSE_TIMEOUT_MS)),
+      ]);
       fs.rmSync(tmpSelfCheckDir, { recursive: true, force: true });
       fs.writeSync(
         1,
@@ -649,9 +660,8 @@ async function main(argv: readonly string[]): Promise<void> {
           error: msg,
         }),
       );
-      process.exit(1);
-    } finally {
       fs.rmSync(tmpSelfCheckDir, { recursive: true, force: true });
+      forceExitNow(1);
     }
   }
 

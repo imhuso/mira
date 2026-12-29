@@ -177,6 +177,7 @@ export {
   DEFAULT_MIRA_CORE_VERSION,
   DaemonError,
   DaemonService,
+  selfCheckDirPrefix,
   resolveDefaultCoreCommit,
   resolveDefaultCoreVersion,
   type DaemonClock,
