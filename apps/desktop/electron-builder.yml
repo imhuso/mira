@@ -4,6 +4,9 @@ executableName: mira-desktop
 copyright: Copyright © The Mira authors
 asar: true
 npmRebuild: false
+# Leave all other fuses at their Electron defaults (INHERIT).
+electronFuses:
+  enableCookieEncryption: true
 protocols:
   - name: dev.mira.desktop.deeplink
     role: Viewer

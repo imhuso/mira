@@ -29,3 +29,5 @@ Close the profile's tabs first. For a project profile, run the command in the pr
 Each profile keeps separate sign-ins, and so does each browser: signing in to a profile in one browser does not sign it in to the other. After switching you may need to sign in again.
 
 The first time a profile that was used in an external browser opens in the embedded one, Mira tries once to bring its sign-ins over. If that fails, Settings shows a notice on the profile; choose **Sign in again**. Some sites ask you to sign in again even when the data was brought over.
+
+Packaged desktop apps encrypt saved cookies on disk using your operating system's credential storage. Depending on the system, it may ask for permission to access that storage.
