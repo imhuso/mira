@@ -28,6 +28,7 @@ import {
 import type { InFlightStartTracker } from "./claim-reclaim.ts";
 import type { IssueBoardSettings } from "./config.ts";
 import { ISSUE_BOARD_DEFAULT_LIMIT, ISSUE_BOARD_PAGE_ID } from "./config.ts";
+import { fallbackIssueBoardT, type IssueBoardTranslate } from "./i18n.ts";
 import { checkIssuePathOverlap } from "./paths.ts";
 import { ISSUE_BOARD_PROMPT_LOCALES } from "./locales.ts";
 import type { IssueProviderSource } from "./registry.ts";
@@ -185,14 +186,17 @@ function normalizeBlockerRefs(raw: unknown): IssueBlockerRef[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
-function formatBlockerList(blockers: readonly IssueBlockerRef[]): string {
+function formatBlockerList(
+  blockers: readonly IssueBlockerRef[],
+  t: IssueBoardTranslate,
+): string {
   return blockers
     .map((blocker) =>
       blocker.title
         ? `${formatIssueKeyLabel(blocker.id)} ${blocker.title}`
         : formatIssueKeyLabel(blocker.id),
     )
-    .join("、");
+    .join(t("common.listSeparator"));
 }
 
 const NON_RETRYABLE_BIND_CODES: ReadonlySet<ClaimErrorCode> = new Set([
@@ -257,12 +261,13 @@ async function bindSessionWithRetry(
   sessionId: string,
   expectedClaim: ClaimRecord,
 ): Promise<BridgedClaimResult> {
+  const t = context.t ?? fallbackIssueBoardT;
   const retryDelays = context.bindRetryDelaysMs ?? DEFAULT_BIND_RETRY_DELAYS_MS;
   let lastResult: BridgedClaimResult = {
     ok: false,
     mode: target.mechanism,
     code: "claim_error",
-    message: "绑定认领锁失败",
+    message: t("claim.bindFailed"),
   };
   for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
     lastResult = await bindSessionWithBridge(
@@ -314,12 +319,13 @@ async function stopSessionAfterBindFailure(
   context: IssueStartContext,
   sessionId: string,
 ): Promise<StopSessionRollbackResult> {
+  const t = context.t ?? fallbackIssueBoardT;
   const abortFn = context.app.sessions.abort;
   if (typeof abortFn !== "function") {
     return {
       stopped: false,
       archived: false,
-      error: "当前宿主缺少停止会话能力（abort 缺失）",
+      error: t("start.abortUnsupported"),
     };
   }
   const retryDelays =
@@ -335,7 +341,7 @@ async function stopSessionAfterBindFailure(
       });
       const snap = context.app.sessions.get(sessionId);
       if (snap?.status === "running") {
-        lastErr = "中止后会话仍处于运行状态";
+        lastErr = t("start.sessionStillRunning");
       } else {
         stopped = true;
         break;
@@ -351,7 +357,7 @@ async function stopSessionAfterBindFailure(
     return {
       stopped: false,
       archived: false,
-      error: lastErr ?? "停止会话失败",
+      error: lastErr ?? t("start.stopFailed"),
     };
   }
   let archived = false;
@@ -396,7 +402,7 @@ async function releaseOwnedClaim(
     return {
       ok: false,
       released: false,
-      message: res.message || "释放认领锁失败",
+      message: res.message || (context.t ?? fallbackIssueBoardT)("claim.releaseFailed"),
     };
   } catch (err) {
     return {
@@ -471,7 +477,7 @@ async function releaseClaimAfterBindFailure(
       ok: true,
       released: false,
       reassigned: true,
-      message: "认领锁已归他人持有，未改动新锁",
+      message: (context.t ?? fallbackIssueBoardT)("claim.reassignedUntouched"),
     };
   }
 
@@ -505,11 +511,17 @@ async function rollbackAfterBindFailure(
     readonly entries: readonly BindFailureRollbackEntry[];
   },
 ): Promise<{ readonly message: string }> {
+  const t = context.t ?? fallbackIssueBoardT;
   const stopRes = await stopSessionAfterBindFailure(context, options.sessionId);
   if (!stopRes.stopped) {
     // Do NOT release claims while the session may still be running, to prevent concurrent edits.
     return {
-      message: `${options.prefix}：${options.bindMessage}；停止会话 ${options.sessionId} 失败（${stopRes.error ?? "未知原因"}），请手动停止会话 ${options.sessionId}，为防并发冲突暂未释放认领锁`,
+      message: t("start.rollbackStopFailed", {
+        prefix: options.prefix,
+        bindMessage: options.bindMessage,
+        sessionId: options.sessionId,
+        error: stopRes.error ?? t("start.unknownReason"),
+      }),
     };
   }
 
@@ -519,7 +531,7 @@ async function rollbackAfterBindFailure(
   for (const entry of options.entries) {
     const res = await releaseClaimAfterBindFailure(context, entry, options.sessionId);
     if (!res.ok) {
-      failedReleases.push(`#${entry.key}（${res.message ?? "释放失败"}）`);
+      failedReleases.push(`#${entry.key} (${res.message ?? t("start.releaseFailedShort")})`);
     } else if (res.released) {
       releasedCount += 1;
     } else if (res.reassigned) {
@@ -529,16 +541,29 @@ async function rollbackAfterBindFailure(
 
   if (failedReleases.length > 0) {
     return {
-      message: `${options.prefix}（已停止会话 ${options.sessionId}，但认领锁未能释放：${failedReleases.join("；")}）：${options.bindMessage}`,
+      message: t("start.rollbackReleaseFailed", {
+        prefix: options.prefix,
+        sessionId: options.sessionId,
+        failures: failedReleases.join(t("common.semicolonSeparator")),
+        bindMessage: options.bindMessage,
+      }),
     };
   }
   if (releasedCount === 0 && reassignedCount > 0) {
     return {
-      message: `${options.prefix}（已停止会话 ${options.sessionId}，认领锁已归他人持有未改动）：${options.bindMessage}`,
+      message: t("start.rollbackReassigned", {
+        prefix: options.prefix,
+        sessionId: options.sessionId,
+        bindMessage: options.bindMessage,
+      }),
     };
   }
   return {
-    message: `${options.prefix}（已停止会话 ${options.sessionId} 并释放认领锁）：${options.bindMessage}`,
+    message: t("start.rollbackSuccess", {
+      prefix: options.prefix,
+      sessionId: options.sessionId,
+      bindMessage: options.bindMessage,
+    }),
   };
 }
 
@@ -724,6 +749,7 @@ export interface IssueStartContext {
   /** Retry backoff delays (ms) when stopping a started session after bind failure. */
   readonly stopRetryDelaysMs?: readonly number[];
   readonly onClaimChanged?: (provider: IssueProvider, scope: IssueScope, key: string, claim: boolean, holder: string) => Promise<void>;
+  readonly t?: IssueBoardTranslate;
 }
 
 interface ParsedModelSpec {
@@ -916,7 +942,10 @@ export function resolveClaimSessionId(
   }
 }
 
-export function defaultHolderName(settings: IssueBoardSettings): string {
+export function defaultHolderName(
+  settings: IssueBoardSettings,
+  t: IssueBoardTranslate = fallbackIssueBoardT,
+): string {
   const configured = settings.authorName.trim();
   if (configured) {
     return configured;
@@ -929,18 +958,19 @@ export function defaultHolderName(settings: IssueBoardSettings): string {
   } catch {
     // Fall back to a generic local name.
   }
-  return "本机用户";
+  return t("common.defaultHolder");
 }
 
 export async function startIssues(
   context: IssueStartContext,
   input: IssueStartInput,
 ): Promise<IssueStartResult> {
+  const t = context.t ?? fallbackIssueBoardT;
   const settings = context.settings();
   const options = resolveStartOptions(input, settings);
   const cwd = input.cwd?.trim();
   if (!cwd) {
-    throw new Error("缺少项目目录");
+    throw new Error(t("common.missingCwd"));
   }
   const scope: IssueScope = { cwd };
   const rawIds: string[] = [];
@@ -991,16 +1021,20 @@ export async function startIssues(
     ).filter((issue) => issue.blockingLabel);
     const heldText = held
       .slice(0, 5)
-      .map((issue) => `#${issue.ref.key.split("#").pop()}（${issue.blockingLabel}）`)
-      .join("、");
+      .map((issue) => `#${issue.ref.key.split("#").pop()} (${issue.blockingLabel})`)
+      .join(t("common.listSeparator"));
     return {
       ok: false,
       skipped: true,
       skipReason: "no_items",
       message:
         held.length > 0
-          ? `没有可开工的需求，${held.length} 个被标签拦下：${heldText}${held.length > 5 ? " 等" : ""}`
-          : "没有可开工的需求",
+          ? t("start.noReadyWithHeld", {
+              count: held.length,
+              held: heldText,
+              ellipsis: held.length > 5 ? t("start.moreEllipsis") : "",
+            })
+          : t("start.noReady"),
       tone: "info",
       data: { mode: options.mode, started: [], skipped: [] },
     };
@@ -1055,7 +1089,7 @@ export async function startIssues(
         id: detail.id,
         title: detail.title,
         skipReason: "issue_done",
-        message: `需求 #${detail.ref.key} 已完成，无需再开工`,
+        message: t("start.issueDone", { key: detail.ref.key }),
       });
       continue;
     }
@@ -1064,7 +1098,7 @@ export async function startIssues(
         id: detail.id,
         title: detail.title,
         skipReason: "not_ready",
-        message: `需求 #${detail.ref.key} 当前不可开工，已跳过`,
+        message: t("start.notReady", { key: detail.ref.key }),
       });
       continue;
     }
@@ -1089,7 +1123,10 @@ export async function startIssues(
           title: detail.title,
           skipReason: "blocked_by_dependencies",
           blockers: unfinished,
-          message: `需求 #${detail.ref.key} 还有未完成的依赖：${formatBlockerList(unfinished)}`,
+          message: t("start.openDependencies", {
+            key: detail.ref.key,
+            blockers: formatBlockerList(unfinished, t),
+          }),
         });
         continue;
       }
@@ -1101,6 +1138,7 @@ export async function startIssues(
         body: detail.body,
         cwd: resolvedScope.cwd,
         ...(input.paths ? { explicitPaths: input.paths } : {}),
+        t,
       });
       if (!overlap.ok) {
         skipped.push({
@@ -1149,7 +1187,7 @@ export async function startIssues(
             title: detail.title,
             skipReason,
             ...(blockers ? { blockers } : {}),
-            message: checked.message ?? `需求 #${detail.ref.key} 未通过开工检查`,
+            message: checked.message ?? t("start.checkFailed", { key: detail.ref.key }),
           });
           continue;
         }
@@ -1284,7 +1322,7 @@ export async function startIssues(
         );
         if (!bound.ok) {
           const rollback = await rollbackAfterBindFailure(context, {
-            prefix: "认领锁绑定会话失败",
+            prefix: t("start.bindPrefix"),
             bindMessage: bound.message,
             sessionId,
             entries: [
@@ -1352,7 +1390,7 @@ export async function startIssues(
     const message =
       skipped.length === 1 && firstSkip
         ? firstSkip.message
-        : `没有新开工的会话（跳过 ${skipped.length} 项）`;
+        : t("start.noneStartedSkipped", { count: skipped.length });
     const tone: "danger" | "warning" | "info" =
       skipReason === "claim_bind_failed"
         ? "danger"
@@ -1361,7 +1399,7 @@ export async function startIssues(
           : "warning";
     if (options.mode === "single" && firstSkip) {
       context.app.notify?.({
-        title: allIssueDone ? "无需开工" : "无法开工",
+        title: allIssueDone ? t("start.notifyDoneTitle") : t("start.notifyBlockedTitle"),
         message,
         tone,
         ...(allIssueDone
@@ -1383,8 +1421,12 @@ export async function startIssues(
   }
   const message =
     started.length === 1
-      ? `已开工需求 ${formatIssueKeyLabel(started[0]!.key)}`
-      : `已开工 ${started.length} 个需求${skipped.length > 0 ? `，跳过 ${skipped.length} 个` : ""}`;
+      ? t("start.startedOne", { key: formatIssueKeyLabel(started[0]!.key) })
+      : t("start.startedMany", {
+          count: started.length,
+          skippedSuffix:
+            skipped.length > 0 ? t("start.skippedSuffix", { count: skipped.length }) : "",
+        });
   const singleSessionId = started.length === 1 ? started[0]!.sessionId : undefined;
   return {
     ok: true,
@@ -1410,6 +1452,7 @@ async function startTeamSessionBatch(
     readonly holder: string;
   },
 ): Promise<IssueStartResult> {
+  const t = context.t ?? fallbackIssueBoardT;
   const { scope, providerId, targetIds, options, input, holder } = args;
   const skipped: SkippedIssueResult[] = [];
   const pending: {
@@ -1447,7 +1490,7 @@ async function startTeamSessionBatch(
           id: detail.id,
           title: detail.title,
           skipReason: "issue_done",
-          message: `需求 #${detail.ref.key} 已完成，无需再开工`,
+          message: t("start.issueDone", { key: detail.ref.key }),
         });
         continue;
       }
@@ -1476,7 +1519,10 @@ async function startTeamSessionBatch(
             title: detail.title,
             skipReason: "blocked_by_dependencies",
             blockers: unfinished,
-            message: `需求 #${detail.ref.key} 还有未完成的依赖：${formatBlockerList(unfinished)}`,
+            message: t("start.openDependencies", {
+              key: detail.ref.key,
+              blockers: formatBlockerList(unfinished, t),
+            }),
           });
           continue;
         }
@@ -1487,6 +1533,7 @@ async function startTeamSessionBatch(
           body: detail.body,
           cwd: resolvedScope.cwd,
           ...(input.paths ? { explicitPaths: input.paths } : {}),
+          t,
         });
         if (!overlap.ok) {
           skipped.push({
@@ -1539,7 +1586,7 @@ async function startTeamSessionBatch(
               title: detail.title,
               skipReason: mapCheckStartCodeToSkipReason(checked.code),
               ...(blockers ? { blockers } : {}),
-              message: checked.message ?? `需求 #${detail.ref.key} 未通过开工检查`,
+              message: checked.message ?? t("start.checkFailed", { key: detail.ref.key }),
             });
             continue;
           }
@@ -1614,7 +1661,7 @@ async function startTeamSessionBatch(
         message:
           skipped.length === 1 && firstSkip
             ? firstSkip.message
-            : `没有新开工的会话（跳过 ${skipped.length} 项）`,
+            : t("start.noneStartedSkipped", { count: skipped.length }),
         tone: allIssueDone ? "info" : "warning",
         data: { mode: "batch", started: [], skipped },
       };
@@ -1645,8 +1692,10 @@ async function startTeamSessionBatch(
       )
       .join("\n\n---\n\n");
     const fullBatchPrompt = appendExtraPrompt(prompt, input.extraPrompt, language);
-    const keysLabel = pending.map((item) => formatIssueKeyLabel(item.detail.ref.key)).join("、");
-    const title = `批量开工 ${keysLabel}`;
+    const keysLabel = pending
+      .map((item) => formatIssueKeyLabel(item.detail.ref.key))
+      .join(t("common.listSeparator"));
+    const title = t("start.batchTitle", { keys: keysLabel });
     const branch =
       options.worktree && first.branch
         ? input.branch?.trim() ||
@@ -1770,7 +1819,7 @@ async function startTeamSessionBatch(
           });
         }
         const rollback = await rollbackAfterBindFailure(context, {
-          prefix: `需求 #${item.detail.ref.key} 认领锁绑定会话失败`,
+          prefix: t("start.batchBindPrefix", { key: item.detail.ref.key }),
           bindMessage: bound.message,
           sessionId,
           entries,
@@ -1823,7 +1872,11 @@ async function startTeamSessionBatch(
     context.app.views.invalidate(ISSUE_BOARD_PAGE_ID);
     return {
       ok: true,
-      message: `已开工 ${started.length} 个需求（同一会话）${skipped.length > 0 ? `，跳过 ${skipped.length} 个` : ""}`,
+      message: t("start.startedManyTeam", {
+        count: started.length,
+        skippedSuffix:
+          skipped.length > 0 ? t("start.skippedSuffix", { count: skipped.length }) : "",
+      }),
       tone: "success",
       sessionId,
       sessionIds: [sessionId],
@@ -1841,6 +1894,7 @@ export async function triageIssue(
   context: IssueStartContext,
   input: IssueTriageInput,
 ): Promise<IssueStartResult> {
+  const t = context.t ?? fallbackIssueBoardT;
   const settings = context.settings();
   const resolvedOptions = resolveStartOptions(
     {
@@ -1858,7 +1912,7 @@ export async function triageIssue(
   );
   const cwd = input.cwd?.trim();
   if (!cwd) {
-    throw new Error("缺少项目目录");
+    throw new Error(t("common.missingCwd"));
   }
   const scope: IssueScope = { cwd };
   let provider: IssueProvider;
@@ -1884,7 +1938,7 @@ export async function triageIssue(
       ok: false,
       skipped: true,
       skipReason: "issue_done",
-      message: `需求 #${detail.ref.key} 已完成，无需分诊`,
+      message: t("triage.issueDone", { key: detail.ref.key }),
       tone: "info",
       data: { mode: "single", started: [], skipped: [] },
     };
@@ -1914,7 +1968,7 @@ export async function triageIssue(
       if (checked && !checked.ok) {
         const skipReason = mapCheckStartCodeToSkipReason(checked.code);
         const blockers = normalizeBlockerRefs(checked.blockers);
-        const message = checked.message ?? `需求 #${detail.ref.key} 未通过分诊检查`;
+        const message = checked.message ?? t("triage.checkFailed", { key: detail.ref.key });
         const skippedItem: SkippedIssueResult = {
           id: detail.id,
           title: detail.title,
@@ -1981,7 +2035,7 @@ export async function triageIssue(
       language,
     );
     const shortLabel = formatIssueKeyLabel(detail.ref.key);
-    const title = `分诊 ${shortLabel} ${detail.title}`;
+    const title = t("triage.sessionTitle", { key: shortLabel, title: detail.title });
     let sessionId: string;
     try {
       const session = await context.app.sessions.start({
@@ -2060,7 +2114,7 @@ export async function triageIssue(
       );
       if (!bound.ok) {
         const rollback = await rollbackAfterBindFailure(context, {
-          prefix: "分诊认领锁绑定会话失败",
+          prefix: t("start.triageBindPrefix"),
           bindMessage: bound.message,
           sessionId,
           entries: [
@@ -2117,7 +2171,7 @@ export async function triageIssue(
     ];
     return {
       ok: true,
-      message: `已开始分诊需求 #${detail.ref.key}`,
+      message: t("triage.started", { key: detail.ref.key }),
       tone: "success",
       sessionId,
       sessionIds: [sessionId],

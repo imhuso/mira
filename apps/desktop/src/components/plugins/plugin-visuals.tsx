@@ -4,6 +4,7 @@ import {
   Brain,
   Cpu,
   FileText,
+  FolderCode,
   Globe,
   Layers,
   LayoutList,
@@ -101,9 +102,7 @@ export function PluginIconTile({
         color: toneVar,
         background: `color-mix(in srgb, ${toneVar} 8%, transparent)`,
       }}
-      className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-[8px] size-8",
-      )}
+      className={cn("inline-flex shrink-0 items-center justify-center rounded-[8px] size-8")}
     >
       {rawSvg ? (
         <span
@@ -111,10 +110,7 @@ export function PluginIconTile({
           dangerouslySetInnerHTML={{ __html: rawSvg }}
         />
       ) : Icon ? (
-        <Icon
-          className={size === "lg" ? "size-4" : "size-4"}
-          strokeWidth={1.5}
-        />
+        <Icon className={size === "lg" ? "size-4" : "size-4"} strokeWidth={1.5} />
       ) : null}
     </span>
   );
@@ -132,6 +128,19 @@ export function BuiltInBadge({ className }: { readonly className?: string }) {
     >
       <span>{t("settings.plugins.builtinBadge")}</span>
     </span>
+  );
+}
+
+/** Micro-tag marking private plugins that run from a folder on this computer. */
+export function LocalBadge() {
+  const { t } = useTranslation();
+  return (
+    <Tooltip content={t("settings.plugins.localTooltip")} side="top">
+      <span className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[5px] bg-[var(--surface)] px-1.5 text-[10.5px] font-medium leading-none text-[var(--fg-muted)]">
+        <FolderCode className="size-2.5 shrink-0" strokeWidth={1.5} />
+        <span>{t("settings.plugins.localBadge")}</span>
+      </span>
+    </Tooltip>
   );
 }
 
@@ -171,9 +180,7 @@ export function EssentialBadge({ className }: { readonly className?: string }) {
 export function PluginStatePill({ state }: { readonly state: string }) {
   const { t } = useTranslation();
   const stateKey =
-    state === "active" || state === "failed" || state === "pending"
-      ? state
-      : "disabled";
+    state === "active" || state === "failed" || state === "pending" ? state : "disabled";
   return (
     <span className="inline-flex h-[18px] shrink-0 items-center gap-1.5 rounded-[5px] bg-[var(--surface)] px-1.5 text-[10.5px] font-medium leading-none text-[var(--fg-muted)]">
       <StatusDot tone={pluginStateTone(state)} size="sm" />

@@ -18,9 +18,24 @@ import {
   matchesIssueFilter,
   normalizeIssueLabels,
 } from "@mira/issue-api";
+import type { PluginContext } from "@mira/kernel";
+import en from "../locales/en.json";
+
+export type IssueLocalTranslate = PluginContext["t"];
+
+const EN_MESSAGES: Readonly<Record<string, string>> = en.messages;
+
+const defaultIssueLocalT: IssueLocalTranslate = (key, params) => {
+  const template = EN_MESSAGES[key] ?? key;
+  if (!params) return template;
+  return template.replace(/\{\{(\w+)\}\}/g, (match, name: string) => {
+    const value = params[name];
+    return value === undefined ? match : String(value);
+  });
+};
 
 export const LOCAL_ISSUE_PROVIDER_ID = "local";
-export const LOCAL_ISSUE_PROVIDER_LABEL = "本地需求";
+export const LOCAL_ISSUE_PROVIDER_LABEL = en.messages.providerLabel;
 export const LOCAL_ISSUES_DIR_NAME = "issues";
 export const LOCAL_DEFAULT_AUTHOR = "本地用户";
 
@@ -41,6 +56,7 @@ export interface IssueLocalProviderOptions {
   readonly now?: () => Date;
   /** Static author name or a getter (plugin config can change at runtime). */
   readonly defaultAuthor?: string | (() => string);
+  readonly t?: IssueLocalTranslate;
 }
 
 export interface LocalIssueLocation {
@@ -210,11 +226,16 @@ function normalizeStatus(raw: unknown): IssueStatus {
   return "ready";
 }
 
-function assertStatus(status: unknown): IssueStatus {
+function assertStatus(status: unknown, t: IssueLocalTranslate): IssueStatus {
   if (typeof status === "string" && (ISSUE_STATUSES as readonly string[]).includes(status)) {
     return status as IssueStatus;
   }
-  throw new Error(`无效的需求状态：${String(status)}（可用：${ISSUE_STATUSES.join("、")}）`);
+  throw new Error(
+    t("error.invalidStatus", {
+      status: String(status),
+      statuses: ISSUE_STATUSES.join(t("common.listSeparator")),
+    }),
+  );
 }
 
 function normalizeIssueRefValue(providerId: string, raw: string): string | undefined {
@@ -388,7 +409,10 @@ function parseFrontmatter(raw: string): ParsedFrontmatter {
   return { fields, arrays, body };
 }
 
-function splitIssueBodyAndComments(rawBody: string): {
+function splitIssueBodyAndComments(
+  rawBody: string,
+  t: IssueLocalTranslate,
+): {
   readonly body: string;
   readonly comments: IssueComment[];
 } {
@@ -412,7 +436,7 @@ function splitIssueBodyAndComments(rawBody: string): {
     const header = (newline === -1 ? section : section.slice(0, newline)).trim();
     const content = newline === -1 ? "" : section.slice(newline + 1).trim();
     const sep = header.lastIndexOf(" · ");
-    let author = "未知";
+    let author = t("comment.unknownAuthor");
     let createdAt = "";
     if (sep !== -1) {
       author = header.slice(0, sep).trim() || author;
@@ -428,19 +452,25 @@ function splitIssueBodyAndComments(rawBody: string): {
   return { body, comments };
 }
 
-export function parseIssueDocument(raw: string, fallbackNumber: number): IssueDocument {
+export function parseIssueDocument(
+  raw: string,
+  fallbackNumber: number,
+  t: IssueLocalTranslate = defaultIssueLocalT,
+): IssueDocument {
   const parsed = parseFrontmatter(raw);
   const idRaw = Number.parseInt(parsed.fields.id ?? "", 10);
   const id = Number.isFinite(idRaw) && idRaw > 0 ? idRaw : fallbackNumber;
   const title =
     (parsed.fields.title ?? "").trim() ||
-    `需求 ${Number.isFinite(idRaw) && idRaw > 0 ? idRaw : fallbackNumber}`;
+    t("issue.fallbackTitle", {
+      id: Number.isFinite(idRaw) && idRaw > 0 ? idRaw : fallbackNumber,
+    });
   const status = normalizeStatus(parsed.fields.status);
   const labels = normalizeIssueLabels(parsed.arrays.labels ?? []);
   const assignee = (parsed.fields.assignee ?? "").trim() || undefined;
   const parent = (parsed.fields.parent ?? "").trim() || undefined;
   const blockedBy = (parsed.arrays.blockedBy ?? []).map((v) => v.trim()).filter(Boolean);
-  const { body, comments } = splitIssueBodyAndComments(parsed.body);
+  const { body, comments } = splitIssueBodyAndComments(parsed.body, t);
   const nowIso = new Date(0).toISOString();
   const createdAt = (parsed.fields.createdAt ?? "").trim() || nowIso;
   const updatedAt = (parsed.fields.updatedAt ?? "").trim() || createdAt;
@@ -533,7 +563,11 @@ function scanIssueFiles(issuesDir: string): readonly { fileName: string; number:
   return scanned;
 }
 
-function loadEntries(issuesDir: string, providerId: string): readonly LocatedEntry[] {
+function loadEntries(
+  issuesDir: string,
+  providerId: string,
+  t: IssueLocalTranslate,
+): readonly LocatedEntry[] {
   const files = scanIssueFiles(issuesDir);
   const byNumber = new Map<number, typeof files>();
   for (const file of files) {
@@ -547,7 +581,9 @@ function loadEntries(issuesDir: string, providerId: string): readonly LocatedEnt
   const entries: LocatedEntry[] = [];
   for (const [number, group] of byNumber) {
     const conflict =
-      group.length > 1 ? `编号 ${number} 重复（${group.length} 个文件）` : undefined;
+      group.length > 1
+        ? t("error.duplicateNumber", { number, count: group.length })
+        : undefined;
     group.forEach((file, index) => {
       const filePath = path.join(issuesDir, file.fileName);
       let raw = "";
@@ -556,7 +592,7 @@ function loadEntries(issuesDir: string, providerId: string): readonly LocatedEnt
       } catch {
         raw = "";
       }
-      const parsedDoc = parseIssueDocument(raw, number);
+      const parsedDoc = parseIssueDocument(raw, number, t);
       const doc: IssueDocument = {
         ...parsedDoc,
         id: number,
@@ -644,8 +680,9 @@ function normalizeBlockedBy(providerId: string, values: readonly string[] | unde
 export function createIssueLocalProvider(
   options: IssueLocalProviderOptions = {},
 ): IssueProvider {
+  const t = options.t ?? defaultIssueLocalT;
   const providerId = options.id?.trim() || LOCAL_ISSUE_PROVIDER_ID;
-  const label = options.label?.trim() || LOCAL_ISSUE_PROVIDER_LABEL;
+  const staticLabel = options.label?.trim();
   const now = options.now ?? (() => new Date());
   const resolveAuthor = (): string => {
     const configured =
@@ -662,13 +699,13 @@ export function createIssueLocalProvider(
     });
   const entriesFor = (scope: IssueScope): { location: LocalIssueLocation; entries: readonly LocatedEntry[] } => {
     const location = locationFor(scope);
-    return { location, entries: loadEntries(location.issuesDir, providerId) };
+    return { location, entries: loadEntries(location.issuesDir, providerId, t) };
   };
   const findEntry = (scope: IssueScope, key: string): LocatedEntry => {
     const { entries } = entriesFor(scope);
     const entry = resolveEntry(entries, key);
     if (!entry) {
-      throw new Error(`需求不存在：${key}`);
+      throw new Error(t("error.notFound", { key }));
     }
     return entry;
   };
@@ -686,7 +723,9 @@ export function createIssueLocalProvider(
 
   const provider: IssueProvider = {
     id: providerId,
-    label,
+    get label() {
+      return staticLabel || t("providerLabel");
+    },
     capabilities: LOCAL_ISSUE_CAPABILITIES,
     settingsTarget: { pluginId: "issue-local" },
     async detect(project) {
@@ -722,9 +761,9 @@ export function createIssueLocalProvider(
     async create(scope, input: IssueCreateInput) {
       const title = input.title?.trim();
       if (!title) {
-        throw new Error("需求标题不能为空");
+        throw new Error(t("error.emptyTitle"));
       }
-      const status = input.status ? assertStatus(input.status) : "ready";
+      const status = input.status ? assertStatus(input.status, t) : "ready";
       const location = locationFor(scope);
       ensureDirectory(location.issuesDir);
       const number = maxNumberFor(scope) + 1;
@@ -762,9 +801,9 @@ export function createIssueLocalProvider(
       const nextTitle =
         patch.title !== undefined ? patch.title.trim() : current.title;
       if (!nextTitle) {
-        throw new Error("需求标题不能为空");
+        throw new Error(t("error.emptyTitle"));
       }
-      const nextStatus = patch.status !== undefined ? assertStatus(patch.status) : current.status;
+      const nextStatus = patch.status !== undefined ? assertStatus(patch.status, t) : current.status;
       const nextLabels =
         patch.labels !== undefined
           ? normalizeIssueLabels(patch.labels)
@@ -810,7 +849,7 @@ export function createIssueLocalProvider(
       const entry = findEntry(scope, key);
       const text = body.trim();
       if (!text) {
-        throw new Error("评论内容不能为空");
+        throw new Error(t("error.emptyComment"));
       }
       const author = commentOptions?.author?.trim() || resolveAuthor();
       const timestamp = now().toISOString();

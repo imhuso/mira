@@ -3426,10 +3426,10 @@
       "advancedToggle": "高级：引擎能力与自定义系统提示词"
     },
     "plugins": {
-      "description": "浏览并管理内置与外部扩展插件，点击卡片查看 README 说明文档与配置项。",
+      "description": "在这里启用或停用插件，点开可查看说明和配置。",
       "empty": "暂未注册任何插件",
       "noMatch": "没有匹配的插件",
-      "searchPlaceholder": "搜索插件名称、ID 或扩展能力…",
+      "searchPlaceholder": "搜索名称、ID 或路径…",
       "install": {
         "title": "安装插件",
         "trust": "插件拥有与 Mira 相同的访问权限，请只安装来源可信的插件。",
@@ -3443,15 +3443,34 @@
         "installName": "安装 {{name}}",
         "installedName": "{{name}} 已安装",
         "done": "已安装 {{id}}",
-        "startFailed": "{{id}} 已安装，但启动失败。打开插件可查看详情。"
+        "startFailed": "{{id}} 已安装，但启动失败。打开插件可查看详情。",
+        "chooseFolder": "选择本地文件夹"
       },
       "official": {
-        "telegram": { "name": "Telegram", "description": "通过 Telegram Bot 接收通知和远程控制" },
-        "weixin": { "name": "微信", "description": "用个人微信聊天远程控制" },
-        "secretary": { "name": "秘书", "description": "跨项目的秘书角色" },
-        "models-magpie": { "name": "Magpie", "description": "使用本机 Magpie 网关的模型" },
-        "models-ccswitch": { "name": "CC Switch", "description": "导入 CC Switch 里配置的模型服务" },
-        "memory-hindsight": { "name": "Hindsight", "description": "用 Hindsight 服务保存长期记忆" }
+        "telegram": {
+          "name": "Telegram",
+          "description": "通过 Telegram Bot 接收通知和远程控制"
+        },
+        "weixin": {
+          "name": "微信",
+          "description": "用个人微信聊天远程控制"
+        },
+        "secretary": {
+          "name": "秘书",
+          "description": "跨项目的秘书角色"
+        },
+        "models-magpie": {
+          "name": "Magpie",
+          "description": "使用本机 Magpie 网关的模型"
+        },
+        "models-ccswitch": {
+          "name": "CC Switch",
+          "description": "导入 CC Switch 里配置的模型服务"
+        },
+        "memory-hindsight": {
+          "name": "Hindsight",
+          "description": "用 Hindsight 服务保存长期记忆"
+        }
       },
       "manage": {
         "update": "更新",
@@ -3459,8 +3478,13 @@
         "removeTitle": "卸载 {{name}}？",
         "removeDescription": "插件将被卸载，它的设置和已保存的密钥会保留。",
         "removeConfirm": "卸载插件",
-        "updated": "已更新 {{id}}",
-        "removed": "已卸载 {{id}}"
+        "updated": "已更新 {{name}}",
+        "removed": "已卸载 {{name}}",
+        "reload": "重新加载",
+        "reloaded": "已重新加载 {{name}}",
+        "reloadHint": "改完代码后，点「重新加载」使用新版本。",
+        "unmanagedHint": "这个插件是手动放进插件目录的，要卸载请删除它的文件夹。",
+        "removeLocalDescription": "Mira 不再使用这个插件。它的文件夹、设置和已保存的密钥都会保留。"
       },
       "builtinBadge": "内置",
       "recommendedBadge": "推荐",
@@ -3478,7 +3502,6 @@
       "openInWorkspace": "在工作区打开",
       "backToList": "所有插件",
       "noReadme": "该插件暂未提供 README 文档。",
-      "noSettings": "该插件没有可配置的设置项。",
       "slotCrashed": "{{title}}：此部分已停止工作",
       "save": "保存",
       "githubAppPanel": {
@@ -3563,7 +3586,10 @@
         "all": "全部",
         "enabled": "已启用",
         "builtin": "内置",
-        "external": "外部"
+        "external": "在线安装",
+        "ariaLabel": "按状态或来源筛选插件",
+        "failed": "异常",
+        "local": "私人"
       },
       "categories": {
         "all": "全部分类",
@@ -3575,161 +3601,36 @@
         "workflow": "工作流与集成"
       },
       "tabs": {
-        "readme": "说明文档",
+        "readme": "说明",
         "console": "面板",
         "settings": "配置",
-        "manifest": "清单与权限"
+        "manifest": "详细信息"
       },
       "manifest": {
         "id": "插件 ID",
         "source": "来源类型",
-        "sourceBuiltin": "内置插件（随应用发布）",
-        "sourceExternal": "外部插件",
+        "sourceBuiltin": "随 Mira 内置",
+        "sourceExternal": "从仓库下载",
         "api": "宿主 API 兼容范围",
         "extensionPoints": "贡献扩展点",
         "requires": "依赖服务",
-        "provides": "提供服务"
-      },
-      "catalog": {
-        "models-pi": {
-          "name": "Runtime 模型桥接",
-          "description": "只读桥接当前 Agent Runtime 已配置凭据的模型提供方与能力元数据，无需重复填写密钥。"
-        },
-        "models-custom": {
-          "name": "自定义模型服务",
-          "description": "管理并热加载用户在配置中添加的 OpenAI、Anthropic、Gemini、OpenRouter、Ollama 等模型服务端点。"
-        },
-        "ecosystem-discovery": {
-          "name": "外部生态发现",
-          "description": "只读发现本机其他编码工具已有的技能包、MCP 服务与工作区 AGENTS.md 指令链。",
-          "fields": {
-            "agentsMd": {
-              "label": "加载 AGENTS.md",
-              "description": "自动从当前工作区加载 AGENTS.md 上下文说明文件。"
-            },
-            "agentsSkills": {
-              "label": "发现 .agents 技能",
-              "description": "从 ~/.agents/skills 与项目 .agents/skills 目录导入技能。"
-            },
-            "claudeSkills": {
-              "label": "发现 .claude 技能",
-              "description": "从 ~/.claude/skills 与项目 .claude/skills 目录导入技能。"
-            },
-            "runtimeSkills": {
-              "label": "导入 Runtime 内置技能",
-              "description": "从当前启用的 Agent Runtime 导入其内置技能。"
-            }
-          }
-        },
-        "privacy-rules": {
-          "name": "隐私识别规则",
-          "description": "在本机识别密钥、密码、邮箱、手机号等敏感内容，供隐私脱敏使用。"
-        },
-        "memory-file": {
-          "name": "文件记忆",
-          "description": "默认长期记忆后端：读写 ~/.mira/memory/MEMORY.md 与项目 .mira/memory/MEMORY.md，纯 Markdown 列表，零模型调用。"
-        },
-        "github-issues": {
-          "name": "GitHub Issues 看板",
-          "description": "同步 GitHub 仓库 Issue 到任务看板，支持一键创建隔离 Worktree 分支开工、自动推进进度与通知汇报。",
-          "fields": {
-            "repo": {
-              "label": "目标仓库",
-              "description": "目标 GitHub 仓库，格式为 owner/repo（如 acme/demo）。"
-            },
-            "token": {
-              "label": "访问令牌",
-              "description": "GitHub Personal Access Token（私有仓库必填，留空时回退读取 GITHUB_TOKEN 环境变量）。"
-            },
-            "labels": {
-              "label": "标签过滤",
-              "description": "可选标签过滤条件，多个标签用英文逗号分隔。"
-            },
-            "state": {
-              "label": "同步状态",
-              "description": "需要同步的 Issue 状态范围。",
-              "options": {
-                "open": "进行中 (open)",
-                "closed": "已关闭 (closed)",
-                "all": "全部 (all)"
-              }
-            },
-            "defaultWorkspace": {
-              "label": "默认工作区路径",
-              "description": "开工时默认使用的工作区路径，留空则使用当前选中的工作区。"
-            },
-            "defaultModel": {
-              "label": "默认主控模型",
-              "description": "开工时指定的固定主控模型；留空则在团队模式下从动态主控候选列表自动匹配，否则跟随默认对话模型。"
-            },
-            "defaultTeamMode": {
-              "label": "默认开启团队模式",
-              "description": "从 GitHub Issues 开工时默认开启团队模式，由主控动态选模并负责任务拆解与调度子代理。"
-            },
-            "useWorktree": {
-              "label": "自动创建 Worktree",
-              "description": "开工时为该 Issue 自动创建隔离的 Git Worktree 分支。"
-            },
-            "defaultPermissionMode": {
-              "label": "默认权限模式",
-              "description": "从 GitHub Issues 开工时的默认执行权限（默认全速/全自动执行，高危破坏性命令仍受安全护栏保护）。",
-              "options": {
-                "review": "请求审阅",
-                "default": "默认",
-                "auto": "自动",
-                "turbo": "全速（全自动）"
-              }
-            },
-            "promptMode": {
-              "label": "默认提示词模式",
-              "description": "开工默认发送的提示词粒度：默认仅发 Issue 编号，由项目规范与工具自动读取。",
-              "options": {
-                "minimal": "仅发 Issue 编号",
-                "full": "附带完整描述与评论"
-              }
-            },
-            "credentialPreflight": {
-              "label": "凭证权限预检",
-              "description": "令牌或仓库设置变更、首次打开项目时，用只读请求检查 Mira 使用的 GitHub 凭证是否具备所需权限，缺什么会提示修复方法。随时可运行 mira github preflight 手动检查。"
-            },
-            "syncIntervalMinutes": {
-              "label": "自动同步间隔（分钟）",
-              "description": "定时自动拉取 Issue 的间隔分钟数，默认 3，填 0 表示仅手动同步。远端无变化时不消耗 GitHub 额度；额度剩余不足 20% 时自动暂停后台同步。"
-            },
-            "apiBaseUrl": {
-              "label": "API 基础地址",
-              "description": "GitHub REST API 基础地址（企业版或自建代理可在此修改）。"
-            }
-          }
-        },
-        "web-search": {
-          "name": "联网搜索",
-          "description": "内置多引擎网页搜索后端（Parallel、Exa、Tavily、Perplexity、Brave、SearXNG、DuckDuckGo 与 Hacker News），支持免密钥开箱即用与自动故障回退。"
-        },
-        "issue-board": {
-          "name": "需求看板",
-          "description": "在一个页面里查看、新建、认领和开工项目需求，不依赖 GitHub 也能使用。"
-        },
-        "word-completion": {
-          "name": "输入补全",
-          "description": "打字时用灰色文字提示当前词的剩余部分，从你发送过的消息学习。只在本机运行，不调用模型。",
-          "fields": {
-            "learnFromOtherTools": {
-              "label": "从 Claude Code 和 Codex 学习",
-              "description": "同时学习你在本机 Claude Code 和 Codex 里写过的内容，不会写入 Mira 的输入历史。"
-            }
-          }
-        },
-        "issue-local": {
-          "name": "本地需求",
-          "description": "用项目目录里的 Markdown 文件保存需求，没有 GitHub 的项目也能建立需求看板。"
-        }
+        "provides": "提供服务",
+        "sourceLocal": "这台电脑的文件夹",
+        "folder": "所在文件夹"
       },
       "state": {
         "active": "已启用",
         "failed": "异常",
         "pending": "启动中",
         "disabled": "已停用"
+      },
+      "localBadge": "私人",
+      "localTooltip": "私人插件：从这台电脑的文件夹加载",
+      "clearSecret": "清除",
+      "secretConfigured": "已保存，输入新值可替换",
+      "origin": {
+        "copyAddress": "复制地址",
+        "openRepository": "打开仓库"
       }
     },
     "memory": {

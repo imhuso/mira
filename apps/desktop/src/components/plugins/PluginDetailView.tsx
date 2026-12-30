@@ -12,33 +12,27 @@ import {
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
-import { resolveLocalizedText } from "../../lib/tool-presentation.ts";
 import { useSubViewEscape } from "../../lib/use-subview-escape.ts";
 import { MarkdownContent } from "../MarkdownContent.tsx";
-import { parseRefString } from "../models/presets.ts";
-import { PermissionPicker, type PermissionMode } from "../PermissionPicker.tsx";
 import { PluginPageView } from "../PluginPageView.tsx";
-import {
-  joinModelAndEffort,
-  splitModelAndEffort,
-} from "../settings/config-layer-utils.ts";
-import { UnifiedModelEffortControl } from "../UnifiedModelEffortControl.tsx";
+import { SettingsCard, SettingsRow } from "../settings/settings-layout.tsx";
 import { Button } from "../ui/button.tsx";
-import { Select } from "../ui/select.tsx";
+import { ListSkeleton } from "../ui/skeleton.tsx";
 import { Switch } from "../ui/switch.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
 import {
   isBuiltinPlugin,
+  isLocalPlugin,
   resolvePluginDescription,
   resolvePluginDisplayName,
-  resolvePluginEnumLabel,
-  resolvePluginFieldText,
+  resolvePluginReadme,
   type PluginListItem,
   type PluginSettingsSnapshot,
 } from "./plugin-types.ts";
 import {
   BuiltInBadge,
   EssentialBadge,
+  LocalBadge,
   PluginIconTile,
   PluginStatePill,
   RecommendedBadge,
@@ -46,6 +40,8 @@ import {
 import { GithubAppIdentitySection } from "./GithubAppIdentitySection.tsx";
 import { GithubPreflightSection } from "./GithubPreflightSection.tsx";
 import { PluginManageActions } from "./PluginManageActions.tsx";
+import { PluginOriginRow } from "./PluginOriginRow.tsx";
+import { PluginSettingsForm } from "./PluginSettingsForm.tsx";
 import { PluginChannelSection } from "../settings/RemoteBindDialogs.tsx";
 
 export type PluginDetailTab = "readme" | "console" | "settings" | "manifest";
@@ -62,7 +58,7 @@ export interface PluginDetailViewProps {
   readonly busyId: string | null;
   readonly onBack: () => void;
   readonly onToggle: (enabled: boolean) => void;
-  readonly onSaveField: (key: string, value: unknown) => Promise<void>;
+  readonly onSaveField: (key: string, value: unknown) => Promise<boolean>;
   readonly onUpdate: () => void;
   readonly onRemove: () => void;
 }
@@ -83,9 +79,8 @@ export function PluginDetailView({
   onUpdate,
   onRemove,
 }: PluginDetailViewProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [internalTab, setInternalTab] = useState<PluginDetailTab>(initialTab);
-  const [draftValues, setDraftValues] = useState<Record<string, string>>({});
 
   useSubViewEscape(onBack);
 
@@ -95,31 +90,27 @@ export function PluginDetailView({
 
   const rawTab = activeTab ?? internalTab;
   const hasConsole = Boolean(plugin.enabled && contributedPage);
+  const hasFields = Object.keys(snapshot?.schema?.properties ?? {}).length > 0;
+  const hasSettingsTab =
+    plugin.hasSettings !== false ||
+    hasFields ||
+    plugin.id === "github-issues" ||
+    Boolean(plugin.extensionPoints?.includes("channel"));
   const tab: PluginDetailTab =
-    rawTab === "console" && !hasConsole ? "readme" : rawTab;
+    (rawTab === "console" && !hasConsole) || (rawTab === "settings" && !hasSettingsTab)
+      ? "readme"
+      : rawTab;
 
   const selectTab = (next: PluginDetailTab) => {
     setInternalTab(next);
     onTabChange?.(next);
   };
 
-  useEffect(() => {
-    const next: Record<string, string> = {};
-    for (const [k, v] of Object.entries(snapshot?.values ?? {})) {
-      if (typeof v === "string" || typeof v === "number") {
-        next[k] = String(v);
-      }
-    }
-    setDraftValues(next);
-  }, [snapshot]);
-
   const builtin = isBuiltinPlugin(plugin);
-  const displayName = resolvePluginDisplayName(t, plugin);
+  const local = isLocalPlugin(plugin);
+  const displayName = resolvePluginDisplayName(plugin);
   const description = resolvePluginDescription(t, plugin);
-  const readme = resolveLocalizedText(plugin.readme, i18n.language);
-
-  const props = snapshot?.schema?.properties ?? {};
-  const propEntries = Object.entries(props);
+  const readme = resolvePluginReadme(plugin);
 
   const toggleSwitch = (
     <Switch
@@ -158,6 +149,7 @@ export function PluginDetailView({
                   {displayName}
                 </h3>
                 {builtin && <BuiltInBadge />}
+                {local && <LocalBadge />}
                 {plugin.recommended && <RecommendedBadge />}
                 {plugin.essential && <EssentialBadge />}
                 {(plugin.state === "failed" || plugin.state === "pending") && (
@@ -170,9 +162,7 @@ export function PluginDetailView({
                 {plugin.version && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">
-                      v{plugin.version}
-                    </span>
+                    <span className="font-mono tabular-nums">v{plugin.version}</span>
                   </>
                 )}
                 {plugin.author && (
@@ -187,36 +177,51 @@ export function PluginDetailView({
                 {description}
               </p>
 
-              {!builtin && (
-                <PluginManageActions
-                  name={displayName}
-                  busy={busyId === plugin.id}
-                  onUpdate={onUpdate}
-                  onRemove={onRemove}
-                />
+              {plugin.origin && (
+                <div className="mt-2">
+                  <PluginOriginRow origin={plugin.origin} />
+                </div>
+              )}
+
+              {plugin.origin && (
+                <div className="mt-3 space-y-1.5">
+                  {plugin.origin.managed ? (
+                    <PluginManageActions
+                      name={displayName}
+                      local={local}
+                      busy={busyId === plugin.id}
+                      onUpdate={onUpdate}
+                      onRemove={onRemove}
+                    />
+                  ) : null}
+                  {local && (
+                    <p className="text-[11.5px] text-[var(--fg-subtle)]">
+                      {t(
+                        plugin.origin.managed
+                          ? "settings.plugins.manage.reloadHint"
+                          : "settings.plugins.manage.unmanagedHint",
+                      )}
+                    </p>
+                  )}
+                </div>
               )}
             </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-2.5 pt-1">
-            {hasConsole &&
-              contributedPage?.scope === "project" &&
-              onOpenProjectPage && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => onOpenProjectPage(contributedPage.id)}
-                  className="gap-1.5"
-                >
-                  <ExternalLink className="size-3.5" strokeWidth={1.5} />
-                  <span>{t("settings.plugins.openInWorkspace")}</span>
-                </Button>
-              )}
-            {plugin.essential ? (
-              <Tooltip
-                content={t("settings.plugins.essentialTooltip")}
-                side="left"
+            {hasConsole && contributedPage?.scope === "project" && onOpenProjectPage && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => onOpenProjectPage(contributedPage.id)}
+                className="gap-1.5"
               >
+                <ExternalLink className="size-3.5" strokeWidth={1.5} />
+                <span>{t("settings.plugins.openInWorkspace")}</span>
+              </Button>
+            )}
+            {plugin.essential ? (
+              <Tooltip content={t("settings.plugins.essentialTooltip")} side="left">
                 <div>{toggleSwitch}</div>
               </Tooltip>
             ) : (
@@ -234,42 +239,37 @@ export function PluginDetailView({
       </div>
 
       {/* Underline tabs */}
-      <div
-        role="tablist"
-        className="flex items-center gap-5 border-b border-[var(--border)]"
-      >
-        {(
-          [
-            {
-              id: "readme" as const,
-              label: t("settings.plugins.tabs.readme"),
-              icon: BookOpen,
-              count: 0,
-            },
-            ...(hasConsole
-              ? [
-                  {
-                    id: "console" as const,
-                    label: t("settings.plugins.tabs.console"),
-                    icon: AppWindow,
-                    count: 0,
-                  },
-                ]
-              : []),
-            {
-              id: "settings" as const,
-              label: t("settings.plugins.tabs.settings"),
-              icon: Sliders,
-              count: propEntries.length,
-            },
-            {
-              id: "manifest" as const,
-              label: t("settings.plugins.tabs.manifest"),
-              icon: FileCode2,
-              count: 0,
-            },
-          ]
-        ).map((item) => {
+      <div role="tablist" className="flex items-center gap-5 border-b border-[var(--border)]">
+        {[
+          {
+            id: "readme" as const,
+            label: t("settings.plugins.tabs.readme"),
+            icon: BookOpen,
+          },
+          ...(hasConsole
+            ? [
+                {
+                  id: "console" as const,
+                  label: t("settings.plugins.tabs.console"),
+                  icon: AppWindow,
+                },
+              ]
+            : []),
+          ...(hasSettingsTab
+            ? [
+                {
+                  id: "settings" as const,
+                  label: t("settings.plugins.tabs.settings"),
+                  icon: Sliders,
+                },
+              ]
+            : []),
+          {
+            id: "manifest" as const,
+            label: t("settings.plugins.tabs.manifest"),
+            icon: FileCode2,
+          },
+        ].map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;
           return (
@@ -288,11 +288,6 @@ export function PluginDetailView({
             >
               <Icon className="size-3.5" strokeWidth={1.5} />
               <span>{item.label}</span>
-              {item.count > 0 && (
-                <span className="rounded-full bg-[var(--surface)] px-1.5 py-px font-mono text-[10.5px] text-[var(--fg-subtle)] tabular-nums">
-                  {item.count}
-                </span>
-              )}
             </button>
           );
         })}
@@ -302,11 +297,7 @@ export function PluginDetailView({
       {tab === "readme" && (
         <div className="pt-1 pb-4">
           {readme ? (
-            <MarkdownContent
-              content={readme}
-              enableShellActions
-              inlineShellOutput
-            />
+            <MarkdownContent content={readme} enableShellActions inlineShellOutput />
           ) : (
             <div className="flex flex-col items-center gap-2 py-10 text-center text-[13px] text-[var(--fg-subtle)]">
               <BookOpen className="size-5 opacity-70" strokeWidth={1.5} />
@@ -317,13 +308,13 @@ export function PluginDetailView({
       )}
 
       {tab === "console" && contributedPage && (
-        <div className="flex min-h-[440px] flex-col overflow-hidden rounded-[12px] border border-[var(--border)] bg-[var(--surface-raised)]">
+        <SettingsCard className="flex min-h-[440px] flex-col">
           <PluginPageView
             pageId={contributedPage.id}
             closeOnSessionNavigate
             onCloseRequest={onCloseSettings}
           />
-        </div>
+        </SettingsCard>
       )}
 
       {tab === "settings" && plugin.extensionPoints?.includes("channel") && (
@@ -333,321 +324,76 @@ export function PluginDetailView({
       {tab === "settings" && plugin.id === "github-issues" && <GithubAppIdentitySection />}
       {tab === "settings" && plugin.id === "github-issues" && <GithubPreflightSection />}
 
-      {tab === "settings" && (
-        <div className="rounded-[12px] border border-[var(--border)] bg-[var(--surface-raised)] px-4 py-3.5 shadow-[var(--shadow-card)]">
-          {propEntries.length === 0 ? (
-            <div className="py-6 text-center text-[13px] text-[var(--fg-subtle)]">
-              {t("settings.plugins.noSettings")}
-            </div>
-          ) : (
-            <div>
-              {propEntries.map(([field, meta]) => {
-                const currentVal = snapshot?.values?.[field];
-                const draftKey = `${plugin.id}.${field}`;
-                const fieldText = resolvePluginFieldText(t, plugin.id, field, meta);
-                const fieldTitle = (
-                  <span
-                    className={cn(
-                      "text-[13px] font-medium text-[var(--fg)]",
-                      !fieldText.hasTranslatedLabel && "font-mono",
-                    )}
-                  >
-                    {fieldText.label}
-                  </span>
-                );
-
-                if (meta.type === "boolean") {
-                  return (
-                    <div
-                      key={field}
-                      className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0"
-                    >
-                      <div className="min-w-0">
-                        {fieldTitle}
-                        {fieldText.description && (
-                          <div className="mt-0.5 text-[12px] text-[var(--fg-muted)]">
-                            {fieldText.description}
-                          </div>
-                        )}
-                      </div>
-                      <Switch
-                        checked={Boolean(currentVal)}
-                        disabled={busyId === draftKey}
-                        onCheckedChange={(checked) =>
-                          void onSaveField(field, checked)
-                        }
-                        aria-label={fieldText.label}
-                      />
-                    </div>
-                  );
-                }
-
-                if (Array.isArray(meta.enum) && meta.enum.length > 0) {
-                  const strVal = String(
-                    currentVal ?? meta.default ?? meta.enum[0] ?? "",
-                  );
-                  const enumStrings = meta.enum.map(String);
-                  const isPermissionEnum =
-                    enumStrings.length === 4 &&
-                    enumStrings.includes("review") &&
-                    enumStrings.includes("default") &&
-                    enumStrings.includes("auto") &&
-                    enumStrings.includes("turbo");
-
-                  if (isPermissionEnum) {
-                    const permVal: PermissionMode =
-                      strVal === "review" ||
-                      strVal === "default" ||
-                      strVal === "auto" ||
-                      strVal === "turbo"
-                        ? strVal
-                        : "turbo";
-                    return (
-                      <div
-                        key={field}
-                        className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0"
-                      >
-                        <div className="min-w-0">
-                          {fieldTitle}
-                          {fieldText.description && (
-                            <div className="mt-0.5 text-[12px] text-[var(--fg-muted)]">
-                              {fieldText.description}
-                            </div>
-                          )}
-                        </div>
-                        <PermissionPicker
-                          triggerVariant="select"
-                          side="bottom"
-                          align="end"
-                          value={permVal}
-                          onChange={(next) => void onSaveField(field, next)}
-                        />
-                      </div>
-                    );
-                  }
-
-                  const resolvedOptions = meta.enum.map((ev) => {
-                    const raw = String(ev);
-                    const opt = resolvePluginEnumLabel(t, plugin.id, field, raw);
-                    return { value: raw, label: opt.label, translated: opt.translated };
-                  });
-                  const anyTranslated = resolvedOptions.some((o) => o.translated);
-                  return (
-                    <div
-                      key={field}
-                      className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0"
-                    >
-                      <div className="min-w-0">
-                        {fieldTitle}
-                        {fieldText.description && (
-                          <div className="mt-0.5 text-[12px] text-[var(--fg-muted)]">
-                            {fieldText.description}
-                          </div>
-                        )}
-                      </div>
-                      <Select
-                        size="sm"
-                        mono={!anyTranslated}
-                        disabled={busyId === draftKey}
-                        aria-label={fieldText.label}
-                        value={strVal}
-                        options={resolvedOptions.map((o) => ({
-                          value: o.value,
-                          label: o.label,
-                        }))}
-                        onValueChange={(next) => void onSaveField(field, next)}
-                        className="min-w-[160px]"
-                      />
-                    </div>
-                  );
-                }
-
-                if (
-                  meta.type === "string" &&
-                  (field === "defaultModel" || field === "model")
-                ) {
-                  const rawSpec = String(currentVal ?? meta.default ?? "");
-                  const parsed = splitModelAndEffort(rawSpec);
-                  const modelRef = parsed.modelRef
-                    ? parseRefString(parsed.modelRef)
-                    : null;
-                  return (
-                    <div
-                      key={field}
-                      className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0"
-                    >
-                      <div className="min-w-0">
-                        {fieldTitle}
-                        {fieldText.description && (
-                          <div className="mt-0.5 text-[12px] text-[var(--fg-muted)]">
-                            {fieldText.description}
-                          </div>
-                        )}
-                      </div>
-                      <UnifiedModelEffortControl
-                        size="sm"
-                        side="bottom"
-                        align="end"
-                        disabled={busyId === draftKey}
-                        placeholder={t("pluginApps.launchModelFollowDefault")}
-                        value={modelRef}
-                        effortValue={parsed.effort ?? null}
-                        onModelChange={(ref, lvl) => {
-                          if (!ref) {
-                            void onSaveField(field, "");
-                            return;
-                          }
-                          const refStr = ref.provider
-                            ? `${ref.provider}/${ref.id}`
-                            : ref.id;
-                          void onSaveField(field, joinModelAndEffort(refStr, lvl));
-                        }}
-                        onEffortChange={(lvl) => {
-                          if (!parsed.modelRef) return;
-                          void onSaveField(
-                            field,
-                            joinModelAndEffort(parsed.modelRef, lvl),
-                          );
-                        }}
-                      />
-                    </div>
-                  );
-                }
-
-                const isNumeric = meta.type === "number" || meta.type === "integer";
-                return (
-                  <div key={field} className="space-y-1.5 py-3 first:pt-0 last:pb-0">
-                    <label className="block">{fieldTitle}</label>
-                    {fieldText.description && (
-                      <p className="text-[12px] text-[var(--fg-muted)]">
-                        {fieldText.description}
-                      </p>
-                    )}
-                    <div className="flex items-center gap-2 pt-0.5">
-                      <input
-                        type="text"
-                        inputMode={isNumeric ? "numeric" : undefined}
-                        value={draftValues[field] ?? ""}
-                        onChange={(e) =>
-                          setDraftValues((prev) => ({
-                            ...prev,
-                            [field]: e.target.value,
-                          }))
-                        }
-                        placeholder={
-                          meta.default !== undefined ? String(meta.default) : ""
-                        }
-                        className={cn(
-                          "ui-input flex-1 font-mono text-[12px]",
-                          isNumeric && "tabular-nums",
-                        )}
-                      />
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={busyId === draftKey}
-                        onClick={() =>
-                          void onSaveField(field, draftValues[field] ?? "")
-                        }
-                      >
-                        {t("settings.plugins.save")}
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
+      {tab === "settings" &&
+        (hasFields && snapshot ? (
+          <PluginSettingsForm
+            plugin={plugin}
+            snapshot={snapshot}
+            busyId={busyId}
+            onSaveField={onSaveField}
+          />
+        ) : !snapshot && plugin.hasSettings ? (
+          <SettingsCard>
+            <ListSkeleton rows={3} />
+          </SettingsCard>
+        ) : null)}
 
       {tab === "manifest" && (
-        <div className="rounded-[12px] border border-[var(--border)] bg-[var(--surface-raised)] px-4 text-[12.5px] shadow-[var(--shadow-card)]">
-          <div className="flex items-center justify-between gap-4 py-3">
-            <span className="text-[var(--fg-muted)]">
-              {t("settings.plugins.manifest.id")}
-            </span>
-            <span className="font-mono text-[12px] text-[var(--fg)]">
-              {plugin.id}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-4 py-3">
-            <span className="text-[var(--fg-muted)]">
-              {t("settings.plugins.manifest.source")}
-            </span>
-            <span className="text-[var(--fg)]">
-              {builtin
-                ? t("settings.plugins.manifest.sourceBuiltin")
-                : t("settings.plugins.manifest.sourceExternal")}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-4 py-3">
-            <span className="text-[var(--fg-muted)]">
-              {t("settings.plugins.manifest.api")}
-            </span>
-            <span className="font-mono text-[12px] text-[var(--fg)]">
-              {plugin.api ?? "^1"}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-4 py-3">
-            <span className="text-[var(--fg-muted)]">
-              {t("settings.plugins.manifest.extensionPoints")}
-            </span>
-            <div className="flex flex-wrap justify-end gap-1">
-              {(plugin.extensionPoints?.length ?? 0) > 0 ? (
-                plugin.extensionPoints!.map((ep) => (
-                  <span
-                    key={ep}
-                    className="rounded-md bg-[var(--surface)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--fg)]"
-                  >
-                    {ep}
-                  </span>
-                ))
-              ) : (
-                <span className="text-[var(--fg-subtle)]">—</span>
+        <SettingsCard>
+          <SettingsRow title={t("settings.plugins.manifest.id")}>
+            <span className="font-mono text-[12px] select-text">{plugin.id}</span>
+          </SettingsRow>
+          <SettingsRow title={t("settings.plugins.manifest.source")}>
+            <span className="text-[12.5px]">
+              {t(
+                builtin
+                  ? "settings.plugins.manifest.sourceBuiltin"
+                  : local
+                    ? "settings.plugins.manifest.sourceLocal"
+                    : "settings.plugins.manifest.sourceExternal",
               )}
-            </div>
-          </div>
-          <div className="flex items-center justify-between gap-4 py-3">
-            <span className="text-[var(--fg-muted)]">
-              {t("settings.plugins.manifest.requires")}
             </span>
-            <div className="flex flex-wrap justify-end gap-1">
-              {(plugin.requires?.length ?? 0) > 0 ? (
-                plugin.requires!.map((req) => (
-                  <span
-                    key={req}
-                    className="rounded-md bg-[var(--surface)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--fg)]"
-                  >
-                    {req}
-                  </span>
-                ))
-              ) : (
-                <span className="text-[var(--fg-subtle)]">—</span>
-              )}
-            </div>
-          </div>
-          <div className="flex items-center justify-between gap-4 py-3">
-            <span className="text-[var(--fg-muted)]">
-              {t("settings.plugins.manifest.provides")}
-            </span>
-            <div className="flex flex-wrap justify-end gap-1">
-              {(plugin.provides?.length ?? 0) > 0 ? (
-                plugin.provides!.map((prov) => (
-                  <span
-                    key={prov}
-                    className="rounded-md bg-[var(--surface)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--fg)]"
-                  >
-                    {prov}
-                  </span>
-                ))
-              ) : (
-                <span className="text-[var(--fg-subtle)]">—</span>
-              )}
-            </div>
-          </div>
-        </div>
+          </SettingsRow>
+          {plugin.origin && (
+            <SettingsRow title={t("settings.plugins.manifest.folder")}>
+              <PluginOriginRow origin={{ ...plugin.origin, source: "local" }} />
+            </SettingsRow>
+          )}
+          <SettingsRow title={t("settings.plugins.manifest.api")}>
+            <span className="font-mono text-[12px]">{plugin.api ?? "^1"}</span>
+          </SettingsRow>
+          <ManifestTags
+            title={t("settings.plugins.manifest.extensionPoints")}
+            tags={plugin.extensionPoints}
+          />
+          <ManifestTags title={t("settings.plugins.manifest.requires")} tags={plugin.requires} />
+          <ManifestTags title={t("settings.plugins.manifest.provides")} tags={plugin.provides} />
+        </SettingsCard>
       )}
     </div>
+  );
+}
+
+function ManifestTags({
+  title,
+  tags,
+}: {
+  readonly title: string;
+  readonly tags: readonly string[] | undefined;
+}) {
+  if (!tags || tags.length === 0) return null;
+  return (
+    <SettingsRow title={title}>
+      <div className="flex flex-wrap justify-end gap-1">
+        {tags.map((tag) => (
+          <span
+            key={tag}
+            className="rounded-md bg-[var(--surface)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--fg)]"
+          >
+            {tag}
+          </span>
+        ))}
+      </div>
+    </SettingsRow>
   );
 }

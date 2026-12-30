@@ -41,14 +41,14 @@ describe("@mira/plugin-github-issues", () => {
     });
     expect(classifyIssueReadiness({ ...base, state: "closed" })).toEqual({
       readiness: "unavailable",
-      reason: "已关闭",
+      reason: "Closed",
     });
     expect(classifyIssueReadiness({ ...base, workStatus: "in_progress" }).readiness).toBe(
       "in_progress",
     );
     expect(classifyIssueReadiness({ ...base, workStatus: "done" })).toEqual({
       readiness: "done",
-      reason: "已完成",
+      reason: "Done",
     });
     expect(buildIssuePrompt(base, "a/b", "minimal", false)).toBe(
       "请处理 GitHub Issue #1",
@@ -332,7 +332,7 @@ describe("@mira/plugin-github-issues", () => {
     const doneRes = (await doneCmd!.handler({ number: 101 })) as { ok: boolean };
     expect(doneRes.ok).toBe(true);
     expect(sentNotices).toHaveLength(3);
-    expect(String(sentNotices[2]?.channelText ?? "")).toContain("已完成 #101");
+    expect(String(sentNotices[2]?.channelText ?? "")).toContain("Completed #101");
 
     const reopenRes = (await reopenCmd!.handler({ number: 101 })) as { ok: boolean };
     expect(reopenRes.ok).toBe(true);
@@ -394,7 +394,7 @@ describe("@mira/plugin-github-issues", () => {
     const res = (await syncCmd!.handler({})) as { ok: boolean; message: string };
     expect(res.ok).toBe(false);
     expect(res.message).toContain("http://127.0.0.1:63889");
-    expect(res.message).toContain("API 基础地址");
+    expect(res.message).toContain("API Base URL");
 
     await kernel.dispose();
   });
@@ -843,7 +843,7 @@ describe("@mira/plugin-github-issues", () => {
       mode: "team-session",
     })) as { ok: boolean };
     expect(teamBatchRes.ok).toBe(true);
-    expect(startedSessions[1]?.title).toBe("批量开工 #11 #12");
+    expect(startedSessions[1]?.title).toBe("Batch Start #11 #12");
     expect(String(startedSessions[1]?.prompt)).toContain("#11");
     expect(String(startedSessions[1]?.prompt)).toContain("#12");
     expect(startedSessions[1]?.teamMode).toBe(true);

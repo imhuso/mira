@@ -120,7 +120,8 @@ export const ComposerAddMenu = memo(function ComposerAddMenu({
       setPlugins(
         storePlugins.map((p) => ({
           id: p.id,
-          name: p.id,
+          name: p.name ?? p.id,
+          ...(p.locales ? { locales: p.locales } : {}),
           enabled: p.state === "active",
           essential: false,
           state: p.state,

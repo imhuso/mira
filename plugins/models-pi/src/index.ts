@@ -1,5 +1,7 @@
 import pluginReadme from "../README.md" with { type: "text" };
 import pluginReadmeZh from "../README.zh-CN.md" with { type: "text" };
+import en from "../locales/en.json";
+import zhCN from "../locales/zh-CN.json";
 import { definePlugin, type PluginManifest } from "@mira/kernel";
 import {
   MODEL_PROVIDER_EXTENSION_POINT,
@@ -30,14 +32,14 @@ export interface RuntimeModelsBridgeService {
 export function createModelsPiPlugin(): PluginManifest {
   return definePlugin({
     id: "models-pi",
-    name: "Runtime 模型桥接",
-    description:
-      "按执行引擎枚举并只读桥接所有已安装 Agent Runtime 的内置模型服务商与能力元数据。",
+    name: en.name,
+    description: en.description,
     version: "0.1.0",
     author: "Mira",
     builtin: true,
     extensionPoints: [MODEL_PROVIDER_EXTENSION_POINT],
-    readme: { en: pluginReadme, zh: pluginReadmeZh },
+    readme: pluginReadme,
+    locales: { en, "zh-CN": { ...zhCN, readme: pluginReadmeZh } },
     api: "^1",
     requires: ["runtime"],
     provides: ["models.runtimeBridge"],

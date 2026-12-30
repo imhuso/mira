@@ -1,0 +1,37 @@
+{
+  "name": "Ecosystem discovery",
+  "description": "Read-only discovery of skills, MCP servers, and workspace AGENTS.md chains that other coding tools on this machine already have.",
+  "settings": {
+    "agentsMd": {
+      "label": "Load AGENTS.md",
+      "description": "Load AGENTS.md context files from the active workspace."
+    },
+    "agentsSkills": {
+      "label": "Discover .agents Skills",
+      "description": "Discover skills from ~/.agents/skills and <repo>/.agents/skills."
+    },
+    "claudeSkills": {
+      "label": "Discover .claude Skills",
+      "description": "Discover skills from ~/.claude/skills, <repo>/.claude/skills, and enabled Claude plugins."
+    },
+    "runtimeSkills": {
+      "label": "Import Runtime Skills",
+      "description": "Import built-in skills from the active agent runtime."
+    },
+    "claudeMcp": {
+      "label": "Discover Claude MCP",
+      "description": "Discover MCP servers from ~/.claude.json, enabled Claude plugins, and project .mcp.json."
+    },
+    "cursorMcp": {
+      "label": "Discover Cursor MCP",
+      "description": "Discover MCP servers from ~/.cursor/mcp.json and project .cursor/mcp.json."
+    },
+    "runtimeMcp": {
+      "label": "Import Runtime MCP",
+      "description": "Import global MCP configuration from the active agent runtime."
+    }
+  },
+  "messages": {
+    "builtinRuntime": "Built-in runtime"
+  }
+}

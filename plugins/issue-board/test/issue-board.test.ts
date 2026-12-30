@@ -496,7 +496,7 @@ describe("issue-board plugin", () => {
     expect((await source.getIssue(scope, undefined, "3200")).provider.id).toBe("github");
     expect((await source.resolveProvider(scope, undefined, "3200")).provider.id).toBe("github");
     await expect(source.getIssue(scope, undefined, "99")).rejects.toThrow(
-      /本地需求：.*GitHub：未找到 Issue #99/,
+      /本地需求: .*GitHub: 未找到 Issue #99/,
     );
 
     await local.create?.(scope, { title: "本地同号" });

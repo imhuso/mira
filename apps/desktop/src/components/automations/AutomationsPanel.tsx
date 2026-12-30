@@ -114,6 +114,7 @@ export function AutomationsPanel({
 }: AutomationsPanelProps) {
   const { t } = useTranslation();
   const connectionState = useSessionStore((s) => s.connectionState);
+  const plugins = useSessionStore((s) => s.plugins);
   const keepRunning = usePowerStore((s) => s.snapshot.config.keepRunning);
   const daemonResident = useDaemonStore(
     (s) => s.status?.installed === true || s.status?.mode === "launchd",
@@ -859,9 +860,9 @@ export function AutomationsPanel({
                             {auto.source ? (
                               <span className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[5px] border border-[var(--border)] bg-[var(--surface)] px-1.5 text-[10.5px] text-[var(--fg-muted)]">
                                 <span>{resolveSourceDisplayTitle(auto.source.id, sources, t)}</span>
-                                {describePluginOwner(auto.sourcePluginId, t) && (
+                                {describePluginOwner(auto.sourcePluginId, plugins, t) && (
                                   <span className="text-[var(--fg-subtle)]">
-                                    {describePluginOwner(auto.sourcePluginId, t)}
+                                    {describePluginOwner(auto.sourcePluginId, plugins, t)}
                                   </span>
                                 )}
                                 <ArrowRight

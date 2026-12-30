@@ -1,0 +1,4 @@
+{
+  "name": "联网搜索",
+  "description": "内置多引擎网页搜索后端（Parallel、Exa、Tavily、Perplexity、Brave、SearXNG、DuckDuckGo 与 Hacker News），支持免密钥开箱即用与自动故障回退。"
+}

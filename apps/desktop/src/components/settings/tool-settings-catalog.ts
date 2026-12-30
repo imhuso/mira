@@ -3,8 +3,8 @@ import type { TFunction } from "i18next";
 import { classifyTool, type ToolKind } from "../../lib/tool-display.ts";
 import {
   humanizeIdentifier,
-  resolveLocalizedText,
 } from "../../lib/tool-presentation.ts";
+import { resolveLocalizedText } from "../../lib/localized-text.ts";
 
 export interface EffectiveToolItem {
   readonly name: string;

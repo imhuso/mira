@@ -22,14 +22,14 @@ import { useSettingsStore } from "../../store/settings-store.ts";
 import { sortMcpServers } from "../capabilities/McpCard.tsx";
 import {
   isBuiltinPlugin,
+  type LocalizedPlugin,
   resolvePluginDisplayName,
 } from "../plugins/plugin-types.ts";
 import { BuiltInBadge } from "../plugins/plugin-visuals.tsx";
 import { Button } from "../ui/button.tsx";
 import { Switch } from "../ui/switch.tsx";
 
-export interface ComposerPluginItem {
-  readonly id: string;
+export interface ComposerPluginItem extends LocalizedPlugin {
   readonly name: string;
   readonly builtin?: boolean;
   readonly enabled: boolean;
@@ -197,7 +197,7 @@ export function ComposerToolsView({
               {t("settings.tabs.plugins")}
             </div>
             {nonEssentialPlugins.map((plugin) => {
-              const displayName = resolvePluginDisplayName(t, plugin);
+              const displayName = resolvePluginDisplayName(plugin);
               return (
                 <div
                   key={plugin.id}

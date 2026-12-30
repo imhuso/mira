@@ -1,0 +1,4 @@
+{
+  "name": "文件记忆",
+  "description": "默认长期记忆后端：读写 ~/.mira/memory/MEMORY.md 与项目 .mira/memory/MEMORY.md，纯 Markdown 列表，零模型调用。"
+}

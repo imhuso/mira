@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { defaultTranslate, type PluginTranslator } from "./i18n.ts";
 import type { GithubIssueWorkflowPolicy, TrustedAuthorMode } from "./policy.ts";
 
 /** GitHub `author_association` values treated as trusted maintainers/collaborators. */
@@ -281,25 +282,28 @@ export function extractTrustedSpec(
 }
 
 /** Renders a structured review result into a canonical `<!-- mira:spec:begin/end -->` block. */
-export function renderSpecBlock(result: ExternalReviewResult): string {
+export function renderSpecBlock(
+  result: ExternalReviewResult,
+  t: PluginTranslator = defaultTranslate,
+): string {
   const risk = result.risk ?? "medium";
   const scope = result.scope ?? "medium";
   const lines: string[] = [
     MIRA_SPEC_BEGIN,
     `<!-- risk=${risk} scope=${scope} -->`,
-    "### 规范需求（已评审）",
+    t("externalReview.spec.heading"),
     "",
-    `- **风险等级**：\`risk: ${risk}\` · **改动范围**：\`scope: ${scope}\``,
-    `- **目标**：${(result.goal ?? result.summary).trim()}`,
+    t("externalReview.spec.meta", { risk, scope }),
+    t("externalReview.spec.goal", { goal: (result.goal ?? result.summary).trim() }),
   ];
   if (result.inScope && result.inScope.length > 0) {
-    lines.push("", "#### 范围");
+    lines.push("", t("externalReview.spec.scopeHeading"));
     for (const item of result.inScope) {
       lines.push(`- ${item.trim()}`);
     }
   }
   if (result.acceptance && result.acceptance.length > 0) {
-    lines.push("", "#### 验收标准");
+    lines.push("", t("externalReview.spec.acceptanceHeading"));
     for (const item of result.acceptance) {
       lines.push(`- ${item.trim()}`);
     }
@@ -435,8 +439,10 @@ export function evaluateExternalIssueGate(
     readonly storedReview?: StoredIssueReviewState;
     readonly repoOwner?: string;
     readonly trustedMaintainers?: readonly string[];
+    readonly t?: PluginTranslator;
   } = {},
 ): ExternalIssueGateDecision {
+  const t = options.t ?? defaultTranslate;
   if (isTrustedAuthor(issue.author, issue.authorAssociation, policy, options.botLogin)) {
     return { allowed: true, trusted: true };
   }
@@ -468,7 +474,7 @@ export function evaluateExternalIssueGate(
       allowed: false,
       trusted: false,
       skipReason: "unauthorized",
-      message: `外部 Issue #${issue.number} 已被评审标记为拒绝状态，未放行开工`,
+      message: t("externalReview.gate.rejected", { number: issue.number }),
     };
   }
 
@@ -525,7 +531,7 @@ export function evaluateExternalIssueGate(
       allowed: false,
       trusted: false,
       skipReason: "pending_review",
-      message: `外部 Issue #${issue.number} 尚未完成只读评审（缺少可信规范需求区块），请先运行 github.review`,
+      message: t("externalReview.gate.missingSpec", { number: issue.number }),
     };
   }
 
@@ -544,7 +550,10 @@ export function evaluateExternalIssueGate(
       allowed: false,
       trusted: false,
       skipReason: "pending_review",
-      message: `外部 Issue #${issue.number} 已通过评审，等待维护者移除「${policy.reviewLabels.pending}」标签或执行确认开工`,
+      message: t("externalReview.gate.pendingLabel", {
+        number: issue.number,
+        label: policy.reviewLabels.pending,
+      }),
     };
   }
 
@@ -567,6 +576,7 @@ export interface LegacyAutomationMigrationResult {
 export function migrateLegacyAutomationConfig(
   sourceConfig: Readonly<Record<string, unknown>>,
   actionArgs?: Readonly<Record<string, unknown>>,
+  t: PluginTranslator = defaultTranslate,
 ): LegacyAutomationMigrationResult {
   let changed = false;
   const notes: string[] = [];
@@ -581,7 +591,7 @@ export function migrateLegacyAutomationConfig(
   ) {
     labels = [];
     changed = true;
-    notes.push("已清理旧默认标签白名单 mira:auto，改为全量接入并由排除标签过滤");
+    notes.push(t("externalReview.migration.clearedLegacyLabel"));
   }
 
   let migratedTrustedAuthors: TrustedAuthorMode | undefined;
@@ -599,12 +609,12 @@ export function migrateLegacyAutomationConfig(
     }
     if (extras.length === 0) {
       migratedTrustedAuthors = "association";
-      notes.push("已将旧 authors 身份白名单迁移为可信作者策略 association");
+      notes.push(t("externalReview.migration.authorsAssociation"));
     } else {
       migratedTrustedAuthors = "association+extra";
       migratedExtraAuthors = extras;
       notes.push(
-        `已将旧 authors 配置迁移为 association+extra（额外账号：${extras.join(", ")}）`,
+        t("externalReview.migration.authorsExtra", { extras: extras.join(", ") }),
       );
     }
     changed = true;
@@ -613,7 +623,7 @@ export function migrateLegacyAutomationConfig(
   const removedRequireAutoLabel = actionArgs?.requireAutoLabel !== undefined;
   if (removedRequireAutoLabel) {
     changed = true;
-    notes.push("已移除过时的 requireAutoLabel 动作参数");
+    notes.push(t("externalReview.migration.removedRequireAutoLabel"));
   }
 
   return {

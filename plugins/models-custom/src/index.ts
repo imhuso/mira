@@ -1,5 +1,7 @@
 import pluginReadme from "../README.md" with { type: "text" };
 import pluginReadmeZh from "../README.zh-CN.md" with { type: "text" };
+import en from "../locales/en.json";
+import zhCN from "../locales/zh-CN.json";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -366,14 +368,14 @@ export function createModelsCustomPlugin(
 
   return definePlugin({
     id: "models-custom",
-    name: "自定义模型服务",
-    description:
-      "管理并热加载用户在配置中添加的 OpenAI、Anthropic、Gemini、OpenRouter、Ollama 等模型服务端点。",
+    name: en.name,
+    description: en.description,
     version: "0.1.0",
     author: "Mira",
     builtin: true,
     extensionPoints: [MODEL_PROVIDER_EXTENSION_POINT],
-    readme: { en: pluginReadme, zh: pluginReadmeZh },
+    readme: pluginReadme,
+    locales: { en, "zh-CN": { ...zhCN, readme: pluginReadmeZh } },
     api: "^1",
     requires: ["secrets"],
     provides: ["models.custom"],

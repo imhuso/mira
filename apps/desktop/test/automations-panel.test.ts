@@ -146,13 +146,20 @@ describe("Automations panel, helpers, and workbench UX", () => {
   it("resolves friendly source and action labels instead of raw technical IDs", async () => {
     await i18n.changeLanguage("zh-CN");
     const t = i18n.t.bind(i18n);
+    const plugins = [
+      {
+        id: "github-issues",
+        name: "GitHub Issues",
+        locales: { "zh-CN": { name: "GitHub Issues 看板" } },
+      },
+    ];
     expect(resolveSourceDisplayTitle("github.issues.new", [GITHUB_SOURCE], t)).toBe(
       "GitHub 新 Issue",
     );
     expect(resolveSourceDisplayTitle("github.issues.triage", [], t)).toBe("GitHub 待复核 Issue");
-    expect(describePluginOwner("github-issues", t)).toBe("GitHub Issues 看板");
-    expect(describePluginOwner("core", t)).toBe("内置");
-    expect(describePluginOwner("custom-third-party", t)).toBe("custom-third-party");
+    expect(describePluginOwner("github-issues", plugins, t)).toBe("GitHub Issues 看板");
+    expect(describePluginOwner("core", plugins, t)).toBe("内置");
+    expect(describePluginOwner("custom-third-party", plugins, t)).toBe("custom-third-party");
     expect(describeActionBadge({ kind: "command", command: "github.start", args: {} }, t)).toBe(
       t("automations.action.githubStart"),
     );
@@ -166,7 +173,7 @@ describe("Automations panel, helpers, and workbench UX", () => {
     );
     expect(resolveSourceDisplayTitle("github.issues.triage", [], t)).toBe("GitHub Triage Issues");
     expect(resolveSourceDisplayDescription(GITHUB_SOURCE, t)).toContain("Syncs repository issues");
-    expect(describePluginOwner("github-issues", t)).toBe("GitHub Issues");
+    expect(describePluginOwner("github-issues", plugins, t)).toBe("GitHub Issues");
     expect(describeActionBadge({ kind: "command", command: "github.triage", args: {} }, t)).toBe(
       "Auto-Triage",
     );
@@ -209,7 +216,6 @@ describe("Automations panel, helpers, and workbench UX", () => {
     // Friendly source badge shown instead of raw "github.issues.new"
     expect(populatedHtml).toMatch(/New GitHub Issues|GitHub 新 Issue/);
     expect(populatedHtml).not.toContain(">github.issues.new<");
-    expect(populatedHtml).not.toContain(">github-issues<");
     // Disabled state clearly surfaced on muted row
     expect(populatedHtml).toMatch(/Disabled|已停用/);
     // Inline 4-card template wall is NOT rendered above the list

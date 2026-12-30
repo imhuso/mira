@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as os from "node:os";
+import { fallbackIssueBoardT, type IssueBoardTranslate } from "./i18n.ts";
 
 export type ClaimMechanism = "git-ref" | "local" | "none";
 
@@ -99,6 +100,7 @@ export interface ClaimEngineOptions {
   readonly now?: () => Date;
   readonly leaseMinutes?: () => number;
   readonly hostname?: () => string;
+  readonly t?: IssueBoardTranslate;
 }
 
 const CLAIMS_STORAGE_KEY = "claims";
@@ -201,6 +203,7 @@ export function isClaimActive(claim: ClaimRecord | undefined, now: Date): boolea
 }
 
 export class ClaimEngine {
+  readonly t: IssueBoardTranslate;
   private readonly storage: ClaimStorage;
   private readonly now: () => Date;
   private readonly leaseMinutes: () => number;
@@ -212,6 +215,7 @@ export class ClaimEngine {
     this.now = options.now ?? (() => new Date());
     this.leaseMinutes = options.leaseMinutes ?? (() => DEFAULT_CLAIM_LEASE_MINUTES);
     this.hostname = options.hostname ?? (() => os.hostname());
+    this.t = options.t ?? fallbackIssueBoardT;
   }
 
   private async exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -350,7 +354,7 @@ export class ClaimEngine {
     options: AcquireClaimOptions = {},
   ): Promise<ClaimResult> {
     if (target.mechanism === "none") {
-      return { ok: true, mode: "none", message: "该需求来源不需要认领" };
+      return { ok: true, mode: "none", message: this.t("claim.notRequired") };
     }
     return this.exclusive(async () => {
       const now = this.now();
@@ -373,7 +377,7 @@ export class ClaimEngine {
         return {
           ok: true,
           mode,
-          message: "该会话已持有认领",
+          message: this.t("claim.alreadyHeldBySession"),
           claim: existing,
         };
       }
@@ -387,7 +391,11 @@ export class ClaimEngine {
           ok: false,
           mode,
           code: "already_claimed",
-          message: `需求已被 ${existing.holder} 认领（会话 ${existing.sessionId}，到期时间 ${existing.expiresAt}）`,
+          message: this.t("claim.alreadyClaimed", {
+            holder: existing.holder,
+            sessionId: existing.sessionId,
+            expiresAt: existing.expiresAt,
+          }),
           claim: existing,
         };
       }
@@ -436,7 +444,7 @@ export class ClaimEngine {
             ok: false,
             mode,
             code: "claim_error",
-            message: `无法检查远端认领状态：${remoteCheck.message}`,
+            message: this.t("claim.remoteCheckFailed", { message: remoteCheck.message }),
           };
         }
         if (remoteCheck.exists && existing?.mode !== "git-ref") {
@@ -445,7 +453,7 @@ export class ClaimEngine {
               ok: false,
               mode,
               code: "already_claimed",
-              message: `需求已被远端认领（${refName}）。确认需要接手时可使用 --takeover`,
+              message: this.t("claim.alreadyClaimedRemoteTakeover", { refName }),
             };
           }
         }
@@ -459,14 +467,14 @@ export class ClaimEngine {
               ok: false,
               mode,
               code: "already_claimed",
-              message: `需求已被远端认领（${refName}）`,
+              message: this.t("claim.alreadyClaimedRemote", { refName }),
             };
           }
           return {
             ok: false,
             mode,
             code: "claim_error",
-            message: `无法写入远端认领：${pushed.message}`,
+            message: this.t("claim.remoteWriteFailed", { message: pushed.message }),
           };
         }
         claim = {
@@ -483,8 +491,8 @@ export class ClaimEngine {
         mode,
         message:
           mode === "git-ref"
-            ? `已认领并写入 ${refName}`
-            : "已在本机认领",
+            ? this.t("claim.acquiredRemote", { refName })
+            : this.t("claim.acquiredLocal"),
         claim,
       };
     });
@@ -515,7 +523,7 @@ export class ClaimEngine {
           ok: false,
           mode: target.mechanism,
           code: "not_claimed",
-          message: "占位认领锁已不存在，无法绑定会话",
+          message: this.t("claim.placeholderMissing"),
         };
       }
       if (existing.sessionId === sessionId) {
@@ -523,7 +531,7 @@ export class ClaimEngine {
           ok: true,
           mode: existing.mode,
           claim: existing,
-          message: "认领已绑定到目标会话",
+          message: this.t("claim.boundToTarget"),
         };
       }
       if (
@@ -535,7 +543,10 @@ export class ClaimEngine {
           mode: existing.mode,
           code: "not_owner",
           claim: existing,
-          message: `认领锁已归 ${existing.holder}（会话 ${existing.sessionId}），拒绝覆盖绑定`,
+          message: this.t("claim.bindRefusedOwner", {
+            holder: existing.holder,
+            sessionId: existing.sessionId,
+          }),
         };
       }
       let next: ClaimRecord = { ...existing, sessionId };
@@ -549,7 +560,7 @@ export class ClaimEngine {
               mode: "git-ref",
               code: "claim_error",
               claim: existing,
-              message: `读取远端认领锁失败：${remote.message}`,
+              message: this.t("claim.remoteReadFailed", { message: remote.message }),
             };
           }
           if (!remote.exists) {
@@ -557,7 +568,7 @@ export class ClaimEngine {
               ok: false,
               mode: "git-ref",
               code: "not_claimed",
-              message: "远端占位认领锁已不存在，无法绑定会话",
+              message: this.t("claim.remotePlaceholderMissing"),
             };
           }
           if (remote.fields.session === sessionId) {
@@ -573,7 +584,7 @@ export class ClaimEngine {
               ok: true,
               mode: "git-ref",
               claim: synced,
-              message: "已确认远端认领绑定到目标会话",
+              message: this.t("claim.remoteBindConfirmed"),
             };
           }
           if (
@@ -585,7 +596,7 @@ export class ClaimEngine {
               mode: "git-ref",
               code: "not_owner",
               claim: existing,
-              message: "远端认领锁已变更，拒绝覆盖绑定",
+              message: this.t("claim.remoteChangedRefuseBind"),
             };
           }
           leaseSha = remote.sha;
@@ -608,7 +619,7 @@ export class ClaimEngine {
               ok: true,
               mode: "git-ref",
               claim: synced,
-              message: "已确认远端认领绑定到目标会话",
+              message: this.t("claim.remoteBindConfirmed"),
             };
           }
           if (
@@ -623,7 +634,7 @@ export class ClaimEngine {
               mode: "git-ref",
               code: "not_owner",
               claim: existing,
-              message: "远端认领锁已换主，绑定失败",
+              message: this.t("claim.remoteOwnerChanged"),
             };
           }
           return {
@@ -631,7 +642,7 @@ export class ClaimEngine {
             mode: "git-ref",
             code: "claim_error",
             claim: existing,
-            message: `绑定远端认领锁失败：${pushed.message}`,
+            message: this.t("claim.remoteBindFailed", { message: pushed.message }),
           };
         }
         next = {
@@ -646,7 +657,7 @@ export class ClaimEngine {
         ok: true,
         mode: existing.mode,
         claim: next,
-        message: "已绑定会话",
+        message: this.t("claim.bound"),
       };
     });
   }
@@ -665,7 +676,7 @@ export class ClaimEngine {
     },
   ): Promise<ClaimResult> {
     if (target.mechanism === "none") {
-      return { ok: true, mode: "none", message: "该需求来源不需要认领" };
+      return { ok: true, mode: "none", message: this.t("claim.notRequired") };
     }
     return this.exclusive(async () => {
       const records = await this.loadAll();
@@ -682,7 +693,7 @@ export class ClaimEngine {
             mode: existing.mode,
             code: "claim_changed",
             claim: existing,
-            message: "认领锁已发生变化，放弃回收",
+            message: this.t("claim.changedAbortReclaim"),
           };
         }
       }
@@ -699,7 +710,7 @@ export class ClaimEngine {
             mode: "git-ref",
             code: "claim_error",
             ...(existing ? { claim: existing } : {}),
-            message: `读取远端认领锁失败：${remote.message}`,
+            message: this.t("claim.remoteReadFailed", { message: remote.message }),
           };
         }
         if (!remote.exists) {
@@ -707,7 +718,7 @@ export class ClaimEngine {
             delete records[target.issueId];
             await this.saveAll(records);
           }
-          return { ok: true, mode: "git-ref", message: "远端认领锁已不存在" };
+          return { ok: true, mode: "git-ref", message: this.t("claim.remoteMissing") };
         }
         if (
           (expected.commitSha && remote.sha !== expected.commitSha) ||
@@ -720,7 +731,7 @@ export class ClaimEngine {
             mode: "git-ref",
             code: "claim_changed",
             ...(existing ? { claim: existing } : {}),
-            message: "远端认领锁已发生变化，放弃回收",
+            message: this.t("claim.remoteChangedAbortReclaim"),
           };
         }
         const deleted = await runGit(
@@ -734,18 +745,20 @@ export class ClaimEngine {
               delete records[target.issueId];
               await this.saveAll(records);
             }
-            return { ok: true, mode: "git-ref", message: "远端认领锁已不存在" };
+            return { ok: true, mode: "git-ref", message: this.t("claim.remoteMissing") };
           }
           return {
             ok: false,
             mode: "git-ref",
             code: "claim_changed",
             ...(existing ? { claim: existing } : {}),
-            message: `远端比较后删除失败：${deleted.stderr.trim() || "锁已变化"}`,
+            message: this.t("claim.remoteCasDeleteFailed", {
+              message: deleted.stderr.trim() || this.t("claim.lockChangedFallback"),
+            }),
           };
         }
       } else if (!existing) {
-        return { ok: true, mode: "local", message: "需求当前没有被认领" };
+        return { ok: true, mode: "local", message: this.t("claim.notClaimed") };
       }
 
       if (existing) {
@@ -755,7 +768,7 @@ export class ClaimEngine {
       return {
         ok: true,
         mode: useRemote ? "git-ref" : "local",
-        message: "已回收过期占位认领锁",
+        message: this.t("claim.reclaimedPlaceholder"),
       };
     });
   }
@@ -765,13 +778,13 @@ export class ClaimEngine {
     options: ReleaseClaimOptions = {},
   ): Promise<ClaimResult> {
     if (target.mechanism === "none") {
-      return { ok: true, mode: "none", message: "该需求来源不需要认领" };
+      return { ok: true, mode: "none", message: this.t("claim.notRequired") };
     }
     return this.exclusive(async () => {
       const records = await this.loadAll();
       const existing = records[target.issueId];
       if (!existing) {
-        return { ok: true, mode: "local", message: "需求当前没有被认领" };
+        return { ok: true, mode: "local", message: this.t("claim.notClaimed") };
       }
       if (
         options.ownerToken &&
@@ -782,7 +795,7 @@ export class ClaimEngine {
           ok: false,
           mode: existing.mode,
           code: "not_owner",
-          message: "认领令牌不匹配，不能释放该认领",
+          message: this.t("claim.tokenMismatchRelease"),
           claim: existing,
         };
       }
@@ -795,7 +808,7 @@ export class ClaimEngine {
           ok: false,
           mode: existing.mode,
           code: "not_owner",
-          message: `该认领属于会话 ${existing.sessionId}，不能由其他会话释放`,
+          message: this.t("claim.ownedByOtherSession", { sessionId: existing.sessionId }),
           claim: existing,
         };
       }
@@ -807,7 +820,7 @@ export class ClaimEngine {
             ok: false,
             mode: existing.mode,
             code: "claim_error",
-            message: `无法检查远端认领状态：${remote.message}`,
+            message: this.t("claim.remoteCheckFailed", { message: remote.message }),
             claim: existing,
           };
         }
@@ -827,7 +840,9 @@ export class ClaimEngine {
               ok: false,
               mode: existing.mode,
               code: "claim_error",
-              message: `无法删除远端认领：${deleted.stderr.trim() || "git push 失败"}`,
+              message: this.t("claim.remoteDeleteFailed", {
+                message: deleted.stderr.trim() || this.t("claim.gitPushFailed"),
+              }),
               claim: existing,
             };
           }
@@ -835,7 +850,7 @@ export class ClaimEngine {
       }
       delete records[target.issueId];
       await this.saveAll(records);
-      return { ok: true, mode: existing.mode, message: "已释放认领" };
+      return { ok: true, mode: existing.mode, message: this.t("claim.released") };
     });
   }
 
@@ -850,7 +865,7 @@ export class ClaimEngine {
   ): Promise<{ ok: true; sha?: string } | { ok: false; message: string }> {
     const res = await runGit(["ls-remote", "origin", refName], cwd);
     if (!res.ok) {
-      return { ok: false, message: res.stderr.trim() || "git ls-remote 失败" };
+      return { ok: false, message: res.stderr.trim() || this.t("claim.gitLsRemoteFailed") };
     }
     const firstLine = res.stdout
       .split(/\r?\n/)
@@ -887,11 +902,11 @@ export class ClaimEngine {
     }
     const fetched = await runGit(["fetch", "--no-tags", "origin", refName], cwd);
     if (!fetched.ok) {
-      return { ok: false, message: fetched.stderr.trim() || "git fetch 失败" };
+      return { ok: false, message: fetched.stderr.trim() || this.t("claim.gitFetchFailed") };
     }
     const msg = await runGit(["show", "-s", "--format=%B", shaRes.sha], cwd);
     if (!msg.ok) {
-      return { ok: false, message: msg.stderr.trim() || "git show 失败" };
+      return { ok: false, message: msg.stderr.trim() || this.t("claim.gitShowFailed") };
     }
     return {
       ok: true,
@@ -911,18 +926,18 @@ export class ClaimEngine {
     if (!tree) {
       const emptyTree = await runGit(["mktree"], cwd, "");
       if (!emptyTree.ok) {
-        return { ok: false, message: emptyTree.stderr.trim() || "无法创建空目录树" };
+        return { ok: false, message: emptyTree.stderr.trim() || this.t("claim.emptyTreeFailed") };
       }
       tree = emptyTree.stdout.trim();
     }
     if (!tree) {
-      return { ok: false, message: "无法读取仓库目录树" };
+      return { ok: false, message: this.t("claim.repoTreeReadFailed") };
     }
     const message = buildClaimCommitMessage(claim);
     const commit = await runGit(["commit-tree", tree, "-F", "-"], cwd, message);
     const commitSha = commit.stdout.trim();
     if (!commit.ok || !commitSha) {
-      return { ok: false, message: commit.stderr.trim() || "无法创建认领提交" };
+      return { ok: false, message: commit.stderr.trim() || this.t("claim.commitCreateFailed") };
     }
     const pushFlag =
       options.leaseRef && options.leaseSha
@@ -933,7 +948,7 @@ export class ClaimEngine {
     const args = ["push", ...pushFlag, "origin", `${commitSha}:${claim.refName}`];
     const push = await runGit(args, cwd);
     if (!push.ok) {
-      return { ok: false, message: push.stderr.trim() || "git push 失败" };
+      return { ok: false, message: push.stderr.trim() || this.t("claim.gitPushFailed") };
     }
     return { ok: true, commitSha };
   }

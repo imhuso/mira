@@ -20,6 +20,7 @@ import {
   ISSUE_BOARD_PLUGIN_ID,
   type IssueBoardSettings,
 } from "./config.ts";
+import { fallbackIssueBoardT, type IssueBoardTranslate } from "./i18n.ts";
 import type { IssueProviderSource } from "./registry.ts";
 import {
   isLeadGovernanceRejection,
@@ -32,21 +33,22 @@ export interface IssuePageDeps {
   readonly source: IssueProviderSource;
   readonly app: ScopedIssueApp;
   readonly settings: () => IssueBoardSettings;
+  readonly t?: IssueBoardTranslate;
 }
 
 const STATUS_DISPLAY: Record<
   IssueStatus,
   {
-    readonly label: string;
+    readonly labelKey: string;
     readonly tone: PluginTone;
     readonly icon: "open" | "in_progress" | "done" | "paused" | "closed";
   }
 > = {
-  ready: { label: "可开工", tone: "brand", icon: "open" },
-  in_progress: { label: "进行中", tone: "brand", icon: "in_progress" },
-  review: { label: "评审中", tone: "warning", icon: "in_progress" },
-  blocked: { label: "不可开工", tone: "warning", icon: "paused" },
-  done: { label: "已完成", tone: "success", icon: "done" },
+  ready: { labelKey: "status.ready", tone: "brand", icon: "open" },
+  in_progress: { labelKey: "status.in_progress", tone: "brand", icon: "in_progress" },
+  review: { labelKey: "status.review", tone: "warning", icon: "in_progress" },
+  blocked: { labelKey: "status.blocked", tone: "warning", icon: "paused" },
+  done: { labelKey: "status.done", tone: "success", icon: "done" },
 };
 
 type IssueTab = "all" | "ready" | "in_progress" | "done" | "blocked";
@@ -130,10 +132,12 @@ function modelRefOf(settings: IssueBoardSettings): string | undefined {
 function issueToItem(
   issue: IssueSummary,
   deps: IssuePageDeps,
+  t: IssueBoardTranslate,
   providerLabel: string,
   detail?: IssueDetail,
 ): PluginListItem {
   const display = STATUS_DISPLAY[issue.status];
+  const statusLabel = t(display.labelKey);
   const key = issue.key ?? issue.ref.key;
   const settings = deps.settings();
   const modelRef = modelRefOf(settings);
@@ -141,17 +145,17 @@ function issueToItem(
   if (issue.status !== "done") {
     actions.push({
       id: "start",
-      label: "开工",
+      label: t("page.startAction"),
       icon: "play",
       variant: "primary",
       payload: { id: issue.id },
       launchOptions: {
-        title: `开工 #${key}`,
+        title: t("page.startLaunchTitle", { key }),
         defaultTeamMode: settings.defaultTeamMode,
         defaultWorktree: settings.defaultWorktree,
         defaultPermissionMode: settings.defaultPermissionMode,
         defaultPromptMode: settings.defaultPromptMode,
-        confirmLabel: "开始开工",
+        confirmLabel: t("page.startConfirm"),
         ...(modelRef ? { currentModel: modelRef } : {}),
       },
     });
@@ -159,16 +163,16 @@ function issueToItem(
   if (issue.status !== "done") {
     actions.push({
       id: "triage",
-      label: "分诊",
-      tooltip: "创建分诊会话，评估需求并补充信息",
+      label: t("page.triageAction"),
+      tooltip: t("page.triageTooltip"),
       icon: "search",
       payload: { id: issue.id },
       launchOptions: {
-        title: `分诊 #${key}`,
+        title: t("page.triageLaunchTitle", { key }),
         defaultTeamMode: settings.defaultTeamMode,
         defaultPermissionMode: settings.defaultPermissionMode,
         defaultPromptMode: settings.defaultPromptMode,
-        confirmLabel: "开始分诊",
+        confirmLabel: t("page.triageConfirm"),
         ...(modelRef ? { currentModel: modelRef } : {}),
       },
     });
@@ -178,34 +182,43 @@ function issueToItem(
     subtitleParts.push(issue.labels.map((label) => `#${label}`).join(" "));
   }
   if (issue.assignee) {
-    subtitleParts.push(`负责人 ${issue.assignee}`);
+    subtitleParts.push(t("page.assigneeSubtitle", { assignee: issue.assignee }));
   }
   const badges: PluginBadge[] = [];
   if (issue.conflict) {
-    badges.push({ label: "编号重复", tone: "warning" });
+    badges.push({ label: t("page.duplicateBadge"), tone: "warning" });
   }
   const detailBlocks: PluginViewBlock[] = [];
   const detailActions: PluginAction[] = [];
   if (detail) {
     detailBlocks.push({
       type: "markdown",
-      content: detail.body.trim() || "（没有正文）",
+      content: detail.body.trim() || t("page.emptyBody"),
     });
+    const listSep = t("common.listSeparator");
+    const noneLabel = t("page.none");
     detailBlocks.push({
       type: "key-value",
       entries: [
-        { label: "来源", value: providerLabel },
-        { label: "状态", value: display.label, tone: display.tone },
-        { label: "负责人", value: detail.assignee ?? "未认领" },
-        { label: "标签", value: detail.labels.length > 0 ? detail.labels.join("、") : "无" },
-        { label: "上级需求", value: detail.parent ?? "无", mono: Boolean(detail.parent) },
+        { label: t("page.fieldSource"), value: providerLabel },
+        { label: t("page.fieldStatus"), value: statusLabel, tone: display.tone },
+        { label: t("page.fieldAssignee"), value: detail.assignee ?? t("page.unclaimed") },
         {
-          label: "依赖需求",
-          value: detail.blockedBy.length > 0 ? detail.blockedBy.join("、") : "无",
+          label: t("page.fieldLabels"),
+          value: detail.labels.length > 0 ? detail.labels.join(listSep) : noneLabel,
+        },
+        {
+          label: t("page.fieldParent"),
+          value: detail.parent ?? noneLabel,
+          mono: Boolean(detail.parent),
+        },
+        {
+          label: t("page.fieldDependencies"),
+          value: detail.blockedBy.length > 0 ? detail.blockedBy.join(listSep) : noneLabel,
           mono: detail.blockedBy.length > 0,
         },
-        { label: "更新时间", value: formatTime(detail.updatedAt) },
-        ...(detail.url ? [{ label: "链接", value: detail.url, url: detail.url }] : []),
+        { label: t("page.fieldUpdatedAt"), value: formatTime(detail.updatedAt) },
+        ...(detail.url ? [{ label: t("page.fieldLink"), value: detail.url, url: detail.url }] : []),
       ],
     });
     if (detail.comments.length > 0) {
@@ -223,7 +236,7 @@ function issueToItem(
       if (detail.status !== "in_progress") {
         detailActions.push({
           id: "update-status",
-          label: "开始处理",
+          label: t("page.actionStartProgress"),
           icon: "play",
           payload: { id: detail.id, status: "in_progress" },
         });
@@ -231,28 +244,28 @@ function issueToItem(
       if (detail.status !== "review") {
         detailActions.push({
           id: "update-status",
-          label: "提交评审",
+          label: t("page.actionSubmitReview"),
           icon: "message-square",
           payload: { id: detail.id, status: "review" },
         });
       }
       detailActions.push({
         id: "update-status",
-        label: "标记完成",
+        label: t("page.actionMarkDone"),
         icon: "check",
         payload: { id: detail.id, status: "done" },
       });
       if (detail.assignee) {
         detailActions.push({
           id: "release",
-          label: "释放认领",
+          label: t("page.actionRelease"),
           icon: "rotate-ccw",
           payload: { id: detail.id },
         });
       } else {
         detailActions.push({
           id: "claim",
-          label: "认领",
+          label: t("page.actionClaim"),
           icon: "play",
           payload: { id: detail.id },
         });
@@ -260,7 +273,7 @@ function issueToItem(
     } else {
       detailActions.push({
         id: "update-status",
-        label: "重新打开",
+        label: t("page.actionReopen"),
         icon: "rotate-ccw",
         payload: { id: detail.id, status: "ready" },
       });
@@ -271,7 +284,7 @@ function issueToItem(
     numberBadge: `#${key}`,
     statusTone: display.tone,
     statusIcon: display.icon,
-    statusLabel: display.label,
+    statusLabel,
     statusPulse: issue.status === "in_progress",
     title: issue.title,
     subtitle: subtitleParts.join(" · "),
@@ -280,7 +293,10 @@ function issueToItem(
     actions,
     ...(detail
       ? {
-          detailSubtitle: `${providerLabel} · 更新于 ${formatTime(detail.updatedAt)}`,
+          detailSubtitle: t("page.detailSubtitle", {
+            provider: providerLabel,
+            time: formatTime(detail.updatedAt),
+          }),
           detail: detailBlocks,
           detailActions,
         }
@@ -290,6 +306,7 @@ function issueToItem(
 
 async function handlePageAction(
   deps: IssuePageDeps,
+  t: IssueBoardTranslate,
   actionId: string,
   payload: Readonly<Record<string, unknown>> | undefined,
   ctx: PluginViewContext,
@@ -300,18 +317,18 @@ async function handlePageAction(
   }
   const cwd = await resolvePageCwd(deps.app, ctx);
   if (!cwd) {
-    return { ok: false, message: "请先打开一个项目", tone: "warning", refresh: false };
+    return { ok: false, message: t("page.openProjectFirst"), tone: "warning", refresh: false };
   }
   const data = payload ?? {};
   const invoke = deps.app.commands?.invoke;
   if (!invoke) {
-    return { ok: false, message: "当前环境无法执行需求操作", tone: "danger", refresh: false };
+    return { ok: false, message: t("page.actionsUnavailable"), tone: "danger", refresh: false };
   }
   try {
     if (actionId === "create") {
       const title = stringValue(data.title);
       if (!title) {
-        return { ok: false, message: "请填写需求标题", tone: "warning", refresh: false };
+        return { ok: false, message: t("page.titlePrompt"), tone: "warning", refresh: false };
       }
       const body = typeof data.body === "string" ? data.body : "";
       const labels = labelString(data.labels)
@@ -319,7 +336,7 @@ async function handlePageAction(
         .map((label) => label.trim())
         .filter(Boolean);
       await invoke("issue.create", { cwd, title, body, labels });
-      return { ok: true, message: "已新建需求", tone: "success", refresh: true };
+      return { ok: true, message: t("page.created"), tone: "success", refresh: true };
     }
     if (actionId === "start" || actionId === "start-team-session") {
       const selectedIds = Array.isArray(data.selectedIds)
@@ -330,7 +347,7 @@ async function handlePageAction(
       const singleId = stringValue(data.id);
       const ids = selectedIds.length > 0 ? selectedIds : singleId ? [singleId] : [];
       if (ids.length === 0) {
-        return { ok: false, message: "请选择要开工的需求", tone: "warning", refresh: false };
+        return { ok: false, message: t("page.selectIssuesToStart"), tone: "warning", refresh: false };
       }
       const modeRaw = stringValue(data.mode);
       const mode =
@@ -404,7 +421,7 @@ async function handlePageAction(
     if (actionId === "triage") {
       const id = stringValue(data.id);
       if (!id) {
-        return { ok: false, message: "缺少需求编号", tone: "warning", refresh: false };
+        return { ok: false, message: t("common.missingId"), tone: "warning", refresh: false };
       }
       const args: Record<string, unknown> = { cwd, id };
       const provider = stringValue(data.provider);
@@ -451,25 +468,25 @@ async function handlePageAction(
       const id = stringValue(data.id);
       const status = stringValue(data.status);
       if (!id || !status) {
-        return { ok: false, message: "缺少需求编号或状态", tone: "warning", refresh: false };
+        return { ok: false, message: t("page.missingIdOrStatus"), tone: "warning", refresh: false };
       }
       await invoke("issue.update", { cwd, id, status });
-      return { ok: true, message: "已更新需求状态", tone: "success", refresh: true };
+      return { ok: true, message: t("page.statusUpdated"), tone: "success", refresh: true };
     }
     if (actionId === "claim" || actionId === "release") {
       const id = stringValue(data.id);
       if (!id) {
-        return { ok: false, message: "缺少需求编号", tone: "warning", refresh: false };
+        return { ok: false, message: t("common.missingId"), tone: "warning", refresh: false };
       }
       const res = await invoke<{ message?: string }>(`issue.${actionId}`, { cwd, id });
       return {
         ok: true,
-        message: res?.message ?? (actionId === "claim" ? "已认领需求" : "已释放认领"),
+        message: res?.message ?? (actionId === "claim" ? t("page.claimed") : t("page.released")),
         tone: "success",
         refresh: true,
       };
     }
-    return { ok: false, message: `未知操作：${actionId}`, tone: "warning", refresh: false };
+    return { ok: false, message: t("page.unknownAction", { actionId }), tone: "warning", refresh: false };
   } catch (err) {
     // Lead-model governance rejections stay structured.
     if (isLeadGovernanceRejection(err)) throw err;
@@ -483,25 +500,30 @@ async function handlePageAction(
 }
 
 export function createIssueBoardPage(deps: IssuePageDeps): PluginPageContribution {
+  const t = deps.t ?? fallbackIssueBoardT;
   return {
     slot: "ui.page",
     id: ISSUE_BOARD_PAGE_ID,
     pluginId: ISSUE_BOARD_PLUGIN_ID,
     scope: "project",
-    title: "需求",
-    description: "管理项目需求：查看、新建、开工与跟进进度",
+    get title() {
+      return t("page.title");
+    },
+    get description() {
+      return t("page.description");
+    },
     icon: "list-todo",
     order: 25,
     async render(ctx: PluginViewContext): Promise<PluginViewDocument> {
       const cwd = await resolvePageCwd(deps.app, ctx);
       if (!cwd) {
         return {
-          title: "需求",
+          title: t("page.title"),
           blocks: [
             {
               type: "empty",
-              title: "还没有打开项目",
-              description: "打开或选择一个项目后，即可查看和管理需求。",
+              title: t("page.emptyNoProjectTitle"),
+              description: t("page.emptyNoProjectDesc"),
               icon: "folder",
             },
           ],
@@ -513,13 +535,13 @@ export function createIssueBoardPage(deps: IssuePageDeps): PluginPageContributio
       const canCreate = providers.some((item) => item.capabilities.create);
       if (providers.length === 0) {
         return {
-          title: "需求",
+          title: t("page.title"),
           subtitle: cwd,
           blocks: [
             {
               type: "empty",
-              title: "当前项目没有可用的需求来源",
-              description: "启用「本地需求」插件后，无需连接外部服务即可直接管理需求。",
+              title: t("page.emptyNoProviderTitle"),
+              description: t("page.emptyNoProviderDesc"),
               icon: "list-todo",
             },
           ],
@@ -562,7 +584,9 @@ export function createIssueBoardPage(deps: IssuePageDeps): PluginPageContributio
         issueToItem(
           issue,
           deps,
-          providerLabels.get(issue.providerId ?? issue.ref.providerId) ?? "需求",
+          t,
+          providerLabels.get(issue.providerId ?? issue.ref.providerId) ??
+            t("page.defaultProviderLabel"),
           details.get(issue.id),
         ),
       );
@@ -572,18 +596,18 @@ export function createIssueBoardPage(deps: IssuePageDeps): PluginPageContributio
         blocks.push({
           type: "notice",
           tone: "warning",
-          title: "发现重复的需求编号",
-          message: `有 ${conflicts.length} 个需求的编号重复，已分别保留，请检查 .mira/issues 目录中的文件。`,
+          title: t("page.duplicateNoticeTitle"),
+          message: t("page.duplicateNoticeMessage", { count: conflicts.length }),
         });
       }
       blocks.push({
         type: "stats",
         items: [
-          { label: "全部", value: String(counts.all) },
-          { label: "可开工", value: String(counts.ready), tone: "brand" },
-          { label: "进行中", value: String(counts.in_progress), tone: "brand" },
-          { label: "已完成", value: String(counts.done), tone: "success" },
-          { label: "不可开工", value: String(counts.blocked), tone: "warning" },
+          { label: t("page.tabAll"), value: String(counts.all) },
+          { label: t("status.ready"), value: String(counts.ready), tone: "brand" },
+          { label: t("status.in_progress"), value: String(counts.in_progress), tone: "brand" },
+          { label: t("status.done"), value: String(counts.done), tone: "success" },
+          { label: t("status.blocked"), value: String(counts.blocked), tone: "warning" },
         ],
       });
       if (canCreate) {
@@ -591,30 +615,30 @@ export function createIssueBoardPage(deps: IssuePageDeps): PluginPageContributio
           type: "form",
           id: "create-issue",
           submitActionId: "create",
-          title: "新建需求",
-          description: "直接记录在当前项目里，之后可以一键开工。",
+          title: t("page.createTitle"),
+          description: t("page.createDesc"),
           fields: [
             {
               name: "title",
-              label: "标题",
+              label: t("page.formTitleLabel"),
               kind: "text",
-              placeholder: "用一句话说明要做什么",
+              placeholder: t("page.formTitlePlaceholder"),
               required: true,
             },
             {
               name: "body",
-              label: "正文",
+              label: t("page.formBodyLabel"),
               kind: "textarea",
-              placeholder: "补充背景、验收标准或相关链接（可选）",
+              placeholder: t("page.formBodyPlaceholder"),
             },
             {
               name: "labels",
-              label: "标签",
+              label: t("page.formLabelsLabel"),
               kind: "text",
-              placeholder: "用逗号分隔，例如：功能, 优化",
+              placeholder: t("page.formLabelsPlaceholder"),
             },
           ],
-          submitLabel: "新建",
+          submitLabel: t("page.createSubmit"),
         });
       }
       blocks.push({
@@ -622,22 +646,22 @@ export function createIssueBoardPage(deps: IssuePageDeps): PluginPageContributio
         items,
         selectable: items.length > 0,
         emptyMessage: query
-          ? "没有匹配的需求"
+          ? t("page.emptyNoMatch")
           : activeTab === "all"
-            ? "还没有需求，先新建一个吧"
-            : "这个分类下暂时没有需求",
+            ? t("page.emptyNoneYet")
+            : t("page.emptyInTab"),
         bulkActions: [
           {
             id: "start",
-            label: "开工所选",
-            tooltip: "为选中的需求分别创建会话并开始处理",
+            label: t("page.bulkStart"),
+            tooltip: t("page.bulkStartTooltip"),
             icon: "play",
             variant: "primary",
           },
           {
             id: "start-team-session",
-            label: "合并开工所选",
-            tooltip: "把选中的需求合并到同一个团队会话中开始处理",
+            label: t("page.bulkStartTeam"),
+            tooltip: t("page.bulkStartTeamTooltip"),
             icon: "play",
           },
         ],
@@ -645,32 +669,32 @@ export function createIssueBoardPage(deps: IssuePageDeps): PluginPageContributio
       const headerActions: PluginAction[] = [
         {
           id: "refresh",
-          label: "刷新",
-          tooltip: "刷新需求列表",
+          label: t("page.refresh"),
+          tooltip: t("page.refreshTooltip"),
           icon: "refresh-cw",
           iconOnly: true,
         },
       ];
       return {
-        title: "需求",
+        title: t("page.title"),
         subtitle: cwd,
         headerActions,
         filters: {
-          searchPlaceholder: "搜索需求标题、标签或负责人…",
+          searchPlaceholder: t("page.searchPlaceholder"),
           activeTab,
           tabs: [
-            { value: "all", label: "全部", count: counts.all },
-            { value: "ready", label: "可开工", count: counts.ready },
-            { value: "in_progress", label: "进行中", count: counts.in_progress },
-            { value: "done", label: "已完成", count: counts.done },
-            { value: "blocked", label: "不可开工", count: counts.blocked },
+            { value: "all", label: t("page.tabAll"), count: counts.all },
+            { value: "ready", label: t("status.ready"), count: counts.ready },
+            { value: "in_progress", label: t("status.in_progress"), count: counts.in_progress },
+            { value: "done", label: t("status.done"), count: counts.done },
+            { value: "blocked", label: t("status.blocked"), count: counts.blocked },
           ],
         },
         blocks,
       };
     },
     async onAction(actionId, payload, ctx) {
-      return handlePageAction(deps, actionId, payload, ctx);
+      return handlePageAction(deps, t, actionId, payload, ctx);
     },
   };
 }

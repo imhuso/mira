@@ -289,8 +289,8 @@ describe("lead model governance pass-through", () => {
           readonly properties?: Record<string, { readonly description?: string }>;
         }
       ).properties;
-      expect(props?.model?.description, id).toContain("受主控候选列表限制");
-      expect(props?.model?.description, id).toContain("省略由 Mira 在候选列表中选择");
+      expect(props?.model?.description, id).toContain("restricted to the lead candidate pool");
+      expect(props?.model?.description, id).toContain("omit to let Mira choose from the candidate pool");
     }
   });
 });

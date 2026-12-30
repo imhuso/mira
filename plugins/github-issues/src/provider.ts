@@ -1,4 +1,5 @@
 import { findMatchingBlockingLabel } from "./policy.ts";
+import { defaultTranslate, type PluginTranslator } from "./i18n.ts";
 import {
   issueId,
   matchesIssueFilter,
@@ -58,6 +59,7 @@ export interface GithubProviderRepo {
 }
 
 export interface GithubProviderDeps {
+  readonly t?: PluginTranslator;
   resolveRepo(cwd?: string): GithubProviderRepo | null;
   getApiBaseUrl(): string;
   buildHeaders(): Record<string, string>;
@@ -275,6 +277,7 @@ function detailFromIssue(
 }
 
 export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvider {
+  const t = deps.t ?? defaultTranslate;
   const resolveTarget = (
     scope: IssueScope,
     key: string,
@@ -298,7 +301,7 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
     if (repo && Number.isInteger(bare) && bare > 0) {
       return { repo, issueNumber: bare };
     }
-    throw new Error(`无法解析 GitHub Issue 编号：${key}`);
+    throw new Error(t("provider.invalidKey", { key }));
   };
 
   const findIssue = async (
@@ -324,7 +327,7 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
       }
     }
     if (!issue) {
-      throw new Error(`未找到 Issue #${target.issueNumber}`);
+      throw new Error(t("common.issueNotFound", { number: target.issueNumber }));
     }
     return {
       repo: target.repo,
@@ -430,7 +433,7 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
       let issue = issues.find((item) => item.number === target.issueNumber);
       if (!issue || !issue.commentsList) {
         const synced = await deps.syncIssueDetail(target.issueNumber, scope.cwd).catch(
-          () => ({ ok: false as const, message: "同步失败" }),
+          () => ({ ok: false as const, message: t("common.syncFailed") }),
         );
         if (synced.ok && synced.issue) {
           issue = synced.issue;
@@ -440,14 +443,14 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
         }
       }
       if (!issue) {
-        throw new Error(`未找到 Issue #${target.issueNumber}`);
+        throw new Error(t("common.issueNotFound", { number: target.issueNumber }));
       }
       return detailFromIssue(issue, target.repo.slug, policy.blockingLabels);
     },
     async create(scope, input: IssueCreateInput): Promise<IssueDetail> {
       const repo = deps.resolveRepo(scope.cwd);
       if (!repo) {
-        throw new Error("当前目录未检测到 GitHub 仓库");
+        throw new Error(t("provider.noGithubRepo"));
       }
       const res = await remoteRequest(`/repos/${repo.owner}/${repo.repo}/issues`, {
         method: "POST",
@@ -458,12 +461,12 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
         },
       });
       if (!res.ok) {
-        throw new Error(`新建 GitHub Issue 失败（HTTP ${res.status}）`);
+        throw new Error(t("provider.createFailed", { status: res.status }));
       }
       const created = (await res.json()) as { readonly number?: number };
       const number = Number(created.number);
       if (!Number.isInteger(number) || number <= 0) {
-        throw new Error("新建 GitHub Issue 未返回编号");
+        throw new Error(t("provider.createNoNumber"));
       }
       if (input.status === "done") {
         await remoteRequest(`/repos/${repo.owner}/${repo.repo}/issues/${number}`, {
@@ -473,7 +476,7 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
       }
       const synced = await deps.syncIssueDetail(number, scope.cwd).catch(() => ({
         ok: false as const,
-        message: "同步失败",
+        message: t("common.syncFailed"),
       }));
       const policy = await deps.getPolicy(repo.slug);
       if (synced.ok && synced.issue) {
@@ -508,7 +511,7 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
           body: remoteBody,
         });
         if (!res.ok) {
-          throw new Error(`修改 GitHub Issue #${issueNumber} 失败（HTTP ${res.status}）`);
+          throw new Error(t("provider.updateFailed", { number: issueNumber, status: res.status }));
         }
       }
       let localPatch: Record<string, unknown> = {};
@@ -540,7 +543,7 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
       }
       const synced = await deps.syncIssueDetail(issueNumber, scope.cwd).catch(() => ({
         ok: false as const,
-        message: "同步失败",
+        message: t("common.syncFailed"),
       }));
       if (synced.ok && synced.issue) {
         return detailFromIssue(synced.issue, repo.slug, blockingLabels);
@@ -558,7 +561,7 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
         { method: "POST", body: { body } },
       );
       if (!res.ok) {
-        throw new Error(`评论 GitHub Issue #${target.issueNumber} 失败（HTTP ${res.status}）`);
+        throw new Error(t("provider.commentFailed", { number: target.issueNumber, status: res.status }));
       }
       const created = (await res.json().catch(() => ({}))) as {
         readonly id?: number | string;
@@ -603,7 +606,7 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
           return {
             ok: false,
             code: "not_ready",
-            message: `Issue #${target.issueNumber} 的必需评论检查失败，暂不开工`,
+            message: t("provider.requiredCommentFailed", { number: target.issueNumber }),
           };
         }
       };
@@ -612,7 +615,7 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
           return {
             ok: false,
             code: "claims_disabled",
-            message: "当前策略已关闭任务认领锁",
+            message: t("provider.claimsDisabled"),
           };
         }
         if (input.action === "start" || input.action === "triage") {
@@ -624,7 +627,7 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
       if (!issue) {
         const synced = await deps
           .syncIssueDetail(target.issueNumber, scope.cwd)
-          .catch(() => ({ ok: false as const, message: "同步失败" }));
+          .catch(() => ({ ok: false as const, message: t("common.syncFailed") }));
         if (synced.ok && synced.issue) {
           issue = synced.issue;
         } else {
@@ -653,14 +656,17 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
         return {
           ok: false,
           code: "issue_done",
-          message: `Issue #${issue.number} 已完成，无需再开工`,
+          message: t("provider.issueDone", { number: issue.number }),
         };
       }
       if (status === "blocked" && input.action !== "triage") {
         return {
           ok: false,
           code: "blocking_label",
-          message: `Issue #${issue.number} 带有阻塞标签：${issue.labels.join("、")}`,
+          message: t("provider.blockingLabel", {
+            number: issue.number,
+            labels: issue.labels.join(t("common.listSeparator")),
+          }),
         };
       }
       // Last, so that only issues that could otherwise start are sent for preparation.

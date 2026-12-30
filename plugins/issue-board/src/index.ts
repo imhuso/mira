@@ -1,5 +1,7 @@
 import pluginReadme from "../README.md" with { type: "text" };
 import pluginReadmeZh from "../README.zh-CN.md" with { type: "text" };
+import en from "../locales/en.json";
+import zhCN from "../locales/zh-CN.json";
 import { ISSUE_PROVIDER_POINT, type IssueProvider } from "@mira/issue-api";
 import { definePlugin, type PluginManifest } from "@mira/kernel";
 import { TOOL_EXTENSION_POINT } from "@mira/tool-api";
@@ -69,14 +71,15 @@ export function createIssueBoardPlugin(
 ): PluginManifest<typeof issueBoardSettingsSchema> {
   return definePlugin({
     id: ISSUE_BOARD_PLUGIN_ID,
-    name: "需求看板",
-    description: "在一个页面里查看、新建、认领和开工项目需求，不依赖 GitHub 也能使用。",
+    name: en.name,
+    description: en.description,
     version: "0.1.0",
     builtin: true,
-    api: "^1",
+    api: "^1.1",
     requires: ["app"],
     provides: [ISSUE_BOARD_SERVICE],
-    readme: { en: pluginReadme, zh: pluginReadmeZh },
+    readme: pluginReadme,
+    locales: { en, "zh-CN": { ...zhCN, readme: pluginReadmeZh } },
     extensionPoints: [
       ISSUE_PROVIDER_POINT,
       COMMAND_CONTRIBUTION_POINT,
@@ -85,9 +88,12 @@ export function createIssueBoardPlugin(
     ],
     settings: issueBoardSettingsSchema,
     apply(ctx) {
+      const t = (key: string, params?: Readonly<Record<string, string | number>>) =>
+        ctx.t(key, params);
       const app = ctx.service<IssueBoardPluginHost>("app").forPlugin(ISSUE_BOARD_PLUGIN_ID);
-      const source = new IssueProviderSource(() =>
-        ctx.contributions<IssueProvider>(ISSUE_PROVIDER_POINT),
+      const source = new IssueProviderSource(
+        () => ctx.contributions<IssueProvider>(ISSUE_PROVIDER_POINT),
+        t,
       );
       const claims = new ClaimEngine({
         storage: app.storage,
@@ -95,9 +101,10 @@ export function createIssueBoardPlugin(
         leaseMinutes:
           options.leaseMinutes ??
           (() => ctx.config.leaseMinutes),
+        t,
       });
       const settings = () => ctx.config;
-      const holderName = () => defaultHolderName(ctx.config);
+      const holderName = () => defaultHolderName(ctx.config, t);
       // A missing or unreadable skill never blocks starting work.
       const startSkill = async (cwd: string): Promise<StartSkillResolution | undefined> => {
         try {
@@ -137,6 +144,7 @@ export function createIssueBoardPlugin(
         holderName,
         startSkill,
         inFlightStarts,
+        t,
       };
       const resolveSessionId = (sessionId: string) =>
         resolveClaimSessionId(app, sessionId);
@@ -151,6 +159,7 @@ export function createIssueBoardPlugin(
           ...(reportWorktree ? { reportWorktree } : {}),
           start: (input) => startIssues(deps, input),
           triage: (input) => triageIssue(deps, input),
+          t,
         }),
       );
       ctx.contribute(
@@ -173,7 +182,7 @@ export function createIssueBoardPlugin(
       }
       ctx.contribute(
         AUTOMATION_SOURCE_CONTRIBUTION_POINT,
-        createIssueAutomationSource({ source, claims, inFlightStarts }),
+        createIssueAutomationSource({ source, claims, inFlightStarts, t }),
       );
     },
   });

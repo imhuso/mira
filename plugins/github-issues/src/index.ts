@@ -1,5 +1,7 @@
 import pluginReadme from "../README.md" with { type: "text" };
 import pluginReadmeZh from "../README.zh-CN.md" with { type: "text" };
+import en from "../locales/en.json";
+import zhCN from "../locales/zh-CN.json";
 import { execFile } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
@@ -90,6 +92,7 @@ import {
   type ReleaseClaimInput,
   type RenewClaimInput,
   type StatusLabelSyncResult,
+  trimTrailingChars,
 } from "./claims.ts";
 import {
   createGithubClaimGuardHook,
@@ -181,6 +184,7 @@ import {
   GITHUB_CONTENT_PATTERNS,
 } from "./content-renderer.ts";
 import { createGithubUrlSchemeHandlers } from "./url-schemes.ts";
+import { defaultTranslate, type PluginTranslator } from "./i18n.ts";
 import {
   CACHE_HIT_HEADER,
   GithubClient,
@@ -331,89 +335,89 @@ export const githubIssuesSettingsSchema = z.object({
   repo: z
     .string()
     .default("")
-    .describe("目标 GitHub 仓库，格式为 owner/repo（如 acme/demo）"),
+    .describe("Target GitHub repository in owner/repo format (e.g. acme/demo)"),
   token: z
     .string()
     .default("")
     .describe(
-      "GitHub Personal Access Token（私有仓库可选填；留空时依次回退读取 GITHUB_TOKEN / GH_TOKEN 环境变量或本机 gh CLI 登录凭证）",
+      "GitHub Personal Access Token (optional for private repos; falls back to GITHUB_TOKEN / GH_TOKEN or local gh CLI login when empty)",
     ),
   labels: z
     .string()
     .default("")
-    .describe("可选标签过滤，多个标签用英文逗号分隔"),
+    .describe("Optional comma-separated label filter"),
   state: z
     .enum(["open", "closed", "all"])
     .default("open")
-    .describe("同步的 Issue 状态"),
+    .describe("Issue state to sync"),
   defaultWorkspace: z
     .string()
     .default("")
-    .describe("开工默认工作区路径（留空则使用当前选中的工作区）"),
+    .describe("Default workspace directory when starting an issue (uses the active workspace if empty)"),
   defaultModel: z
     .string()
     .default("")
-    .describe("开工默认主控模型（格式 provider/model[:effort]；留空则在团队模式下从动态主控候选列表自动匹配，否则跟随默认对话模型）"),
+    .describe("Default lead model in provider/model[:effort] format; leave unset to auto-match from the dynamic lead candidate pool in Team Mode, or follow the Default Thread model"),
   defaultTeamMode: z
     .boolean()
     .default(true)
-    .describe("开工时默认开启团队模式（主控动态选模并负责拆解规划与调度子代理）"),
+    .describe("Enable Team Mode by default when starting GitHub Issue sessions"),
   useWorktree: z
     .boolean()
     .default(true)
-    .describe("开工时为该 Issue 自动创建隔离 Git Worktree 分支"),
+    .describe("Automatically create an isolated Git Worktree branch when starting an issue"),
   defaultPermissionMode: z
     .enum(["review", "default", "auto", "turbo"])
     .default("turbo")
-    .describe("开工默认权限模式：默认 turbo（全速/全自动执行命令，高危命令仍受安全护栏保护）"),
+    .describe("Default permission mode when starting work (defaults to turbo; destructive commands remain guarded)"),
   defaultDeliveryTarget: deliveryTargetFieldSchema
     .default("auto")
     .describe(
-      "开工默认交付终点：auto 自动（硬规则 → 独立评审 → 你的合并习惯都通过才合并，否则停在 PR），pr 只开 PR 不合并",
+      "Default delivery target: auto merges only after hard rules, independent review, and your merge habit pass; pr opens the PR without merging",
     ),
   promptMode: z
     .enum(["minimal", "full"])
     .default("minimal")
-    .describe("开工默认提示词模式：minimal 仅发送「请处理 GitHub Issue #编号」（由项目工作流自动读取），full 附带完整描述与评论"),
+    .describe("Default prompt mode: minimal sends only the issue number; full includes body and comments"),
   autoStartPrompt: z
     .string()
     .default("开工")
-    .describe("智能开工默认发送给代理的指令（留空回退为「开工」，由项目技能与工作流自动挑选一个或一批 Issue）"),
+    .describe("Default instruction sent to the agent during Smart Start (empty falls back to the built-in default so project skills and workflows pick one or more issues)"),
   syncIntervalMinutes: z
     .number()
     .int()
     .min(0)
     .max(1440)
     .default(3)
-    .describe("自动同步间隔（分钟，0 表示仅手动同步；无变化时不消耗 GitHub 额度，额度不足 20% 时暂停后台同步）"),
+    .describe("Auto-sync interval in minutes (0 for manual sync only; unchanged results consume no GitHub quota; pauses below 20% quota)"),
   apiBaseUrl: z
     .string()
     .default(DEFAULT_GITHUB_API_URL)
-    .describe("GitHub REST API 基础地址"),
+    .describe("GitHub REST API base URL"),
   claimMode: z
     .enum(CLAIM_MODES)
     .default(DEFAULT_CLAIM_MODE)
-    .describe("任务认领锁模式：remote 为基于 GitHub 远端 Git 引用 refs/claims/issue-<编号> 的跨工具、跨设备共享原子租约锁（默认，先创建者得锁），local 为仅本机多会话防撞锁，off 为关闭认领锁"),
+    .describe("Issue claim lock mode: remote uses shared atomic Git refs (refs/claims/issue-<number>), local prevents collisions on this machine only, off disables claim locks"),
   claimRefPrefix: z
     .string()
     .default(DEFAULT_CLAIM_REF_PREFIX)
-    .describe("远端认领锁 Git 引用前缀（对应 refs/<前缀><编号>，默认 claims/issue-）"),
+    .describe("Git ref prefix for remote claim locks (maps to refs/<prefix><number>, default claims/issue-)"),
   claimLeaseMinutes: z
     .number()
     .int()
     .min(5)
     .max(1440)
     .default(DEFAULT_CLAIM_LEASE_MINUTES)
-    .describe("认领租约时长（分钟，默认 60）；活跃的 Mira 会话会在剩余不足一半时自动续租，过期租约只能显式接管（--takeover）"),
+    .describe("Claim lease duration in minutes (default 60; active Mira sessions auto-renew below half remaining; expired leases require --takeover)"),
   autoClaimOnStart: z
     .boolean()
     .default(true)
-    .describe("开工或批量开工时启用认领协同，并在 PR 合并或标记完成时自动释放认领锁"),
+    .describe("Enable claim coordination on single/batch start and auto-release when merged or marked done"),
   startClaimPolicy: z
     .enum(START_CLAIM_POLICIES)
     .default("adaptive")
     .describe(
-      "开工时的认领策略：adaptive 开工前先原子加锁（默认，与 auto 相同），check-only 仅做冲突预检并由会话内代理按需加锁，auto 开工即刻自动加锁，off 开工时不执行认领预检与自动加锁",
+      "Start claim policy: adaptive/auto acquire atomically before starting, check-only checks conflicts and lets the agent acquire, off skips prechecks and auto-claiming",
     ),
   maxActiveClaimsPerSession: z
     .number()
@@ -421,74 +425,74 @@ export const githubIssuesSettingsSchema = z.object({
     .min(0)
     .max(50)
     .default(0)
-    .describe("单个会话允许同时持有的在途认领数量上限（0 表示不限制）"),
+    .describe("Max concurrent active claims per session (0 means unlimited)"),
   claimBudgetMinutes: z
     .number()
     .int()
     .min(0)
     .max(10080)
     .default(0)
-    .describe("单条 Issue 认领时长预算（分钟，0 表示不限制；开启认领守卫后超时继续派发将提示决策）"),
+    .describe("Per-issue claim duration budget in minutes (0 means unlimited; prompts for a decision when exceeded under the claim guard)"),
   enforceClaimGuard: z
     .boolean()
     .default(false)
-    .describe("开启认领守卫拦截：在派发执行类子代理或执行 gh pr create/merge 前自动校验 Issue 认领锁归属与时长预算"),
+    .describe("Verify issue claim ownership and time budget before dispatching coder subagents or running gh pr create/merge"),
   checkBlockedDependencies: z
     .boolean()
     .default(true)
-    .describe("认领与远端开工前自动校验 GitHub 原生 blockedBy 未关闭依赖关系"),
+    .describe("Verify native GitHub blockedBy open dependencies before claiming or remotely starting an issue"),
   skipParentIssues: z
     .boolean()
     .default(true)
-    .describe("自动开工跳过仍有未关闭原生子 Issue 的总纲；手动开工默认拒绝，需带理由显式放行"),
+    .describe("Auto-start skips tracking parent issues with open native sub-issues; manual start refuses them unless an explicit reason is provided"),
   requiredCommentHeading: z
     .string()
     .default("")
-    .describe("开工前 Issue 必须有的评论标题：可信作者发过标题包含该文字的评论才开工（留空则不检查）"),
+    .describe("Required heading text in a trusted comment before an issue may start (empty disables this check)"),
   requiredCommentPrompt: z
     .string()
     .default("")
-    .describe("缺少上述评论时，自动驾驶用这段说明派一个只读会话去补（留空则只跳过、不派会话）"),
+    .describe("Instructions for the read-only session autopilot launches when the required comment is missing (empty skips without starting a session)"),
   blockingLabels: z
     .string()
     .default(DEFAULT_BLOCKING_LABELS_CSV)
-    .describe("视为暂缓或受限的标签列表（英文逗号分隔；命中时归入不可开工并阻止代理自动认领）"),
+    .describe("Comma-separated label patterns treated as blocked/on-hold; matching issues are unavailable and block auto-claiming"),
   overlapBaseBranch: z
     .string()
     .default("")
-    .describe("改动路径重叠检查的基准分支（如 main 或 dev，留空则自动探测仓库默认分支）"),
+    .describe("Base branch for changed-path overlap checks (e.g. main or dev; empty detects the repository default branch)"),
   syncStatusLabels: z
     .boolean()
     .default(false)
-    .describe("自动同步 GitHub 状态标签（认领开工→进行中、关联 PR→待审查、阻塞→阻塞、完成或关闭→清理状态标签）"),
+    .describe("Automatically sync GitHub lifecycle status labels (in progress, review, blocked, clear on done/closed)"),
   statusLabelMap: z
     .string()
     .default(DEFAULT_STATUS_LABEL_MAP_CSV)
-    .describe("状态标签映射（格式 ready=状态:待开工,in_progress=状态:开发中,review=状态:待审查,blocked=状态:阻塞）"),
+    .describe("Lifecycle status label map (ready=...,in_progress=...,review=...,blocked=...)"),
   credentialPreflight: z
     .boolean()
     .default(true)
-    .describe("凭证或仓库设置变更、首次打开项目时，用只读请求检查 GitHub 凭证是否具备所需权限（缺什么会提示修复方法）；关闭后仍可手动运行 mira github preflight"),
+    .describe("Check GitHub credential permissions with read-only requests on settings changes and first project open; `mira github preflight` still works when off"),
   trustedAuthors: z
     .enum(TRUSTED_AUTHOR_MODES)
     .default("association")
-    .describe("可信作者识别策略：association 按 OWNER/MEMBER/COLLABORATOR 识别（默认），association+extra 附加额外信任账号，none 全部走只读评审"),
+    .describe("Trusted author policy: association trusts OWNER/MEMBER/COLLABORATOR, association+extra adds extra accounts, none sends everything to read-only review"),
   trustedAuthorExtras: z
     .string()
     .default("")
-    .describe("额外信任的 GitHub 账号列表（英文逗号分隔，仅在 trustedAuthors=association+extra 时生效）"),
+    .describe("Comma-separated extra trusted GitHub logins (only used when trustedAuthors=association+extra)"),
   releaseMode: z
     .enum(RELEASE_MODES)
     .default("strict")
-    .describe("外部 Issue 评审后的放行档位：strict 稳妥档（默认，评审通过后打待确认标签需人工放行），relaxed 宽松档（低风险且小改动自动放行）"),
+    .describe("Release mode for reviewed external issues: strict adds pending label for manual confirmation; relaxed auto-releases low-risk small changes"),
   reviewLabelMap: z
     .string()
     .default(DEFAULT_REVIEW_LABEL_MAP_CSV)
-    .describe("外部 Issue 评审标签映射（格式 pending=待确认,invalid=评审:无效,duplicate=评审:重复,harmful=评审:有害）"),
+    .describe("External issue review label map (pending=...,invalid=...,duplicate=...,harmful=...)"),
   reviewCloseOnReject: z
     .boolean()
     .default(false)
-    .describe("外部 Issue 评审结论为无效/重复/有害时自动关闭 Issue"),
+    .describe("Automatically close external issues judged invalid, duplicate, or harmful"),
 });
 
 export type GithubIssuesSettings = z.output<typeof githubIssuesSettingsSchema>;
@@ -569,13 +573,13 @@ export function parseIssueBodyCandidatePaths(
   }
   if (topLevel.size === 0) return [];
   const selected: string[] = [];
-  const tokenPattern = /(?:\.\/)?[A-Za-z0-9_.@-]+(?:\/[A-Za-z0-9_.@*-]+)+/g;
+  // File names are at most 255 characters, which also keeps the scan linear.
+  const tokenPattern = /(?:\.\/)?[A-Za-z0-9_.@-]{1,255}(?:\/[A-Za-z0-9_.@*-]{1,255})+/g;
   for (const match of body.matchAll(tokenPattern)) {
     let token = match[0].trim();
     token = token.replace(/^\.\//, "");
     token = token.replace(/\/\*\*?$/, "");
-    token = token.replace(/[.,;:]+$/, "");
-    token = token.replace(/\/+$/, "");
+    token = trimTrailingChars(trimTrailingChars(token, ".,;:"), "/");
     if (!token) continue;
     const segments = token.split("/");
     if (segments.length < 2) continue;
@@ -661,13 +665,13 @@ interface LiveSessionSnapshot {
 /** Grace window: a prior claim session active within this window is still considered working. */
 export const ACTIVE_PRIOR_SESSION_GRACE_MS = 10 * 60_000;
 
-const ACTIVE_PRIOR_SESSION_ACTIVITY_REASONS: Readonly<Record<string, string>> = {
-  thinking: "正在思考",
-  tool: "正在执行工具",
-  stalled: "运行中暂无输出",
-  waiting_agents: "等待队员回报",
-  waiting_input: "等待用户输入",
-  waiting_approval: "等待审批",
+const ACTIVE_PRIOR_SESSION_ACTIVITY_KEYS: Readonly<Record<string, string>> = {
+  thinking: "session.activity.thinking",
+  tool: "session.activity.tool",
+  stalled: "session.activity.stalled",
+  waiting_agents: "session.activity.waiting_agents",
+  waiting_input: "session.activity.waiting_input",
+  waiting_approval: "session.activity.waiting_approval",
 };
 
 const SETTLED_OUTCOME_STATES: ReadonlySet<string> = new Set(["done", "can_close"]);
@@ -680,28 +684,29 @@ const SETTLED_OUTCOME_STATES: ReadonlySet<string> = new Set(["done", "can_close"
 export function isPriorClaimSessionActive(
   snap: LiveSessionSnapshot | undefined,
   now: number = Date.now(),
+  t: PluginTranslator = defaultTranslate,
 ): { readonly active: boolean; readonly reason?: string } {
-  if (!snap) return { active: false, reason: "会话已不存在" };
-  if (snap.status === "disposed") return { active: false, reason: "会话已关闭" };
-  if (snap.archived === true) return { active: false, reason: "已归档" };
-  if (snap.status === "running") return { active: true, reason: "仍在运行" };
+  if (!snap) return { active: false, reason: t("session.state.missing") };
+  if (snap.status === "disposed") return { active: false, reason: t("session.state.disposed") };
+  if (snap.archived === true) return { active: false, reason: t("session.state.archived") };
+  if (snap.status === "running") return { active: true, reason: t("session.state.running") };
   const activityState = snap.activity?.state;
   if (activityState) {
-    const activityReason = ACTIVE_PRIOR_SESSION_ACTIVITY_REASONS[activityState];
-    if (activityReason) return { active: true, reason: activityReason };
+    const activityKey = ACTIVE_PRIOR_SESSION_ACTIVITY_KEYS[activityState];
+    if (activityKey) return { active: true, reason: t(activityKey) };
   }
   if ((snap.waitingAgentNames?.length ?? 0) > 0) {
-    return { active: true, reason: "有在途队员" };
+    return { active: true, reason: t("session.state.activeAgents") };
   }
   const outcomeState = snap.outcome?.state;
   if (outcomeState && !SETTLED_OUTCOME_STATES.has(outcomeState)) {
-    return { active: true, reason: "尚未收尾" };
+    return { active: true, reason: t("session.state.unsettled") };
   }
   if (
     typeof snap.lastActiveAt === "number" &&
     now - snap.lastActiveAt < ACTIVE_PRIOR_SESSION_GRACE_MS
   ) {
-    return { active: true, reason: "刚活跃过" };
+    return { active: true, reason: t("session.state.recent") };
   }
   return { active: false };
 }
@@ -720,7 +725,7 @@ export function isIdleTriageRetriggerSession(
   if (snap.status === "disposed" || snap.archived === true) return true;
   if (snap.status === "running") return false;
   const activityState = snap.activity?.state;
-  if (activityState && ACTIVE_PRIOR_SESSION_ACTIVITY_REASONS[activityState]) {
+  if (activityState && ACTIVE_PRIOR_SESSION_ACTIVITY_KEYS[activityState]) {
     return false;
   }
   if ((snap.waitingAgentNames?.length ?? 0) > 0) return false;
@@ -742,7 +747,7 @@ function isTriageSessionBusy(snap: LiveSessionSnapshot): boolean {
   const activityState = snap.activity?.state;
   return (
     snap.status === "running" ||
-    Boolean(activityState && ACTIVE_PRIOR_SESSION_ACTIVITY_REASONS[activityState]) ||
+    Boolean(activityState && ACTIVE_PRIOR_SESSION_ACTIVITY_KEYS[activityState]) ||
     (snap.waitingAgentNames?.length ?? 0) > 0 ||
     snap.outcome?.state === "background"
   );
@@ -1058,16 +1063,19 @@ function formatDateTime(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function formatAuthorAssociation(assoc?: string): string | undefined {
+function formatAuthorAssociation(
+  assoc?: string,
+  t: PluginTranslator = defaultTranslate,
+): string | undefined {
   switch (assoc) {
     case "OWNER":
-      return "仓库所有者";
+      return t("author.assoc.OWNER");
     case "MEMBER":
-      return "成员";
+      return t("author.assoc.MEMBER");
     case "COLLABORATOR":
-      return "协作者";
+      return t("author.assoc.COLLABORATOR");
     case "CONTRIBUTOR":
-      return "贡献者";
+      return t("author.assoc.CONTRIBUTOR");
     default:
       return undefined;
   }
@@ -1118,7 +1126,7 @@ export function extractGithubPrUrlsFromText(
   text: string,
   expectedRepoSlug?: string,
 ): readonly ParsedGithubPrUrl[] {
-  if (!text || !text.includes("github.com")) return [];
+  if (!text) return [];
   const expectedLower = expectedRepoSlug?.trim().toLowerCase();
   const seen = new Set<string>();
   const matches: ParsedGithubPrUrl[] = [];
@@ -1156,7 +1164,7 @@ export function extractIssueNumberFromSessionTitle(title?: string): {
   readonly cleanTitle: string;
 } | null {
   if (!title) return null;
-  const match = /^#(\d+)\s+(.+)$/.exec(title.trim());
+  const match = /^#(\d+)\s+(\S.*)$/.exec(title.trim());
   if (!match) return null;
   const num = Number.parseInt(match[1]!, 10);
   if (!Number.isInteger(num) || num <= 0) return null;
@@ -1197,22 +1205,28 @@ function normalizeGithubPrState(
   return "open";
 }
 
-function formatPrStateLabel(state: SessionPullRequestState): string {
+function formatPrStateLabel(
+  state: SessionPullRequestState,
+  t: PluginTranslator = defaultTranslate,
+): string {
   switch (state) {
     case "merged":
-      return "已合并";
+      return t("pr.state.merged");
     case "draft":
-      return "草稿";
+      return t("pr.state.draft");
     case "closed":
-      return "已关闭";
+      return t("pr.state.closed");
     default:
-      return "Open";
+      return t("pr.state.open");
   }
 }
 
-function formatPrBadgeLabel(pr: SyncedGithubPullRequest): string {
+function formatPrBadgeLabel(
+  pr: SyncedGithubPullRequest,
+  t: PluginTranslator = defaultTranslate,
+): string {
   if (pr.state === "open") return `PR #${pr.number}`;
-  return `PR #${pr.number} · ${formatPrStateLabel(pr.state)}`;
+  return `PR #${pr.number} · ${formatPrStateLabel(pr.state, t)}`;
 }
 
 function prStateTone(state: SessionPullRequestState): PluginTone {
@@ -1277,16 +1291,17 @@ function buildSessionPullRequestLink(
 function buildDeliveryTargetSelectField(
   defaultValue: DeliveryTarget,
   showInConfigure = false,
+  t: PluginTranslator = defaultTranslate,
 ): PluginLaunchSelectField {
   return {
     key: "deliveryTarget",
-    label: "交付终点",
-    hint: "限制本次开工执行到哪一步，越界推送或合并将被自动拦截",
+    label: t("launch.deliveryTarget.label"),
+    hint: t("launch.deliveryTarget.hint"),
     defaultValue,
     showInConfigure,
     options: [
-      { value: "auto", label: "自动（满足规则、评审与习惯时合并）" },
-      { value: "pr", label: "只开 PR（不合并）" },
+      { value: "auto", label: t("launch.deliveryTarget.auto") },
+      { value: "pr", label: t("launch.deliveryTarget.pr") },
     ],
   };
 }
@@ -1365,39 +1380,42 @@ function buildSessionMetadataForIssues(
 export function resolveTriagePromptFilePath(
   cwd: string,
   promptFile: string,
+  t: PluginTranslator = defaultTranslate,
 ): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly message: string } {
   const trimmed = promptFile.trim();
   if (!trimmed) {
-    return { ok: false, message: "promptFile 不能为空" };
+    return { ok: false, message: t("triage.promptFile.empty") };
   }
   if (path.isAbsolute(trimmed)) {
-    return { ok: false, message: "promptFile 必须为仓库内相对路径，禁止使用绝对路径" };
+    return { ok: false, message: t("triage.promptFile.absolute") };
   }
   const repoRoot = path.resolve(cwd);
   const resolved = path.resolve(repoRoot, trimmed);
   const rel = path.relative(repoRoot, resolved);
   if (!rel || rel === "." || rel.startsWith("..") || path.isAbsolute(rel)) {
-    return { ok: false, message: `promptFile 超出仓库目录范围：${trimmed}` };
+    return { ok: false, message: t("triage.promptFile.outside", { path: trimmed }) };
   }
   if (!fs.existsSync(resolved)) {
-    return { ok: false, message: `promptFile 不存在：${trimmed}` };
+    return { ok: false, message: t("triage.promptFile.notFound", { path: trimmed }) };
   }
   try {
     const realRoot = fs.realpathSync(repoRoot);
     const realTarget = fs.realpathSync(resolved);
     const realRel = path.relative(realRoot, realTarget);
     if (!realRel || realRel === "." || realRel.startsWith("..") || path.isAbsolute(realRel)) {
-      return { ok: false, message: `promptFile 符号链接超出仓库目录范围：${trimmed}` };
+      return { ok: false, message: t("triage.promptFile.symlinkOutside", { path: trimmed }) };
     }
     const stat = fs.statSync(realTarget);
     if (!stat.isFile()) {
-      return { ok: false, message: `promptFile 不是普通文件：${trimmed}` };
+      return { ok: false, message: t("triage.promptFile.notFile", { path: trimmed }) };
     }
     return { ok: true, path: realTarget };
   } catch (err) {
     return {
       ok: false,
-      message: `无法读取 promptFile：${err instanceof Error ? err.message : String(err)}`,
+      message: t("triage.promptFile.readError", {
+        error: err instanceof Error ? err.message : String(err),
+      }),
     };
   }
 }
@@ -1685,16 +1703,17 @@ export function redactRemoteUrl(rawUrl: string): string {
 
 async function diagnoseGithubRepoDetectionFailure(
   cwd: string,
+  t: PluginTranslator = defaultTranslate,
 ): Promise<string> {
   if (!fs.existsSync(cwd)) {
-    return "目录不存在";
+    return t("repo.diag.missing");
   }
   try {
     if (!fs.statSync(cwd).isDirectory()) {
-      return "路径不是目录";
+      return t("repo.diag.notDir");
     }
   } catch {
-    return "无法访问该目录";
+    return t("repo.diag.noAccess");
   }
 
   let originUrl: string | null = null;
@@ -1721,14 +1740,14 @@ async function diagnoseGithubRepoDetectionFailure(
         originUrl = readOriginUrlFromGitConfig(commonConfig);
       }
     } else if (!configPath) {
-      return "目录不是 Git 仓库（未找到 .git）";
+      return t("repo.diag.notGit");
     }
   }
 
   if (!originUrl) {
-    return "未找到 origin 远端";
+    return t("repo.diag.noOrigin");
   }
-  return `origin 远端（${redactRemoteUrl(originUrl)}）不是有效的 GitHub 仓库地址`;
+  return t("repo.diag.invalidOrigin", { url: redactRemoteUrl(originUrl) });
 }
 
 export type RepoCwdCandidateSource = "explicit" | "workspace";
@@ -1782,13 +1801,12 @@ function formatPrRepoContext(
   repoSlug: string,
   cwd: string | undefined,
   fromConfigFallback: boolean,
+  t: PluginTranslator = defaultTranslate,
 ): string {
-  const cwdLabel = cwd?.trim() || "(未指定)";
-  const base = `仓库 ${repoSlug}，cwd ${cwdLabel}`;
-  if (fromConfigFallback) {
-    return `${base}（仓库来自插件默认设置，未从 cwd 识别；如仓库不对请传入 --cwd <仓库路径>）`;
-  }
-  return base;
+  const cwdLabel = cwd?.trim() || t("common.notSpecified");
+  return fromConfigFallback
+    ? t("repo.context.fromConfigFallback", { slug: repoSlug, cwd: cwdLabel })
+    : t("repo.context.base", { slug: repoSlug, cwd: cwdLabel });
 }
 
 function formatPrApiError(
@@ -1797,21 +1815,30 @@ function formatPrApiError(
   repoSlug: string,
   cwd: string | undefined,
   fromConfigFallback: boolean,
+  t: PluginTranslator = defaultTranslate,
 ): string {
-  return `${actionLabel}（${statusDetail}）：${formatPrRepoContext(repoSlug, cwd, fromConfigFallback)}`;
+  return t("repo.error.withContext", {
+    action: actionLabel,
+    status: statusDetail,
+    context: formatPrRepoContext(repoSlug, cwd, fromConfigFallback, t),
+  });
 }
 
 function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, "") || DEFAULT_GITHUB_API_URL;
 }
 
-function formatFetchError(err: unknown, apiBaseUrl: string): string {
+function formatFetchError(
+  err: unknown,
+  apiBaseUrl: string,
+  t: PluginTranslator = defaultTranslate,
+): string {
   const detail = err instanceof Error ? err.message : String(err);
   const hint =
     apiBaseUrl !== DEFAULT_GITHUB_API_URL
-      ? "请检查网络连接或插件设置中的 API 基础地址"
-      : "请检查网络连接或代理设置";
-  return `无法连接 GitHub API（${apiBaseUrl}）：${detail}。${hint}`;
+      ? t("network.hintCustom")
+      : t("network.hintDefault");
+  return t("network.fetchFailed", { apiBaseUrl, detail, hint });
 }
 
 export function buildIssueRoutingContext(
@@ -1823,13 +1850,13 @@ export function buildIssueRoutingContext(
     `GitHub Issue: ${repoSlug}#${issue.number} ${issue.title}`,
   ];
   if (issue.labels.length > 0) {
-    parts.push(`标签: ${issue.labels.join(", ")}`);
+    parts.push(`Labels: ${issue.labels.join(", ")}`);
   }
   if (issue.body.trim()) {
-    parts.push(`需求摘要: ${issue.body.trim().slice(0, 900)}`);
+    parts.push(`Summary: ${issue.body.trim().slice(0, 900)}`);
   }
   if (extraPrompt?.trim()) {
-    parts.push(`用户补充要求: ${extraPrompt.trim().slice(0, 300)}`);
+    parts.push(`User notes: ${extraPrompt.trim().slice(0, 300)}`);
   }
   return parts.join("\n");
 }
@@ -1864,7 +1891,7 @@ export async function resolveStartSkill(
     const result = await registry.getStartSkillPrompt(cwd);
     if (result.missing) {
       console.warn(
-        `[github-issues] 开工技能 "${result.missing}" 不存在或已停用，跳过注入`,
+        `[github-issues] Start skill "${result.missing}" not found or disabled; skipping injection`,
       );
     }
     const block = result.prompt;
@@ -1882,7 +1909,7 @@ export async function resolveStartSkill(
     };
   } catch (err) {
     console.warn(
-      `[github-issues] 读取开工技能失败，跳过注入：${err instanceof Error ? err.message : String(err)}`,
+      `[github-issues] Failed to read start skill; skipping injection: ${err instanceof Error ? err.message : String(err)}`,
     );
     return {};
   }
@@ -2039,14 +2066,14 @@ export function buildBatchRoutingContext(
   extraPrompt?: string,
 ): string {
   const parts = [
-    `GitHub 批量 Issue (${repoSlug}, 共 ${issues.length} 项): ${issues.map((i) => `#${i.number} ${i.title}`).join("；")}`,
+    `GitHub Batch Issues (${repoSlug}, ${issues.length} total): ${issues.map((i) => `#${i.number} ${i.title}`).join("; ")}`,
   ];
   const labels = Array.from(new Set(issues.flatMap((i) => i.labels))).slice(0, 12);
   if (labels.length > 0) {
-    parts.push(`涉及标签: ${labels.join(", ")}`);
+    parts.push(`Labels: ${labels.join(", ")}`);
   }
   if (extraPrompt?.trim()) {
-    parts.push(`用户补充要求: ${extraPrompt.trim().slice(0, 300)}`);
+    parts.push(`User notes: ${extraPrompt.trim().slice(0, 300)}`);
   }
   return parts.join("\n");
 }
@@ -2090,19 +2117,19 @@ export function buildAutoStartRoutingContext(
   extraPrompt?: string,
 ): string {
   const parts = [
-    `GitHub 智能开工 (${repoSlug}，当前可开工 ${readyIssues.length} 项)`,
-    `开工指令: ${basePrompt.slice(0, 200)}`,
+    `GitHub Smart Start (${repoSlug}, ${readyIssues.length} ready issues)`,
+    `Instruction: ${basePrompt.slice(0, 200)}`,
   ];
   if (readyIssues.length > 0) {
     parts.push(
-      `候选 Issue: ${readyIssues
+      `Candidates: ${readyIssues
         .slice(0, 10)
         .map((i) => `#${i.number} ${i.title}`)
-        .join("；")}`,
+        .join("; ")}`,
     );
   }
   if (extraPrompt?.trim()) {
-    parts.push(`用户补充要求: ${extraPrompt.trim().slice(0, 300)}`);
+    parts.push(`User notes: ${extraPrompt.trim().slice(0, 300)}`);
   }
   return parts.join("\n");
 }
@@ -2157,18 +2184,19 @@ export type IssueUnavailableKind = "closed" | "blocked";
 export function classifyIssueReadiness(
   issue: SyncedGithubIssue,
   customBlockingPatterns?: readonly string[],
+  t: PluginTranslator = defaultTranslate,
 ): {
   readonly readiness: IssueReadiness;
   readonly reason?: string;
 } {
   if (issue.workStatus === "in_progress") {
-    return { readiness: "in_progress", reason: "进行中" };
+    return { readiness: "in_progress", reason: t("readiness.in_progress") };
   }
   if (issue.workStatus === "done") {
-    return { readiness: "done", reason: "已完成" };
+    return { readiness: "done", reason: t("readiness.done") };
   }
   if (issue.state === "closed") {
-    return { readiness: "unavailable", reason: "已关闭" };
+    return { readiness: "unavailable", reason: t("readiness.closed") };
   }
   const patterns = customBlockingPatterns ?? BLOCKING_LABEL_PATTERNS;
   const blockingLabel = findMatchingBlockingLabel(issue.labels, patterns);
@@ -2189,22 +2217,24 @@ export function createGithubIssuesPlugin(
   // Every GitHub request goes through one client so ETag caching, quota tracking,
   // priority gating and rate-limit cool-down apply uniformly.
   let tokenProvider: TokenProvider | undefined;
+  let translate: PluginTranslator = defaultTranslate;
   const githubClient = new GithubClient({
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     tokenProvider: async (repoSlug) => tokenProvider?.(repoSlug),
+    t: (key, params) => translate(key, params),
   });
   const fetchFn = githubClient.fetcher("user");
   const backgroundFetchFn = githubClient.fetcher("background");
 
   return definePlugin({
     id: "github-issues",
-    name: "GitHub Issues",
-    description: "同步 GitHub 仓库 Issue 需求，在 Mira 内筛选查看、一键开工并联动消息通知",
+    name: en.name,
+    description: en.description,
     version: "0.1.0",
     author: "Mira",
     builtin: true,
     essential: false,
-    api: "^1",
+    api: "^1.1",
     requires: ["app"],
     extensionPoints: [
       ISSUE_PROVIDER_POINT,
@@ -2216,9 +2246,11 @@ export function createGithubIssuesPlugin(
       TOOL_URL_SCHEME_POINT,
       HOOK_EXTENSION_POINT,
     ],
-    readme: { en: pluginReadme, zh: pluginReadmeZh },
+    readme: pluginReadme,
+    locales: { en, "zh-CN": { ...zhCN, readme: pluginReadmeZh } },
     settings: githubIssuesSettingsSchema,
     apply(ctx) {
+      translate = (key, params) => ctx.t(key, params);
       const app = ctx.service<AppHostLike>("app").forPlugin("github-issues");
       const issuesCache = new Map<string, SyncedGithubIssue[]>();
       const syncAtCache = new Map<string, number>();
@@ -2282,7 +2314,7 @@ export function createGithubIssuesPlugin(
         readonly data?: Readonly<Record<string, unknown>>;
       }> = async () => ({
         ok: false,
-        message: "评审裁决处理器尚未就绪",
+        message: ctx.t("externalReview.submit.notReady"),
       });
       const BOT_LOGIN_CACHE_TTL_MS = 5 * 60_000;
       const botLoginCache = new Map<
@@ -2485,8 +2517,11 @@ export function createGithubIssuesPlugin(
         if (neutral) return { cwd: neutral };
         return {
           error: foreignSlug
-            ? `未找到仓库 ${repo?.slug} 对应的本地工作区（现有工作区属于 ${foreignSlug}），请先在 Mira 中添加该仓库的工作区，或传入 --cwd`
-            : "请先在 Mira 中打开一个工作区目录，或在插件设置中指定默认工作区",
+            ? ctx.t("workspace.foreignSlug", {
+                repo: repo?.slug ?? "",
+                foreign: foreignSlug,
+              })
+            : ctx.t("workspace.noneOpen"),
         };
       };
 
@@ -2551,7 +2586,7 @@ export function createGithubIssuesPlugin(
             return topLevelMatches;
           });
           if (!matches && !(rawSources.length === 0 && topLevelMatches)) continue;
-          const liveness = isPriorClaimSessionActive(snap);
+          const liveness = isPriorClaimSessionActive(snap, Date.now(), ctx.t);
           if (liveness.active) {
             return { id: snap.id, ...(liveness.reason ? { reason: liveness.reason } : {}) };
           }
@@ -2658,7 +2693,7 @@ export function createGithubIssuesPlugin(
         const skipped: string[] = [];
         for (const item of candidates) {
           const summary = parents.get(item.number);
-          if (summary) skipped.push(formatParentIssueReason(item.number, summary));
+          if (summary) skipped.push(formatParentIssueReason(item.number, summary, ctx.t));
           else kept.push(item);
         }
         return { kept, skipped };
@@ -2872,6 +2907,7 @@ export function createGithubIssuesPlugin(
         getApiBaseUrl: () => ctx.config.apiBaseUrl,
         buildHeaders: buildGithubHeaders,
         storage: app.storage,
+        t: (key, params) => ctx.t(key, params),
         ...(hasLiveSessionLookup
           ? { getSession: (id: string) => app.sessions.get?.(id) }
           : {}),
@@ -3059,7 +3095,13 @@ export function createGithubIssuesPlugin(
 
         // Auto-start sessions open before the agent has picked an issue; once the first
         // issue is claimed, title the session after it like a direct issue start.
-        if (live?.title?.startsWith(AUTO_START_TITLE_PREFIX) && app.sessions.setTitle) {
+        if (
+          (live?.title?.startsWith(AUTO_START_TITLE_PREFIX) ||
+            live?.title?.startsWith(ctx.t("autoStart.title")) ||
+            live?.title?.startsWith("Auto-start") ||
+            live?.title?.startsWith("Smart Start")) &&
+          app.sessions.setTitle
+        ) {
           const claimed = (await loadIssues(repo.slug)).find((i) => i.number === issueNumber);
           await app.sessions
             .setTitle(rootSessionId, `#${issueNumber} ${claimed?.title ?? ""}`.trim())
@@ -3271,22 +3313,40 @@ export function createGithubIssuesPlugin(
           if (isNewPr) {
             const stopSuffix =
               target.deliveryTarget === "pr"
-                ? "（已按交付终点停在 PR 阶段，待人工合并）"
+                ? ctx.t("pr.notify.stopSuffix")
                 : "";
             app.notify({
-              title: "已关联 Pull Request",
-              message: `#${target.number} 已创建 PR #${mergedPr.number}${stopSuffix}`,
+              title: ctx.t("pr.notify.createdTitle"),
+              message: ctx.t("pr.notify.createdMessage", {
+                number: target.number,
+                prNumber: mergedPr.number,
+                stopSuffix,
+              }),
               tone: "success",
               navigate: { kind: "url", url: mergedPr.url },
-              channelText: `[GitHub] #${target.number} ${target.title} 已创建 PR #${mergedPr.number}${stopSuffix}\nPR：${mergedPr.url}`,
+              channelText: ctx.t("pr.notify.createdChannel", {
+                number: target.number,
+                title: target.title,
+                prNumber: mergedPr.number,
+                stopSuffix,
+                url: mergedPr.url,
+              }),
             });
           } else if (becameMerged) {
             app.notify({
-              title: "PR 已合并",
-              message: `PR #${mergedPr.number} 已合并，#${target.number} 已自动标记完成`,
+              title: ctx.t("pr.notify.mergedTitle"),
+              message: ctx.t("pr.notify.mergedMessage", {
+                prNumber: mergedPr.number,
+                number: target.number,
+              }),
               tone: "success",
               navigate: { kind: "url", url: mergedPr.url },
-              channelText: `[GitHub] PR #${mergedPr.number} 已合并，#${target.number} ${target.title} 已自动标记完成\nPR：${mergedPr.url}`,
+              channelText: ctx.t("pr.notify.mergedChannel", {
+                prNumber: mergedPr.number,
+                number: target.number,
+                title: target.title,
+                url: mergedPr.url,
+              }),
             });
           }
         }
@@ -3334,7 +3394,7 @@ export function createGithubIssuesPlugin(
           return {
             ok: false,
             count: 0,
-            message: "未检测到该项目的 GitHub 远程仓库，请在插件设置中配置默认仓库（owner/repo）",
+            message: ctx.t("common.repoNotDetectedWithConfig"),
           };
         }
 
@@ -3378,7 +3438,7 @@ export function createGithubIssuesPlugin(
             return {
               ok: false,
               count: existing.length,
-              message: formatFetchError(err, apiBaseUrl),
+              message: formatFetchError(err, apiBaseUrl, ctx.t),
             };
           }
           if (page === 1 && res.headers.get(CACHE_HIT_HEADER) === "hit") {
@@ -3390,7 +3450,10 @@ export function createGithubIssuesPlugin(
             return {
               ok: true,
               count: existing.length,
-              message: `${parsed.slug} 无变化（共 ${existing.length} 条 Issue）`,
+              message: ctx.t("sync.noChange", {
+                slug: parsed.slug,
+                count: existing.length,
+              }),
             };
           }
           if (!res.ok) {
@@ -3399,7 +3462,10 @@ export function createGithubIssuesPlugin(
             return {
               ok: false,
               count: existing.length,
-              message: `GitHub 同步失败（HTTP ${res.status}）${detail ? `: ${detail}` : ""}`,
+              message: ctx.t("sync.failed", {
+                status: res.status,
+                detail: detail ? `: ${detail}` : "",
+              }),
             };
           }
           // Background auto-sync refused by the quota guard surfaces as the !res.ok
@@ -3519,7 +3585,10 @@ export function createGithubIssuesPlugin(
         return {
           ok: true,
           count: syncedCount,
-          message: `已从 ${parsed.slug} 同步 ${syncedCount} 条 Issue`,
+          message: ctx.t("sync.succeeded", {
+            slug: parsed.slug,
+            count: syncedCount,
+          }),
         };
       };
 
@@ -3535,7 +3604,7 @@ export function createGithubIssuesPlugin(
         if (!parsed) {
           return {
             ok: false,
-            message: "未检测到该项目的 GitHub 远程仓库",
+            message: ctx.t("common.repoNotDetected"),
           };
         }
         const issues = await loadIssues(parsed.slug);
@@ -3549,14 +3618,14 @@ export function createGithubIssuesPlugin(
         try {
           fetched = await fetchFn(base, { method: "GET", headers });
         } catch (err) {
-          fetched = formatFetchError(err, apiBaseUrl);
+          fetched = formatFetchError(err, apiBaseUrl, ctx.t);
         }
         const rawIssue =
           typeof fetched !== "string" && fetched.ok
             ? ((await fetched.json()) as GithubApiIssueResponse)
             : undefined;
         if (rawIssue?.pull_request) {
-          return { ok: false, message: `#${issueNumber} 是 Pull Request，非 Issue` };
+          return { ok: false, message: ctx.t("sync.isPullRequest", { number: issueNumber }) };
         }
         let remote:
           | Pick<SyncedGithubIssue, "title" | "body" | "state" | "labels" | "assignees" | "updatedAt">
@@ -3590,7 +3659,10 @@ export function createGithubIssuesPlugin(
             message:
               typeof fetched === "string"
                 ? fetched
-                : `获取 Issue #${issueNumber} 失败（HTTP ${fetched.status}）`,
+                : ctx.t("sync.fetchIssueFailed", {
+                    number: issueNumber,
+                    status: fetched.status,
+                  }),
           };
         }
 
@@ -3607,14 +3679,17 @@ export function createGithubIssuesPlugin(
             return {
               ok: false,
               issue: current,
-              message: formatFetchError(err, apiBaseUrl),
+              message: formatFetchError(err, apiBaseUrl, ctx.t),
             };
           }
           if (!commentsRes.ok) {
             return {
               ok: false,
               issue: current,
-              message: `同步 #${issueNumber} 评论失败（HTTP ${commentsRes.status}）`,
+              message: ctx.t("sync.fetchCommentsFailed", {
+                number: issueNumber,
+                status: commentsRes.status,
+              }),
             };
           }
           const rawComments = (await commentsRes.json()) as GithubApiCommentResponse[];
@@ -3669,7 +3744,10 @@ export function createGithubIssuesPlugin(
         return {
           ok: true,
           issue: enriched,
-          message: `已同步 #${issueNumber} 详情（${commentsList.length} 条评论）`,
+          message: ctx.t("sync.detailSucceeded", {
+            number: issueNumber,
+            count: commentsList.length,
+          }),
         };
       };
 
@@ -3692,13 +3770,19 @@ export function createGithubIssuesPlugin(
         if (!synced?.ok || !synced.issue) {
           return {
             code: "not_ready",
-            message: `Issue #${target.number} 的评论读取失败，无法确认是否有「${heading}」评论，暂不开工`,
+            message: ctx.t("requiredComment.readFailed", {
+              number: target.number,
+              heading,
+            }),
           };
         }
         if (hasRequiredComment(synced.issue, policy, botLogins)) return undefined;
         return {
           code: "missing_required_comment",
-          message: `Issue #${target.number} 缺少本项目开工前要求的评论：需由可信作者发一条标题包含「${heading}」的评论`,
+          message: ctx.t("requiredComment.missing", {
+            number: target.number,
+            heading,
+          }),
         };
       };
 
@@ -3827,14 +3911,14 @@ export function createGithubIssuesPlugin(
           ?.split("\n")
           .map((l) => l.trim())
           .find((l) => l && matchesBranch(l));
-        if (branchHit) return `分支 ${branchHit}`;
+        if (branchHit) return ctx.t("existingWork.branch", { name: branchHit });
         const worktrees = await tryExecGitAsync(cwd, ["worktree", "list", "--porcelain"]);
         if (worktrees) {
           let currentPath = "";
           for (const line of worktrees.split("\n")) {
             if (line.startsWith("worktree ")) currentPath = line.slice("worktree ".length);
             if (line.startsWith("branch ") && matchesBranch(line.slice("branch ".length))) {
-              return `工作区 ${currentPath}`;
+              return ctx.t("existingWork.worktree", { path: currentPath });
             }
           }
         }
@@ -3852,7 +3936,7 @@ export function createGithubIssuesPlugin(
                   (p.head?.ref ? matchesBranch(p.head.ref) : false) ||
                   mention.test(`${p.title ?? ""}\n${p.body ?? ""}`),
               );
-              if (hit) return `未关闭 PR #${hit.number}`;
+              if (hit) return ctx.t("existingWork.openPr", { number: hit.number });
             }
           }
         } catch {
@@ -3898,7 +3982,7 @@ export function createGithubIssuesPlugin(
         if (!target) {
           return {
             ok: false,
-            message: `未找到 Issue #${issueNumber}`,
+            message: ctx.t("common.issueNotFound", { number: issueNumber }),
             tone: "danger" as const,
           };
         }
@@ -3927,6 +4011,7 @@ export function createGithubIssuesPlugin(
             ...(botLogins.length > 0 ? { botLogin: botLogins } : {}),
             ...(repoOwner ? { repoOwner } : {}),
             trustedMaintainers,
+            t: ctx.t,
           },
         );
         if (!externalGate.allowed) {
@@ -3953,7 +4038,9 @@ export function createGithubIssuesPlugin(
               ok: false,
               skipped: true,
               skipReason: "parent_issue" as const,
-              message: `${formatParentIssueReason(issueNumber, subIssues)}；确认手动开工请传 --ignore-parent "<理由>"`,
+              message: ctx.t("start.parentIssue", {
+                reason: formatParentIssueReason(issueNumber, subIssues, ctx.t),
+              }),
               tone: "warning" as const,
             };
           }
@@ -3982,7 +4069,10 @@ export function createGithubIssuesPlugin(
           if (!currentClaimRes.ok) {
             return {
               ok: false,
-              message: `开工前检查 #${issueNumber} 认领锁失败：${currentClaimRes.error ?? "未知错误"}`,
+              message: ctx.t("start.claimCheckFailed", {
+                number: issueNumber,
+                error: currentClaimRes.error ?? ctx.t("common.unknownError"),
+              }),
               tone: "danger" as const,
             };
           }
@@ -4010,22 +4100,41 @@ export function createGithubIssuesPlugin(
             if (!canHandover && !prevDisposed) {
               const c = currentClaimRes.claim;
               const expired = isClaimLeaseExpired(c);
-              const toolNote = c.tool ? `，${c.tool}${c.host ? `@${c.host}` : ""}` : "";
+              const toolNote = c.tool
+                ? ctx.t("start.toolNote", {
+                    tool: c.tool,
+                    host: c.host ? `@${c.host}` : "",
+                  })
+                : "";
               return {
                 ok: false,
                 skipped: true,
                 skipReason: "already_claimed" as const,
                 existingSessionId: c.sessionId,
                 message: expired
-                  ? `Issue #${issueNumber} 的认领租约已过期（${c.holderLabel}，会话 ${c.sessionId}${toolNote}）。确认接手请传入 --takeover（留痕），或 --force-claim 强制接手`
-                  : `Issue #${issueNumber} 已被 ${c.holderLabel}（会话 ${c.sessionId}${toolNote}）认领（已持锁 ${formatHoldDuration(c.since)}${c.expiresAt ? `，租约至 ${c.expiresAt}` : ""}）。可在详情页点击「接手认领」或传入 --force-claim 强制接手`,
+                  ? ctx.t("start.claimExpired", {
+                      number: issueNumber,
+                      holder: c.holderLabel,
+                      sessionId: c.sessionId,
+                      toolNote,
+                    })
+                  : ctx.t("start.claimHeld", {
+                      number: issueNumber,
+                      holder: c.holderLabel,
+                      sessionId: c.sessionId,
+                      toolNote,
+                      duration: formatHoldDuration(c.since, Date.now(), ctx.t),
+                      expiry: c.expiresAt
+                        ? ctx.t("claims.leaseUntil", { expiresAt: c.expiresAt })
+                        : "",
+                    }),
                 tone: "warning" as const,
               };
             }
             if (canHandover) {
               // Never auto-take over a lock whose session is still working;
               // that would run two sessions on the same issue in parallel.
-              const liveness = isPriorClaimSessionActive(prevSnap);
+              const liveness = isPriorClaimSessionActive(prevSnap, Date.now(), ctx.t);
               if (liveness.active) {
                 const c = currentClaimRes.claim;
                 // Intentionally no `sessionId` / `navigate` / `data.sessionId`:
@@ -4036,7 +4145,12 @@ export function createGithubIssuesPlugin(
                   skipped: true,
                   skipReason: "claim_conflict" as const,
                   existingSessionId: c.sessionId,
-                  message: `Issue #${issueNumber} 正由 ${c.holderLabel}（会话 ${c.sessionId}）处理中（${liveness.reason ?? "仍在工作"}）。已跳过开工：请先打开该会话继续；确需另起会话请传 --force-claim`,
+                  message: ctx.t("start.claimActive", {
+                    number: issueNumber,
+                    holder: c.holderLabel,
+                    sessionId: c.sessionId,
+                    reason: liveness.reason ?? ctx.t("common.stillWorking"),
+                  }),
                   tone: "warning" as const,
                 };
               }
@@ -4057,10 +4171,13 @@ export function createGithubIssuesPlugin(
             if (blockers.length > 0) {
               const summary = blockers
                 .map((b) => `#${b.number}${b.title ? ` ${b.title}` : ""}`)
-                .join("、");
+                .join(ctx.t("common.listSeparator"));
               return {
                 ok: false,
-                message: `Issue #${issueNumber} 被未关闭的前置依赖阻塞（${summary}），确认先行开工可传入 --ignore-blocked`,
+                message: ctx.t("start.blockedDependency", {
+                  number: issueNumber,
+                  summary,
+                }),
                 tone: "warning" as const,
               };
             }
@@ -4079,10 +4196,15 @@ export function createGithubIssuesPlugin(
               baseBranch: policy.overlapBaseBranch || undefined,
             });
             if (overlap.hasOverlap) {
-              const sources = overlap.conflicts.map((c) => c.label).join("；");
+              const sources = overlap.conflicts
+                .map((c) => c.label)
+                .join(ctx.t("common.semicolon"));
               return {
                 ok: false,
-                message: `Issue #${issueNumber} 改动路径与在途工作重叠（${sources}）`,
+                message: ctx.t("start.pathOverlap", {
+                  number: issueNumber,
+                  sources,
+                }),
                 tone: "warning" as const,
               };
             }
@@ -4100,7 +4222,11 @@ export function createGithubIssuesPlugin(
               skipped: true,
               skipReason: "claim_conflict" as const,
               existingSessionId: active.id,
-              message: `Issue #${issueNumber} 已有未归档会话 ${active.id} 正在处理（${active.reason ?? "仍在工作"}）。已跳过开工：请先打开该会话继续；确需另起会话请传 --force-claim`,
+              message: ctx.t("start.activeSession", {
+                number: issueNumber,
+                sessionId: active.id,
+                reason: active.reason ?? ctx.t("common.stillWorking"),
+              }),
               tone: "warning" as const,
             };
           }
@@ -4118,7 +4244,10 @@ export function createGithubIssuesPlugin(
               ok: false,
               skipped: true,
               skipReason: "branch_or_pr_exists" as const,
-              message: `Issue #${issueNumber} 已有关联${existingWork}，可能正被其他工具处理，已跳过开工；确认重复开工请传 --force-claim`,
+              message: ctx.t("start.existingWork", {
+                number: issueNumber,
+                existingWork,
+              }),
               tone: "warning" as const,
             };
           }
@@ -4226,15 +4355,19 @@ export function createGithubIssuesPlugin(
             return {
               ok: false,
               ...(held ? { skipped: true, skipReason: "already_claimed" as const } : {}),
-              message: `认领锁获取失败，已取消开工：${preClaimRes.message}`,
+              message: ctx.t("start.claimFailed", { message: preClaimRes.message }),
               tone: "warning" as const,
             };
           }
           if (preClaimRes.takenOverFrom) {
             const prev = preClaimRes.takenOverFrom;
             app.notify({
-              title: "认领租约已接管",
-              message: `#${issueNumber} 过期租约已从 ${prev.holderLabel}（会话 ${prev.sessionId}）接管`,
+              title: ctx.t("start.takeoverTitle"),
+              message: ctx.t("start.takeoverMessage", {
+                number: issueNumber,
+                holder: prev.holderLabel,
+                sessionId: prev.sessionId,
+              }),
               tone: "warning",
             });
           }
@@ -4326,7 +4459,7 @@ export function createGithubIssuesPlugin(
           const reason = err instanceof Error ? err.message : String(err);
           return {
             ok: false,
-            message: `开工失败：${reason}`,
+            message: ctx.t("start.failed", { reason }),
             tone: "danger" as const,
           };
         }
@@ -4364,7 +4497,7 @@ export function createGithubIssuesPlugin(
             await app.sessions.archive?.(session.id).catch(() => {});
             return {
               ok: false,
-              message: `认领锁绑定会话失败，已取消开工：${bindRes.message}`,
+              message: ctx.t("start.bindFailed", { message: bindRes.message }),
               tone: "warning" as const,
             };
           }
@@ -4421,11 +4554,16 @@ export function createGithubIssuesPlugin(
 
         if (!launch?.silentNotify) {
           app.notify({
-            title: "GitHub Issue 已开工",
+            title: ctx.t("start.notifyTitle"),
             message: `#${target.number} ${target.title}`,
             tone: "success",
             navigate: { kind: "session", sessionId: session.id, cwd },
-            channelText: `[GitHub] 已开工 #${target.number} ${target.title}\n仓库：${repoSlug}\n链接：${target.url}`,
+            channelText: ctx.t("start.notifyChannel", {
+              number: target.number,
+              title: target.title,
+              repo: repoSlug,
+              url: target.url,
+            }),
             externalOnly: true,
           });
         }
@@ -4434,7 +4572,7 @@ export function createGithubIssuesPlugin(
           ok: true,
           // Top-level session id: the automation action contract (AutomationCommandActionResult).
           sessionId: session.id,
-          message: `已为 #${target.number} 开工`,
+          message: ctx.t("start.started", { number: target.number }),
           tone: "success" as const,
           navigate: {
             kind: "session" as const,
@@ -4470,7 +4608,7 @@ export function createGithubIssuesPlugin(
         if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
           return {
             ok: false,
-            message: `无效的 Issue 编号：${String(issueNumber)}`,
+            message: ctx.t("common.invalidIssueNumberValue", { value: String(issueNumber) }),
             tone: "danger" as const,
           };
         }
@@ -4488,7 +4626,7 @@ export function createGithubIssuesPlugin(
         if (!target) {
           return {
             ok: false,
-            message: `未找到 Issue #${issueNumber}`,
+            message: ctx.t("common.issueNotFound", { number: issueNumber }),
             tone: "danger" as const,
           };
         }
@@ -4519,7 +4657,7 @@ export function createGithubIssuesPlugin(
           ) {
             return {
               ok: false,
-              message: "askTimeoutSeconds 必须为 10 到 3600 之间的整数",
+              message: ctx.t("triage.invalidTimeout"),
               tone: "danger" as const,
             };
           }
@@ -4528,7 +4666,7 @@ export function createGithubIssuesPlugin(
 
         let basePrompt: string;
         if (typeof launch?.promptFile === "string" && launch.promptFile.trim()) {
-          const resolvedFile = resolveTriagePromptFilePath(cwd, launch.promptFile);
+          const resolvedFile = resolveTriagePromptFilePath(cwd, launch.promptFile, ctx.t);
           if (!resolvedFile.ok) {
             return {
               ok: false,
@@ -4542,7 +4680,9 @@ export function createGithubIssuesPlugin(
           } catch (err) {
             return {
               ok: false,
-              message: `读取 promptFile 失败：${err instanceof Error ? err.message : String(err)}`,
+              message: ctx.t("triage.readFileFailed", {
+                error: err instanceof Error ? err.message : String(err),
+              }),
               tone: "danger" as const,
             };
           }
@@ -4630,7 +4770,7 @@ export function createGithubIssuesPlugin(
             return {
               ok: false,
               ...(held ? { skipped: true, skipReason: "already_claimed" as const } : {}),
-              message: `复核锁获取失败，已跳过复核：${preClaimRes.message}`,
+              message: ctx.t("triage.claimFailed", { message: preClaimRes.message }),
               tone: "warning" as const,
             };
           }
@@ -4660,7 +4800,10 @@ export function createGithubIssuesPlugin(
         try {
           session = await app.sessions.start({
             cwd,
-            title: `复核 #${target.number} ${target.title}`,
+            title: ctx.t("triage.sessionTitle", {
+              number: target.number,
+              title: target.title,
+            }),
             prompt,
             ...(resolvedLaunchModel ? { model: resolvedLaunchModel } : {}),
             ...(resolvedLaunchThinking
@@ -4683,7 +4826,7 @@ export function createGithubIssuesPlugin(
           const reason = err instanceof Error ? err.message : String(err);
           return {
             ok: false,
-            message: `启动复核会话失败：${reason}`,
+            message: ctx.t("triage.startFailed", { reason }),
             tone: "danger" as const,
           };
         }
@@ -4706,7 +4849,7 @@ export function createGithubIssuesPlugin(
             await app.sessions.archive?.(session.id).catch(() => {});
             return {
               ok: false,
-              message: `复核锁绑定会话失败，已取消复核：${bindRes.message}`,
+              message: ctx.t("triage.bindFailed", { message: bindRes.message }),
               tone: "warning" as const,
             };
           }
@@ -4743,7 +4886,7 @@ export function createGithubIssuesPlugin(
         return {
           ok: true,
           sessionId: session.id,
-          message: `已启动 #${target.number} 复核会话`,
+          message: ctx.t("triage.started", { number: target.number }),
           tone: "success" as const,
           navigate: {
             kind: "session" as const,
@@ -4778,7 +4921,7 @@ export function createGithubIssuesPlugin(
           : undefined;
         const { deliver } = app.sessions;
         if (!parsed || !target || !deliver) {
-          return { fallback: "找不到原复核会话" };
+          return { fallback: ctx.t("triage.continue.noOriginal") };
         }
         const boundIds = target.sessionIds ?? (target.sessionId ? [target.sessionId] : []);
         const session = boundIds
@@ -4793,7 +4936,7 @@ export function createGithubIssuesPlugin(
         if (!session) {
           const previousSessionId = boundIds.at(-1);
           return {
-            fallback: "原复核会话已不存在",
+            fallback: ctx.t("triage.continue.gone"),
             ...(previousSessionId ? { previousSessionId } : {}),
           };
         }
@@ -4818,10 +4961,10 @@ export function createGithubIssuesPlugin(
           result: { ok: false, skipped: true, skipReason, message, tone: "warning" },
         });
         if (previousReplyId === replyCommentId) {
-          return succeeded(`#${issueNumber} 的这条回复已送达原复核会话`);
+          return succeeded(ctx.t("triage.continue.alreadyDelivered", { number: issueNumber }));
         }
         if (continuingTriageSessions.has(sessionId) || isTriageSessionBusy(session)) {
-          return skipped("overlap", `#${issueNumber} 的原复核会话正忙，稍后再送达回复`);
+          return skipped("overlap", ctx.t("triage.continue.busy", { number: issueNumber }));
         }
 
         continuingTriageSessions.add(sessionId);
@@ -4831,7 +4974,7 @@ export function createGithubIssuesPlugin(
             usage &&
             usage.usedTokens >= usage.windowTokens * TRIAGE_CONTINUE_MAX_CONTEXT_RATIO
           ) {
-            return { fallback: "原复核会话剩余上下文不足", previousSessionId: sessionId };
+            return { fallback: ctx.t("triage.continue.lowContext"), previousSessionId: sessionId };
           }
 
           const policy = await getEffectivePolicy(parsed.slug);
@@ -4848,7 +4991,10 @@ export function createGithubIssuesPlugin(
               cwd,
             });
             if (!claimed.ok || !claimed.claim || claimKindOf(claimed.claim) === "work") {
-              return skipped("already_claimed", `复核锁获取失败，未送达回复：${claimed.message}`);
+              return skipped(
+                "already_claimed",
+                ctx.t("triage.continue.claimFailed", { message: claimed.message }),
+              );
             }
             ownerToken = claimed.claim.ownerToken;
             if (isClaimLeaseExpired(claimed.claim)) {
@@ -4885,7 +5031,7 @@ export function createGithubIssuesPlugin(
               await app.sessions.unarchive?.(sessionId);
             } catch {
               await releaseClaim();
-              return { fallback: "原复核会话无法恢复", previousSessionId: sessionId };
+              return { fallback: ctx.t("triage.continue.cannotRestore"), previousSessionId: sessionId };
             }
           }
           try {
@@ -4905,11 +5051,11 @@ export function createGithubIssuesPlugin(
             await releaseClaim();
             if (wasArchived) await app.sessions.archive?.(sessionId).catch(() => {});
             if (err instanceof Error && "code" in err && err.code === "SESSION_BUSY") {
-              return skipped("overlap", `#${issueNumber} 的原复核会话正忙，稍后再送达回复`);
+              return skipped("overlap", ctx.t("triage.continue.busy", { number: issueNumber }));
             }
             throw err;
           }
-          return succeeded(`已在原复核会话中继续复核 #${issueNumber}`);
+          return succeeded(ctx.t("triage.continue.resumed", { number: issueNumber }));
         } finally {
           continuingTriageSessions.delete(sessionId);
         }
@@ -4940,7 +5086,13 @@ export function createGithubIssuesPlugin(
             },
           })
           .catch(() => {});
-        return { ...started, message: `${started.message ?? ""}（${fallback.fallback}，已新开会话）` };
+        return {
+          ...started,
+          message: ctx.t("triage.continue.fallback", {
+            message: started.message ?? "",
+            reason: fallback.fallback,
+          }),
+        };
       };
 
       const startAutoWork = async (
@@ -4965,7 +5117,7 @@ export function createGithubIssuesPlugin(
         const repoSlug = parsed?.slug ?? (ctx.config.repo.trim() || "GitHub");
         const issues = parsed ? await loadIssues(parsed.slug) : [];
         const candidateIssues = issues.filter(
-          (i) => classifyIssueReadiness(i).readiness === "ready",
+          (i) => classifyIssueReadiness(i, undefined, ctx.t).readiness === "ready",
         );
         const autoPolicy = await getEffectivePolicy(parsed?.slug);
         // Claim before work: never offer issues whose shared lease is held.
@@ -4993,7 +5145,9 @@ export function createGithubIssuesPlugin(
             ok: false,
             skipped: true,
             skipReason: "missing_required_comment" as const,
-            message: `没有可开工的 Issue，已跳过智能开工：${commentFilter.skipped.join("；")}`,
+            message: ctx.t("autoStart.skippedMissingComment", {
+              reasons: commentFilter.skipped.join(ctx.t("common.semicolon")),
+            }),
             tone: "warning" as const,
           };
         }
@@ -5002,7 +5156,9 @@ export function createGithubIssuesPlugin(
             ok: false,
             skipped: true,
             skipReason: "parent_issue" as const,
-            message: `可开工的 Issue 均为总纲，已跳过智能开工：${parentFilter.skipped.join("；")}`,
+            message: ctx.t("autoStart.skippedParents", {
+              reasons: parentFilter.skipped.join(ctx.t("common.semicolon")),
+            }),
             tone: "warning" as const,
           };
         }
@@ -5011,7 +5167,9 @@ export function createGithubIssuesPlugin(
             ok: false,
             skipped: true,
             skipReason: "already_claimed" as const,
-            message: `可开工的 ${candidateIssues.length} 条 Issue 均已被认领，已跳过智能开工`,
+            message: ctx.t("autoStart.skippedClaimed", {
+              count: candidateIssues.length,
+            }),
             tone: "warning" as const,
           };
         }
@@ -5041,9 +5199,9 @@ export function createGithubIssuesPlugin(
         const claimInstruction =
           autoPolicy.claimMode === "off"
             ? undefined
-            : app.uiLanguage?.() === "en"
-              ? `Before doing any work, you must call the \`${resolveClaimToolName()}\` tool (\`action: "acquire"\`) to claim the selected issue. If the claim fails, someone is already working on it: move on to the next one, and never start without a claim.`
-              : `动手前必须先调用 \`${resolveClaimToolName()}\` 工具（\`action: "acquire"\`）认领选中的 Issue；认领失败说明已有人在做，换下一条，不得在未认领时开工。`;
+            : ctx.t("autoStart.claimInstruction", {
+                tool: resolveClaimToolName(),
+              });
         const effectiveDeliveryTarget: DeliveryTarget =
           launch?.deliveryTarget ?? autoPolicy.deliveryTarget;
         const promptLanguage = app.uiLanguage?.();
@@ -5086,7 +5244,9 @@ export function createGithubIssuesPlugin(
           const trimmedExtraPrompt = launch?.extraPrompt?.trim();
           session = await app.sessions.start({
             cwd,
-            title: `${AUTO_START_TITLE_PREFIX} · ${parsed?.repo ?? repoSlug}`,
+            title: ctx.t("autoStart.titleWithRepo", {
+              slug: parsed?.repo ?? repoSlug,
+            }),
             prompt,
             display: {
               kind: "start-work",
@@ -5146,8 +5306,10 @@ export function createGithubIssuesPlugin(
                 itemId: "auto",
                 kind: "github-auto-start",
                 repo: repoSlug,
-                label: "智能开工",
-                title: parsed ? `智能开工 · ${parsed.slug}` : "智能开工",
+                label: ctx.t("autoStart.title"),
+                title: parsed
+                  ? ctx.t("autoStart.titleWithRepo", { slug: parsed.slug })
+                  : ctx.t("autoStart.title"),
               },
               deliveryTarget: effectiveDeliveryTarget,
             },
@@ -5158,17 +5320,23 @@ export function createGithubIssuesPlugin(
           const reason = err instanceof Error ? err.message : String(err);
           return {
             ok: false,
-            message: `智能开工失败：${reason}`,
+            message: ctx.t("autoStart.failed", { reason }),
             tone: "danger" as const,
           };
         }
 
         app.notify({
-          title: "GitHub 智能开工",
-          message: `已启动智能开工（${repoSlug}，当前可开工 ${readyIssues.length} 项）`,
+          title: ctx.t("autoStart.notifyTitle"),
+          message: ctx.t("autoStart.notifyMessage", {
+            repo: repoSlug,
+            count: readyIssues.length,
+          }),
           tone: "success",
           navigate: { kind: "session", sessionId: session.id, cwd },
-          channelText: `[GitHub] 已启动智能开工（${repoSlug}，当前可开工 ${readyIssues.length} 项）`,
+          channelText: ctx.t("autoStart.notifyChannel", {
+            repo: repoSlug,
+            count: readyIssues.length,
+          }),
           externalOnly: true,
         });
 
@@ -5176,8 +5344,10 @@ export function createGithubIssuesPlugin(
           ok: true,
           message:
             parentFilter.skipped.length > 0
-              ? `已启动智能开工，代理将自动挑选并推进 Issue（已排除总纲：${parentFilter.skipped.join("；")}）`
-              : "已启动智能开工，代理将自动挑选并推进 Issue",
+              ? ctx.t("autoStart.startedWithExcluded", {
+                  reasons: parentFilter.skipped.join(ctx.t("common.semicolon")),
+                })
+              : ctx.t("autoStart.started"),
           tone: "success" as const,
           navigate: {
             kind: "session" as const,
@@ -5238,7 +5408,9 @@ export function createGithubIssuesPlugin(
           if (found.length === 0) {
             return {
               ok: false,
-              message: `未找到指定的 Issue：${missing.map((n) => `#${n}`).join("、")}`,
+              message: ctx.t("batch.missingIssues", {
+                numbers: missing.map((n) => `#${n}`).join(ctx.t("common.listSeparator")),
+              }),
               tone: "danger" as const,
             };
           }
@@ -5246,7 +5418,7 @@ export function createGithubIssuesPlugin(
         } else {
           const labelFilter = launch?.label?.trim().toLowerCase();
           const readyCandidates = issues.filter((issue) => {
-            if (classifyIssueReadiness(issue).readiness !== "ready") return false;
+            if (classifyIssueReadiness(issue, undefined, ctx.t).readiness !== "ready") return false;
             if (
               labelFilter &&
               !issue.labels.some((l) => l.toLowerCase() === labelFilter)
@@ -5280,7 +5452,9 @@ export function createGithubIssuesPlugin(
               ok: false,
               skipped: true,
               skipReason: "missing_required_comment" as const,
-              message: `没有可开工的 Issue，已跳过批量开工：${commentFilter.skipped.join("；")}`,
+              message: ctx.t("batch.skippedMissingComment", {
+                reasons: commentFilter.skipped.join(ctx.t("common.semicolon")),
+              }),
               tone: "warning" as const,
             };
           }
@@ -5289,7 +5463,9 @@ export function createGithubIssuesPlugin(
               ok: false,
               skipped: true,
               skipReason: "parent_issue" as const,
-              message: `可开工的 Issue 均为总纲，已跳过批量开工：${parentFilter.skipped.join("；")}`,
+              message: ctx.t("batch.skippedParents", {
+                reasons: parentFilter.skipped.join(ctx.t("common.semicolon")),
+              }),
               tone: "warning" as const,
             };
           }
@@ -5297,8 +5473,8 @@ export function createGithubIssuesPlugin(
             return {
               ok: false,
               message: labelFilter
-                ? `当前没有带「${launch?.label}」标签的可开工 Issue`
-                : "当前没有可开工的 Issue",
+                ? ctx.t("batch.noReadyWithLabel", { label: launch?.label ?? "" })
+                : ctx.t("batch.noReady"),
               tone: "warning" as const,
             };
           }
@@ -5353,27 +5529,47 @@ export function createGithubIssuesPlugin(
                 ? { skipped: true, skipReason: firstSkipReason }
                 : {}),
               message: allSkipped
-                ? `批量独立开工已全部跳过：${failed[0]?.message ?? "未知错误"}`
-                : `批量独立开工全部失败：${failed[0]?.message ?? "未知错误"}`,
+                ? ctx.t("batch.perIssueAllSkipped", {
+                    message: failed[0]?.message ?? ctx.t("common.unknownError"),
+                  })
+                : ctx.t("batch.perIssueAllFailed", {
+                    message: failed[0]?.message ?? ctx.t("common.unknownError"),
+                  }),
               tone: allSkipped ? ("warning" as const) : ("danger" as const),
               data: { mode, started, failed },
             };
           }
 
-          const startedNums = started.map((s) => `#${s.issueNumber}`).join("、");
+          const startedNums = started
+            .map((s) => `#${s.issueNumber}`)
+            .join(ctx.t("common.listSeparator"));
           app.notify({
-            title: "GitHub 批量开工",
-            message: `已批量独立开工 ${started.length} 项：${startedNums}`,
+            title: ctx.t("batch.notifyTitle"),
+            message: ctx.t("batch.notifyMessage", {
+              count: started.length,
+              numbers: startedNums,
+            }),
             tone: "success",
-            channelText: `[GitHub] 已批量独立开工 ${started.length} 项：${startedNums}\n仓库：${repoSlug}`,
+            channelText: ctx.t("batch.notifyChannel", {
+              count: started.length,
+              numbers: startedNums,
+              repo: repoSlug,
+            }),
             externalOnly: true,
           });
 
           const first = started[0]!;
           const summaryMsg =
             failed.length > 0
-              ? `已为 ${started.length} 条 Issue 独立开工（${startedNums}），${failed.length} 条失败`
-              : `已为 ${started.length} 条 Issue 独立开工（${startedNums}）`;
+              ? ctx.t("batch.perIssueSummaryWithFailed", {
+                  started: started.length,
+                  numbers: startedNums,
+                  failed: failed.length,
+                })
+              : ctx.t("batch.perIssueSummary", {
+                  started: started.length,
+                  numbers: startedNums,
+                });
 
           return {
             ok: true,
@@ -5421,7 +5617,9 @@ export function createGithubIssuesPlugin(
             ok: false,
             skipped: true,
             skipReason: "missing_required_comment" as const,
-            message: `已跳过批量开工：${batchCommentFilter.skipped.join("；")}`,
+            message: ctx.t("batch.teamSkippedMissingComment", {
+              reasons: batchCommentFilter.skipped.join(ctx.t("common.semicolon")),
+            }),
             tone: "warning" as const,
           };
         }
@@ -5474,11 +5672,14 @@ export function createGithubIssuesPlugin(
         const shortRefs =
           targetIssues.length <= 3
             ? targetIssues.map((i) => `#${i.number}`).join(" ")
-            : `${targetIssues
-                .slice(0, 2)
-                .map((i) => `#${i.number}`)
-                .join(" ")} 等 ${targetIssues.length} 项`;
-        const sessionTitle = `批量开工 ${shortRefs}`;
+            : ctx.t("batch.shortRefsMore", {
+                refs: targetIssues
+                  .slice(0, 2)
+                  .map((i) => `#${i.number}`)
+                  .join(" "),
+                count: targetIssues.length,
+              });
+        const sessionTitle = ctx.t("batch.sessionTitle", { refs: shortRefs });
 
         const batchStartClaimMode = resolveEffectiveStartClaimMode(batchPolicy);
         const shouldCheckBatchBeforeStart =
@@ -5497,7 +5698,10 @@ export function createGithubIssuesPlugin(
             if (!check.ok) {
               claimQueryFailures += 1;
               claimConflicts.push(
-                `#${item.number}（认领查询失败：${check.error ?? "未知错误"}）`,
+                ctx.t("batch.conflictQueryFailed", {
+                  number: item.number,
+                  error: check.error ?? ctx.t("common.unknownError"),
+                }),
               );
               continue;
             }
@@ -5511,15 +5715,24 @@ export function createGithubIssuesPlugin(
               const prevSnap = app.sessions.get?.(check.claim.sessionId);
               if (!canHandover && prevSnap?.status !== "disposed") {
                 claimConflicts.push(
-                  `#${item.number}（已被 ${check.claim.holderLabel} · 会话 ${check.claim.sessionId} 持有）`,
+                  ctx.t("batch.conflictHeld", {
+                    number: item.number,
+                    holder: check.claim.holderLabel,
+                    sessionId: check.claim.sessionId,
+                  }),
                 );
               } else {
                 const liveness = canHandover
-                  ? isPriorClaimSessionActive(prevSnap)
+                  ? isPriorClaimSessionActive(prevSnap, Date.now(), ctx.t)
                   : { active: false };
                 if (liveness.active) {
                   claimConflicts.push(
-                    `#${item.number}（正由 ${check.claim.holderLabel} · 会话 ${check.claim.sessionId} 处理中：${liveness.reason ?? "仍在工作"}）`,
+                    ctx.t("batch.conflictActive", {
+                      number: item.number,
+                      holder: check.claim.holderLabel,
+                      sessionId: check.claim.sessionId,
+                      reason: liveness.reason ?? ctx.t("common.stillWorking"),
+                    }),
                   );
                   activeHolderSessionIds.push(check.claim.sessionId);
                 } else {
@@ -5538,6 +5751,7 @@ export function createGithubIssuesPlugin(
                   ? "already_claimed"
                   : undefined;
             // No `sessionId` / `navigate` here: those ids belong to prior sessions.
+            const joinedConflicts = claimConflicts.join(ctx.t("common.semicolon"));
             return {
               ok: false,
               ...(skipReason ? { skipped: true, skipReason } : {}),
@@ -5545,8 +5759,8 @@ export function createGithubIssuesPlugin(
                 ? { existingSessionIds: [...new Set(activeHolderSessionIds)] }
                 : {}),
               message: allConflictsAreActiveHolders
-                ? `批量开工存在认领锁冲突：${claimConflicts.join("；")}。已跳过开工：请先打开对应会话继续`
-                : `批量开工存在认领锁冲突：${claimConflicts.join("；")}`,
+                ? ctx.t("batch.conflictsSkipped", { conflicts: joinedConflicts })
+                : ctx.t("batch.conflicts", { conflicts: joinedConflicts }),
               tone: "warning" as const,
             };
           }
@@ -5623,7 +5837,7 @@ export function createGithubIssuesPlugin(
           const reason = err instanceof Error ? err.message : String(err);
           return {
             ok: false,
-            message: `批量协作开工失败：${reason}`,
+            message: ctx.t("batch.teamFailed", { reason }),
             tone: "danger" as const,
           };
         }
@@ -5671,7 +5885,10 @@ export function createGithubIssuesPlugin(
               await app.sessions.archive?.(session.id).catch(() => {});
               return {
                 ok: false,
-                message: `批量认领锁获取失败（#${item.number}），已取消开工：${claimRes.message}`,
+                message: ctx.t("batch.claimFailed", {
+                  number: item.number,
+                  message: claimRes.message,
+                }),
                 tone: "warning" as const,
               };
             }
@@ -5724,19 +5941,31 @@ export function createGithubIssuesPlugin(
         });
         await saveIssues(updated, parsed?.slug);
 
-        const numList = targetIssues.map((i) => `#${i.number}`).join("、");
+        const numList = targetIssues
+          .map((i) => `#${i.number}`)
+          .join(ctx.t("common.listSeparator"));
         app.notify({
-          title: "GitHub 协作开工",
-          message: `已单会话协作开工 ${targetIssues.length} 项：${numList}`,
+          title: ctx.t("batch.teamNotifyTitle"),
+          message: ctx.t("batch.teamNotifyMessage", {
+            count: targetIssues.length,
+            numbers: numList,
+          }),
           tone: "success",
           navigate: { kind: "session", sessionId: session.id, cwd },
-          channelText: `[GitHub] 已单会话协作开工 ${targetIssues.length} 项：${numList}\n仓库：${repoSlug}`,
+          channelText: ctx.t("batch.teamNotifyChannel", {
+            count: targetIssues.length,
+            numbers: numList,
+            repo: repoSlug,
+          }),
           externalOnly: true,
         });
 
         return {
           ok: true,
-          message: `已为 ${targetIssues.length} 条 Issue 启动协作会话（${numList}）`,
+          message: ctx.t("batch.teamStarted", {
+            count: targetIssues.length,
+            numbers: numList,
+          }),
           tone: "success" as const,
           navigate: {
             kind: "session" as const,
@@ -5774,14 +6003,14 @@ export function createGithubIssuesPlugin(
         if (!target) {
           return {
             ok: false,
-            message: `未找到 Issue #${issueNumber}`,
+            message: ctx.t("common.issueNotFound", { number: issueNumber }),
             tone: "danger" as const,
           };
         }
         if (!target.sessionId) {
           return {
             ok: false,
-            message: `Issue #${issueNumber} 尚未关联会话，请直接开工`,
+            message: ctx.t("configure.notLinked", { number: issueNumber }),
             tone: "warning" as const,
           };
         }
@@ -5790,7 +6019,7 @@ export function createGithubIssuesPlugin(
         if (hasLiveSessionLookup && (!live || live.status === "disposed")) {
           return {
             ok: false,
-            message: "关联会话已关闭或删除，请点击「重新开工」创建新会话",
+            message: ctx.t("configure.sessionClosed"),
             tone: "warning" as const,
           };
         }
@@ -5849,7 +6078,7 @@ export function createGithubIssuesPlugin(
           if (isLeadGovernanceRejection(err)) throw err;
           return {
             ok: false,
-            message: `更新会话参数失败：${detail}`,
+            message: ctx.t("configure.failed", { detail }),
             tone: "danger" as const,
           };
         }
@@ -5886,7 +6115,7 @@ export function createGithubIssuesPlugin(
 
         return {
           ok: true,
-          message: `已更新 #${issueNumber} 的会话参数`,
+          message: ctx.t("configure.updated", { number: issueNumber }),
           tone: "success" as const,
           data: { issueNumber, sessionId: target.sessionId },
         };
@@ -5903,7 +6132,7 @@ export function createGithubIssuesPlugin(
         if (!target) {
           return {
             ok: false,
-            message: `未找到 Issue #${issueNumber}`,
+            message: ctx.t("common.issueNotFound", { number: issueNumber }),
             tone: "danger" as const,
           };
         }
@@ -5943,11 +6172,15 @@ export function createGithubIssuesPlugin(
         }
         if (nextStatus === "done") {
           app.notify({
-            title: "GitHub Issue 已完成",
+            title: ctx.t("status.notifyTitle"),
             message: `#${target.number} ${target.title}`,
             tone: "success",
             navigate: { kind: "url", url: target.url },
-            channelText: `[GitHub] 已完成 #${target.number} ${target.title}\n链接：${target.url}`,
+            channelText: ctx.t("status.notifyChannel", {
+              number: target.number,
+              title: target.title,
+              url: target.url,
+            }),
             externalOnly: true,
           });
         }
@@ -5955,8 +6188,8 @@ export function createGithubIssuesPlugin(
           ok: true,
           message:
             nextStatus === "done"
-              ? `已将 #${issueNumber} 标记为完成`
-              : `已将 #${issueNumber} 移回可开工`,
+              ? ctx.t("status.markedDone", { number: issueNumber })
+              : ctx.t("status.reopened", { number: issueNumber }),
           tone: "success" as const,
         };
       };
@@ -6139,9 +6372,13 @@ export function createGithubIssuesPlugin(
                     ) {
                       app.sessions.setOutcome?.(summary.id, {
                         state: "needs_user",
-                        summary: `只读评审未产出结构化裁决，Issue #${reviewEntry.issueNumber} 仍处于待评审状态`,
+                        summary: ctx.t("externalReview.outcome.missingVerdictSummary", {
+                          number: reviewEntry.issueNumber,
+                        }),
                         userTodo: [
-                          `请手动落地评审裁决：mira github review ${reviewEntry.issueNumber} --verdict <accepted|invalid|duplicate|harmful> --summary "<结论>"`,
+                          ctx.t("externalReview.outcome.missingVerdictTodo", {
+                            number: reviewEntry.issueNumber,
+                          }),
                         ],
                       });
                     }
@@ -6434,7 +6671,7 @@ export function createGithubIssuesPlugin(
                     if (
                       summary.status !== "running" ||
                       pausedClaimCollisions.has(key) ||
-                      !isPriorClaimSessionActive(holder).active
+                      !isPriorClaimSessionActive(holder, Date.now(), ctx.t).active
                     ) {
                       continue;
                     }
@@ -6447,17 +6684,27 @@ export function createGithubIssuesPlugin(
                       continue;
                     }
                     pausedClaimCollisions.add(key);
-                    const message = `#${binding.issueNumber} 已由 ${claim.holderLabel} · 会话 ${claim.sessionId} 认领并在处理中，本会话已暂停以免重复开工`;
+                    const message = ctx.t("collision.message", {
+                      number: binding.issueNumber,
+                      holder: claim.holderLabel,
+                      sessionId: claim.sessionId,
+                    });
                     await app.sessions.abort?.(summary.id);
                     app.sessions.setOutcome?.(summary.id, {
                       state: "needs_user",
-                      summary: `#${binding.issueNumber} 与会话 ${claim.sessionId} 撞车，已暂停`,
+                      summary: ctx.t("collision.summary", {
+                        number: binding.issueNumber,
+                        sessionId: claim.sessionId,
+                      }),
                       userTodo: [
-                        `确认 #${binding.issueNumber} 由哪个会话继续；需要接手时先在原会话释放认领，或执行 mira github claim acquire ${binding.issueNumber} --session ${summary.id} --force`,
+                        ctx.t("collision.todo", {
+                          number: binding.issueNumber,
+                          sessionId: summary.id,
+                        }),
                       ],
                     });
                     app.notify({
-                      title: "Issue 撞车已暂停",
+                      title: ctx.t("collision.notifyTitle"),
                       message,
                       tone: "warning",
                       alertKey: `claim-collision:${summary.id}:${parsedRepo.slug}#${binding.issueNumber}`,
@@ -6590,7 +6837,7 @@ export function createGithubIssuesPlugin(
               if (!textToScan) return;
             }
 
-            if (!textToScan || !textToScan.includes("github.com")) return;
+            if (!textToScan) return;
             const matches = extractGithubPrUrlsFromText(
               textToScan,
               bindings[0]?.repoSlug,
@@ -6775,7 +7022,7 @@ export function createGithubIssuesPlugin(
         slot: UI_PAGE_CONTRIBUTION_POINT,
         scope: "project",
         title: "GitHub Issues",
-        description: "同步当前项目的 GitHub Issue 并一键开工",
+        description: ctx.t("ui.pageDescription"),
         icon: "github",
         order: 20,
         async render(viewCtx) {
@@ -6796,7 +7043,7 @@ export function createGithubIssuesPlugin(
 
           const classified = issues.map((issue) => ({
             issue,
-            ...classifyIssueReadiness(issue, pagePolicy.blockingLabels),
+            ...classifyIssueReadiness(issue, pagePolicy.blockingLabels, ctx.t),
           }));
           const readyList = classified.filter((c) => c.readiness === "ready");
           const activeList = classified.filter((c) => c.readiness === "in_progress");
@@ -6891,9 +7138,9 @@ export function createGithubIssuesPlugin(
               defaultPromptMode: ctx.config.promptMode,
               minimalPromptLabel: `Issue #${item.number}`,
               extraFields: [
-                buildDeliveryTargetSelectField(pagePolicy.deliveryTarget, true),
+                buildDeliveryTargetSelectField(pagePolicy.deliveryTarget, true, ctx.t),
               ],
-              confirmLabel: "确认开工",
+              confirmLabel: ctx.t("ui.launch.confirmStart"),
             };
 
             const actions: PluginAction[] = [];
@@ -6901,7 +7148,7 @@ export function createGithubIssuesPlugin(
             const badges: PluginBadge[] = [];
             let statusTone: PluginTone = "default";
             let statusIcon: PluginListItemStatusIcon = "open";
-            let statusLabel = "可开工";
+            let statusLabel = ctx.t("ui.status.ready");
             let statusPulse = false;
 
             if (readiness === "in_progress") {
@@ -6912,12 +7159,12 @@ export function createGithubIssuesPlugin(
                 statusIcon = "in_progress";
                 statusPulse = Boolean(isRunning);
                 statusLabel = isRunning
-                  ? "运行中"
+                  ? ctx.t("ui.status.running")
                   : isError
-                    ? "会话出错"
+                    ? ctx.t("ui.status.sessionError")
                     : liveSession?.archived
-                      ? "已归档"
-                      : "进行中";
+                      ? ctx.t("ui.status.archived")
+                      : ctx.t("ui.status.inProgress");
 
                 const isActiveSession = Boolean(
                   viewCtx.activeSessionId &&
@@ -6925,13 +7172,13 @@ export function createGithubIssuesPlugin(
                     viewCtx.activeSessionId === item.sessionId,
                 );
                 if (isActiveSession) {
-                  badges.push({ label: "当前会话", tone: "brand" });
+                  badges.push({ label: ctx.t("ui.badge.currentSession"), tone: "brand" });
                 }
                 const sharedSessionCount = issues.filter(
                   (other) => other.sessionId === item.sessionId,
                 ).length;
                 if (sharedSessionCount > 1) {
-                  badges.push({ label: `协作 · ${sharedSessionCount} 项` });
+                  badges.push({ label: ctx.t("ui.badge.teamCount", { count: sharedSessionCount }) });
                 }
                 // Status is conveyed by the row glyph; worktree/delivery live in the detail view.
                 if (isError) {
@@ -6944,7 +7191,7 @@ export function createGithubIssuesPlugin(
 
                 const openSessionAction: PluginAction = {
                   id: "open-session",
-                  label: isActiveSession ? "当前会话" : "进入会话",
+                  label: isActiveSession ? ctx.t("ui.badge.currentSession") : ctx.t("ui.action.enterSession"),
                   icon: "terminal",
                   variant: isActiveSession ? "default" : "primary",
                   payload: {
@@ -6955,8 +7202,8 @@ export function createGithubIssuesPlugin(
                 };
                 const configureAction: PluginAction = {
                   id: "configure-session",
-                  label: "会话参数",
-                  tooltip: "调整该会话的模型、Worktree 与权限模式，或重新开工",
+                  label: ctx.t("ui.action.sessionParams"),
+                  tooltip: ctx.t("ui.action.sessionParamsTooltip"),
                   icon: "sliders",
                   iconOnly: true,
                   variant: "ghost",
@@ -6989,17 +7236,18 @@ export function createGithubIssuesPlugin(
                       buildDeliveryTargetSelectField(
                         effectiveDeliveryTarget,
                         true,
+                        ctx.t,
                       ),
                     ],
                     allowRestart: true,
                     restartActionId: "start-work",
-                    confirmLabel: "保存设置",
+                    confirmLabel: ctx.t("ui.action.saveSettings"),
                   },
                 };
                 const markDoneAction: PluginAction = {
                   id: "mark-done",
-                  label: "完成",
-                  tooltip: "标记该 Issue 已完成",
+                  label: ctx.t("ui.action.done"),
+                  tooltip: ctx.t("ui.action.doneTooltip"),
                   icon: "check",
                   iconOnly: true,
                   variant: "ghost",
@@ -7015,7 +7263,7 @@ export function createGithubIssuesPlugin(
                   },
                   {
                     ...markDoneAction,
-                    label: "标记完成",
+                    label: ctx.t("ui.action.markDone"),
                     iconOnly: false,
                     variant: "ghost",
                   },
@@ -7025,23 +7273,23 @@ export function createGithubIssuesPlugin(
                 // Bound session was closed/disposed externally — let user restart cleanly!
                 statusTone = "warning";
                 statusIcon = "paused";
-                statusLabel = "会话已关闭";
-                badges.push({ label: "会话已关闭", tone: "warning" });
+                statusLabel = ctx.t("ui.status.sessionClosed");
+                badges.push({ label: ctx.t("ui.status.sessionClosed"), tone: "warning" });
                 const restartAction: PluginAction = {
                   id: "start-work",
-                  label: "重新开工",
+                  label: ctx.t("ui.action.restart"),
                   icon: "play",
                   variant: "default",
                   payload: { issueNumber: item.number },
                   launchOptions: {
                     ...defaultLaunchOptions,
-                    confirmLabel: "重新开工",
+                    confirmLabel: ctx.t("ui.action.restart"),
                   },
                 };
                 const markDoneAction: PluginAction = {
                   id: "mark-done",
-                  label: "完成",
-                  tooltip: "标记该 Issue 已完成",
+                  label: ctx.t("ui.action.done"),
+                  tooltip: ctx.t("ui.action.doneTooltip"),
                   icon: "check",
                   iconOnly: true,
                   variant: "ghost",
@@ -7049,24 +7297,24 @@ export function createGithubIssuesPlugin(
                 };
                 actions.push(restartAction, markDoneAction);
                 detailActions.push(
-                  { ...markDoneAction, label: "标记完成", iconOnly: false, variant: "ghost" },
+                  { ...markDoneAction, label: ctx.t("ui.action.markDone"), iconOnly: false, variant: "ghost" },
                   { ...restartAction, variant: "primary" },
                 );
               }
             } else if (readiness === "ready") {
               statusTone = "success";
               statusIcon = "open";
-              statusLabel = "可开工";
+              statusLabel = ctx.t("ui.status.ready");
               if (item.sessionMode === "triage" && sessionAlive && item.sessionId) {
                 const isRunning = liveSession?.status === "running";
                 statusPulse = Boolean(isRunning);
                 badges.push({
-                  label: isRunning ? "复核中" : "已关联复核会话",
+                  label: isRunning ? ctx.t("ui.status.triaging") : ctx.t("ui.status.triageLinked"),
                   tone: "brand",
                 });
                 const openTriageSession: PluginAction = {
                   id: "open-session",
-                  label: "查看复核",
+                  label: ctx.t("ui.action.viewTriage"),
                   icon: "terminal",
                   variant: "ghost",
                   payload: {
@@ -7083,7 +7331,7 @@ export function createGithubIssuesPlugin(
               }
               const startAction: PluginAction = {
                 id: "start-work",
-                label: "开工",
+                label: ctx.t("ui.action.start"),
                 icon: "play",
                 variant: "default",
                 payload: { issueNumber: item.number },
@@ -7092,21 +7340,21 @@ export function createGithubIssuesPlugin(
               actions.push(startAction);
               detailActions.push({
                 ...startAction,
-                label: "开工",
+                label: ctx.t("ui.action.start"),
                 variant: "primary",
               });
             } else if (readiness === "done") {
               statusTone = "success";
               statusIcon = "done";
-              statusLabel = "已完成";
+              statusLabel = ctx.t("ui.status.done");
               for (const label of item.labels.slice(0, 1)) {
                 badges.push({ label });
               }
               if (sessionAlive && item.sessionId) {
                 const openDoneSession: PluginAction = {
                   id: "open-session",
-                  label: "会话",
-                  tooltip: "查看关联会话记录",
+                  label: ctx.t("ui.action.session"),
+                  tooltip: ctx.t("ui.action.sessionTooltip"),
                   icon: "terminal",
                   variant: "ghost",
                   payload: {
@@ -7121,20 +7369,20 @@ export function createGithubIssuesPlugin(
               detailActions.push(
                 {
                   id: "reopen-issue",
-                  label: "移回可开工",
+                  label: ctx.t("ui.action.reopen"),
                   icon: "rotate-ccw",
                   variant: "ghost",
                   payload: { issueNumber: item.number },
                 },
                 {
                   id: "start-work",
-                  label: "重新开工",
+                  label: ctx.t("ui.action.restart"),
                   icon: "play",
                   variant: "default",
                   payload: { issueNumber: item.number },
                   launchOptions: {
                     ...defaultLaunchOptions,
-                    confirmLabel: "重新开工",
+                    confirmLabel: ctx.t("ui.action.restart"),
                   },
                 },
               );
@@ -7143,17 +7391,19 @@ export function createGithubIssuesPlugin(
               if (subkind === "blocked") {
                 statusTone = "warning";
                 statusIcon = "paused";
-                statusLabel = reason ? `暂缓 · ${reason}` : "暂缓";
+                statusLabel = reason
+                  ? ctx.t("ui.status.blockedWithReason", { reason })
+                  : ctx.t("ui.status.blocked");
                 if (item.sessionMode === "triage" && sessionAlive && item.sessionId) {
                   const isRunning = liveSession?.status === "running";
                   statusPulse = Boolean(isRunning);
                   badges.push({
-                    label: isRunning ? "复核中" : "已关联复核会话",
+                    label: isRunning ? ctx.t("ui.status.triaging") : ctx.t("ui.status.triageLinked"),
                     tone: "brand",
                   });
                   const openTriageSession: PluginAction = {
                     id: "open-session",
-                    label: "查看复核",
+                    label: ctx.t("ui.action.viewTriage"),
                     icon: "terminal",
                     variant: "ghost",
                     payload: {
@@ -7175,32 +7425,32 @@ export function createGithubIssuesPlugin(
                 }
                 detailActions.push({
                   id: "start-work",
-                  label: "仍然开工",
+                  label: ctx.t("ui.action.startAnyway"),
                   icon: "play",
                   variant: "default",
                   payload: { issueNumber: item.number },
                   launchOptions: {
                     ...defaultLaunchOptions,
-                    confirmLabel: "仍然开工",
+                    confirmLabel: ctx.t("ui.action.startAnyway"),
                   },
                 });
               } else {
                 // Closed on GitHub
                 statusTone = "default";
                 statusIcon = "closed";
-                statusLabel = "已关闭";
+                statusLabel = ctx.t("ui.status.closed");
                 for (const label of item.labels.slice(0, 1)) {
                   badges.push({ label });
                 }
                 detailActions.push({
                   id: "start-work",
-                  label: "重新开工",
+                  label: ctx.t("ui.action.restart"),
                   icon: "play",
                   variant: "ghost",
                   payload: { issueNumber: item.number },
                   launchOptions: {
                     ...defaultLaunchOptions,
-                    confirmLabel: "重新开工",
+                    confirmLabel: ctx.t("ui.action.restart"),
                   },
                 });
               }
@@ -7208,13 +7458,18 @@ export function createGithubIssuesPlugin(
 
             if (item.pullRequest) {
               badges.push({
-                label: formatPrBadgeLabel(item.pullRequest),
+                label: formatPrBadgeLabel(item.pullRequest, ctx.t),
                 tone: prStateTone(item.pullRequest.state),
               });
               const openPrAction: PluginAction = {
                 id: "open-pr",
                 label: `PR #${item.pullRequest.number}`,
-                tooltip: `在浏览器打开 Pull Request #${item.pullRequest.number}${item.pullRequest.title ? `：${item.pullRequest.title}` : ""}`,
+                tooltip: ctx.t("ui.action.openPrTooltip", {
+                  prNumber: item.pullRequest.number,
+                  titlePart: item.pullRequest.title
+                    ? ctx.t("ui.action.openPrTooltipTitle", { title: item.pullRequest.title })
+                    : "",
+                }),
                 icon: "git-pull-request",
                 variant: "default",
                 payload: {
@@ -7226,7 +7481,7 @@ export function createGithubIssuesPlugin(
               actions.unshift({ ...openPrAction, iconOnly: true, variant: "ghost" });
               detailActions.unshift({
                 ...openPrAction,
-                label: `打开 PR #${item.pullRequest.number}`,
+                label: ctx.t("ui.action.openPr", { prNumber: item.pullRequest.number }),
               });
             }
 
@@ -7251,8 +7506,8 @@ export function createGithubIssuesPlugin(
               ) {
                 badges.push({
                   label: ownedByActiveSession
-                    ? "当前会话已认领"
-                    : `已认领 · ${itemClaim.holderLabel}`,
+                    ? ctx.t("ui.badge.claimedByCurrent")
+                    : ctx.t("ui.badge.claimedByOther", { holder: itemClaim.holderLabel }),
                   tone: ownedByActiveSession ? "brand" : "warning",
                 });
               }
@@ -7262,43 +7517,53 @@ export function createGithubIssuesPlugin(
                   detailActions.push(
                     {
                       id: "claim-handover",
-                      label: "接手认领",
-                      tooltip: `将 #${item.number} 的认领锁从 ${itemClaim.holderLabel} 接手到当前会话`,
+                      label: ctx.t("ui.action.takeoverClaim"),
+                      tooltip: ctx.t("ui.action.takeoverClaimTooltip", {
+                        number: item.number,
+                        holder: itemClaim.holderLabel,
+                      }),
                       icon: "arrow-right-left",
                       variant: "default",
                       payload: { issueNumber: item.number, force: true },
                       confirm: {
-                        title: `接手 Issue #${item.number} 认领锁`,
-                        description: `当前认领锁由 ${itemClaim.holderLabel}（会话 ${itemClaim.sessionId}）持有，已持锁 ${formatHoldDuration(itemClaim.since)}。确认接手到当前窗口吗？`,
-                        confirmLabel: "确认接手",
+                        title: ctx.t("ui.action.takeoverClaimTitle", { number: item.number }),
+                        description: ctx.t("ui.action.takeoverClaimDesc", {
+                          holder: itemClaim.holderLabel,
+                          sessionId: itemClaim.sessionId,
+                          duration: formatHoldDuration(itemClaim.since, undefined, ctx.t),
+                        }),
+                        confirmLabel: ctx.t("ui.action.takeoverClaimConfirm"),
                       },
                     },
                     {
                       id: "claim-release",
-                      label: "强制释放锁",
-                      tooltip: "强制解除其他会话或遗留窗口持有的认领锁",
+                      label: ctx.t("ui.action.forceReleaseClaim"),
+                      tooltip: ctx.t("ui.action.forceReleaseClaimTooltip"),
                       icon: "unlock",
                       variant: "danger",
                       payload: { issueNumber: item.number, force: true },
                       confirm: {
-                        title: `强制释放 #${item.number} 认领锁`,
-                        description: `该认领锁由 ${itemClaim.holderLabel}（会话 ${itemClaim.sessionId}）持有。请仅在确认原会话已不再处理该任务时强制释放。`,
-                        confirmLabel: "强制释放",
+                        title: ctx.t("ui.action.forceReleaseClaimTitle", { number: item.number }),
+                        description: ctx.t("ui.action.forceReleaseClaimDesc", {
+                          holder: itemClaim.holderLabel,
+                          sessionId: itemClaim.sessionId,
+                        }),
+                        confirmLabel: ctx.t("ui.action.forceReleaseClaim"),
                       },
                     },
                   );
                 } else {
                   detailActions.push({
                     id: "claim-release",
-                    label: "释放认领锁",
-                    tooltip: "释放当前会话持有的认领锁",
+                    label: ctx.t("ui.action.releaseClaim"),
+                    tooltip: ctx.t("ui.action.releaseClaimTooltip"),
                     icon: "unlock",
                     variant: "ghost",
                     payload: { issueNumber: item.number },
                     confirm: {
-                      title: `释放 #${item.number} 认领锁`,
-                      description: "释放后其他会话或设备即可认领处理该 Issue。",
-                      confirmLabel: "释放",
+                      title: ctx.t("ui.action.releaseClaimTitle", { number: item.number }),
+                      description: ctx.t("ui.action.releaseClaimDesc"),
+                      confirmLabel: ctx.t("ui.action.release"),
                     },
                   });
                 }
@@ -7309,8 +7574,8 @@ export function createGithubIssuesPlugin(
               ) {
                 detailActions.push({
                   id: "claim-acquire",
-                  label: "认领锁定",
-                  tooltip: "为当前会话锁定该 Issue，防止其他窗口重复开工",
+                  label: ctx.t("ui.action.acquireClaim"),
+                  tooltip: ctx.t("ui.action.acquireClaimTooltip"),
                   icon: "lock",
                   variant: "ghost",
                   payload: { issueNumber: item.number },
@@ -7319,8 +7584,8 @@ export function createGithubIssuesPlugin(
 
               detailActions.push({
                 id: "sync-issue",
-                label: "同步详情",
-                tooltip: "从 GitHub 刷新 Issue 描述、评论与 PR 状态",
+                label: ctx.t("ui.action.syncDetail"),
+                tooltip: ctx.t("ui.action.syncDetailTooltip"),
                 icon: "refresh-cw",
                 iconOnly: true,
                 variant: "ghost",
@@ -7343,7 +7608,7 @@ export function createGithubIssuesPlugin(
                 ...(sessionAlive && item.sessionId
                   ? [
                       {
-                        label: "当前状态",
+                        label: ctx.t("ui.detail.currentStatus"),
                         value: statusLabel,
                       },
                     ]
@@ -7351,8 +7616,16 @@ export function createGithubIssuesPlugin(
                 ...(itemClaim
                   ? [
                       {
-                        label: "认领锁",
-                        value: `${itemClaim.mode === "remote" ? "远端锁" : "本机锁"} · ${itemClaim.holderLabel}（会话 ${itemClaim.sessionId} · 已持锁 ${formatHoldDuration(itemClaim.since)}）`,
+                        label: ctx.t("ui.detail.claimLock"),
+                        value: ctx.t("ui.detail.claimLockValue", {
+                          mode:
+                            itemClaim.mode === "remote"
+                              ? ctx.t("ui.detail.lockMode.remote")
+                              : ctx.t("ui.detail.lockMode.local"),
+                          holder: itemClaim.holderLabel,
+                          sessionId: itemClaim.sessionId,
+                          duration: formatHoldDuration(itemClaim.since, undefined, ctx.t),
+                        }),
                         tone:
                           item.sessionId && itemClaim.sessionId === item.sessionId
                             ? ("brand" as const)
@@ -7364,19 +7637,19 @@ export function createGithubIssuesPlugin(
                   ? [
                       {
                         label: "Pull Request",
-                        value: `#${item.pullRequest.number}${item.pullRequest.title ? ` ${item.pullRequest.title}` : ""} (${formatPrStateLabel(item.pullRequest.state)})`,
+                        value: `#${item.pullRequest.number}${item.pullRequest.title ? ` ${item.pullRequest.title}` : ""} (${formatPrStateLabel(item.pullRequest.state, ctx.t)})`,
                         tone: prStateTone(item.pullRequest.state),
                         url: item.pullRequest.url,
                       },
                     ]
                   : []),
                 ...(sessionAlive && shortModel
-                  ? [{ label: "模型", value: shortModel, mono: true }]
+                  ? [{ label: ctx.t("ui.detail.model"), value: shortModel, mono: true }]
                   : []),
                 ...(sessionAlive && effectiveWorktree
                   ? [
                       {
-                        label: "隔离分支",
+                        label: ctx.t("ui.detail.worktreeBranch"),
                         value: activeWorktreeBranch ?? `issue-${item.number}`,
                         mono: true,
                       },
@@ -7385,7 +7658,10 @@ export function createGithubIssuesPlugin(
               ];
               detailBlocks.push({
                 type: "key-value",
-                title: sessionAlive && item.sessionId ? "关联开发会话" : "关联交付与认领",
+                title:
+                  sessionAlive && item.sessionId
+                    ? ctx.t("ui.detail.sectionSession")
+                    : ctx.t("ui.detail.sectionDelivery"),
                 entries: sessionEntries,
               });
             }
@@ -7393,7 +7669,7 @@ export function createGithubIssuesPlugin(
             detailBlocks.push({
               type: "markdown",
               content: item.body.trim(),
-              emptyMessage: "该 Issue 暂无详细描述",
+              emptyMessage: ctx.t("ui.detail.emptyBody"),
             });
 
             const commentCount = item.commentsList?.length ?? item.commentsCount ?? 0;
@@ -7403,18 +7679,18 @@ export function createGithubIssuesPlugin(
             if (commentCount > 0 || (item.commentsList && item.commentsList.length > 0)) {
               detailBlocks.push({
                 type: "comments",
-                title: `讨论 (${commentCount})`,
+                title: ctx.t("ui.detail.discussionTitle", { count: commentCount }),
                 loading: commentsPendingHydration,
                 emptyMessage: commentsPendingHydration
-                  ? "正在同步 GitHub 评论记录…"
-                  : "暂无评论",
+                  ? ctx.t("ui.detail.commentsLoading")
+                  : ctx.t("ui.detail.commentsEmpty"),
                 ...(parsed
                   ? {
                       actions: [
                         {
                           id: "sync-issue",
-                          label: "刷新评论",
-                          tooltip: "重新拉取最新评论",
+                          label: ctx.t("ui.action.refreshComments"),
+                          tooltip: ctx.t("ui.action.refreshCommentsTooltip"),
                           icon: "refresh-cw",
                           iconOnly: true,
                           variant: "ghost",
@@ -7424,7 +7700,7 @@ export function createGithubIssuesPlugin(
                     }
                   : {}),
                 items: (item.commentsList ?? []).map((c) => {
-                  const assocBadge = formatAuthorAssociation(c.authorAssociation);
+                  const assocBadge = formatAuthorAssociation(c.authorAssociation, ctx.t);
                   return {
                     id: c.id,
                     author: `@${c.author}`,
@@ -7471,7 +7747,7 @@ export function createGithubIssuesPlugin(
                 ? {
                     onSelectAction: {
                       id: "sync-issue",
-                      label: "同步评论",
+                      label: ctx.t("ui.action.syncComments"),
                       silent: true,
                       payload: { issueNumber: item.number, silent: true },
                     },
@@ -7492,12 +7768,12 @@ export function createGithubIssuesPlugin(
             blocks.push({
               type: "notice",
               tone: "warning",
-              title: "尚未配置 GitHub 仓库",
-              message: "当前目录未检测到 GitHub 远程仓库，可在插件设置中配置默认仓库（owner/repo）。",
+              title: ctx.t("ui.empty.noRepoTitle"),
+              message: ctx.t("ui.empty.noRepoMessage"),
               actions: [
                 {
                   id: "open-settings",
-                  label: "前往插件设置",
+                  label: ctx.t("ui.action.openSettings"),
                   icon: "settings",
                   variant: "primary",
                 },
@@ -7507,12 +7783,12 @@ export function createGithubIssuesPlugin(
             blocks.push({
               type: "empty",
               icon: "github",
-              title: "暂无已同步的 Issue",
-              description: `点击「同步」从 ${parsed.slug} 拉取需求列表，或直接点击顶部「智能开工」由代理自主挑选。`,
+              title: ctx.t("ui.empty.noIssuesTitle"),
+              description: ctx.t("ui.empty.noIssuesDesc", { slug: parsed.slug }),
               actions: [
                 {
                   id: "sync",
-                  label: "立即同步",
+                  label: ctx.t("ui.action.syncNow"),
                   icon: "refresh-cw",
                   variant: "primary",
                 },
@@ -7520,10 +7796,10 @@ export function createGithubIssuesPlugin(
             });
           } else if (activeTab === "all") {
             const groups = [
-              { title: "可开工", list: readyList },
-              { title: "进行中", list: activeList },
-              { title: "已完成", list: doneList },
-              { title: "不可开工", list: unavailableList },
+              { title: ctx.t("ui.group.ready"), list: readyList },
+              { title: ctx.t("ui.group.inProgress"), list: activeList },
+              { title: ctx.t("ui.group.done"), list: doneList },
+              { title: ctx.t("ui.group.unavailable"), list: unavailableList },
             ];
             for (const group of groups) {
               const items = group.list
@@ -7540,7 +7816,7 @@ export function createGithubIssuesPlugin(
             if (blocks.length === 0) {
               blocks.push({
                 type: "list",
-                emptyMessage: q ? "没有匹配的 Issue" : "暂无 Issue",
+                emptyMessage: q ? ctx.t("ui.list.emptyMatch") : ctx.t("ui.list.empty"),
                 items: [],
               });
             }
@@ -7551,40 +7827,40 @@ export function createGithubIssuesPlugin(
             blocks.push({
               type: "list",
               emptyMessage: q
-                ? "没有匹配的可开工 Issue"
-                : "当前没有可开工的 Issue",
+                ? ctx.t("ui.list.emptyReadyMatch")
+                : ctx.t("ui.list.emptyReady"),
               items: readyItems,
               selectable: readyItems.length > 0,
               bulkActions: [
                 {
                   id: "start-batch-team",
-                  label: "单会话协作开工",
-                  tooltip: "创建一个团队会话，由主控统筹拆解所选 Issue 并调度子代理协作推进",
+                  label: ctx.t("ui.bulk.teamLabel"),
+                  tooltip: ctx.t("ui.bulk.teamTooltip"),
                   icon: "rocket",
                   variant: "primary",
                   launchOptions: {
-                    title: "单会话协作开工（已选 {count} 项）",
+                    title: ctx.t("ui.bulk.teamTitle"),
                     ...(pageDefaultModelRef ? { currentModel: pageDefaultModelRef } : {}),
                     ...(pageDefaultThinking ? { currentThinkingLevel: pageDefaultThinking } : {}),
                     defaultTeamMode: true,
                     defaultWorktree: pageDefaultUseWorktree,
                     defaultPermissionMode: ctx.config.defaultPermissionMode,
                     defaultPromptMode: ctx.config.promptMode,
-                    minimalPromptLabel: "仅发 Issue 编号列表",
+                    minimalPromptLabel: ctx.t("ui.bulk.teamMinimalPrompt"),
                     extraFields: [
-                      buildDeliveryTargetSelectField(pagePolicy.deliveryTarget),
+                      buildDeliveryTargetSelectField(pagePolicy.deliveryTarget, false, ctx.t),
                     ],
-                    confirmLabel: "开始协作开工",
+                    confirmLabel: ctx.t("ui.bulk.teamConfirm"),
                   },
                 },
                 {
                   id: "start-batch-separate",
-                  label: "逐条独立开工",
-                  tooltip: "为每条选中的 Issue 分别创建独立会话与隔离 Worktree 分支并行推进",
+                  label: ctx.t("ui.bulk.separateLabel"),
+                  tooltip: ctx.t("ui.bulk.separateTooltip"),
                   icon: "git-branch",
                   variant: "default",
                   launchOptions: {
-                    title: "逐条独立开工（已选 {count} 项）",
+                    title: ctx.t("ui.bulk.separateTitle"),
                     ...(pageDefaultModelRef ? { currentModel: pageDefaultModelRef } : {}),
                     ...(pageDefaultThinking ? { currentThinkingLevel: pageDefaultThinking } : {}),
                     defaultTeamMode: ctx.config.defaultTeamMode,
@@ -7592,11 +7868,11 @@ export function createGithubIssuesPlugin(
                     hideBranchInput: true,
                     defaultPermissionMode: ctx.config.defaultPermissionMode,
                     defaultPromptMode: ctx.config.promptMode,
-                    minimalPromptLabel: "仅发 Issue 编号",
+                    minimalPromptLabel: ctx.t("ui.bulk.separateMinimalPrompt"),
                     extraFields: [
-                      buildDeliveryTargetSelectField(pagePolicy.deliveryTarget),
+                      buildDeliveryTargetSelectField(pagePolicy.deliveryTarget, false, ctx.t),
                     ],
-                    confirmLabel: "批量独立开工",
+                    confirmLabel: ctx.t("ui.bulk.separateConfirm"),
                   },
                 },
               ],
@@ -7608,8 +7884,8 @@ export function createGithubIssuesPlugin(
             blocks.push({
               type: "list",
               emptyMessage: q
-                ? "没有匹配的进行中 Issue"
-                : "当前没有进行中的 Issue",
+                ? ctx.t("ui.list.emptyInProgressMatch")
+                : ctx.t("ui.list.emptyInProgress"),
               items: activeItems,
             });
           } else if (activeTab === "done") {
@@ -7619,8 +7895,8 @@ export function createGithubIssuesPlugin(
             blocks.push({
               type: "list",
               emptyMessage: q
-                ? "没有匹配的已完成 Issue"
-                : "当前没有已完成的 Issue",
+                ? ctx.t("ui.list.emptyDoneMatch")
+                : ctx.t("ui.list.emptyDone"),
               items: doneItems,
             });
           } else {
@@ -7637,14 +7913,14 @@ export function createGithubIssuesPlugin(
             if (blockedItems.length > 0) {
               blocks.push({
                 type: "list",
-                title: `暂缓 (${blockedItems.length})`,
+                title: ctx.t("ui.group.blocked", { count: blockedItems.length }),
                 items: blockedItems,
               });
             }
             if (closedItems.length > 0) {
               blocks.push({
                 type: "list",
-                title: `已关闭 (${closedItems.length})`,
+                title: ctx.t("ui.group.closed", { count: closedItems.length }),
                 items: closedItems,
               });
             }
@@ -7652,8 +7928,8 @@ export function createGithubIssuesPlugin(
               blocks.push({
                 type: "list",
                 emptyMessage: q
-                  ? "没有匹配的不可开工 Issue"
-                  : "当前没有不可开工的 Issue",
+                  ? ctx.t("ui.list.emptyUnavailableMatch")
+                  : ctx.t("ui.list.emptyUnavailable"),
                 items: [],
               });
             }
@@ -7663,9 +7939,14 @@ export function createGithubIssuesPlugin(
             title: parsed ? parsed.slug : (projectLabel ?? "GitHub Issues"),
             subtitle: parsed
               ? lastSyncAt
-                ? `同步于 ${new Date(lastSyncAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                ? ctx.t("ui.header.syncedAt", {
+                    time: new Date(lastSyncAt).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    }),
+                  })
                 : undefined
-              : "未检测到 GitHub 远程仓库",
+              : ctx.t("ui.header.noRepo"),
             ...(parsed
               ? { externalUrl: `https://github.com/${parsed.slug}/issues` }
               : {}),
@@ -7673,14 +7954,17 @@ export function createGithubIssuesPlugin(
             headerActions: [
               {
                 id: "start-auto",
-                label: "智能开工",
-                tooltip: "不指定具体 Issue，由代理结合项目技能与工作流自动挑选一个或一批 Issue 开工",
+                label: ctx.t("autoStart.title"),
+                tooltip: ctx.t("ui.header.smartStartTooltip"),
                 icon: "rocket",
                 variant: "primary",
                 launchOptions: {
                   title: parsed
-                    ? `智能开工 · ${parsed.slug}（当前可开工 ${readyList.length} 项）`
-                    : "智能开工（代理自动挑选 Issue）",
+                    ? ctx.t("ui.header.smartStartTitleWithRepo", {
+                        slug: parsed.slug,
+                        count: readyList.length,
+                      })
+                    : ctx.t("ui.header.smartStartTitle"),
                   ...(pageDefaultModelRef ? { currentModel: pageDefaultModelRef } : {}),
                   ...(pageDefaultThinking ? { currentThinkingLevel: pageDefaultThinking } : {}),
                   defaultTeamMode: ctx.config.defaultTeamMode,
@@ -7692,22 +7976,22 @@ export function createGithubIssuesPlugin(
                     app.uiLanguage?.(),
                   ),
                   extraFields: [
-                    buildDeliveryTargetSelectField(pagePolicy.deliveryTarget),
+                    buildDeliveryTargetSelectField(pagePolicy.deliveryTarget, false, ctx.t),
                   ],
-                  confirmLabel: "立即智能开工",
+                  confirmLabel: ctx.t("ui.header.smartStartConfirm"),
                 },
               },
               {
                 id: "sync",
-                label: "同步",
+                label: ctx.t("ui.action.sync"),
                 icon: "refresh-cw",
                 variant: "default",
                 disabled: !parsed,
               },
               {
                 id: "open-settings",
-                label: "设置",
-                tooltip: "GitHub Issues 插件设置",
+                label: ctx.t("ui.action.settings"),
+                tooltip: ctx.t("ui.action.settingsTooltip"),
                 icon: "settings",
                 iconOnly: true,
                 variant: "ghost",
@@ -7716,14 +8000,14 @@ export function createGithubIssuesPlugin(
             ...(parsed
               ? {
                   filters: {
-                    searchPlaceholder: "搜索编号、标题或标签…",
+                    searchPlaceholder: ctx.t("ui.filter.searchPlaceholder"),
                     activeTab,
                     tabs: [
-                      { value: "all", label: "全部", count: issues.length },
-                      { value: "ready", label: "可开工", count: readyList.length },
-                      { value: "in_progress", label: "进行中", count: activeList.length },
-                      { value: "done", label: "已完成", count: doneList.length },
-                      { value: "unavailable", label: "不可开工", count: unavailableList.length },
+                      { value: "all", label: ctx.t("ui.filter.all"), count: issues.length },
+                      { value: "ready", label: ctx.t("ui.group.ready"), count: readyList.length },
+                      { value: "in_progress", label: ctx.t("ui.group.inProgress"), count: activeList.length },
+                      { value: "done", label: ctx.t("ui.group.done"), count: doneList.length },
+                      { value: "unavailable", label: ctx.t("ui.group.unavailable"), count: unavailableList.length },
                     ],
                   },
                 }
@@ -7750,7 +8034,7 @@ export function createGithubIssuesPlugin(
           if (actionId === "sync-issue") {
             const num = Number(payload.issueNumber);
             if (!Number.isInteger(num) || num <= 0) {
-              return { ok: false, message: "无效的 Issue 编号", tone: "danger" };
+              return { ok: false, message: ctx.t("common.invalidIssueNumber"), tone: "danger" };
             }
             const silent = Boolean(payload.silent);
             const res = await syncIssueDetail(num, viewCtx.workspaceCwd);
@@ -7804,7 +8088,7 @@ export function createGithubIssuesPlugin(
               payload.selectedIds ?? payload.issueNumbers ?? payload.numbers,
             );
             if (nums.length === 0) {
-              return { ok: false, message: "请先勾选至少一条 Issue", tone: "warning" };
+              return { ok: false, message: ctx.t("ui.actionError.selectOne"), tone: "warning" };
             }
             const model =
               payload.model === null ? null : parseModelArg(payload.model);
@@ -7844,7 +8128,7 @@ export function createGithubIssuesPlugin(
           if (actionId === "start-work") {
             const num = Number(payload.issueNumber);
             if (!Number.isInteger(num) || num <= 0) {
-              return { ok: false, message: "无效的 Issue 编号", tone: "danger" };
+              return { ok: false, message: ctx.t("common.invalidIssueNumber"), tone: "danger" };
             }
             const model =
               payload.model === null ? null : parseModelArg(payload.model);
@@ -7888,13 +8172,13 @@ export function createGithubIssuesPlugin(
           ) {
             const num = Number(payload.issueNumber);
             if (!Number.isInteger(num) || num <= 0) {
-              return { ok: false, message: "无效的 Issue 编号", tone: "danger" };
+              return { ok: false, message: ctx.t("common.invalidIssueNumber"), tone: "danger" };
             }
             const parsed = resolveRepoForCwd(viewCtx.workspaceCwd);
             if (!parsed) {
               return {
                 ok: false,
-                message: "未检测到该项目的 GitHub 远程仓库",
+                message: ctx.t("common.repoNotDetected"),
                 tone: "warning",
               };
             }
@@ -7974,7 +8258,7 @@ export function createGithubIssuesPlugin(
           if (actionId === "configure-session") {
             const num = Number(payload.issueNumber);
             if (!Number.isInteger(num) || num <= 0) {
-              return { ok: false, message: "无效的 Issue 编号", tone: "danger" };
+              return { ok: false, message: ctx.t("common.invalidIssueNumber"), tone: "danger" };
             }
             const model = parseModelArg(payload.model);
             const deliveryTarget = parseDeliveryTarget(
@@ -8003,13 +8287,13 @@ export function createGithubIssuesPlugin(
           if (actionId === "open-session") {
             const sessionId = String(payload.sessionId ?? "").trim();
             if (!sessionId) {
-              return { ok: false, message: "未关联会话", tone: "warning" };
+              return { ok: false, message: ctx.t("ui.actionError.noSession"), tone: "warning" };
             }
             const live = app.sessions.get?.(sessionId);
             if (hasLiveSessionLookup && (!live || live.status === "disposed")) {
               return {
                 ok: false,
-                message: "关联会话已关闭或删除，可点击「重新开工」创建新会话",
+                message: ctx.t("ui.actionError.sessionClosed"),
                 tone: "warning",
               };
             }
@@ -8036,7 +8320,7 @@ export function createGithubIssuesPlugin(
           if (actionId === "open-pr") {
             const rawUrl = typeof payload.url === "string" ? payload.url.trim() : "";
             if (!rawUrl) {
-              return { ok: false, message: "该 Issue 尚未关联 Pull Request", tone: "warning" };
+              return { ok: false, message: ctx.t("ui.actionError.noPr"), tone: "warning" };
             }
             return {
               ok: true,
@@ -8054,7 +8338,7 @@ export function createGithubIssuesPlugin(
           }
           return {
             ok: false,
-            message: `未知操作：${actionId}`,
+            message: ctx.t("ui.actionError.unknown", { actionId }),
             tone: "warning",
           };
         },
@@ -8450,7 +8734,7 @@ export function createGithubIssuesPlugin(
             model: {
               type: "string",
               format: "model-ref",
-              description: "Optional model reference (provider/model[:effort])；受主控候选列表限制；默认关闭单次指定，省略由 Mira 在候选列表中选择",
+              description: "Optional model reference (provider/model[:effort]); restricted to the lead candidate pool; single-run override is disabled by default; omit to let Mira choose from the candidate pool",
             },
             teamMode: {
               type: "boolean",
@@ -8675,7 +8959,7 @@ export function createGithubIssuesPlugin(
             model: {
               type: "string",
               format: "model-ref",
-              description: "Optional model reference (provider/model[:effort])；受主控候选列表限制；默认关闭单次指定，省略由 Mira 在候选列表中选择",
+              description: "Optional model reference (provider/model[:effort]); restricted to the lead candidate pool; single-run override is disabled by default; omit to let Mira choose from the candidate pool",
             },
             teamMode: {
               type: "boolean",
@@ -8768,7 +9052,7 @@ export function createGithubIssuesPlugin(
           if (replyCommentId && !/^\d+$/.test(replyCommentId)) {
             return {
               ok: false,
-              message: `无效的评论编号：${replyCommentId}`,
+              message: ctx.t("triage.invalidCommentId", { id: replyCommentId }),
               tone: "danger" as const,
             };
           }
@@ -8850,7 +9134,7 @@ export function createGithubIssuesPlugin(
             cwd: { type: "string", format: "local-path", description: "Optional workspace path override" },
             model: {
               type: "string",
-              description: "Optional model reference (provider/model)；受主控候选列表限制；默认关闭单次指定，省略由 Mira 在候选列表中选择",
+              description: "Optional model reference (provider/model); restricted to the lead candidate pool; single-run override is disabled by default; omit to let Mira choose from the candidate pool",
             },
             teamMode: {
               type: "boolean",
@@ -8993,7 +9277,7 @@ export function createGithubIssuesPlugin(
             cwd: { type: "string", format: "local-path", description: "Optional workspace path override" },
             model: {
               type: "string",
-              description: "Optional model reference (provider/model)；受主控候选列表限制；默认关闭单次指定，省略由 Mira 在候选列表中选择",
+              description: "Optional model reference (provider/model); restricted to the lead candidate pool; single-run override is disabled by default; omit to let Mira choose from the candidate pool",
             },
             teamMode: {
               type: "boolean",
@@ -9151,7 +9435,7 @@ export function createGithubIssuesPlugin(
             cwd: { type: "string", format: "local-path", description: "Optional workspace path" },
             model: {
               type: "string",
-              description: "Model reference (provider/model)；受主控候选列表限制；默认关闭单次指定，省略由 Mira 在候选列表中选择",
+              description: "Model reference (provider/model); restricted to the lead candidate pool; single-run override is disabled by default; omit to let Mira choose from the candidate pool",
             },
             teamMode: {
               type: "boolean",
@@ -9351,7 +9635,7 @@ export function createGithubIssuesPlugin(
             if (!parsedPr) {
               return {
                 ok: false,
-                message: "无效的 GitHub Pull Request 链接",
+                message: ctx.t("pr.invalidUrl"),
                 tone: "danger" as const,
               };
             }
@@ -9370,7 +9654,7 @@ export function createGithubIssuesPlugin(
             if (!attached) {
               return {
                 ok: false,
-                message: `未找到 Issue #${num}`,
+                message: ctx.t("common.issueNotFound", { number: num }),
                 tone: "danger" as const,
               };
             }
@@ -9381,7 +9665,7 @@ export function createGithubIssuesPlugin(
               ok: true,
               issueNumber: num,
               pullRequest: refreshed ?? attached.pullRequest,
-              message: `已将 PR #${parsedPr.number} 关联到 #${num}`,
+              message: ctx.t("pr.linked", { prNumber: parsedPr.number, number: num }),
             };
           }
           const shouldUnlink = p.unlink === true || p.unlink === "true";
@@ -9403,7 +9687,7 @@ export function createGithubIssuesPlugin(
             if (!removed) {
               return {
                 ok: false,
-                message: `未找到 Issue #${num}`,
+                message: ctx.t("common.issueNotFound", { number: num }),
                 tone: "danger" as const,
               };
             }
@@ -9417,8 +9701,8 @@ export function createGithubIssuesPlugin(
               issueNumber: num,
               pullRequest: null,
               message: removed.prev
-                ? `已解除 #${num} 与 PR #${removed.prev.number} 的关联`
-                : `#${num} 暂未关联 Pull Request`,
+                ? ctx.t("pr.unlinked", { number: num, prNumber: removed.prev.number })
+                : ctx.t("pr.noneLinked", { number: num }),
             };
           }
           const shouldSync = p.sync === true || p.sync === "true";
@@ -9431,14 +9715,18 @@ export function createGithubIssuesPlugin(
               issueNumber: num,
               pullRequest: refreshed ?? null,
               message: refreshed
-                ? `已同步 #${num} 的 PR #${refreshed.number}（${formatPrStateLabel(refreshed.state)}）`
-                : `未检测到 #${num} 关联的 Pull Request`,
+                ? ctx.t("pr.synced", {
+                    number: num,
+                    prNumber: refreshed.number,
+                    state: formatPrStateLabel(refreshed.state, ctx.t),
+                  })
+                : ctx.t("pr.notDetected", { number: num }),
             };
           }
           const all = await loadIssues(parsed?.slug);
           const found = all.find((i) => i.number === num);
           if (!found) {
-            return { ok: false, message: `未找到 Issue #${num}` };
+            return { ok: false, message: ctx.t("common.issueNotFound", { number: num }) };
           }
           return {
             ok: Boolean(found.pullRequest),
@@ -9446,8 +9734,12 @@ export function createGithubIssuesPlugin(
             sessionId: found.sessionId ?? null,
             pullRequest: found.pullRequest ?? null,
             message: found.pullRequest
-              ? `#${num} 已关联 PR #${found.pullRequest.number} (${found.pullRequest.url})`
-              : `#${num} 暂未关联 Pull Request`,
+              ? ctx.t("pr.alreadyLinked", {
+                  number: num,
+                  prNumber: found.pullRequest.number,
+                  url: found.pullRequest.url,
+                })
+              : ctx.t("pr.noneLinked", { number: num }),
           };
         },
       };
@@ -9487,7 +9779,7 @@ export function createGithubIssuesPlugin(
           const cwd = typeof p.cwd === "string" ? p.cwd : undefined;
           const parsed = resolveRepoForCwd(cwd);
           if (!parsed) {
-            return { ok: false, message: "未检测到该项目的 GitHub 远程仓库" };
+            return { ok: false, message: ctx.t("common.repoNotDetected") };
           }
           const policy = await getEffectivePolicy(parsed.slug);
           const num =
@@ -9660,7 +9952,7 @@ export function createGithubIssuesPlugin(
           const cwd = typeof p.cwd === "string" ? p.cwd : undefined;
           const parsed = resolveRepoForCwd(cwd);
           if (!parsed) {
-            return { ok: false, message: "未检测到该项目的 GitHub 远程仓库" };
+            return { ok: false, message: ctx.t("common.repoNotDetected") };
           }
           const policy = await getEffectivePolicy(parsed.slug);
           const issues = await loadIssues(parsed.slug);
@@ -9741,8 +10033,12 @@ export function createGithubIssuesPlugin(
                   : undefined;
               if (takenOverFrom) {
                 app.notify({
-                  title: "认领租约已接管",
-                  message: `#${num} 过期租约已从 ${takenOverFrom.holderLabel}（会话 ${takenOverFrom.sessionId}）接管`,
+                  title: ctx.t("start.takeoverTitle"),
+                  message: ctx.t("start.takeoverMessage", {
+                    number: num,
+                    holder: takenOverFrom.holderLabel,
+                    sessionId: takenOverFrom.sessionId,
+                  }),
                   tone: "warning",
                 });
               }
@@ -9794,8 +10090,12 @@ export function createGithubIssuesPlugin(
             app.views.invalidate(GITHUB_ISSUES_PAGE_ID);
             if (res.takenOverFrom) {
               app.notify({
-                title: "认领租约已接管",
-                message: `#${num} 过期租约已从 ${res.takenOverFrom.holderLabel}（会话 ${res.takenOverFrom.sessionId}）接管`,
+                title: ctx.t("start.takeoverTitle"),
+                message: ctx.t("start.takeoverMessage", {
+                  number: num,
+                  holder: res.takenOverFrom.holderLabel,
+                  sessionId: res.takenOverFrom.sessionId,
+                }),
                 tone: "warning",
               });
             }
@@ -9847,7 +10147,7 @@ export function createGithubIssuesPlugin(
           const cwd = typeof p.cwd === "string" ? p.cwd : undefined;
           const parsed = resolveRepoForCwd(cwd);
           if (!parsed) {
-            return { ok: false, message: "未检测到该项目的 GitHub 远程仓库" };
+            return { ok: false, message: ctx.t("common.repoNotDetected") };
           }
           const policy = await getEffectivePolicy(parsed.slug);
           const issues = await loadIssues(parsed.slug);
@@ -9894,7 +10194,11 @@ export function createGithubIssuesPlugin(
                   return {
                     ok: false,
                     code: "NOT_OWNER",
-                    message: `Issue #${num} 当前由 ${legacyCurrent.holderLabel}（会话 ${legacyCurrent.sessionId}）持有，凭证不匹配；如需强制接手请确认强制换手`,
+                    message: ctx.t("claims.notOwnerHandover", {
+                      number: num,
+                      holder: legacyCurrent.holderLabel,
+                      sessionId: legacyCurrent.sessionId,
+                    }),
                     conflictHolder: legacyCurrent,
                   };
                 }
@@ -10019,7 +10323,7 @@ export function createGithubIssuesPlugin(
           const cwd = typeof p.cwd === "string" ? p.cwd : undefined;
           const parsed = resolveRepoForCwd(cwd);
           if (!parsed) {
-            return { ok: false, message: "未检测到该项目的 GitHub 远程仓库" };
+            return { ok: false, message: ctx.t("common.repoNotDetected") };
           }
           const policy = await getEffectivePolicy(parsed.slug);
           const issues = await loadIssues(parsed.slug);
@@ -10169,7 +10473,7 @@ export function createGithubIssuesPlugin(
           const cwd = typeof p.cwd === "string" ? p.cwd : undefined;
           const parsed = resolveRepoForCwd(cwd);
           if (!parsed) {
-            return { ok: false, message: "未检测到该项目的 GitHub 远程仓库" };
+            return { ok: false, message: ctx.t("common.repoNotDetected") };
           }
           if (
             rawStage !== "ready" &&
@@ -10180,7 +10484,7 @@ export function createGithubIssuesPlugin(
           ) {
             return {
               ok: false,
-              message: `无效的状态阶段 "${String(p.stage)}"，支持 ready / in_progress / review / blocked / clear`,
+              message: ctx.t("statusLabel.invalidStage", { stage: String(p.stage) }),
             };
           }
           const policy = await getEffectivePolicy(parsed.slug);
@@ -10359,9 +10663,7 @@ export function createGithubIssuesPlugin(
           const cwd = typeof p.cwd === "string" ? p.cwd : undefined;
           const parsed = resolveRepoForCwd(cwd);
           if (!parsed) {
-            throw new Error(
-              "未检测到目标仓库，请传入 --cwd 或在插件设置中指定默认仓库",
-            );
+            throw new Error(ctx.t("common.targetRepoNotDetected"));
           }
           const current = await loadRepoPolicyOverride(parsed.slug);
           const patch: Record<string, unknown> = { ...current };
@@ -10527,7 +10829,7 @@ export function createGithubIssuesPlugin(
           const cwd = typeof p.cwd === "string" ? p.cwd : undefined;
           const parsed = resolveRepoForCwd(cwd);
           if (!parsed) {
-            throw new Error("未检测到目标仓库，请传入 --cwd");
+            throw new Error(ctx.t("common.targetRepoNotDetectedCwd"));
           }
           const key = typeof p.key === "string" ? p.key.trim() : "";
           if (!key) {
@@ -10621,12 +10923,12 @@ export function createGithubIssuesPlugin(
       };
       const executePreflight = async (
         slug: string,
-        lang: "zh" | "en",
+        lang?: "zh" | "en",
         priority: "user" | "background" = "user",
       ): Promise<PreflightReport> => {
         const parsedSlug = parseRepoSlug(slug);
         if (!parsedSlug) {
-          throw new Error(`仓库格式无效：${slug}（应为 owner/repo）`);
+          throw new Error(ctx.t("preflight.invalidRepoFormat", { slug }));
         }
         const generation = preflightGeneration;
         await ensureGithubAuthReady();
@@ -10643,7 +10945,7 @@ export function createGithubIssuesPlugin(
           fetchFn: priority === "background" ? backgroundFetchFn : fetchFn,
           headers: buildGithubHeaders(),
           appCoversRepo,
-          lang,
+          ...(lang ? { lang } : { t: ctx.t }),
         });
         const hasRateLimited = report.items.some((i) => i.reason === "rate_limited");
         if (generation === preflightGeneration && !hasRateLimited) {
@@ -10653,15 +10955,16 @@ export function createGithubIssuesPlugin(
       };
       const runPreflightFor = (
         slug: string,
-        lang: "zh" | "en" = "zh",
+        lang?: "zh" | "en",
         priority: "user" | "background" = "user",
       ): Promise<PreflightReport> => {
         const normalizedSlug = slug.toLowerCase();
+        const effectiveLang = lang ?? (ctx.t("preflight.lang") as "zh" | "en");
         if (priority === "background") {
-          const userPending = preflightInflight.get(`${normalizedSlug}|${lang}|user`);
+          const userPending = preflightInflight.get(`${normalizedSlug}|${effectiveLang}|user`);
           if (userPending) return userPending;
         }
-        const key = `${normalizedSlug}|${lang}|${priority}`;
+        const key = `${normalizedSlug}|${effectiveLang}|${priority}`;
         const pending = preflightInflight.get(key);
         if (pending) return pending;
         const run = executePreflight(slug, lang, priority).finally(() => {
@@ -10681,7 +10984,7 @@ export function createGithubIssuesPlugin(
           return;
         }
         const generation = preflightGeneration;
-        void runPreflightFor(slug, "zh", "background")
+        void runPreflightFor(slug, undefined, "background")
           .then(async (report) => {
             if (generation !== preflightGeneration) return;
             const missing = report.items.filter((i) => i.state === "missing_permission");
@@ -10698,8 +11001,11 @@ export function createGithubIssuesPlugin(
             notifiedPreflightMissing.add(dedupKey);
             console.warn(`[github-issues] preflight ${report.repo}: ${redactSecrets(missing.map((i) => i.id).join(","))}`);
             app.notify({
-              title: "GitHub 凭证缺少权限",
-              message: `${report.repo}：${missing.map((i) => i.label).join("、")}。运行 mira github preflight --repo ${report.repo} 查看修复方法。`,
+              title: ctx.t("preflight.notifyTitle"),
+              message: ctx.t("preflight.notifyMessage", {
+                repo: report.repo,
+                labels: missing.map((i) => i.label).join(ctx.t("common.listSeparator")),
+              }),
               tone: "warning",
               navigate: { kind: "plugin-settings", pluginId: "github-issues" },
             });
@@ -10743,19 +11049,21 @@ export function createGithubIssuesPlugin(
             explicit ||
             safeResolvePreflightRepoSlug(typeof p.cwd === "string" ? p.cwd : undefined);
           if (!slug) {
-            throw new Error("未检测到目标 GitHub 仓库，请传入 --repo owner/repo");
+            throw new Error(ctx.t("common.targetRepoNotDetectedRepo"));
           }
-          const lang: UiLanguage =
+          const explicitLang: UiLanguage | undefined =
             typeof p.lang === "string" && p.lang in GITHUB_ISSUE_PROMPT_LOCALES
               ? (p.lang as UiLanguage)
-              : "zh";
+              : undefined;
+          const expectedLang: UiLanguage =
+            explicitLang ?? (ctx.t("preflight.lang") as UiLanguage);
           if (p.cached === true) {
             // Reuse the cached report only when it was rendered in the requested
             // language; otherwise (or with no cache yet) run once now.
             const hit = preflightCache.get(slug.toLowerCase());
-            if (hit && hit.lang === lang) return hit;
+            if (hit && hit.lang === expectedLang) return hit;
           }
-          return runPreflightFor(slug, lang, "user");
+          return runPreflightFor(slug, explicitLang, "user");
         },
       };
 
@@ -10895,9 +11203,9 @@ export function createGithubIssuesPlugin(
         }
 
         if (trimmedExplicit) {
-          const reason = await diagnoseGithubRepoDetectionFailure(trimmedExplicit);
+          const reason = await diagnoseGithubRepoDetectionFailure(trimmedExplicit, ctx.t);
           throw new Error(
-            `无法从 --cwd 指定的目录识别 GitHub 仓库（${trimmedExplicit}）：${reason}。请检查目录路径或 git remote origin 配置。`,
+            ctx.t("repo.error.cwdDetectFailed", { cwd: trimmedExplicit, reason }),
           );
         }
 
@@ -10916,9 +11224,7 @@ export function createGithubIssuesPlugin(
           };
         }
 
-        throw new Error(
-          "未检测到目标 GitHub 仓库，请传入 --cwd <仓库路径> 或在插件设置中指定默认仓库",
-        );
+        throw new Error(ctx.t("common.targetRepoNotDetectedPath"));
       };
 
       const buildChangeSubjectFromPr = async (
@@ -10942,11 +11248,12 @@ export function createGithubIssuesPlugin(
         if (!prRes.ok) {
           throw new Error(
             formatPrApiError(
-              `获取 PR #${prNumber} 失败`,
+              ctx.t("mergeGate.fetchPrFailed", { prNumber }),
               `HTTP ${prRes.status}`,
               repo.slug,
               cwd,
               fromConfigFallback,
+              ctx.t,
             ),
           );
         }
@@ -10961,7 +11268,10 @@ export function createGithubIssuesPlugin(
         const headSha = prJson.head?.sha?.trim();
         if (!headSha) {
           throw new Error(
-            `无法获取 PR #${prNumber} 的 head commit SHA：${formatPrRepoContext(repo.slug, cwd, fromConfigFallback)}`,
+            ctx.t("mergeGate.fetchHeadShaFailed", {
+              prNumber,
+              context: formatPrRepoContext(repo.slug, cwd, fromConfigFallback, ctx.t),
+            }),
           );
         }
 
@@ -10973,11 +11283,12 @@ export function createGithubIssuesPlugin(
         if (!filesRes.ok) {
           throw new Error(
             formatPrApiError(
-              `获取 PR #${prNumber} 文件列表失败`,
+              ctx.t("mergeGate.fetchFilesFailed", { prNumber }),
               `HTTP ${filesRes.status}`,
               repo.slug,
               cwd,
               fromConfigFallback,
+              ctx.t,
             ),
           );
         }
@@ -11008,11 +11319,12 @@ export function createGithubIssuesPlugin(
         if (!diffRes.ok) {
           throw new Error(
             formatPrApiError(
-              `获取 PR #${prNumber} diff 失败`,
+              ctx.t("mergeGate.fetchDiffFailed", { prNumber }),
               `HTTP ${diffRes.status}`,
               repo.slug,
               cwd,
               fromConfigFallback,
+              ctx.t,
             ),
           );
         }
@@ -11055,7 +11367,10 @@ export function createGithubIssuesPlugin(
         const encodingGuard = ctx.tryService<EncodingGuardService>(ENCODING_GUARD_SERVICE);
         const garbled = encodingGuard?.scan(body, "text") ?? [];
         if (encodingGuard && garbled.length > 0) {
-          const error = encodingGuard.format(garbled, `PR #${prNumber} 评论`);
+          const error = encodingGuard.format(
+            garbled,
+            ctx.t("mergeGate.commentLabel", { prNumber }),
+          );
           console.warn(`[github-issues] ${error}`);
           return { action: "skipped", error };
         }
@@ -11099,11 +11414,12 @@ export function createGithubIssuesPlugin(
               return {
                 action: "skipped",
                 error: formatPrApiError(
-                  `更新 PR #${prNumber} 评论失败`,
+                  ctx.t("mergeGate.updateCommentFailed", { prNumber }),
                   `HTTP ${patchRes.status}`,
                   repoSlug,
                   cwd,
                   fromConfigFallback,
+                  ctx.t,
                 ),
               };
             }
@@ -11126,11 +11442,12 @@ export function createGithubIssuesPlugin(
             return {
               action: "skipped",
               error: formatPrApiError(
-                `发表 PR #${prNumber} 评论失败`,
+                ctx.t("mergeGate.postCommentFailed", { prNumber }),
                 `HTTP ${postRes.status}`,
                 repoSlug,
                 cwd,
                 fromConfigFallback,
+                ctx.t,
               ),
             };
           }
@@ -11203,7 +11520,7 @@ export function createGithubIssuesPlugin(
             typeof p.cwd === "string" ? p.cwd : undefined,
           );
           if (!app.changeGate) {
-            throw new Error("Core 改动风险闸门服务不可用");
+            throw new Error(ctx.t("mergeGate.serviceUnavailable"));
           }
           const { subject, prUrl } = await buildChangeSubjectFromPr(
             resolved,
@@ -11224,7 +11541,7 @@ export function createGithubIssuesPlugin(
           const commentResult = await upsertChangeGatePrComment(
             resolved,
             prNumber,
-            formatGithubChangeVerdictComment(verdict, prNumber),
+            formatGithubChangeVerdictComment(verdict, prNumber, ctx.t),
             resolved.cwd,
             resolved.fromConfigFallback,
           );
@@ -11232,7 +11549,7 @@ export function createGithubIssuesPlugin(
           const targetUrl = prUrl ?? `https://github.com/${resolved.slug}/pull/${prNumber}`;
           const invokerSessionId =
             typeof p.invokerSessionId === "string" ? p.invokerSessionId.trim() : "";
-          const notice = buildChangeGateNotice(verdict, prNumber, targetUrl);
+          const notice = buildChangeGateNotice(verdict, prNumber, targetUrl, ctx.t);
           if (notice) {
             // Read-only evaluation notice should not create a non-actionable Inbox alert:
             // actionable merge approval lives in the interactive card raised by `merge-gate request`.
@@ -11251,10 +11568,10 @@ export function createGithubIssuesPlugin(
             allowed: verdict.allowed,
             canMerge,
             message: !verdict.allowed
-              ? `PR #${prNumber} 命中高风险规则，需用户批准：请运行 \`mira github merge-gate request ${prNumber}\`，由用户在会话的批准卡片上决定是否合并。`
+              ? ctx.t("mergeGate.blockedHighRisk", { prNumber })
               : rigor && !rigor.ok
-                ? rigor.blockedReason ?? `PR #${prNumber} 未通过严谨度闸，请补齐所需核验结论后再合并。`
-                : `PR #${prNumber} 未命中高风险规则且严谨度结论齐全，可直接执行 \`gh pr merge ${prNumber}\`。`,
+                ? rigor.blockedReason ?? ctx.t("mergeGate.blockedRigor", { prNumber })
+                : ctx.t("mergeGate.allowed", { prNumber }),
             verdict,
             ...(rigor ? { rigor } : {}),
             commentAction: commentResult.action,
@@ -11280,7 +11597,7 @@ export function createGithubIssuesPlugin(
             typeof item === "string" ? item.replace(/^#/, "").trim() : String(item ?? "");
           const n = Number(prStr);
           if (!Number.isInteger(n) || n <= 0) {
-            throw new Error(`请提供有效的 PR 编号（例如 \`${example}\`）`);
+            throw new Error(ctx.t("mergeGate.invalidPrNumber", { example }));
           }
           if (!seen.has(n)) {
             seen.add(n);
@@ -11288,7 +11605,7 @@ export function createGithubIssuesPlugin(
           }
         }
         if (out.length === 0) {
-          throw new Error(`请提供有效的 PR 编号（例如 \`${example}\`）`);
+          throw new Error(ctx.t("mergeGate.invalidPrNumber", { example }));
         }
         return out;
       };
@@ -11310,7 +11627,7 @@ export function createGithubIssuesPlugin(
         prNumber: number,
         expectedHeadSha: string,
       ): Promise<ChangeVerdict> => {
-        if (!app.changeGate) throw new Error("Core 改动风险闸门服务不可用");
+        if (!app.changeGate) throw new Error(ctx.t("mergeGate.serviceUnavailable"));
         const key = `github:${resolved.slug}#${prNumber}`;
         const existing = await app.changeGate.get(key, expectedHeadSha);
         if (existing) return existing;
@@ -11322,14 +11639,18 @@ export function createGithubIssuesPlugin(
         );
         if (subject.revision !== expectedHeadSha) {
           throw new Error(
-            `PR #${prNumber} 在检查期间推送了新提交（检查前 \`${expectedHeadSha.slice(0, 8)}\`，当前 \`${subject.revision.slice(0, 8)}\`），请重新执行命令。`,
+            ctx.t("mergeGate.headChangedDuringCheck", {
+              prNumber,
+              before: expectedHeadSha.slice(0, 8),
+              current: subject.revision.slice(0, 8),
+            }),
           );
         }
         const verdict = await app.changeGate.evaluate(subject);
         await upsertChangeGatePrComment(
           resolved,
           prNumber,
-          formatGithubChangeVerdictComment(verdict, prNumber),
+          formatGithubChangeVerdictComment(verdict, prNumber, ctx.t),
           resolved.cwd,
           resolved.fromConfigFallback,
         );
@@ -11362,11 +11683,12 @@ export function createGithubIssuesPlugin(
         if (!prRes.ok) {
           throw new Error(
             formatPrApiError(
-              `获取 PR #${prNumber} 失败`,
+              ctx.t("mergeGate.fetchPrFailed", { prNumber }),
               `HTTP ${prRes.status}`,
               resolved.slug,
               resolved.cwd,
               resolved.fromConfigFallback,
+              ctx.t,
             ),
           );
         }
@@ -11387,12 +11709,15 @@ export function createGithubIssuesPlugin(
           return { state: "merged", prNumber, htmlUrl };
         }
         if (prJson.state && prJson.state !== "open") {
-          throw new Error(`PR #${prNumber} 已关闭，无法合并`);
+          throw new Error(ctx.t("mergeGate.prClosed", { prNumber }));
         }
         const headSha = prJson.head?.sha?.trim();
         if (!headSha) {
           throw new Error(
-            `无法获取 PR #${prNumber} 的当前提交：${formatPrRepoContext(resolved.slug, resolved.cwd, resolved.fromConfigFallback)}`,
+            ctx.t("mergeGate.missingHeadSha", {
+              prNumber,
+              context: formatPrRepoContext(resolved.slug, resolved.cwd, resolved.fromConfigFallback, ctx.t),
+            }),
           );
         }
         const headRef = prJson.head?.ref?.trim();
@@ -11440,7 +11765,11 @@ export function createGithubIssuesPlugin(
 
         if (!mergeRes) {
           // No HTTP status (timeout / connection reset): GitHub may already have merged.
-          const unknownMsg = `合并 PR #${prNumber} 时 GitHub 没有响应（${networkError ?? "网络错误"}），结果未知，请先打开 PR 确认：${pr.htmlUrl}。请勿重复合并。`;
+          const unknownMsg = ctx.t("mergeGate.mergeNoResponse", {
+            prNumber,
+            error: networkError ?? ctx.t("common.networkError"),
+            url: pr.htmlUrl,
+          });
           let after:
             | {
                 readonly merged?: boolean;
@@ -11458,7 +11787,10 @@ export function createGithubIssuesPlugin(
           if (!after) throw new Error(unknownMsg);
           if (!(after.merged || after.merged_at)) {
             throw new Error(
-              `合并 PR #${prNumber} 失败（${networkError ?? "网络错误"}），复查确认 PR 尚未合并，可稍后重试。`,
+              ctx.t("mergeGate.mergeFailedConfirmed", {
+                prNumber,
+                error: networkError ?? ctx.t("common.networkError"),
+              }),
             );
           }
           if (after.head?.sha?.trim() !== headSha) throw new Error(unknownMsg);
@@ -11478,12 +11810,13 @@ export function createGithubIssuesPlugin(
           throw new Error(
             formatPrApiError(
               mergeRes.status === 405
-                ? `GitHub 当前不允许合并 PR #${prNumber}（可能有必需检查未通过、存在冲突或分支保护限制）`
-                : `合并 PR #${prNumber} 失败`,
+                ? ctx.t("mergeGate.mergeNotAllowed", { prNumber })
+                : ctx.t("mergeGate.mergeFailed", { prNumber }),
               `HTTP ${mergeRes.status}${detail ? `: ${detail}` : ""}`,
               resolved.slug,
               resolved.cwd,
               resolved.fromConfigFallback,
+              ctx.t,
             ),
           );
         } else {
@@ -11513,12 +11846,17 @@ export function createGithubIssuesPlugin(
         const commentResult = await upsertChangeGatePrComment(
           resolved,
           prNumber,
-          formatGithubApprovedMergeComment(verdict, prNumber, {
-            mergeMethod,
-            ...(mergeCommitSha ? { mergedSha: mergeCommitSha } : {}),
-            ...(pr.headRef ? { branchName: pr.headRef } : {}),
-            branchDeleted,
-          }),
+          formatGithubApprovedMergeComment(
+            verdict,
+            prNumber,
+            {
+              mergeMethod,
+              ...(mergeCommitSha ? { mergedSha: mergeCommitSha } : {}),
+              ...(pr.headRef ? { branchName: pr.headRef } : {}),
+              branchDeleted,
+            },
+            ctx.t,
+          ),
           resolved.cwd,
           resolved.fromConfigFallback,
         );
@@ -11562,18 +11900,16 @@ export function createGithubIssuesPlugin(
         handler: async (p, caller) => {
           if (caller && caller.kind !== "local") {
             throw new Error(
-              `\`mira github merge-gate request\` 只能在本机的 Mira 会话里发起（当前来源：${caller.kind}），已拒绝。`,
+              ctx.t("mergeGate.requestLocalOnly", { kind: caller.kind }),
             );
           }
           const sessionId =
             typeof p.invokerSessionId === "string" ? p.invokerSessionId.trim() : "";
           if (!sessionId) {
-            throw new Error(
-              "`mira github merge-gate request` 需在 Mira 会话内运行：批准卡片会出现在发起命令的会话里。",
-            );
+            throw new Error(ctx.t("mergeGate.requestSessionRequired"));
           }
           const requestApproval = app.sessions.requestInteractiveApproval;
-          if (!requestApproval) throw new Error("当前 Mira 版本不支持会话内批准卡片");
+          if (!requestApproval) throw new Error(ctx.t("mergeGate.requestUnsupported"));
           const prNumbers = parsePrNumbersParam(p, "mira github merge-gate request 331 334");
           const resolved = await resolveMergeGateRepoContext(
             typeof p.cwd === "string" ? p.cwd : undefined,
@@ -11588,7 +11924,7 @@ export function createGithubIssuesPlugin(
                 results.push({
                   prNumber,
                   status: "already_merged",
-                  message: `PR #${prNumber} 已合并，无需再处理。`,
+                  message: ctx.t("mergeGate.requestAlreadyMerged", { prNumber }),
                   url: inspection.htmlUrl,
                 });
                 break;
@@ -11615,7 +11951,7 @@ export function createGithubIssuesPlugin(
                     status: "blocked_rigor",
                     message:
                       rigor.blockedReason ??
-                      `PR #${prNumber} 未通过严谨度闸，请补齐所需核验结论后再合并。`,
+                      ctx.t("mergeGate.blockedRigor", { prNumber }),
                     rigor,
                     url: pr.htmlUrl,
                   });
@@ -11628,14 +11964,14 @@ export function createGithubIssuesPlugin(
                   prNumber,
                   status: "allowed",
                   canMergeWithGh: true,
-                  message: `PR #${prNumber} 未命中高风险规则，无需批准，请直接执行 \`gh pr merge ${prNumber}\`。`,
+                  message: ctx.t("mergeGate.requestAllowed", { prNumber }),
                   url: pr.htmlUrl,
                 });
                 break;
               }
-              const rules = describeFailedFindings(verdict);
+              const rules = describeFailedFindings(verdict, ctx.t);
               const decision = await requestApproval(sessionId, {
-                action: `合并 PR #${prNumber}`,
+                action: ctx.t("mergeGate.requestAction", { prNumber }),
                 detail: {
                   kind: "merge-approval",
                   userOnly: true,
@@ -11645,14 +11981,21 @@ export function createGithubIssuesPlugin(
                   headSha: pr.headSha,
                   rules,
                   htmlUrl: pr.htmlUrl,
-                  summary: `PR #${prNumber}${pr.title ? `「${pr.title}」` : ""}命中 ${rules.length} 条高风险规则，批准后按提交 ${pr.headSha.slice(0, 8)} 合并。`,
+                  summary: ctx.t("mergeGate.requestSummary", {
+                    prNumber,
+                    titlePart: pr.title
+                      ? ctx.t("mergeGate.requestTitlePart", { title: pr.title })
+                      : "",
+                    count: rules.length,
+                    sha: pr.headSha.slice(0, 8),
+                  }),
                 },
               });
               if (decision.kind === "deny") {
                 results.push({
                   prNumber,
                   status: "denied",
-                  message: `用户没有批准合并 PR #${prNumber}。请停在 PR，不要重试合并，向用户汇报 PR 链接与命中的规则后收尾。`,
+                  message: ctx.t("mergeGate.requestDenied", { prNumber }),
                   ...(decision.reason ? { reason: decision.reason } : {}),
                   url: pr.htmlUrl,
                 });
@@ -11663,7 +12006,7 @@ export function createGithubIssuesPlugin(
               results.push({
                 prNumber,
                 status: "merged",
-                message: `用户已批准，PR #${prNumber} 已合并，请继续收尾（释放认领、同步 main 等）。`,
+                message: ctx.t("mergeGate.requestMerged", { prNumber }),
                 revision: pr.headSha,
                 mergeMethod: merged.mergeMethod,
                 ...(merged.mergeCommitSha ? { mergeCommitSha: merged.mergeCommitSha } : {}),
@@ -11685,6 +12028,7 @@ export function createGithubIssuesPlugin(
         resolveRepo: resolveRepoForCwd,
         getEffectivePolicy,
         getClaimToolName: resolveClaimToolName,
+        t: (key, params) => ctx.t(key, params),
         async getClaim(repo, issueNumber, policy, options, cwd) {
           const svc = issueBoardClaimService();
           if (!svc) {
@@ -11729,11 +12073,12 @@ export function createGithubIssuesPlugin(
           return (await getEffectivePolicy(repo.slug)).deliveryTarget;
         },
         async verifyMergeGateApproval({ repo, prNumber, checkoutDir, sessionId }) {
+          const guidance = ctx.t("guard.mergeGateBlockGuidance");
           if (!app.changeGate) {
             return {
               allow: false,
               ruleId: "delivery-target.auto.no-service",
-              reason: `交付终点守卫：改动风险闸门服务不可用，无法确认 PR 是否命中高风险规则，已拦截 \`gh pr merge\`。已停在 PR，请直接收尾向用户汇报。${MERGE_GATE_BLOCK_GUIDANCE}`,
+              reason: ctx.t("guard.auto.noService", { guidance }),
             };
           }
           const headInfo = await fetchPrHeadInfo(repo, prNumber, checkoutDir);
@@ -11741,7 +12086,7 @@ export function createGithubIssuesPlugin(
             return {
               allow: false,
               ruleId: "delivery-target.auto.no-head-sha",
-              reason: `交付终点守卫：无法获取 PR 当前最新提交，无法确认是否命中高风险规则，已拦截 \`gh pr merge\`。请确认 PR 状态后重试；已停在 PR，请直接收尾向用户汇报。${MERGE_GATE_BLOCK_GUIDANCE}`,
+              reason: ctx.t("guard.auto.noHeadSha", { guidance }),
             };
           }
           const key = `github:${repo.slug}#${headInfo.prNumber}`;
@@ -11757,14 +12102,14 @@ export function createGithubIssuesPlugin(
               return {
                 allow: false,
                 ruleId: "delivery-target.auto.head-changed",
-                reason: `交付终点守卫：PR #${headInfo.prNumber} 在检查期间推送了新提交，已拦截 \`gh pr merge\`，请重新执行合并。`,
+                reason: ctx.t("guard.auto.headChanged", { prNumber: headInfo.prNumber }),
               };
             }
             verdict = await app.changeGate.evaluate(subject);
             await upsertChangeGatePrComment(
               repo,
               headInfo.prNumber,
-              formatGithubChangeVerdictComment(verdict, headInfo.prNumber),
+              formatGithubChangeVerdictComment(verdict, headInfo.prNumber, ctx.t),
               cwd,
               false,
             );
@@ -11780,7 +12125,7 @@ export function createGithubIssuesPlugin(
               return {
                 allow: false,
                 ruleId: "delivery-target.rigor.unavailable",
-                reason: `交付终点守卫：无法读取 PR #${headInfo.prNumber} 的改动内容，严谨度未知，已拦截 \`gh pr merge\`。`,
+                reason: ctx.t("guard.auto.rigorUnavailable", { prNumber: headInfo.prNumber }),
               };
             }
             const rigor = await app.team.checkMergeReadiness({
@@ -11797,18 +12142,22 @@ export function createGithubIssuesPlugin(
                 ruleId: "delivery-target.rigor.missing",
                 reason:
                   rigor.blockedReason ??
-                  `交付终点守卫：PR #${headInfo.prNumber} 未通过严谨度闸，已拦截 \`gh pr merge\`。`,
+                  ctx.t("guard.auto.rigorMissing", { prNumber: headInfo.prNumber }),
               };
             }
           }
           if (verdict.allowed) {
             return { allow: true };
           }
-          const rules = describeFailedFindings(verdict);
+          const rules = describeFailedFindings(verdict, ctx.t);
           return {
             allow: false,
             ruleId: "delivery-target.auto.high-risk",
-            reason: `交付终点守卫：PR #${headInfo.prNumber} 命中高风险规则（${rules.join("；")}），已拦截 \`gh pr merge\`。请运行 \`mira github merge-gate request ${headInfo.prNumber}\`，由用户在会话的批准卡片上决定是否合并。${MERGE_GATE_BLOCK_GUIDANCE}`,
+            reason: ctx.t("guard.auto.highRisk", {
+              prNumber: headInfo.prNumber,
+              rules: rules.join(ctx.t("common.semicolon")),
+              guidance,
+            }),
           };
         },
         getBoundIssuesForSession(rootSessionId) {
@@ -11880,7 +12229,7 @@ export function createGithubIssuesPlugin(
         let target = issues.find((item) => item.number === issueNumber);
         if (!target) {
           const detail = await syncIssueDetail(issueNumber, cwd).catch(
-            () => ({ ok: false as const, message: "同步失败" }),
+            () => ({ ok: false as const, message: ctx.t("common.syncFailed") }),
           );
           target = "issue" in detail ? detail.issue : undefined;
         }
@@ -11903,6 +12252,7 @@ export function createGithubIssuesPlugin(
             ...(botLogins.length > 0 ? { botLogin: botLogins } : {}),
             repoOwner: repo.owner,
             trustedMaintainers,
+            t: ctx.t,
           },
         );
         if (!externalGate.allowed) {
@@ -11918,7 +12268,9 @@ export function createGithubIssuesPlugin(
             return {
               ok: false,
               code: "parent_issue",
-              message: `${formatParentIssueReason(issueNumber, subIssues)}；确认手动开工请传入 --ignore-parent "<理由>"`,
+              message: ctx.t("start.parentIssue", {
+                reason: formatParentIssueReason(issueNumber, subIssues, ctx.t),
+              }),
             };
           }
         }
@@ -11931,7 +12283,7 @@ export function createGithubIssuesPlugin(
           if (blockers.length > 0) {
             const summary = blockers
               .map((b) => `#${b.number}${b.title ? ` ${b.title}` : ""}`)
-              .join("、");
+              .join(ctx.t("common.listSeparator"));
             return {
               ok: false,
               code: "blocked_dependency",
@@ -11939,7 +12291,7 @@ export function createGithubIssuesPlugin(
                 id: String(b.number),
                 ...(b.title ? { title: b.title } : {}),
               })),
-              message: `Issue #${issueNumber} 被未关闭的前置依赖阻塞（${summary}）`,
+              message: ctx.t("start.blockedDependency", { number: issueNumber, summary }),
             };
           }
         }
@@ -11956,11 +12308,13 @@ export function createGithubIssuesPlugin(
             baseBranch: policy.overlapBaseBranch || undefined,
           });
           if (overlap.hasOverlap) {
-            const sources = overlap.conflicts.map((c) => c.label).join("；");
+            const sources = overlap.conflicts
+              .map((c) => c.label)
+              .join(ctx.t("common.semicolon"));
             return {
               ok: false,
               code: "path_overlap",
-              message: `Issue #${issueNumber} 改动路径与在途工作重叠（${sources}）`,
+              message: ctx.t("start.pathOverlap", { number: issueNumber, sources }),
             };
           }
         }
@@ -11970,7 +12324,11 @@ export function createGithubIssuesPlugin(
             return {
               ok: false,
               code: "active_session",
-              message: `Issue #${issueNumber} 已有未归档会话 ${active.id} 正在处理（${active.reason ?? "仍在工作"}）。已跳过开工：请先打开该会话继续；确需另起会话请传 --force-claim`,
+              message: ctx.t("start.activeSession", {
+                number: issueNumber,
+                sessionId: active.id,
+                reason: active.reason ?? ctx.t("common.stillWorking"),
+              }),
             };
           }
         }
@@ -11985,7 +12343,7 @@ export function createGithubIssuesPlugin(
             return {
               ok: false,
               code: "branch_or_pr_exists",
-              message: `Issue #${issueNumber} 已有关联${existingWork}，可能正被其他工具处理，已跳过开工；确认重复开工请传 --force-claim`,
+              message: ctx.t("start.existingWork", { number: issueNumber, existingWork }),
             };
           }
         }
@@ -11995,6 +12353,7 @@ export function createGithubIssuesPlugin(
       ctx.contribute(
         ISSUE_PROVIDER_POINT,
         createGithubIssueProvider({
+          t: (key, params) => ctx.t(key, params),
           async checkRequiredComment({ repo, issueNumber, cwd }) {
             const policy = await getEffectivePolicy(repo.slug);
             if (!policy.requiredCommentHeading) return undefined;
@@ -12004,7 +12363,7 @@ export function createGithubIssuesPlugin(
               return {
                 ok: false,
                 code: "not_ready",
-                message: `Issue #${issueNumber} 读取失败，无法确认开工前要求的评论，暂不开工`,
+                message: ctx.t("requiredComment.unavailable", { number: issueNumber }),
               };
             }
             const missing = await findMissingComment(target, policy, repo.slug, cwd);
@@ -12095,7 +12454,7 @@ export function createGithubIssuesPlugin(
               return {
                 ok: false,
                 code: "REMOTE_ERROR",
-                message: "无效的 GitHub Issue 标识",
+                message: ctx.t("common.invalidGithubIssueId"),
               };
             }
             const issueNumber = parsed.issueNumber;
@@ -12459,10 +12818,10 @@ export function createGithubIssuesPlugin(
           const source = "check:migration-order";
           const paths = subject.files.map((f) => f.path);
           if (!paths.some((p) => parseMigrationVersion(p))) {
-            return { source, passed: true, reason: "未新增版本化迁移文件" };
+            return { source, passed: true, reason: ctx.t("migrationCheck.noneAdded") };
           }
           const m = /^github:([^/]+)\/([^#]+)#(\d+)$/.exec(subject.key);
-          if (!m) return { source, passed: true, reason: "非 GitHub PR，跳过迁移顺序检查" };
+          if (!m) return { source, passed: true, reason: ctx.t("migrationCheck.notGithubPr") };
           const [, owner, repoName, pr] = m;
           await ensureGithubAuthReady();
           const apiBaseUrl = normalizeBaseUrl(ctx.config.apiBaseUrl);
@@ -12471,15 +12830,19 @@ export function createGithubIssuesPlugin(
             `${apiBaseUrl}/repos/${owner}/${repoName}/pulls/${pr}`,
             { method: "GET", headers },
           );
-          if (!prRes.ok) throw new Error(`获取 PR 基线分支失败（HTTP ${prRes.status}）`);
+          if (!prRes.ok) {
+            throw new Error(ctx.t("migrationCheck.fetchBaseFailed", { status: prRes.status }));
+          }
           const prJson = (await prRes.json()) as { readonly base?: { readonly ref?: string } };
           const baseRef = prJson.base?.ref;
-          if (!baseRef) throw new Error("无法确定 PR 基线分支");
+          if (!baseRef) throw new Error(ctx.t("migrationCheck.noBaseRef"));
           const treeRes = await fetchFn(
             `${apiBaseUrl}/repos/${owner}/${repoName}/git/trees/${encodeURIComponent(baseRef)}?recursive=1`,
             { method: "GET", headers },
           );
-          if (!treeRes.ok) throw new Error(`获取基线分支文件树失败（HTTP ${treeRes.status}）`);
+          if (!treeRes.ok) {
+            throw new Error(ctx.t("migrationCheck.fetchTreeFailed", { status: treeRes.status }));
+          }
           const tree = (await treeRes.json()) as {
             readonly tree?: ReadonlyArray<{ readonly path?: string; readonly type?: string }>;
           };
@@ -12488,17 +12851,21 @@ export function createGithubIssuesPlugin(
             .map((e) => e.path!);
           const violations = checkMigrationOrder(paths, basePaths);
           if (violations.length === 0) {
-            return { source, passed: true, reason: `新增迁移版本均高于 ${baseRef} 上已有版本` };
+            return { source, passed: true, reason: ctx.t("migrationCheck.allHigher", { baseRef }) };
           }
           return {
             source,
             passed: false,
             reason: violations
-              .map(
-                (v) =>
-                  `${v.path}（${v.version}）不高于 ${baseRef} 已有最高版本 ${v.baseMax}，按顺序执行的环境会跳过它，请把版本号顺延到 ${v.baseMax} 之后`,
+              .map((v) =>
+                ctx.t("migrationCheck.violation", {
+                  path: v.path,
+                  version: v.version,
+                  baseMax: v.baseMax,
+                  baseRef,
+                }),
               )
-              .join("；"),
+              .join(ctx.t("common.semicolon")),
           };
         },
       };
@@ -12555,7 +12922,7 @@ export function createGithubIssuesPlugin(
       ) => {
         const now = Date.now();
         if (result.verdict === "accepted") {
-          const block = renderSpecBlock(result);
+          const block = renderSpecBlock(result, ctx.t);
           const parsedSpec = extractRawSpecBlock(block, "body");
           const specHash = parsedSpec?.hash ?? hashSpecContent(block);
           const nextBody = upsertSpecBlockInBody(target.body, block);
@@ -12644,14 +13011,18 @@ export function createGithubIssuesPlugin(
         }
         const dupNote =
           result.verdict === "duplicate" && result.duplicateOf
-            ? `（重复于 #${result.duplicateOf}）`
+            ? ctx.t("externalReview.comment.duplicateNote", { number: result.duplicateOf })
             : "";
         await githubReviewApi(
           `/repos/${repo.owner}/${repo.repo}/issues/${target.number}/comments`,
           {
             method: "POST",
             body: JSON.stringify({
-              body: `自动只读评审结论：**${result.verdict}**${dupNote}\n\n${result.summary}`,
+              body: ctx.t("externalReview.comment.verdictBody", {
+                verdict: result.verdict,
+                dupNote,
+                summary: result.summary,
+              }),
             }),
           },
         );
@@ -12695,20 +13066,20 @@ export function createGithubIssuesPlugin(
         if (!entry) {
           return {
             ok: false,
-            message: "当前会话不是外部 Issue 只读评审会话，无法提交评审裁决。",
+            message: ctx.t("externalReview.submit.notReviewSession"),
           };
         }
         if (entry.applied) {
           return {
             ok: true,
-            message: `Issue #${entry.issueNumber} 的评审裁决已落地，无需重复提交。`,
+            message: ctx.t("externalReview.submit.alreadyApplied", { number: entry.issueNumber }),
           };
         }
         const repo = parseRepoFromSlug(entry.repoSlug);
         if (!repo) {
           return {
             ok: false,
-            message: `无法解析评审目标仓库：${entry.repoSlug}`,
+            message: ctx.t("externalReview.submit.invalidRepo", { repo: entry.repoSlug }),
           };
         }
         const issues = await loadIssues(repo.slug);
@@ -12716,7 +13087,7 @@ export function createGithubIssuesPlugin(
         if (!target) {
           return {
             ok: false,
-            message: `未找到评审目标 Issue #${entry.issueNumber}`,
+            message: ctx.t("externalReview.submit.issueNotFound", { number: entry.issueNumber }),
           };
         }
         const policy = await getEffectivePolicy(repo.slug);
@@ -12726,8 +13097,11 @@ export function createGithubIssuesPlugin(
           ok: true,
           message:
             result.verdict === "accepted"
-              ? `已落地 Issue #${target.number} 评审裁决（accepted）并写入规范需求区块。`
-              : `已落地 Issue #${target.number} 评审裁决（${result.verdict}）并应用标签与评论。`,
+              ? ctx.t("externalReview.submit.appliedAccepted", { number: target.number })
+              : ctx.t("externalReview.submit.appliedRejected", {
+                  number: target.number,
+                  verdict: result.verdict,
+                }),
           data: applied,
         };
       };
@@ -12747,7 +13121,7 @@ export function createGithubIssuesPlugin(
           properties: {
             number: { type: "integer", description: "GitHub issue number" },
             cwd: { type: "string", format: "local-path", description: "Optional repository path override" },
-            model: { type: "string", description: "Optional model reference; 受主控候选列表限制；默认关闭单次指定，省略由 Mira 在候选列表中选择" },
+            model: { type: "string", description: "Optional model reference; restricted to the lead candidate pool; single-run override is disabled by default; omit to let Mira choose from the candidate pool" },
             verdict: {
               type: "string",
               enum: ["accepted", "invalid", "duplicate", "harmful"],
@@ -12765,12 +13139,16 @@ export function createGithubIssuesPlugin(
           const cwdOverride = typeof p.cwd === "string" ? p.cwd : undefined;
           const parsed = resolveRepoForCwd(cwdOverride);
           if (!parsed) {
-            throw new Error("未检测到目标仓库，请传入 --cwd 或在插件设置中指定默认仓库");
+            throw new Error(ctx.t("common.targetRepoNotDetected"));
           }
           const issues = await loadIssues(parsed.slug);
           const target = issues.find((i) => i.number === num);
           if (!target) {
-            return { ok: false, message: `未找到 Issue #${num}`, tone: "danger" as const };
+            return {
+              ok: false,
+              message: ctx.t("common.issueNotFound", { number: num }),
+              tone: "danger" as const,
+            };
           }
           const policy = await getEffectivePolicy(parsed.slug);
 
@@ -12823,7 +13201,10 @@ export function createGithubIssuesPlugin(
           const modelSpec = parseModelSpec(p.model);
           const session = await app.sessions.start({
             cwd,
-            title: `只读评审 #${target.number} ${target.title}`,
+            title: ctx.t("externalReview.review.sessionTitle", {
+              number: target.number,
+              title: target.title,
+            }),
             prompt: reviewPrompt,
             ...(modelSpec.model ? { model: modelSpec.model } : {}),
             ...(modelSpec.thinkingLevel ? { thinkingLevel: modelSpec.thinkingLevel } : {}),
@@ -12852,7 +13233,7 @@ export function createGithubIssuesPlugin(
             issueNumber: target.number,
             permissionMode: "review",
             worktree: false,
-            message: `已启动只读评审会话 ${session.id}`,
+            message: ctx.t("externalReview.review.started", { sessionId: session.id }),
           };
         },
       };
@@ -12879,7 +13260,7 @@ export function createGithubIssuesPlugin(
           const cwdOverride = typeof p.cwd === "string" ? p.cwd : undefined;
           const parsed = resolveRepoForCwd(cwdOverride);
           if (!parsed) {
-            throw new Error("未检测到目标仓库，请传入 --cwd 或在插件设置中指定默认仓库");
+            throw new Error(ctx.t("common.targetRepoNotDetected"));
           }
           const policy = await getEffectivePolicy(parsed.slug);
           const pendingLabel = policy.reviewLabels.pending.trim();
@@ -12915,7 +13296,7 @@ export function createGithubIssuesPlugin(
             repo: parsed.slug,
             issueNumber: num,
             approvedAt,
-            message: `已确认外部 Issue #${num} 可进入开工队列`,
+            message: ctx.t("externalReview.review.approved", { number: num }),
           };
         },
       };
@@ -12928,26 +13309,29 @@ export function createGithubIssuesPlugin(
         labels: z
           .array(z.string())
           .default([])
-          .describe("可选标签白名单（默认空，全量接入并按排除标签与可信作者策略过滤）"),
+          .describe("Optional label allowlist (empty by default; ingests all issues and filters by exclude labels and trusted author policy)"),
         excludeLabels: z
           .array(z.string())
           .default([])
-          .describe("排除包含这些标签的 Issue"),
+          .describe("Exclude issues carrying any of these labels"),
         assignee: z
           .string()
           .optional()
-          .describe("仅处理指派给指定成员的 Issue"),
+          .describe("Only include issues assigned to this login"),
         authors: z
           .array(z.string())
           .default([])
-          .describe("（已废弃，自动迁移至仓库可信作者策略 trustedAuthors）"),
+          .describe("(Deprecated; automatically migrated to repository trustedAuthors policy)"),
       });
 
       const githubNewIssuesSource: AutomationSourceContribution = {
         id: "github.issues.new",
-        title: "GitHub 新 Issue",
-        description:
-          "先同步仓库 Issue，再返回状态为「可开工」、未绑定会话且已通过可信作者或只读评审放行的新 Issue（默认全量接入并按排除标签过滤）",
+        get title() {
+          return ctx.t("automation.new.title");
+        },
+        get description() {
+          return ctx.t("automation.new.description");
+        },
         scope: "project",
         configSchema: githubNewIssuesSourceSchema,
         async poll({ config, cwd, signal }) {
@@ -12955,7 +13339,7 @@ export function createGithubIssuesPlugin(
             throw new Error("Poll aborted");
           }
           const rawConfig = (config ?? {}) as Record<string, unknown>;
-          const migration = migrateLegacyAutomationConfig(rawConfig);
+          const migration = migrateLegacyAutomationConfig(rawConfig, undefined, ctx.t);
           const parsedCfg = githubNewIssuesSourceSchema.parse({
             ...rawConfig,
             ...(migration.changed ? { labels: [...migration.labels] } : {}),
@@ -13032,7 +13416,7 @@ export function createGithubIssuesPlugin(
             }
             if (claimsMap.has(issue.number)) continue;
             if (
-              classifyIssueReadiness(issue, sourcePolicy.blockingLabels)
+              classifyIssueReadiness(issue, sourcePolicy.blockingLabels, ctx.t)
                 .readiness !== "ready"
             ) {
               continue;
@@ -13067,6 +13451,7 @@ export function createGithubIssuesPlugin(
                 ...(botLogins.length > 0 ? { botLogin: botLogins } : {}),
                 repoOwner: repo.owner,
                 trustedMaintainers,
+                t: ctx.t,
               },
             );
             if (!gate.allowed) continue;
@@ -13109,20 +13494,20 @@ export function createGithubIssuesPlugin(
         labels: z
           .array(z.string())
           .default([...DEFAULT_TRIAGE_LABELS])
-          .describe("必须全部命中的标签列表（默认 来源:反馈、待确认）"),
+          .describe("Labels that must all match (default: 来源:反馈, 待确认)"),
         excludeLabels: z
           .array(z.string())
           .default([])
-          .describe("排除包含这些标签的 Issue"),
+          .describe("Exclude issues carrying any of these labels"),
         marker: z
           .string()
           .default(DEFAULT_TRIAGE_MARKER)
-          .describe("复核评论标记（已有包含该标记评论的 Issue 将跳过）"),
+          .describe("Triage comment marker (issues with a comment containing this marker are skipped)"),
         retriggerMarker: z
           .string()
           .default("")
           .describe(
-            "可选再次触发标记（默认空）。配置后复核评论按正文开头匹配，且复核标记评论之后出现以该标记开头的评论时再次触发复核（条目键追加该评论编号）",
+            "Optional retrigger marker (empty by default). When set, triage comments match at the start of the body, and a reply starting with this marker after the latest triage comment triggers triage again (appending that comment ID to the item key)",
           ),
       });
 
@@ -13146,7 +13531,10 @@ export function createGithubIssuesPlugin(
           const res = await fetchFn(url, { method: "GET", headers, signal });
           if (!res.ok) {
             throw new Error(
-              `获取 Issue #${issue.number} 评论失败（HTTP ${res.status}）`,
+              ctx.t("automation.fetchCommentsFailed", {
+                number: issue.number,
+                status: res.status,
+              }),
             );
           }
           const rawComments = (await res.json()) as GithubApiCommentResponse[];
@@ -13189,7 +13577,10 @@ export function createGithubIssuesPlugin(
           const res = await fetchFn(url, { method: "GET", headers, signal });
           if (!res.ok) {
             throw new Error(
-              `获取 Issue #${issue.number} 评论失败（HTTP ${res.status}）`,
+              ctx.t("automation.fetchCommentsFailed", {
+                number: issue.number,
+                status: res.status,
+              }),
             );
           }
           const rawComments = (await res.json()) as GithubApiCommentResponse[];
@@ -13258,9 +13649,12 @@ export function createGithubIssuesPlugin(
 
       const githubTriageIssuesSource: AutomationSourceContribution = {
         id: "github.issues.triage",
-        title: "GitHub 待复核 Issue",
-        description:
-          "先同步仓库 Issue，筛选未关闭、未认领、无活跃会话、全部命中指定标签且尚未发表复核标记评论的 Issue；配置 retriggerMarker 后，复核标记评论之后出现以该标记开头的回复时再次触发复核",
+        get title() {
+          return ctx.t("automation.triage.title");
+        },
+        get description() {
+          return ctx.t("automation.triage.description");
+        },
         scope: "project",
         configSchema: githubTriageIssuesSourceSchema,
         async poll({ config, cwd, signal }) {

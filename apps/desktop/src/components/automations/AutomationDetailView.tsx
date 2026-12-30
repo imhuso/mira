@@ -117,6 +117,7 @@ export function AutomationDetailView({
 }: AutomationDetailViewProps) {
   const { t } = useTranslation();
   const connectionState = useSessionStore((s) => s.connectionState);
+  const plugins = useSessionStore((s) => s.plugins);
   const saveAutomation = useAutomationsStore((s) => s.saveAutomation);
   const toggleEnabled = useAutomationsStore((s) => s.toggleEnabled);
   const runNow = useAutomationsStore((s) => s.runNow);
@@ -488,7 +489,7 @@ export function AutomationDetailView({
               {t("automations.meta.source", {
                 name: [
                   resolveSourceDisplayTitle(editing.source.id, sources, t),
-                  describePluginOwner(editing.sourcePluginId, t),
+                  describePluginOwner(editing.sourcePluginId, plugins, t),
                 ]
                   .filter(Boolean)
                   .join(" · "),
@@ -499,7 +500,7 @@ export function AutomationDetailView({
             {t("automations.meta.action", {
               name: [
                 describeActionBadge(editing.action, t),
-                describePluginOwner(editing.actionPluginId, t),
+                describePluginOwner(editing.actionPluginId, plugins, t),
               ]
                 .filter(Boolean)
                 .join(" · "),

@@ -1,0 +1,10 @@
+{
+  "name": "输入补全",
+  "description": "打字时用灰色文字提示当前词的剩余部分，从你发送过的消息学习。只在本机运行，不调用模型。",
+  "settings": {
+    "learnFromOtherTools": {
+      "label": "从 Claude Code 和 Codex 学习",
+      "description": "同时学习你在本机 Claude Code 和 Codex 里写过的内容，不会写入 Mira 的输入历史。"
+    }
+  }
+}

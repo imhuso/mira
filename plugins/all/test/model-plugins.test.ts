@@ -29,9 +29,9 @@ describe("@mira/plugins-all bundled plugins", () => {
       expect(manifest.builtin).toBe(true);
       expect(manifest.name?.trim().length).toBeGreaterThan(0);
       expect(manifest.description?.trim().length).toBeGreaterThan(10);
-      const readme = typeof manifest.readme === "object" ? manifest.readme : undefined;
-      expect(readme?.en?.startsWith("#")).toBe(true);
-      expect(readme?.zh?.startsWith("#")).toBe(true);
+      expect(manifest.readme?.startsWith("#")).toBe(true);
+      expect(manifest.locales?.["zh-CN"]?.name?.trim().length).toBeGreaterThan(0);
+      expect(manifest.locales?.["zh-CN"]?.readme?.startsWith("#")).toBe(true);
     }
   });
 

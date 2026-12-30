@@ -8,10 +8,8 @@ describe("builtin plugin README", () => {
       const file = new URL(`../../${plugin.id}/README.md`, import.meta.url);
       if (!fs.existsSync(file)) continue;
       const zhFile = new URL(`../../${plugin.id}/README.zh-CN.md`, import.meta.url);
-      expect(plugin.readme, plugin.id).toEqual({
-        en: fs.readFileSync(file, "utf8"),
-        zh: fs.readFileSync(zhFile, "utf8"),
-      });
+      expect(plugin.readme, plugin.id).toBe(fs.readFileSync(file, "utf8"));
+      expect(plugin.locales?.["zh-CN"]?.readme, plugin.id).toBe(fs.readFileSync(zhFile, "utf8"));
     }
   });
 });

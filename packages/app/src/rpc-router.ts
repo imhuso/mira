@@ -1195,7 +1195,17 @@ export class CoreRpcRouter {
           apiVersion: this.kernel.apiVersion,
           runtimeId: activeRuntime ? activeRuntime.id : null,
           capabilities: activeRuntime ? activeRuntime.capabilities() : null,
-          plugins: this.kernel.listPlugins(),
+          // Remote devices read this too: no local paths, and texts stay in `plugin.list`.
+          plugins: this.kernel.listPlugins().map(({ dir, readme, locales, ...plugin }) => ({
+            ...plugin,
+            ...(locales
+              ? {
+                  locales: Object.fromEntries(
+                    Object.entries(locales).map(([tag, { name }]) => [tag, { name }]),
+                  ),
+                }
+              : {}),
+          })),
           archivedSessionCount: this.sessions.countArchivedRootSessions(),
         };
       },

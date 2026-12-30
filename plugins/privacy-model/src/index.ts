@@ -1,5 +1,7 @@
 import pluginReadme from "../README.md" with { type: "text" };
 import pluginReadmeZh from "../README.zh-CN.md" with { type: "text" };
+import en from "../locales/en.json";
+import zhCN from "../locales/zh-CN.json";
 import * as os from "node:os";
 import * as path from "node:path";
 import { definePlugin, type PluginManifest } from "@mira/kernel";
@@ -23,12 +25,13 @@ export const privacyModelSettingsSchema = z.object({});
 
 export const privacyModelPlugin: PluginManifest<typeof privacyModelSettingsSchema> = definePlugin({
   id: "privacy-model",
-  name: "姓名地址识别",
-  description: "用本机模型识别姓名和地址，供隐私脱敏使用。在隐私设置中打开。",
+  name: en.name,
+  description: en.description,
   version: "0.1.0",
   author: "Mira",
   builtin: true,
-  readme: { en: pluginReadme, zh: pluginReadmeZh },
+  readme: pluginReadme,
+  locales: { en, "zh-CN": { ...zhCN, readme: pluginReadmeZh } },
   api: "^1",
   provides: [PRIVACY_MODEL_SERVICE],
   settings: privacyModelSettingsSchema,

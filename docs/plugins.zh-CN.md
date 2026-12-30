@@ -53,7 +53,37 @@ export default {
 };
 ```
 
-可选字段还有 `readme` 和 `settings`（Zod schema，Mira 据此生成设置表单）。`readme` 可以是字符串，也可以是 `{ zh, en }`，只写一种语言也行：只有一种时直接显示，两种都有时跟随界面语言。
+可选字段还有 `readme` 和 `settings`（Zod schema，Mira 据此生成设置表单）。
+
+### 语言
+
+`name`、`description`、`readme` 和设置项的 `.describe()` 用英文写，其他语言放在 `locales` 里。Mira 按界面语言读取，缺少的文案显示英文：
+
+```ts
+import en from "../locales/en.json";
+import zhCN from "../locales/zh-CN.json";
+
+export default {
+  // ...
+  api: "^1.1",              // ctx.t 从宿主 API 1.1 开始提供
+  name: en.name,
+  description: en.description,
+  locales: { en, "zh-CN": zhCN },
+};
+```
+
+```json
+{
+  "name": "My Plugin",
+  "description": "What it does",
+  "settings": {
+    "mode": { "label": "Mode", "description": "How it runs", "options": { "fast": "Fast" } }
+  },
+  "messages": { "synced": "Synced {{count}} items" }
+}
+```
+
+语言包还可以带 `readme`。运行时显示的文案用 `ctx.t("synced", { count })` 读取，在显示时调用，切换语言才会生效。
 
 ### 打包
 
@@ -72,6 +102,7 @@ bun build src/index.ts --target=bun --outfile dist/index.js
 | `ctx.contribute(point, item)` | 向扩展点贡献 |
 | `ctx.contributions(point)`、`ctx.onContributionsChange(fn)` | 读取和订阅贡献 |
 | `ctx.on(event, fn)`、`ctx.emit(event, payload)` | 订阅和发布事件 |
+| `ctx.t(key, params)` | 按界面语言读取插件自己的文案 |
 | `ctx.config`、`ctx.onConfig(fn)` | 读取和订阅设置；非法值回退默认值 |
 | `ctx.onDispose(fn)` | 插件停止时清理 |
 
