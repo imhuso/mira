@@ -16,13 +16,16 @@ const session = {
   registeredCommands: {},
   sessions: [],
 };
+const dispatch = vi.hoisted(() =>
+  vi.fn((_command: { readonly name: string }) => new Promise(() => {})),
+);
 vi.mock("../src/store/session-store.ts", () => ({
   useSessionStore: Object.assign((selector: (s: typeof session) => unknown) => selector(session), {
     getState: () => session,
     subscribe: () => () => {},
   }),
   getCoreClient: () => ({
-    dispatch: () => new Promise(() => {}),
+    dispatch,
     getBrowserStreamEndpoint: () => null,
   }),
 }));
@@ -291,5 +294,33 @@ describe("agent activity", () => {
     expect(view.container.textContent).toBe("browser.thinking");
     view.rerender(activity(controlState, live));
     expect(view.container.innerHTML).toBe("");
+  });
+});
+
+describe("browser panel page size", () => {
+  it("sends the panel size again after the panel was hidden", async () => {
+    vi.useFakeTimers();
+    session.connectionState = "connected";
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({ width: 420, height: 600 } as DOMRect);
+    try {
+      renderPanel("manual");
+      cleanup();
+      dispatch.mockClear();
+      const view = render(<BrowserInspectorView visible />);
+      const sizesSent = () =>
+        dispatch.mock.calls.filter(([command]) => command.name === "browser.viewport").length;
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(sizesSent()).toBe(1);
+
+      view.rerender(<BrowserInspectorView visible={false} />);
+      view.rerender(<BrowserInspectorView visible />);
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(sizesSent()).toBe(2);
+    } finally {
+      rect.mockRestore();
+      session.connectionState = "disconnected";
+    }
   });
 });

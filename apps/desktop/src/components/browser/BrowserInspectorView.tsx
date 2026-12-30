@@ -381,6 +381,8 @@ export function BrowserInspectorView({
       stageGeo.width <= 0 ||
       stageGeo.height <= 0
     ) {
+      // Another viewer may size the page meanwhile, so send ours again on return.
+      lastViewportSyncKeyRef.current = null;
       return;
     }
     const width = Math.round(stageGeo.width);

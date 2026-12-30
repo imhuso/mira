@@ -21,8 +21,8 @@ Choose External if a site does not work or refuses sign-in in the embedded brows
 mira browser profile host set <name> external
 mira browser profile host set <name> auto
 ```
+
 Close the profile's tabs first. For a project profile, run the command in the project folder. The setting can only be changed on the computer running Mira, not from a paired device.
-Close the profile's tabs first. The setting can only be changed on the computer running Mira, not from a paired device.
 
 ## Sign-ins
 

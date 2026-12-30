@@ -21,8 +21,8 @@ Mira 带有一个你和代理共用的浏览器。每个**浏览器档案**单�
 mira browser profile host set <name> external
 mira browser profile host set <name> auto
 ```
+
 修改前请先关闭该档案的标签页。项目档案要在项目目录里运行命令。只能在运行 Mira 的电脑上修改，已配对的设备不能修改。
-修改前请先关闭该档案的标签页。只能在运行 Mira 的电脑上修改，已配对的设备不能修改。
 
 ## 登录状态
 
