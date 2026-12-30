@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import {
   approvalOptions,
   approvalRequiresClick,
+  approvalSites,
   type DecisionSurface,
   intentKeyForKind,
   type MergeApprovalDetail,
@@ -155,6 +156,9 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
   // Shortcuts only reach the docked card, and never allow what needs a click.
   const allowByShortcut = surface === "docked" && !approvalRequiresClick(item);
   const options = approvalOptions(item.detail);
+  const sites = approvalSites(item.detail);
+  // A card for several sites lists them all, instead of the request that happened to come first.
+  const mergedSites = sites.length > 1;
   const hints = {
     once: t(`approval.effect.once.${options.grant}`, { name: toolLabel }),
     // A forwarded request is granted to the sub-agent's session, not this one.
@@ -362,7 +366,17 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
         </div>
       )}
 
-      {presentation.args.length > 0 && (
+      {mergedSites && (
+        <ul className="max-h-40 overflow-auto border-t border-[var(--border)] bg-[var(--code-bg)] px-3.5 py-2 font-mono text-[12px] leading-[18.5px] text-[var(--fg)]">
+          {sites.map((site) => (
+            <li key={site} className="[overflow-wrap:anywhere]">
+              {site}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {!mergedSites && presentation.args.length > 0 && (
         <div className="flex flex-wrap gap-x-3.5 gap-y-1 border-t border-[var(--border)] bg-[var(--code-bg)] px-3.5 py-2 text-[12px]">
           {presentation.args.map((arg) => (
             <span key={arg.key} className="inline-flex max-w-full items-baseline gap-1.5">
@@ -382,7 +396,7 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
         </div>
       )}
 
-      {info.fallbackDetailText && (
+      {!mergedSites && info.fallbackDetailText && (
         <pre className="max-h-28 overflow-auto border-t border-[var(--border)] bg-[var(--code-bg)] px-3.5 py-2 font-mono text-[12px] leading-[18.5px] text-[var(--fg-muted)]">
           {info.fallbackDetailText}
         </pre>
@@ -512,7 +526,7 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
               }}
             >
               <ApprovalMenuItem
-                // A browser site stays allowed for as long as that browser is open.
+                // A browser site stays allowed for the rest of the session.
                 label={t(options.grant === "site" ? "approval.allowSiteForNow" : "approval.allowOnce")}
                 hint={hints.once}
                 shortcut={allowByShortcut ? "Enter" : undefined}
@@ -528,7 +542,7 @@ const ToolApprovalCard = memo(function ToolApprovalCard({
               )}
               {options.always && (
                 <ApprovalMenuItem
-                  label={t("approval.allowAlways")}
+                  label={t(mergedSites ? "approval.allowAlwaysSites" : "approval.allowAlways")}
                   hint={hints.always}
                   onSelect={() => onDecide(item, { kind: "allow", scope: "always" })}
                 />

@@ -206,6 +206,7 @@ import {
   requestComposerAttachPaths,
   requestComposerFocus,
 } from "./lib/composer-focus.ts";
+import { useBrowserPanelAutoOpen } from "./lib/browser-panel-auto-open.ts";
 import { useIsCoarsePointer, useLayoutMode } from "./lib/layout-mode.ts";
 import { useVisualViewportInset } from "./lib/use-visual-viewport.ts";
 import {
@@ -1461,13 +1462,18 @@ export function App() {
   // Composer and bottom sheets both sit on top of the soft keyboard.
   useVisualViewportInset(layoutMode === "compact" || coarsePointer);
   useAppShellSync();
+  const isBrowserPanelDismissed = useBrowserPanelAutoOpen({
+    activeSessionId,
+    enabled: layoutMode === "wide",
+    panelOpen: isEmpty ? null : inspectorOpen,
+  });
   // When the foreground session's agent opens (or pauses) a browser tab, reveal the
   // right panel on the Browser tab so the user can watch live. Phones keep the badge only.
   const lastBrowserAutoNonceRef = useRef(browserAutoFocusNonce);
   useEffect(() => {
     if (browserAutoFocusNonce === lastBrowserAutoNonceRef.current) return;
     lastBrowserAutoNonceRef.current = browserAutoFocusNonce;
-    if (layoutMode === "compact") return;
+    if (layoutMode === "compact" || isBrowserPanelDismissed()) return;
     const store = useBrowserStore.getState();
     // The panel is already on screen; the store picks the tab to show.
     if (store.inspectorVisible && store.tabs.some((bt) => bt.id === store.selectedTabId)) return;
@@ -1484,7 +1490,7 @@ export function App() {
     if (foregroundTab) {
       store.requestOpenBrowserInspector(foregroundTab.id);
     }
-  }, [browserAutoFocusNonce, layoutMode, activeSessionId]);
+  }, [browserAutoFocusNonce, layoutMode, activeSessionId, isBrowserPanelDismissed]);
 
 
   const currentSecretaryId = secretaryBoard?.activeSecretarySessionId ?? null;

@@ -153,6 +153,20 @@ export function approvalOptions(detail: unknown): ApprovalOptions {
   };
 }
 
+/** The sites a browser approval card asks for; empty for every other request. */
+export function approvalSites(detail: unknown): readonly string[] {
+  if (!isRecord(detail) || detail.tool !== "browser" || detail.approvalGrant !== "site") return [];
+  const list = Array.isArray(detail.origins) ? detail.origins : [detail.origin];
+  return list.filter((origin): origin is string => typeof origin === "string");
+}
+
+/** The first request still waiting on a site approval. */
+export function pendingSiteApproval<
+  T extends { readonly status: string; readonly detail: unknown },
+>(items: readonly T[] | undefined): T | undefined {
+  return items?.find((item) => item.status === "pending" && approvalSites(item.detail).length > 0);
+}
+
 /** `detail` without the Core markers, for showing the request itself. */
 export function stripApprovalEffects(detail: unknown): unknown {
   if (!isRecord(detail) || !("approvalGrant" in detail || "approvalNoteDropped" in detail)) {

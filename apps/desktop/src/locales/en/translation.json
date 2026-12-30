@@ -4543,12 +4543,13 @@
     "allowSession": "Allow {{name}} for this session",
     "allowSessionShort": "Allow session",
     "allowAlways": "Always allow this site",
-    "allowSiteForNow": "Allow this site for now",
+    "allowSiteForNow": "Allow for this session",
+    "allowAlwaysSites": "Always allow these sites",
     "effect": {
       "once": {
         "tool": "This call only",
         "request": "This request only",
-        "site": "This site, until the agent's browser closes"
+        "site": "The listed sites, for the rest of this session"
       },
       "session": "Stops asking about {{name}} in this session, at most until restart; risky calls still ask",
       "agentSession": "Stops asking this sub-agent about {{name}}, at most until restart; risky calls still ask",
@@ -4556,7 +4557,7 @@
       "deny": {
         "tool": "Blocks this call only",
         "request": "Rejects this request only",
-        "site": "Blocks this site until the agent's browser closes"
+        "site": "Blocks the listed sites for the rest of this session"
       },
       "instruct": "Blocks this call and tells the agent what to do instead"
     },
@@ -7664,6 +7665,7 @@
   },
   "browser": {
     "thinking": "Thinking…",
+    "awaitingSiteApproval": "Waiting for you to approve opening",
     "leavePageHint": "Press Shift+Esc to leave the page",
     "agentHoldsAddress": "The agent is in control. Take over before opening a page.",
     "takeoverAndOpen": "Take over and open",
