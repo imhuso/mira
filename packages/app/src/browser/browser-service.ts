@@ -406,6 +406,7 @@ export class BrowserService {
       getBinary: options.getBinary,
       getBrowserHost: () => this.browserHost.getActiveConnection(),
       getViewerCountForProfile: (pid) => this.frameHub.getViewerCountForProfile(pid),
+      hasHumanControlledTab: (pid) => this.hasHumanControlledTab(pid),
       onProfilesChanged: () => this.publishProfilesUpdated(),
     });
 
@@ -800,6 +801,15 @@ export class BrowserService {
     if (!changed) return;
     this.publishTabsUpdated();
     void this.options.attention?.()?.notifyChanged();
+  }
+
+  private hasHumanControlledTab(profileId: string): boolean {
+    return [...this.tabs.values()].some(
+      (t) =>
+        t.acquired.profileId === profileId &&
+        t.controlState === "manual" &&
+        (t.moving || t.acquired.connection.isConnected()),
+    );
   }
 
   private syncLease(tab: ManagedTab): void {

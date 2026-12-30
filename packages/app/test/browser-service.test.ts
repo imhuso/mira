@@ -1269,4 +1269,147 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     });
     expect(title.evalResult).toBe("Drag");
   }, 60_000);
+
+  it("protects background user-opened profile tabs from eviction and reports occupying profile names when full", async () => {
+    const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
+    if (!chromeBin) return;
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+      getBinary: () => chromeBin,
+    });
+    services.push(svc);
+
+    for (const name of ["default", "alpha", "beta", "gamma"]) {
+      await svc.createProfile({ name, scope: "project", projectCwd: projectDir });
+    }
+    for (const name of ["default", "alpha", "beta"]) {
+      await svc.openProfileForHumanLogin({ profileName: name, projectCwd: projectDir });
+    }
+
+    await expect(
+      svc.openProfileForHumanLogin({ profileName: "gamma", projectCwd: projectDir }),
+    ).rejects.toThrow(
+      /Maximum concurrent named browser profile processes \(3\) reached.*alpha, beta, default/,
+    );
+
+    expect(
+      svc
+        .listTabs()
+        .map((t) => t.profileName)
+        .sort(),
+    ).toEqual(["alpha", "beta", "default"]);
+    const gamma = svc
+      .listProfiles({ projectCwd: projectDir })
+      .find((p) => p.name === "gamma");
+    expect(gamma?.lease).toBeUndefined();
+    expect(gamma?.processRunning).toBe(false);
+  }, 60_000);
+
+  it("protects tabs taken over from an agent from eviction when in the background", async () => {
+    const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
+    if (!chromeBin) return;
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+      getBinary: () => chromeBin,
+    });
+    services.push(svc);
+
+    for (const name of ["agent-prof", "m1", "m2", "m3"]) {
+      await svc.createProfile({ name, scope: "project", projectCwd: projectDir });
+    }
+    const agentTab = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "agent-prof",
+      sessionId: "s-agent",
+      projectCwd: projectDir,
+    });
+    svc.takeoverTab(agentTab.tab.id);
+    await svc.openProfileForHumanLogin({ profileName: "m1", projectCwd: projectDir });
+    await svc.openProfileForHumanLogin({ profileName: "m2", projectCwd: projectDir });
+
+    await expect(
+      svc.openProfileForHumanLogin({ profileName: "m3", projectCwd: projectDir }),
+    ).rejects.toThrow(
+      /Maximum concurrent named browser profile processes \(3\) reached.*agent-prof, m1, m2/,
+    );
+
+    expect(svc.listTabs().find((t) => t.id === agentTab.tab.id)?.controlState).toBe("manual");
+  }, 60_000);
+
+  it("still evicts idle handed-back, tabless, and disconnected profile processes", async () => {
+    const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
+    if (!chromeBin) return;
+    const kernel = createKernel();
+    const svc = new BrowserService({
+      kernel,
+      miraHome,
+      getBinary: () => chromeBin,
+      sessions: () =>
+        ({
+          getSession: (id: string) =>
+            id === "child" ? { id, status: "idle", parentSessionId: "lead" } : { id },
+        }) as never,
+    });
+    services.push(svc);
+
+    for (const name of ["handed-back", "m1", "m2", "m3", "m4", "m5"]) {
+      await svc.createProfile({ name, scope: "project", projectCwd: projectDir });
+    }
+    const profileByName = (name: string) =>
+      svc.listProfiles({ projectCwd: projectDir }).find((p) => p.name === name);
+
+    // 1. Handed back to an idle subagent -> idle and evictable
+    const hbTab = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "handed-back",
+      sessionId: "child",
+      projectCwd: projectDir,
+    });
+    svc.takeoverTab(hbTab.tab.id);
+    expect(svc.resumeTab(hbTab.tab.id).controlState).toBe("idle");
+    const m1 = await svc.openProfileForHumanLogin({ profileName: "m1", projectCwd: projectDir });
+    await svc.openProfileForHumanLogin({ profileName: "m2", projectCwd: projectDir });
+
+    await svc.openProfileForHumanLogin({ profileName: "m3", projectCwd: projectDir });
+    expect(profileByName("handed-back")?.processRunning).toBe(false);
+    expect(profileByName("m1")?.processRunning).toBe(true);
+    expect(profileByName("m2")?.processRunning).toBe(true);
+    expect(profileByName("m3")?.processRunning).toBe(true);
+
+    // 2. Running process with no open tabs -> evictable
+    await svc.closeTab(m1.tab.id);
+    expect(profileByName("m1")?.processRunning).toBe(true);
+    await svc.openProfileForHumanLogin({ profileName: "m4", projectCwd: projectDir });
+    expect(profileByName("m1")?.processRunning).toBe(false);
+    expect(profileByName("m2")?.processRunning).toBe(true);
+    expect(profileByName("m3")?.processRunning).toBe(true);
+    expect(profileByName("m4")?.processRunning).toBe(true);
+
+    // 3. Disconnected process still tracked in namedProcesses (even with a manual tab) -> evictable
+    const m2Id = profileByName("m2")!.id;
+    const namedProcesses = (
+      svc.profiles as unknown as {
+        namedProcesses: Map<
+          string,
+          { connection: { isConnected: () => boolean; close: () => Promise<void> } }
+        >;
+      }
+    ).namedProcesses;
+    const m2Conn = namedProcesses.get(m2Id)!.connection;
+    const origIsConnected = m2Conn.isConnected.bind(m2Conn);
+    const origClose = m2Conn.close.bind(m2Conn);
+    m2Conn.isConnected = () => false;
+    m2Conn.close = async () => {
+      m2Conn.isConnected = origIsConnected;
+      await origClose();
+    };
+
+    await svc.openProfileForHumanLogin({ profileName: "m5", projectCwd: projectDir });
+    expect(profileByName("m2")?.processRunning).toBe(false);
+    expect(profileByName("m3")?.processRunning).toBe(true);
+    expect(profileByName("m4")?.processRunning).toBe(true);
+    expect(profileByName("m5")?.processRunning).toBe(true);
+  }, 60_000);
 });
