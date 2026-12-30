@@ -1575,6 +1575,7 @@ export function BrowserInspectorView({
               {canInteract && (
                 <textarea
                   ref={proxyInputRef}
+                  data-owns-escape
                   aria-label={t("browser.inputProxyAria")}
                   autoCapitalize="off"
                   autoCorrect="off"

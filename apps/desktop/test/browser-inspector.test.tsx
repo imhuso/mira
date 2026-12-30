@@ -2,7 +2,9 @@
 import type { BrowserProfileView, BrowserTabView } from "@mira/ui-api";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type * as ReactI18next from "react-i18next";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AdaptivePanel } from "../src/components/ui/adaptive-panel.tsx";
 import { BrowserAgentActivity } from "../src/components/browser/BrowserAgentActivity.tsx";
 import { BrowserInspectorView } from "../src/components/browser/BrowserInspectorView.tsx";
 import { useBrowserStore } from "../src/store/browser-store.ts";
@@ -32,7 +34,10 @@ vi.mock("react-i18next", async (importOriginal) => ({
 const openUrl = vi.fn(async () => ({}) as BrowserTabView);
 const takeoverTab = vi.fn(async () => ({}) as BrowserTabView);
 
-function renderPanel(controlState: BrowserTabView["controlState"]) {
+function renderPanel(
+  controlState: BrowserTabView["controlState"],
+  wrap: (view: ReactNode) => ReactNode = (view) => view,
+) {
   const tab = {
     id: "t",
     url: "https://example.com/",
@@ -52,7 +57,7 @@ function renderPanel(controlState: BrowserTabView["controlState"]) {
     openUrl,
     takeoverTab,
   });
-  render(<BrowserInspectorView visible />);
+  render(wrap(<BrowserInspectorView visible />));
   return {
     proxy: screen.getByLabelText("browser.inputProxyAria"),
     address: screen.getByLabelText("browser.addressBar") as HTMLInputElement,
@@ -74,6 +79,29 @@ afterEach(() => {
 });
 
 describe("browser panel keyboard", () => {
+  it("keeps the drawer open when Esc belongs to the page view", () => {
+    const width = window.innerWidth;
+    window.innerWidth = 840;
+    try {
+      const onOpenChange = vi.fn();
+      const { proxy, address } = renderPanel("manual", (view) => (
+        <AdaptivePanel open onOpenChange={onOpenChange} ariaLabel="panel">
+          {view}
+        </AdaptivePanel>
+      ));
+      proxy.focus();
+      fireEvent.keyDown(proxy, { key: "Escape" });
+      fireEvent.keyDown(proxy, { key: "Escape", shiftKey: true });
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(proxy);
+      expect(document.activeElement).not.toBe(document.body);
+      fireEvent.keyDown(address, { key: "Escape" });
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    } finally {
+      window.innerWidth = width;
+    }
+  });
+
   it("lets Tab move focus while the agent drives, and sends it to the page otherwise", () => {
     expect(fireEvent.keyDown(renderPanel("agent").proxy, { key: "Tab" })).toBe(true);
     cleanup();
