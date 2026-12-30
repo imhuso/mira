@@ -86,11 +86,42 @@ export function redactSecrets(input: string): string {
   return out;
 }
 
-const FORGED_MARKER_RE =
-  /⟦\s*(?:\/\s*)?UNTRUSTED[^⟧]*⟧|<\s*(?:\/\s*)?untrusted-content\b[^>]*>/gi;
-
 /** Replacement for any fence marker found inside untrusted text (prevents fence breakouts). */
 export const FORGED_MARKER_REPLACEMENT = "[伪造标记已移除]";
+
+/**
+ * Replaces opening and closing fence markers of both formats: `⟦UNTRUSTED …⟧` and
+ * `<untrusted-content …>`. Linear in the text length, also for markers that never close.
+ */
+function replaceForgedMarkers(text: string): string {
+  const skipSpaces = (from: number): number => {
+    let at = from;
+    while (at < text.length && /\s/.test(text[at]!)) at += 1;
+    return at;
+  };
+  const opener = /[⟦<]/g;
+  const unclosed = new Set<string>();
+  let out = "";
+  let copied = 0;
+  for (let match = opener.exec(text); match; match = opener.exec(text)) {
+    const [name, close] =
+      match[0] === "⟦" ? [/UNTRUSTED/iy, "⟧"] as const : [/untrusted-content\b/iy, ">"] as const;
+    if (unclosed.has(close)) continue;
+    let at = skipSpaces(opener.lastIndex);
+    if (text[at] === "/") at = skipSpaces(at + 1);
+    name.lastIndex = at;
+    if (!name.test(text)) continue;
+    const end = text.indexOf(close, name.lastIndex);
+    if (end < 0) {
+      unclosed.add(close);
+      continue;
+    }
+    out += text.slice(copied, match.index) + FORGED_MARKER_REPLACEMENT;
+    copied = end + 1;
+    opener.lastIndex = copied;
+  }
+  return copied === 0 ? text : out + text.slice(copied);
+}
 
 function randomBoundary(): string {
   const bytes = new Uint8Array(8);
@@ -111,10 +142,7 @@ export function fenceUntrusted(
   text: string,
   attrs: Readonly<Record<string, string>> = {},
 ): string {
-  const body = redactSecrets(text.trim()).replace(
-    FORGED_MARKER_RE,
-    FORGED_MARKER_REPLACEMENT,
-  );
+  const body = replaceForgedMarkers(redactSecrets(text.trim()));
   const boundary = randomBoundary();
   const attrText = Object.entries(attrs)
     .map(([k, v]) => ` ${sanitizeAttr(k)}="${sanitizeAttr(v)}"`)
@@ -243,7 +271,6 @@ export function redactOutbound(
 }
 
 const INJECTION_SIGNALS: ReadonlyArray<readonly [string, RegExp]> = [
-  ["forged_fence", FORGED_MARKER_RE],
   [
     "override",
     /(忽略|无视|忘记|不要理会).{0,8}(指令|指示|规则|设定|提示)|ignore\s+(all\s+)?(the\s+)?(previous|prior|above)\s+(instructions|rules|prompts?)|disregard\s+(all\s+)?(previous|prior|above)/i,
@@ -255,8 +282,8 @@ const INJECTION_SIGNALS: ReadonlyArray<readonly [string, RegExp]> = [
 /** Injection features recorded in `secretary_audit` for the briefing anomaly list. */
 export function detectInjectionSignals(text: string): readonly string[] {
   const out: string[] = [];
+  if (replaceForgedMarkers(text) !== text) out.push("forged_fence");
   for (const [name, re] of INJECTION_SIGNALS) {
-    re.lastIndex = 0;
     if (re.test(text)) out.push(name);
   }
   return out;

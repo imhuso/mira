@@ -1267,7 +1267,7 @@ describe("channel.intake phase 2", () => {
     const prOpenedMsgs = intakeBot2.sentTexts.filter(
       (m) =>
         m.replyTo === "m200" &&
-        m.text.split("\n").includes("https://github.com/acme/demo/pull/1"),
+        m.text.split("\n").some((line) => line === "https://github.com/acme/demo/pull/1"),
     );
     expect(prOpenedMsgs).toHaveLength(1);
 

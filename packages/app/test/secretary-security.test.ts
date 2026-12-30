@@ -159,6 +159,7 @@ describe("secretary sanitizers", () => {
       ["scheme-like runs", () => redactOutbound(fill("a-"))],
       ["blank lines", () => detectInjectionSignals(fill("\n"))],
       ["open bracket and spaces", () => detectInjectionSignals(`<${fill(" ")}`)],
+      ["unclosed fence markers", () => fenceUntrusted(fill("⟦UNTRUSTED"))],
       ["one long word", () => redactHardGateText(fill("a"))],
       ["repeated slashes", () => isSecretFilePath(`$MIRA_HOME/${fill("//")}\nx`)],
       [
