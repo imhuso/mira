@@ -122,6 +122,17 @@ export interface InspectorPanelProps {
   readonly issuesRequestNonce?: number;
   readonly onIssuesTabActiveChange?: (active: boolean) => void;
   readonly onClose: () => void;
+  readonly viewMemory?: { current: InspectorViewMemory | null };
+}
+
+/** What the panel was showing, so a remount can put it back. */
+export interface InspectorViewMemory {
+  readonly sessionId: string | null | undefined;
+  readonly tab: InspectorTab;
+  readonly openFiles: readonly OpenFileRequest[];
+  readonly openSkills: readonly OpenSkillRequest[];
+  readonly reviewView: ReviewView;
+  readonly browserNonce: number;
 }
 
 export type InspectorTab =
@@ -377,6 +388,7 @@ export const InspectorPanel = memo(function InspectorPanel({
   issuesRequestNonce = 0,
   onIssuesTabActiveChange,
   onClose,
+  viewMemory,
 }: InspectorPanelProps) {
   const { t } = useTranslation();
 
@@ -496,8 +508,20 @@ export const InspectorPanel = memo(function InspectorPanel({
     : totalUsage;
 
   const [taskUsage, setTaskUsage] = useState<TaskUsage | null>(null);
-  const [tab, setTab] = useState<InspectorTab>(() =>
-    resolveInitialInspectorTab({
+  const [restored] = useState(() => {
+    const memory = viewMemory?.current;
+    return memory && memory.sessionId === useSessionStore.getState().activeSessionId
+      ? memory
+      : null;
+  });
+  const [tab, setTab] = useState<InspectorTab>(() => {
+    if (restored) {
+      // A browser open requested meanwhile (profile sign-in from Settings) wins.
+      return restored.browserNonce === useBrowserStore.getState().explicitOpenRequestNonce
+        ? restored.tab
+        : "browser";
+    }
+    return resolveInitialInspectorTab({
       browserOpenRequestNonce: useBrowserStore.getState().explicitOpenRequestNonce,
       openPluginPageId,
       pluginPageRequestNonce,
@@ -506,8 +530,8 @@ export const InspectorPanel = memo(function InspectorPanel({
       openSkillRequest,
       openFileRequest,
       effectiveCwd,
-    }),
-  );
+    });
+  });
 
   const scopedMessages = useMemo(() => {
     if (!open || !activeSessionId) return EMPTY_MESSAGES;
@@ -668,7 +692,9 @@ export const InspectorPanel = memo(function InspectorPanel({
     }
   }, [tab, projectPluginPages]);
   const [openFiles, setOpenFiles] = useState<readonly OpenFileRequest[]>(() =>
-    openFileRequest
+    restored
+      ? restored.openFiles
+      : openFileRequest
       ? [
           {
             ...openFileRequest,
@@ -678,11 +704,11 @@ export const InspectorPanel = memo(function InspectorPanel({
       : [],
   );
   const [openSkills, setOpenSkills] = useState<readonly OpenSkillRequest[]>(() =>
-    openSkillRequest ? [openSkillRequest] : [],
+    restored ? restored.openSkills : openSkillRequest ? [openSkillRequest] : [],
   );
   const [stagedOnly, setStagedOnly] = useState(false);
   const [reviewView, setReviewView] = useState<ReviewView>(() =>
-    reviewRequestNonce > 0 ? reviewRequestView : "changes",
+    restored ? restored.reviewView : reviewRequestNonce > 0 ? reviewRequestView : "changes",
   );
   const [gitRefreshSeq, setGitRefreshSeq] = useState(0);
   const [diffResult, setDiffResult] = useState<GitDiffResult | null>(null);
@@ -721,6 +747,19 @@ export const InspectorPanel = memo(function InspectorPanel({
   const browserExplicitOpenNonce = useBrowserStore((s) => s.explicitOpenRequestNonce);
   const markBrowserTabSeen = useBrowserStore((s) => s.markTabSeen);
   const lastBrowserExplicitNonceRef = useRef(browserExplicitOpenNonce);
+  const lastOverviewNonceRef = useRef(restored ? overviewRequestNonce : 0);
+
+  useEffect(() => {
+    if (!open || !viewMemory) return;
+    viewMemory.current = {
+      sessionId: activeSessionId,
+      tab,
+      openFiles,
+      openSkills,
+      reviewView,
+      browserNonce: browserExplicitOpenNonce,
+    };
+  }, [open, viewMemory, activeSessionId, tab, openFiles, openSkills, reviewView, browserExplicitOpenNonce]);
 
   // Reset per-session review state when switching sessions (skip initial mount
   // so opening the Inspector directly to a plugin page / file / skill / diff is
@@ -777,7 +816,8 @@ export const InspectorPanel = memo(function InspectorPanel({
   }, [reviewRequestNonce, reviewRequestView, initialFilePath]);
 
   useEffect(() => {
-    if (overviewRequestNonce > 0) {
+    if (overviewRequestNonce > 0 && overviewRequestNonce !== lastOverviewNonceRef.current) {
+      lastOverviewNonceRef.current = overviewRequestNonce;
       setTab("activity");
     }
   }, [overviewRequestNonce]);

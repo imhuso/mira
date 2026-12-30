@@ -171,11 +171,31 @@ export function BrowserInspectorView({
     const found = s.projects.find((p) => p.id === s.activeProjectId);
     return found?.path ?? null;
   });
-  const effectiveCwd = activeProjectPath ?? sessionCwd;
+  // "." is the session store's "no project opened" placeholder.
+  const effectiveCwd = activeProjectPath ?? (sessionCwd === "." ? undefined : sessionCwd);
 
   const activeTab: BrowserTabView | undefined = useMemo(
     () => tabs.find((x) => x.id === selectedTabId) ?? tabs[tabs.length - 1],
     [tabs, selectedTabId],
+  );
+  // Profiles an agent is driving cannot be opened by hand; an agent lease whose tabs are all
+  // handed back can.
+  const agentBusyProfiles = new Set(
+    profiles
+      .filter((p) => {
+        if (p.lease?.holderKind !== "agent") return false;
+        const open = tabs.filter((x) => x.profileId === p.id);
+        return (
+          open.length === 0 ||
+          open.some((x) => x.controlState === "agent" || x.controlState === "paused_auth")
+        );
+      })
+      .map((p) => p.name),
+  );
+  const agentBusyBadge = (
+    <span className="ml-auto shrink-0 pl-2 text-[11px] text-[var(--fg-muted)]">
+      {t("browser.agentUsing")}
+    </span>
   );
   const [poppedOut, setPoppedOut] = useState(false);
   const [nativePopoutOpen, setNativePopoutOpen] = useState(false);
@@ -193,6 +213,8 @@ export function BrowserInspectorView({
   /** Why the last address was not opened; `url` is set when taking over would open it. */
   const [refusal, setRefusal] = useState<{ readonly url: string | null } | null>(null);
   const [proxyFocused, setProxyFocused] = useState(false);
+  // The expanded sheet sits above Settings, so it steps aside while Settings is open.
+  const settingsOpen = useSettingsStore((s) => s.settingsOpen);
   const [tabsOverflow, setTabsOverflow] = useState({ start: false, end: false });
   const tablistRef = useRef<HTMLDivElement | null>(null);
   const leaveHintId = useId();
@@ -417,7 +439,7 @@ export function BrowserInspectorView({
 
   // Allow Esc to dock pop-out modal back to sidebar when focus is not inside an interactive input
   useEffect(() => {
-    if (!poppedOut) return;
+    if (!poppedOut || settingsOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key !== "Escape") return;
@@ -434,7 +456,7 @@ export function BrowserInspectorView({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [poppedOut, canInteract]);
+  }, [poppedOut, canInteract, settingsOpen]);
   const sendStreamInput = useCallback(
     (event: BrowserInputEvent) => {
       const ws = streamWsRef.current;
@@ -1056,9 +1078,13 @@ export function BrowserInspectorView({
             <DropdownMenuContent align="end" className="w-52">
               <DropdownMenuLabel>{t("browser.openWithProfile")}</DropdownMenuLabel>
               {effectiveCwd && (
-                <DropdownMenuItem onSelect={() => void handleOpenNewManualTab()}>
+                <DropdownMenuItem
+                  disabled={agentBusyProfiles.has("default")}
+                  onSelect={() => void handleOpenNewManualTab()}
+                >
                   <Lock className="size-3.5 shrink-0 text-[var(--fg-muted)]" strokeWidth={1.5} />
-                  <span>{t("browser.projectProfile")}</span>
+                  <span className="min-w-0 truncate">{t("browser.projectProfile")}</span>
+                  {agentBusyProfiles.has("default") && agentBusyBadge}
                 </DropdownMenuItem>
               )}
               <DropdownMenuItem onSelect={() => void handleOpenNewManualTab("ephemeral")}>
@@ -1071,10 +1097,12 @@ export function BrowserInspectorView({
                 .map((prof) => (
                   <DropdownMenuItem
                     key={prof.id}
+                    disabled={agentBusyProfiles.has(prof.name)}
                     onSelect={() => void handleOpenNewManualTab(prof.name)}
                   >
                     <Lock className="size-3.5 shrink-0 text-[var(--fg-muted)]" strokeWidth={1.5} />
-                    <span className="truncate">{prof.name}</span>
+                    <span className="min-w-0 truncate">{prof.name}</span>
+                    {agentBusyProfiles.has(prof.name) && agentBusyBadge}
                   </DropdownMenuItem>
                 ))}
             </DropdownMenuContent>
@@ -1710,7 +1738,12 @@ export function BrowserInspectorView({
           controlState={activeTab.controlState}
           canControl={canControl}
           canHandBack={Boolean(activeTab.ownerSessionId)}
-          profile={`${activeTab.profileName} (${t(CONTEXT_KIND_LABEL_KEY[activeTab.contextKind])})`}
+          profile={
+            activeTab.contextKind === "ephemeral"
+              ? t("browser.temporaryEnvironment")
+              : activeTab.profileName
+          }
+          profileKind={t(CONTEXT_KIND_LABEL_KEY[activeTab.contextKind])}
           busy={busyAction}
           keyboardHint={
             canInteract && activeTab.controlState !== "agent"
@@ -1728,7 +1761,7 @@ export function BrowserInspectorView({
   );
 
   const popoutModal =
-    popMounted && typeof document !== "undefined"
+    popMounted && !settingsOpen && typeof document !== "undefined"
       ? createPortal(
           <div
             data-closing={popClosing ? "true" : undefined}

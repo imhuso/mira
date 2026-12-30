@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { BrowserTabView } from "@mira/ui-api";
+import type { BrowserProfileView, BrowserTabView } from "@mira/ui-api";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type * as ReactI18next from "react-i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -106,6 +106,22 @@ describe("browser panel keyboard", () => {
     submitAddress(address, "file:///Users/me/secret.txt");
     expect(screen.getByRole("alert").textContent).toBe("browser.unsupportedAddress");
     expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  it("does not offer a profile the agent is using for a new tab", () => {
+    useBrowserStore.setState({
+      profiles: [
+        { id: "a", name: "busy", lease: { holderKind: "agent" } },
+        { id: "b", name: "free" },
+      ] as unknown as BrowserProfileView[],
+    });
+    renderPanel("manual");
+    fireEvent.keyDown(screen.getByRole("button", { name: "browser.newTab" }), { key: "Enter" });
+    const item = (name: RegExp) => screen.getByRole("menuitem", { name });
+    expect(item(/busy/).getAttribute("aria-disabled")).toBe("true");
+    expect(item(/busy/).textContent).toContain("browser.agentUsing");
+    expect(item(/free/).getAttribute("aria-disabled")).toBeNull();
+    useBrowserStore.setState({ profiles: [] });
   });
 });
 

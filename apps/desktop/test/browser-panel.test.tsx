@@ -58,12 +58,32 @@ describe("browser panel", () => {
         canControl
         canHandBack
         profile="default"
+        profileKind="Saved"
         busy={null}
         onTakeover={() => {}}
         onResume={() => {}}
       />,
     );
     expect(screen.queryAllByRole("button").map((button) => button.textContent)).toEqual(actions);
+  });
+
+  it("shows only the profile name but announces its kind", () => {
+    const { container } = render(
+      <BrowserControlBar
+        controlState="manual"
+        canControl
+        canHandBack
+        profile="work"
+        profileKind="Saved"
+        busy={null}
+        onTakeover={() => {}}
+        onResume={() => {}}
+      />,
+    );
+    expect(screen.getByText("work").textContent).toBe("work");
+    expect(container.querySelector(".sr-only")?.textContent).toBe(
+      "browser.profileBadgeLabel: work (Saved)",
+    );
   });
 
   it("animates nothing when reduced motion is requested", () => {

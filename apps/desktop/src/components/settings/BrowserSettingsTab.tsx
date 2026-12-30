@@ -72,7 +72,8 @@ export function BrowserSettingsTab() {
     const found = s.projects.find((p) => p.id === s.activeProjectId);
     return found?.path ?? null;
   });
-  const effectiveCwd = activeProjectPath ?? sessionCwd;
+  // "." is the session store's "no project opened" placeholder.
+  const effectiveCwd = activeProjectPath ?? (sessionCwd === "." ? undefined : sessionCwd);
 
   const [newProfileName, setNewProfileName] = useState("");
   const [newProfileScope, setNewProfileScope] = useState<BrowserProfileScope>("project");
@@ -267,12 +268,14 @@ export function BrowserSettingsTab() {
                   className="rounded-[12px] border border-[var(--border)] bg-[var(--surface-raised)] shadow-[var(--shadow-card)] p-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1 basis-60">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 [&>span]:whitespace-nowrap">
                         <Lock className="size-3.5 shrink-0 text-[var(--fg-muted)]" strokeWidth={1.5} />
-                        <span className="truncate font-mono text-[13px] font-medium text-[var(--fg)]">
-                          {prof.name}
-                        </span>
+                        <Tooltip content={prof.name}>
+                          <span className="min-w-0 truncate font-mono text-[13px] font-medium text-[var(--fg)]">
+                            {prof.name}
+                          </span>
+                        </Tooltip>
                         <span className="rounded-[5px] bg-[var(--hover)] px-1.5 py-0.5 text-[10.5px] text-[var(--fg-muted)]">
                           {prof.scope === "project"
                             ? t("settings.browser.scopeProject")
@@ -307,7 +310,7 @@ export function BrowserSettingsTab() {
                     </div>
 
                     {canManageLocal && (
-                      <div className="flex shrink-0 items-center gap-1">
+                      <div className="flex max-w-full flex-wrap items-center gap-1">
                         <Button
                           size="sm"
                           variant="secondary"
