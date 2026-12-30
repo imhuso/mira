@@ -1997,8 +1997,14 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
       res.end("CORE_SECRET");
     });
 
+    const kernel = createKernel();
+    const pushedSnapshots: Array<readonly { id: string; isolatedFromProfile?: string }[]> = [];
+    kernel.events.on("browser.tabs.updated", (raw) => {
+      const payload = raw as { tabs?: readonly { id: string; isolatedFromProfile?: string }[] };
+      if (payload?.tabs) pushedSnapshots.push(payload.tabs);
+    });
     const svc = new BrowserService({
-      kernel: createKernel(),
+      kernel,
       miraHome,
       getBinary: () => chromeBin,
       getForbiddenLocalPorts: () => new Set([corePort]),
@@ -2023,7 +2029,14 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
       svc as unknown as {
         tabs: Map<
           string,
-          { acquired: { contextKey: string }; controller: { currentUrl: string } }
+          {
+            acquired: {
+              contextKey: string;
+              profileName: string;
+              contextKind: string;
+            };
+            controller: { currentUrl: string };
+          }
         >;
       }
     ).tabs;
@@ -2043,6 +2056,13 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     };
     proxyInternals.bindings.get(sharedCtx)!.state.taintedByPublicOrigin = true;
 
+    const normalEphemeral = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "ephemeral",
+      controlState: "manual",
+    });
+    expect("isolatedFromProfile" in normalEphemeral.tab).toBe(false);
+
     const localTab = await svc.openTab({
       url: `http://localhost:${localPort}/`,
       profileSpec: "shared-local",
@@ -2050,6 +2070,59 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     });
     expect(localTab.tab.loadError).toBeUndefined();
     expect(localTab.snapshot.text).toContain("LOCAL_APP_OK");
+    expect(localTab.tab.contextKind).toBe("ephemeral");
+    expect(localTab.tab.isolatedFromProfile).toBe("shared-local");
+    expect(
+      svc.listTabs().find((t) => t.id === localTab.tab.id)?.isolatedFromProfile,
+    ).toBe("shared-local");
+    expect(
+      pushedSnapshots.some((list) =>
+        list.some((t) => t.id === localTab.tab.id && t.isolatedFromProfile === "shared-local"),
+      ),
+    ).toBe(true);
+
+    // Failed isolation must not set `isolatedFromProfile`.
+    const failCandidate = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "shared-local",
+      controlState: "manual",
+    });
+    const origAcquire = svc.profiles.acquireContext.bind(svc.profiles);
+    svc.profiles.acquireContext = async () => {
+      throw new Error("isolation failed");
+    };
+    try {
+      const failedIso = await svc.openTab({
+        url: `http://localhost:${localPort}/`,
+        tabId: failCandidate.tab.id,
+        controlState: "manual",
+      });
+      expect("isolatedFromProfile" in failedIso.tab).toBe(false);
+    } finally {
+      svc.profiles.acquireContext = origAcquire;
+    }
+
+    // Isolating an already-ephemeral tab sets `isolatedFromProfile` to `"ephemeral"`.
+    const ephRec = tabsMap.get(normalEphemeral.tab.id)!;
+    const ephCtx = ephRec.acquired.contextKey;
+    const ephSibling = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "shared-local",
+      controlState: "manual",
+    });
+    const ephSibRec = tabsMap.get(ephSibling.tab.id)!;
+    ephSibRec.acquired = { ...ephRec.acquired, profileName: "ephemeral", contextKind: "ephemeral" };
+    ephSibRec.controller.currentUrl = "https://example.org/";
+    proxyInternals.bindings.get(ephCtx)!.state.taintedByPublicOrigin = true;
+    const isolatedFromEph = await svc.openTab({
+      url: `http://localhost:${localPort}/`,
+      tabId: normalEphemeral.tab.id,
+      controlState: "manual",
+    });
+    expect(isolatedFromEph.tab.isolatedFromProfile).toBe("ephemeral");
+    expect(
+      svc.listTabs().find((t) => t.id === normalEphemeral.tab.id)?.isolatedFromProfile,
+    ).toBe("ephemeral");
 
     // The public sibling context must remain tainted so public -> private stays blocked!
     const sharedBinding = proxyInternals.bindings.get(sharedCtx)!;

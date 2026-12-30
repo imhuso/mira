@@ -114,6 +114,8 @@ interface ManagedTab {
   };
   /** Profile picked by default rather than requested: persistent project profile or temporary. */
   implicitProfile?: "project" | "ephemeral";
+  /** Previous profile name when moved to an isolated ephemeral context for security isolation. */
+  isolatedFromProfile?: string;
   /** The real browser window is currently shown to the user. */
   revealed?: boolean;
   activeStep?: string;
@@ -820,6 +822,7 @@ export class BrowserService {
       profileName: tab.acquired.profileName,
       ...(tab.acquired.profileId ? { profileId: tab.acquired.profileId } : {}),
       contextKind: tab.acquired.contextKind,
+      ...(tab.isolatedFromProfile ? { isolatedFromProfile: tab.isolatedFromProfile } : {}),
       controlState: tab.controlState,
       ...(tab.ownerSessionId ? { ownerSessionId: tab.ownerSessionId } : {}),
       ...(tab.rootSessionId ? { rootSessionId: tab.rootSessionId } : {}),
@@ -1295,7 +1298,10 @@ export class BrowserService {
         await prevAcquired.release().catch(() => {});
       }
       tab.moving = false;
+      tab.isolatedFromProfile = prevAcquired.profileName || "ephemeral";
+      tab.updatedAt = Date.now();
       this.syncLease(tab);
+      this.publishTabsUpdated();
       return true;
     } catch {
       if (nextAcquired) {

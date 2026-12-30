@@ -2843,6 +2843,8 @@ export interface BrowserTabView {
   readonly profileName: string;
   readonly profileId?: string;
   readonly contextKind: BrowserContextKind;
+  /** Original profile name when this tab was moved to an ephemeral context for security isolation (`"ephemeral"` if it was already ephemeral). */
+  readonly isolatedFromProfile?: string;
   readonly controlState: BrowserTabControlState;
   readonly ownerSessionId?: string;
   readonly rootSessionId?: string;
