@@ -398,7 +398,14 @@ export function RemoteSettingsTab({
     try {
       await unbindRemoteControl(target.channelId);
       setUnbindTarget(null);
-      toast.message(t("settings.remote.imUnboundToast", { name: target.name }));
+      toast.message(
+        t(
+          target.chatType === "group"
+            ? "settings.remote.imUnboundGroupToast"
+            : "settings.remote.imUnboundToast",
+          { name: target.name },
+        ),
+      );
     } catch (err) {
       toast.error(formatUserError(err, t));
     } finally {
@@ -1011,16 +1018,23 @@ export function RemoteSettingsTab({
                           ? !ch.pushReachable && ch.pushHint
                             ? ch.pushHint
                             : [
-                                t("settings.remote.imBoundPeer", {
-                                  peer: ch.senderName ?? ch.peerId ?? "",
-                                }),
+                                t(
+                                  ch.chatType === "group"
+                                    ? "settings.remote.imBoundGroupPeer"
+                                    : "settings.remote.imBoundPeer",
+                                  { peer: ch.senderName ?? ch.peerId ?? "" },
+                                ),
                                 targetSummary,
                               ]
                                 .filter(Boolean)
                                 .join(" · ")
                           : ch.bindFlow === "qr"
                             ? t("settings.remote.imQrUnboundHint")
-                            : t("settings.remote.imCodeUnboundHint")}
+                            : t(
+                                ch.caps.groupBind
+                                  ? "settings.remote.imCodeUnboundAnyHint"
+                                  : "settings.remote.imCodeUnboundHint",
+                              )}
                     </p>
                     {showTopics && (
                       <p
@@ -1094,7 +1108,11 @@ export function RemoteSettingsTab({
                             ? t("settings.remote.imRescanBind")
                             : ch.bindFlow === "qr"
                               ? t("settings.remote.imScanBind")
-                              : t("settings.remote.imBindPrivateChat")}
+                              : t(
+                                  ch.caps.groupBind
+                                    ? "settings.remote.imBind"
+                                    : "settings.remote.imBindPrivateChat",
+                                )}
                         </span>
                       </Button>
                     )}
@@ -1179,7 +1197,11 @@ export function RemoteSettingsTab({
 
       <ConfirmDialog
         open={unbindTarget !== null}
-        title={t("settings.remote.imUnbindConfirmTitle")}
+        title={t(
+          unbindTarget?.chatType === "group"
+            ? "settings.remote.imUnbindGroupConfirmTitle"
+            : "settings.remote.imUnbindConfirmTitle",
+        )}
         description={t("settings.remote.imUnbindConfirmDesc", {
           name: unbindTarget?.name ?? "",
         })}

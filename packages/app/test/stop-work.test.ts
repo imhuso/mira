@@ -271,6 +271,76 @@ afterEach(() => {
   }
 });
 
+describe("session.rollback and session.abort --takeQueue", () => {
+  /** A session on its second turn, with a subagent, a background job and a queued prompt. */
+  async function busySession() {
+    const h = setupHarness();
+    const lead = await h.sessions.createSession({ cwd: h.cwd });
+    h.rt.setHoldTurns(false);
+    await h.sessions.prompt(lead.id, { text: "first" });
+    h.rt.setHoldTurns(true);
+    const spawned = await h.agents.spawn({
+      parentSessionId: lead.id,
+      cwd: h.cwd,
+      tasks: [{ agent: "scout", name: "检索", task: "Inspect" }],
+    });
+    const agentId = spawned.agents[0]!.id;
+    await waitForStatus(h.agents, agentId, "running");
+    await h.bashJobs.execute(
+      { command: "sleep 30", async: true },
+      { cwd: h.cwd, metadata: { sessionId: lead.id } },
+    );
+    const turn = h.sessions.beginPrompt(lead.id, { text: "second" });
+    await vi.waitFor(() => expect(h.rt.prompts.map((p) => p.text)).toContain("second"));
+    h.sessions.enqueuePrompt(lead.id, { text: "queued" });
+    const state = () => ({
+      agent: h.agents.findAgent(agentId)?.status,
+      job: h.bashJobs.listJobs(lead.id)[0]?.status,
+      queue: h.sessions.getQueue(lead.id).map((q) => q.text),
+    });
+    return { h, lead, turn, state };
+  }
+
+  it("rolling back stops subagents and jobs and hands back the queue", async () => {
+    const { h, lead, turn, state } = await busySession();
+    try {
+      const res = await h.sessions.rollbackSession(lead.id, { turnIndex: 1 });
+      await turn.catch(() => {});
+      expect(res.takenQueue?.map((q) => q.text)).toEqual(["queued"]);
+      expect(state().queue).toEqual([]);
+      expect(state().agent).not.toBe("running");
+      expect(state().job).not.toBe("running");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("keepWork leaves subagents, jobs and the queue alone", async () => {
+    const { h, lead, turn, state } = await busySession();
+    try {
+      const res = await h.sessions.rollbackSession(lead.id, { turnIndex: 1, keepWork: true });
+      await turn.catch(() => {});
+      expect(res.takenQueue).toBeUndefined();
+      expect(state()).toEqual({ agent: "running", job: "running", queue: ["queued"] });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("takeQueue returns queued prompts without sending them and keeps subagents and jobs running", async () => {
+    const { h, lead, turn, state } = await busySession();
+    try {
+      const res = await h.sessions.abort(lead.id, { takeQueue: true });
+      await turn.catch(() => {});
+      expect(res.takenQueue?.map((q) => q.text)).toEqual(["queued"]);
+      expect(state()).toEqual({ agent: "running", job: "running", queue: [] });
+      expect(h.rt.prompts.map((p) => p.text)).not.toContain("queued");
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
 describe("stop_work, session.abort --jobs, todo drop all, and proc://kill boundaries", () => {
   it("all=true stops 3 running + 1 queued agents and background job, keeps service, drops pending inbox items, and suppresses wake-ups / silence watch / promotion", async () => {
     const h = setupHarness({ maxConcurrent: 3 });

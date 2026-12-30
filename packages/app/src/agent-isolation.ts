@@ -16,6 +16,7 @@ import { hasPathGlobMagic, matchPathGlob } from "./path-glob.ts";
 import { shellAnalysis } from "./powershell-analysis.ts";
 import { isSecretFilePath } from "./tool-permissions.ts";
 import { extractEditTargetPaths } from "./tools/edit-tool.ts";
+import { isUntrustedWorktree, sessionGitEnv } from "./untrusted-worktree.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -92,7 +93,7 @@ async function runGitRaw(
     const { stdout, stderr } = await execFileAsync("git", [...args], {
       cwd,
       maxBuffer: 20 * 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: { ...sessionGitEnv(cwd), GIT_TERMINAL_PROMPT: "0" },
     });
     return { ok: true, stdout: stdout ?? "", stderr: stderr ?? "" };
   } catch (err) {
@@ -159,6 +160,7 @@ export async function createAgentWorktree(options: {
     repoRoot,
     branch,
     options.isolationRoot,
+    { untrusted: isUntrustedWorktree(originCwd) },
   );
   if (baseCommit !== "HEAD") {
     const wtHead = await runGitRaw(created.path, ["rev-parse", "HEAD"]);

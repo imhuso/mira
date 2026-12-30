@@ -926,6 +926,12 @@ describe("@mira/runtime-pi", () => {
     expect(runtime.capabilities().builtinToolsOverridable).toBe(true);
 
     expect(computePiToolModifiers(undefined)).toBeUndefined();
+    expect(computePiToolModifiers(undefined, { untrustedOrigin: true })).toEqual([
+      "-read",
+      "-bash",
+      "-edit",
+      "-write",
+    ]);
     // Explicit empty `tools: []` (auxiliary tool-less prompts) disables all PI built-in tools
     expect(computePiToolModifiers([])).toEqual([
       "-read",

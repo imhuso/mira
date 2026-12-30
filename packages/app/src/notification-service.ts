@@ -114,10 +114,12 @@ export interface NotificationInput {
 }
 
 interface RemoteControlCardCoverage {
+  hydrate?(): Promise<void>;
   getCardCoveredChannels(
     kind: AttentionKind,
     attentionId?: string,
   ): Promise<ReadonlySet<string>>;
+  getHeldChannels?(): ReadonlySet<string>;
 }
 
 export interface NotificationServiceOptions {
@@ -864,7 +866,10 @@ export class NotificationService {
       }
     }
 
-    let targetChannels = rawTargetChannels;
+    let targetChannels = await this.filterOutHeldChannels(rawTargetChannels);
+    if (targetChannels.length === 0) {
+      return { desktop, channels: [] };
+    }
     if (input.attentionKind) {
       const remoteControl = this.kernel.services.tryGet<RemoteControlCardCoverage>(
         "remoteControl",
@@ -879,7 +884,7 @@ export class NotificationService {
             input.attentionId,
           );
           if (covered.size > 0) {
-            targetChannels = rawTargetChannels.filter((ch) => !covered.has(ch));
+            targetChannels = targetChannels.filter((ch) => !covered.has(ch));
           }
         } catch {
           // Best-effort dedupe: never block notification delivery on lookup failure.
@@ -1103,12 +1108,34 @@ export class NotificationService {
     }
   }
 
+  private async filterOutHeldChannels(channels: readonly string[]): Promise<string[]> {
+    const remoteControl = this.kernel.services.tryGet<RemoteControlCardCoverage>(
+      "remoteControl",
+    );
+    if (remoteControl && typeof remoteControl.hydrate === "function") {
+      try {
+        await remoteControl.hydrate();
+      } catch {
+        // Best-effort: continue with whatever state is already in memory.
+      }
+    }
+    const heldChannels = remoteControl?.getHeldChannels?.();
+    if (!heldChannels || heldChannels.size === 0) {
+      return [...channels];
+    }
+    return channels.filter((ch) => !heldChannels.has(ch));
+  }
+
   private async deliverToChannels(
     targetChannels: readonly string[],
     rawText: string,
     rawBody: string,
     metadata: Readonly<Record<string, unknown>>,
   ): Promise<NotificationChannelDelivery[]> {
+    const allowedTargets = await this.filterOutHeldChannels(targetChannels);
+    if (allowedTargets.length === 0) {
+      return [];
+    }
     const gate = this.kernel.services.tryGet<{
       redactOutboundText(text: string, channel: string): Promise<{ readonly text: string }>;
     }>("secretary");
@@ -1117,7 +1144,7 @@ export class NotificationService {
       ? (await gate.redactOutboundText(rawBody, "notification")).text
       : rawBody;
     return Promise.all(
-      targetChannels.map(async (channelId): Promise<NotificationChannelDelivery> => {
+      allowedTargets.map(async (channelId): Promise<NotificationChannelDelivery> => {
         const provider = this.channels.getProvider(channelId);
         if (!provider) {
           return {

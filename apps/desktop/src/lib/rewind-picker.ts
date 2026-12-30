@@ -12,6 +12,3 @@ export function onRewindPickerRequest(listener: () => void): () => void {
 export function requestRewindPicker(): void {
   for (const listener of listeners) listener();
 }
-
-/** Window in which a second Esc opens the picker after the first one showed the hint. */
-export const REWIND_DOUBLE_ESC_MS = 1500;

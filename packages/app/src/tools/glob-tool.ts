@@ -5,6 +5,10 @@ import { promisify } from "node:util";
 import type { Kernel } from "@mira/kernel";
 import type { ToolContext, ToolDefinition, ToolResult } from "@mira/tool-api";
 import { compilePathGlob } from "../path-glob.ts";
+import {
+  isGlobPatternConfinedForUntrusted,
+  isReadPathConfinedToWorktree,
+} from "../secretary/external-intake-guard.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -79,6 +83,23 @@ export async function executeGlobTool(
   const patterns = splitSemi(rawPattern);
   const rawPaths = typeof args.path === "string" ? splitSemi(args.path) : [];
   const searchPaths = rawPaths.length > 0 ? rawPaths : ["."];
+  if (ctx?.metadata?.untrustedOrigin === true) {
+    if (patterns.length === 0 || patterns.some((p) => !isGlobPatternConfinedForUntrusted(p))) {
+      return {
+        content: [{ type: "text", text: "Glob pattern escapes this session's worktree." }],
+        isError: true,
+      };
+    }
+    for (const sp of searchPaths) {
+      const confined = isReadPathConfinedToWorktree(baseDir, sp);
+      if (!confined.ok) {
+        return {
+          content: [{ type: "text", text: confined.reason }],
+          isError: true,
+        };
+      }
+    }
+  }
   const hidden = args.hidden === true;
   const gitignore = args.gitignore !== false;
   const limit =
@@ -90,12 +111,13 @@ export async function executeGlobTool(
   let sortedByRg = false;
   try {
     const rgArgs = ["--files", "--color=never", "--sortr=modified"];
+    if (ctx?.metadata?.untrustedOrigin === true) rgArgs.push("--no-config");
     if (hidden) rgArgs.push("--hidden", "-g", "!.git/**");
     if (!gitignore) rgArgs.push("--no-ignore");
     for (const pat of patterns) {
       rgArgs.push("-g", pat);
     }
-    rgArgs.push(...searchPaths);
+    rgArgs.push("--", ...searchPaths);
 
     const { stdout } = await execFileAsync("rg", rgArgs, {
       cwd: baseDir,

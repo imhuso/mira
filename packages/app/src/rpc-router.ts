@@ -67,6 +67,7 @@ import { PluginUpdateWatcher } from "./plugin-watcher.ts";
 import { PRIVACY_SERVICE_NAME, PrivacyService } from "./privacy/privacy-service.ts";
 import { resolvePrivacyConfig } from "./config/config-schema.ts";
 import { PerfService } from "./perf-service.ts";
+import { DebugLogService } from "./debug-log-service.ts";
 import {
   HEAVY_TASKS_SERVICE_NAME,
   HeavyTaskService,
@@ -122,6 +123,7 @@ import { registerModelRpcCommands } from "./rpc/model-rpc.ts";
 import { isRecord } from "./rpc/params.ts";
 import { registerPluginRpcCommands } from "./rpc/plugin-rpc.ts";
 import { registerPerfRpcCommands } from "./rpc/perf-rpc.ts";
+import { registerDebugLogRpcCommands } from "./rpc/debug-log-rpc.ts";
 import { registerHeavyTasksRpcCommands } from "./rpc/heavy-tasks-rpc.ts";
 import { registerPowerRpcCommands } from "./rpc/power-rpc.ts";
 import { registerAutostartRpcCommands } from "./rpc/autostart-rpc.ts";
@@ -231,6 +233,7 @@ export class CoreRpcRouter {
   readonly power: PowerService;
   readonly autostart: AutostartService;
   readonly perf: PerfService;
+  readonly debugLog: DebugLogService;
   readonly heavyTasks: HeavyTaskService;
   readonly openIn: OpenInService;
   readonly githubApp: GithubAppService;
@@ -826,6 +829,7 @@ export class CoreRpcRouter {
     if (!options?.headless) {
       this.pluginWatcher.start();
     }
+    this.debugLog = new DebugLogService(kernel);
     this.perf =
       kernel.services.tryGet<PerfService>("perf") ??
       new PerfService(kernel, {
@@ -1078,6 +1082,7 @@ export class CoreRpcRouter {
       power: this.power,
       autostart: this.autostart,
       perf: this.perf,
+      debugLog: this.debugLog,
       heavyTasks: this.heavyTasks,
       openIn: this.openIn,
       githubApp: this.githubApp,
@@ -1218,6 +1223,7 @@ export class CoreRpcRouter {
     registerPowerRpcCommands(ctx);
     registerAutostartRpcCommands(ctx);
     registerPerfRpcCommands(ctx);
+    registerDebugLogRpcCommands(ctx);
     registerHeavyTasksRpcCommands(ctx);
     registerCliRpcCommands(ctx);
     registerDaemonRpcCommands(ctx);
@@ -1615,6 +1621,7 @@ export class CoreRpcRouter {
     this.autostart.dispose();
     await this.power.dispose();
     this.perf.dispose();
+    this.debugLog.dispose();
     this.autopilot.dispose();
     this.automations.dispose();
     this.status.dispose();
@@ -1652,9 +1659,20 @@ export class CoreRpcRouter {
     ) {
       this.autopilot.assertExternalStartAllowed(params.cwd);
     }
-    const result = await this.callerStorage.run(effectiveCaller, () =>
-      cmd.handler(params ?? {}, effectiveCaller),
-    );
+    const startedAt = Date.now();
+    let result: unknown;
+    try {
+      result = await this.callerStorage.run(effectiveCaller, () =>
+        cmd.handler(params ?? {}, effectiveCaller),
+      );
+    } catch (err: unknown) {
+      this.debugLog.recordCommand(method, params, startedAt, err);
+      throw err;
+    }
+    // Queries only read and are polled, so only their failures are of interest.
+    if (cmd.kind === "command" && method !== "debugLog.record") {
+      this.debugLog.recordCommand(method, params, startedAt);
+    }
     return this.attachAutopilotSuggestion(method, params, result);
   }
 

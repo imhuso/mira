@@ -135,6 +135,8 @@ export async function startCore(
       agyMod,
       sqliteMod,
       launchdMod,
+      sandboxApiMod,
+      sandboxMod,
       wsMod,
     ] = await Promise.all([
       import("@mira/app"),
@@ -150,6 +152,8 @@ export async function startCore(
       options.supervisor
         ? Promise.resolve(null)
         : import("@mira/supervisor-launchd"),
+      import("@mira/sandbox-api"),
+      import("@mira/sandbox-macos"),
       options.listen ? import("./ws-server.ts") : Promise.resolve(null),
     ]);
 
@@ -278,6 +282,13 @@ export async function startCore(
   const supervisor =
     options.supervisor ?? launchdMod!.createLaunchdSupervisor();
   kernel.services.register("supervisor", supervisor);
+
+  const sandbox = sandboxMod.createMacosSandboxProvider();
+  kernel.contributions.add(
+    sandboxApiMod.SANDBOX_PROVIDER_POINT,
+    sandbox,
+    `sandbox-${sandbox.id}`,
+  );
 
   const models = new ModelService(kernel, {
     ...(options.miraConfigPath

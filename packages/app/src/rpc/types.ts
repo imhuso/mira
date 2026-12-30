@@ -28,6 +28,7 @@ import type { ModelService } from "../model-service.ts";
 import type { NotificationService } from "../notification-service.ts";
 import type { PluginUpdateWatcher } from "../plugin-watcher.ts";
 import type { PerfService } from "../perf-service.ts";
+import type { DebugLogService } from "../debug-log-service.ts";
 import type { OpenInService } from "../open-in-service.ts";
 import type { PowerService } from "../power/power-service.ts";
 import type { CliShimService } from "../cli-shim-service.ts";
@@ -145,6 +146,7 @@ export interface RpcContext {
   readonly power: PowerService;
   readonly autostart: AutostartService;
   readonly perf: PerfService;
+  readonly debugLog: DebugLogService;
   readonly heavyTasks: HeavyTaskService;
   readonly openIn: OpenInService;
   readonly githubApp: GithubAppService;

@@ -4,6 +4,7 @@ import { type ReactNode, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
+import { useCommandAllowed, useCommandAvailable } from "../../lib/use-command-allowed.ts";
 import { useDisclosurePresence } from "../../lib/use-ui-motion.ts";
 import {
   AUTOPILOT_BATCH_SIZE_WARN_ABOVE,
@@ -32,6 +33,7 @@ import {
   formatAutopilotDriverLabel,
   formatAutopilotProgress,
 } from "./autopilot-helpers.ts";
+import { useHostingEntryStore } from "../hosting/entry/hosting-entry-store.ts";
 import { HostingDeliveryCounts } from "../hosting/panel/HostingDeliveryCounts.tsx";
 import {
   AutopilotBatchSizeInput,
@@ -421,6 +423,88 @@ function AutopilotScopeRow({
   );
 }
 
+/** Starts a stopped run again over the whole board, as it was set up or after adjusting. */
+function AutopilotContinueBar({
+  status,
+  projectPath,
+  busy,
+  onAdjust,
+}: {
+  readonly status: AutopilotStatusView;
+  readonly projectPath: string;
+  readonly busy: boolean;
+  readonly onAdjust: () => void;
+}) {
+  const { t } = useTranslation();
+  const start = useAutopilotStore((s) => s.start);
+  const openStart = useHostingEntryStore((s) => s.open);
+  const connected = useSessionStore((s) => s.connectionState === "connected");
+  const allowed = useCommandAllowed("autopilot.start");
+  const canStartIssue = useCommandAvailable("issue.start");
+  const driverUnavailable = useAutopilotDriverUnavailable(status.driver?.id);
+  if (!allowed) return null;
+  const { batchSize, mode, driver } = status;
+
+  const resume = async () => {
+    try {
+      await start(projectPath, {
+        batchSize,
+        mode,
+        async: true,
+        ...(driver ? { driver: driver.id, driverLabel: driver.label } : {}),
+        ...(status.confirmBatches ? { confirmBatches: true } : {}),
+      });
+    } catch (err) {
+      toast.error(`${t("hosting.entry.startFailed")}: ${formatUserError(err, t)}`);
+    }
+  };
+
+  return (
+    <div
+      data-testid="autopilot-continue-bar"
+      className="mt-2.5 rounded-[8px] bg-[var(--surface)] px-3 py-2.5"
+    >
+      <p className="text-[11px] leading-4 text-[var(--fg-muted)]">
+        {t(canStartIssue ? "autopilot.panel.continueHint" : "autopilot.start.unavailable", {
+          size: batchSize,
+        })}
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          variant="primary"
+          className="touch-target"
+          disabled={busy || !connected || !canStartIssue}
+          onClick={() => void resume()}
+        >
+          {t("autopilot.panel.continueIntake")}
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          className="touch-target"
+          disabled={busy || !connected || !canStartIssue}
+          onClick={() => {
+            openStart({
+              mode: "full",
+              projectPath,
+              initial: {
+                batchSize,
+                mode,
+                confirmBatches: status.confirmBatches,
+                driver: driverUnavailable ? undefined : driver?.id,
+              },
+            });
+            onAdjust();
+          }}
+        >
+          {t("autopilot.panel.continueAdjust")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** Current run settings in one line; opens {@link AutopilotRunSettings}. */
 function AutopilotRunSettingsToggle({
   status,
@@ -651,6 +735,14 @@ export function AutopilotPanelHeader({
           status={status}
           projectPath={projectPath}
           busy={busy}
+        />
+      )}
+      {stopped && (
+        <AutopilotContinueBar
+          status={status}
+          projectPath={projectPath}
+          busy={busy}
+          onAdjust={onStopped}
         />
       )}
       {driverUnavailable && <AutopilotDriverUnavailableNotice className="mt-2.5" />}

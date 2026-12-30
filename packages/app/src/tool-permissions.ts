@@ -4140,7 +4140,7 @@ const MIRA_CREDENTIAL_REL_RE =
   /^(?:run\/|config\.ya?ml$|plugins\.ya?ml$|pi\/auth\.json$|state\.sqlite(?:-wal|-shm)?$|secretary\/|secrets\/)/i;
 const MIRA_HOME_ANCHORED_RE =
   /^(?:\/(?:Users|home)\/[^/]+|\/root)\/\.mira(?:-[\w-]+)?\/(.*)$/i;
-const MIRA_HOME_VAR_RE = /^\$\{?MIRA_HOME\}?\/+(.*)$/;
+const MIRA_HOME_VAR_RE = /^\$\{?MIRA_HOME\}?\/(.*)$/;
 
 function isMiraCredentialPath(trimmed: string, cwd?: string): boolean {
   const osHome = os.homedir().replace(/\\/g, "/").replace(/\/+$/, "");
@@ -4152,7 +4152,7 @@ function isMiraCredentialPath(trimmed: string, cwd?: string): boolean {
   // Handle unexpanded `$MIRA_HOME/...` (normalize relative segments like `../` and `//`)
   const varMatch = MIRA_HOME_VAR_RE.exec(trimmed);
   if (varMatch) {
-    const normRel = path.posix.normalize(varMatch[1]!).replace(/^\/+/, "");
+    const normRel = path.posix.normalize(varMatch[1]!.replace(/^\/+/, ""));
     if (!normRel.startsWith("..") && MIRA_CREDENTIAL_REL_RE.test(normRel)) {
       return true;
     }
@@ -6532,6 +6532,28 @@ function matchHardGateShellText(
 }
 
 /**
+ * Matches only the user's own hard-gate rules (works for MCP tools, non-shell tools, and shell text).
+ */
+export function matchCustomHardGate(
+  req: Pick<HardGateRequest, "toolName" | "input" | "customHardGates">,
+): HardGateMatch | null {
+  if (!req.customHardGates || req.customHardGates.length === 0) return null;
+  let serializedInput = extractShellPayload(req.input) ?? "";
+  if (!serializedInput) {
+    try {
+      serializedInput = JSON.stringify(req.input ?? {});
+    } catch {
+      serializedInput = "";
+    }
+  }
+  // User rules may target the PowerShell spelling as well as the translation.
+  if (shellDialect() === "powershell") {
+    serializedInput = [serializedInput, ...shellCommandsOf(req.input)].join("\n");
+  }
+  return matchCustomHardGateRules(req.toolName, serializedInput, req.customHardGates);
+}
+
+/**
  * Evaluates hard-gate rules against a tool call request.
  * Hard-gated operations ALWAYS require explicit human approval (when present)
  * or are deferred to the briefing/blocker queue (when away).
@@ -6577,29 +6599,9 @@ export function matchHardGate(req: HardGateRequest): HardGateMatch {
   // 2. Shell / exec command analysis
   const shellText = extractShellPayload(req.input);
 
-  // 2a. Project / global custom hard-gate rules (works for MCP tools, non-shell tools, and shell text)
-  if (req.customHardGates && req.customHardGates.length > 0) {
-    let serializedInput = shellText ?? "";
-    if (!serializedInput) {
-      try {
-        serializedInput = JSON.stringify(req.input ?? {});
-      } catch {
-        serializedInput = "";
-      }
-    }
-    // User rules may target the PowerShell spelling as well as the translation.
-    if (shellDialect() === "powershell") {
-      serializedInput = [serializedInput, ...shellCommandsOf(req.input)].join("\n");
-    }
-    const customMatch = matchCustomHardGateRules(
-      req.toolName,
-      serializedInput,
-      req.customHardGates,
-    );
-    if (customMatch) {
-      return customMatch;
-    }
-  }
+  // 2a. Project / global custom hard-gate rules
+  const customMatch = matchCustomHardGate(req);
+  if (customMatch) return customMatch;
 
   const match: HardGateMatch = shellText
     ? matchHardGateShellText(shellText, {

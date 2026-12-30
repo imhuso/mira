@@ -156,6 +156,9 @@ export function deriveEphemeralSessionId(affinityKey: string): string {
 registerBunOAuthFlows();
 setBedrockProviderModule(bedrockProviderModule);
 
+/** Headers read at once; one at a time, every file waits for several thread-pool round trips. */
+const SESSION_HEADER_SCAN_CONCURRENCY = 32;
+
 /**
  * Scans `sessionsDir` flat for a `*.jsonl` transcript whose session header ID
  * matches `sessionId`. Tries filenames containing `sessionId` first as a cheap
@@ -193,10 +196,12 @@ async function findSessionFileByHeaderId(
       return fullPath;
     }
   }
-  for (const fullPath of rest) {
-    const header = await readPiSessionHeader(fullPath);
-    if (header?.id === sessionId) {
-      return fullPath;
+  for (let start = 0; start < rest.length; start += SESSION_HEADER_SCAN_CONCURRENCY) {
+    const batch = rest.slice(start, start + SESSION_HEADER_SCAN_CONCURRENCY);
+    const headers = await Promise.all(batch.map(readPiSessionHeader));
+    const match = headers.findIndex((header) => header?.id === sessionId);
+    if (match !== -1) {
+      return batch[match];
     }
   }
   return undefined;
@@ -562,7 +567,7 @@ export function computePiToolModifiers(
   customTools?: readonly RuntimeSessionTool[],
   metadata?: Readonly<Record<string, unknown>>,
 ): string[] | undefined {
-  if (customTools !== undefined) {
+  if (customTools !== undefined || metadata?.untrustedOrigin === true) {
     return PI_DEFAULT_BUILTIN_TOOLS.map((builtin) => `-${builtin}`);
   }
   const isReadOnly = metadata?.readOnly === true;

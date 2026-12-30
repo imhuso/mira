@@ -38,6 +38,7 @@ import {
 } from "./rtk-service.ts";
 import { defaultOutputSpillStore } from "./spill-store.ts";
 import { killProcessGroup } from "../process-tree.ts";
+import { SANDBOX_SERVICE_NAME, SandboxService } from "../sandbox-service.ts";
 
 export const CORE_BASH_TOOL_PROVIDER_ID = "mira.core.bash";
 export const BASH_JOBS_CHANGED_TOPIC = "bash.jobs.changed";
@@ -1011,6 +1012,8 @@ export interface BashJobManagerOptions {
 export class BashJobManager {
   private readonly kernel?: Kernel;
   private readonly heavyTasksOverride?: HeavyTaskService;
+  /** Runs the commands of sessions seeded from untrusted content. */
+  readonly sandbox: SandboxService;
   private readonly jobs = new Map<string, InternalBashJob>();
   private readonly notificationListeners = new Set<BashJobNotificationHandler>();
   private readonly longForegroundHintMs: number;
@@ -1021,6 +1024,7 @@ export class BashJobManager {
   constructor(kernel?: Kernel, options?: BashJobManagerOptions) {
     this.kernel = kernel;
     this.heavyTasksOverride = options?.heavyTasks;
+    this.sandbox = new SandboxService(kernel);
     this.longForegroundHintMs =
       options?.longForegroundHintMs ?? LONG_FOREGROUND_BASH_HINT_SEC * 1000;
     this.maxBackgroundJobMs = options?.maxBackgroundJobMs ?? MAX_BACKGROUND_JOB_MS;
@@ -1415,6 +1419,7 @@ export class BashJobManager {
    * (called when a session or subagent is disposed).
    */
   disposeSessionJobs(sessionId: string): number {
+    this.sandbox.disposeSession(sessionId);
     let killed = 0;
     for (const job of this.jobs.values()) {
       if (
@@ -1434,10 +1439,52 @@ export class BashJobManager {
     return job.output;
   }
 
+  private async executeConfined(
+    args: Readonly<Record<string, unknown>>,
+    ctx: ToolContext,
+  ): Promise<ToolResult> {
+    const refuse = (text: string): ToolResult => ({
+      content: [{ type: "text", text }],
+      isError: true,
+    });
+    if (
+      (args.action !== undefined && args.action !== "run") ||
+      args.async === true ||
+      args.name !== undefined ||
+      args.notify !== undefined ||
+      args.ready !== undefined
+    ) {
+      return refuse(
+        "This session has no background jobs or services. Run one foreground command with `command` and `timeout`.",
+      );
+    }
+    const command = typeof args.command === "string" ? args.command : "";
+    if (!command.trim()) return refuse('Missing required parameter "command".');
+    const sessionId = ctx.metadata?.sessionId;
+    if (!ctx.cwd || typeof sessionId !== "string" || !sessionId) {
+      return refuse("This session cannot run commands: it has no working directory.");
+    }
+    const timeoutSec =
+      typeof args.timeout === "number" && args.timeout > 0
+        ? Math.min(args.timeout, MAX_BASH_TIMEOUT_SEC)
+        : DEFAULT_BASH_TIMEOUT_SEC;
+    return this.sandbox.run({
+      command,
+      cwd: ctx.cwd,
+      sessionId,
+      timeoutMs: timeoutSec * 1000,
+      headChars: BASH_INLINE_HEAD_CHARS,
+      tailChars: BASH_INLINE_TAIL_CHARS,
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
+      ...(ctx.report ? { report: ctx.report } : {}),
+    });
+  }
+
   async execute(
     args: Readonly<Record<string, unknown>>,
     ctx?: ToolContext,
   ): Promise<ToolResult> {
+    if (ctx?.metadata?.untrustedOrigin === true) return this.executeConfined(args, ctx);
     const action =
       typeof args.action === "string" ? args.action.toLowerCase() : "run";
     const sessionId =
@@ -2432,6 +2479,7 @@ export class BashJobManager {
   }
 
   disposeAll(): void {
+    this.sandbox.disposeAll();
     this.removeStatusContribution?.();
     this.removeStatusContribution = undefined;
     for (const job of this.jobs.values()) {
@@ -2507,6 +2555,7 @@ export function registerCoreBashTool(kernel: Kernel): BashJobManager {
   }
   const manager = new BashJobManager(kernel);
   kernel.services.register("bashJobs", manager, "core");
+  kernel.services.register(SANDBOX_SERVICE_NAME, manager.sandbox, "core");
   kernel.contributions.add(
     TOOL_EXTENSION_POINT,
     createCoreBashToolProvider(manager, kernel),

@@ -2758,6 +2758,9 @@ export function formatHumanOutput(result: unknown): string {
         return [
           `Channel: ${rec.channelId} (code binding, valid for 10 minutes)`,
           `Send in private chat: ${String(rec.command ?? `/start ${String(rec.code ?? "")}`)}`,
+          ...(typeof rec.groupCommand === "string" && rec.groupCommand
+            ? [`Send in group: ${rec.groupCommand}`]
+            : []),
         ].join("\n");
       }
       const lines = [

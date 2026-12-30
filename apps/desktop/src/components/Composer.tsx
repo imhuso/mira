@@ -1,5 +1,4 @@
 import { copyText } from "../lib/clipboard.ts";
-import type { UserAttachment } from "@mira/runtime-api";
 import { formatUserError } from "../lib/humanize-error.ts";
 import {
   ArrowUp,
@@ -75,7 +74,8 @@ import {
   onComposerDraftRequest,
   onComposerFocusRequest,
 } from "../lib/composer-focus.ts";
-import { REWIND_DOUBLE_ESC_MS, requestRewindPicker } from "../lib/rewind-picker.ts";
+import { createDoubleEsc, DOUBLE_ESC_MS } from "../lib/double-esc.ts";
+import { requestRewindPicker } from "../lib/rewind-picker.ts";
 import { sessionSupportsRewind } from "../store/session/turn-actions.ts";
 import { requestOpenDiff, requestOpenFile } from "../lib/diff-parser.ts";
 import { useIsCoarsePointer, useLayoutMode } from "../lib/layout-mode.ts";
@@ -95,6 +95,7 @@ import {
   readComposerDraft,
   reviveDraft,
   saveComposerDraft,
+  toComposerAttachments,
   updateDraft,
   useDraftList,
 } from "../lib/composer-drafts.ts";
@@ -115,6 +116,7 @@ import {
   type SessionSummary,
 } from "../store/session-store.ts";
 import { useSettingsStore } from "../store/settings-store.ts";
+import { recordDebug } from "../store/debug-log-store.ts";
 const AddMcpDialog = lazy(() =>
   import("./AddMcpDialog.tsx").then((m) => ({ default: m.AddMcpDialog })),
 );
@@ -254,24 +256,6 @@ export const Composer = memo(function Composer() {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<ComposerEditorHandle>(null);
 
-  const toComposerAttachments = (
-    items: readonly UserAttachment[] | undefined,
-  ): ComposerAttachmentItem[] => {
-    const restored: ComposerAttachmentItem[] = [];
-    for (const att of items ?? []) {
-      if (att.type !== "image" || !att.path) continue;
-      restored.push({
-        id: nextAttachmentId(),
-        status: "ready",
-        name: att.name ?? att.path.split("/").filter(Boolean).pop() ?? "image",
-        path: att.path,
-        ...(att.mimeType ? { mimeType: att.mimeType } : {}),
-        ...(att.size !== undefined ? { size: att.size } : {}),
-      });
-    }
-    return restored;
-  };
-
   useEffect(() => migrateLegacyExtras(draftScopeRef.current), []);
 
   useEffect(
@@ -305,14 +289,20 @@ export const Composer = memo(function Composer() {
         const draft =
           options?.append && current.trim()
             ? `${current.replace(/\s+$/, "")}\n\n${incoming}`
-            : incoming;
+            : options?.prepend
+              ? [incoming, current].filter((part) => part.trim()).join("\n\n")
+              : incoming;
         setText(draft);
         setCursorPos(draft.length);
         saveComposerDraft(draftScopeRef.current, draft);
         setDismissedTriggerKey(null);
         const restored = toComposerAttachments(draftAttachments);
         updateDraft(draftScopeRef.current, "attachments", (prev) =>
-          options?.append ? [...prev, ...restored] : restored,
+          options?.append
+            ? [...prev, ...restored]
+            : options?.prepend
+              ? [...restored, ...prev]
+              : restored,
         );
         requestAnimationFrame(() => {
           const el = editorRef.current;
@@ -570,14 +560,19 @@ export const Composer = memo(function Composer() {
   const activeSupportsRewind = useSessionStore((s) =>
     s.activeSessionId ? sessionSupportsRewind(s, s.activeSessionId) : false,
   );
-  // Esc Esc rewind: first Esc arms (shows hint) until this deadline; second Esc opens the picker.
-  const [rewindHint, setRewindHint] = useState<"armed" | "unsupported" | null>(null);
-  const rewindArmedUntilRef = useRef(0);
+  // Esc Esc: the first press shows a hint; the second stops the turn, or opens the rewind picker when idle.
+  const [escHint, setEscHint] = useState<"interrupt" | "rewind" | "unsupported" | null>(null);
+  const [doubleEsc] = useState(createDoubleEsc);
   useEffect(() => {
-    if (!rewindHint) return;
-    const timer = window.setTimeout(() => setRewindHint(null), REWIND_DOUBLE_ESC_MS);
+    if (!escHint) return;
+    const timer = window.setTimeout(() => setEscHint(null), DOUBLE_ESC_MS);
     return () => window.clearTimeout(timer);
-  }, [rewindHint]);
+  }, [escHint]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a hint is stale once the turn or thread changes.
+  useEffect(() => {
+    setEscHint(null);
+    doubleEsc.reset();
+  }, [isRunning, activeSessionId, doubleEsc]);
   const [todoItems, setTodoItems] = useState<readonly ToolProgressTodoItem[]>([]);
   const [todoLiveSeq, setTodoLiveSeq] = useState(0);
   const [promptSubmitSeq, setPromptSubmitSeq] = useState(0);
@@ -2348,38 +2343,39 @@ export const Composer = memo(function Composer() {
       submit("auto");
       return true;
     }
-    if (e.key === "Escape" && isRunning && !activePendingApproval && !dockedApproval) {
-      e.preventDefault();
-      void abortOrRetract();
-      return true;
-    }
     if (
       e.key === "Escape" &&
-      !isRunning &&
       !activePendingApproval &&
       !dockedApproval &&
-      !isEmpty &&
-      text.length === 0 &&
-      attachments.length === 0 &&
-      quotes.length === 0 &&
       !modelPickerOpen &&
       !trayMoreOpen &&
       !addMcpOpen
     ) {
+      const canRewind =
+        !isEmpty && text.length === 0 && attachments.length === 0 && quotes.length === 0;
+      if (!isRunning && !canRewind) return false;
       e.preventDefault();
-      if (!activeSupportsRewind) {
-        setRewindHint("unsupported");
+      // Holding the key down is one press.
+      if (e.repeat) return true;
+      if (!isRunning && !activeSupportsRewind) {
+        setEscHint("unsupported");
         return true;
       }
-      const now = Date.now();
-      if (now < rewindArmedUntilRef.current) {
-        rewindArmedUntilRef.current = 0;
-        setRewindHint(null);
-        requestRewindPicker();
-      } else {
-        rewindArmedUntilRef.current = now + REWIND_DOUBLE_ESC_MS;
-        setRewindHint("armed");
+      const action = isRunning ? "interrupt" : "rewind";
+      const confirmed = doubleEsc.press(action, Date.now());
+      recordDebug("composer.esc", {
+        action,
+        confirmed,
+        sessionId: activeSessionId,
+        queued: queuedPrompts.length,
+      });
+      if (!confirmed) {
+        setEscHint(action);
+        return true;
       }
+      setEscHint(null);
+      if (isRunning) void abortOrRetract();
+      else requestRewindPicker();
       return true;
     }
     return false;
@@ -2637,14 +2633,12 @@ export const Composer = memo(function Composer() {
           cwd={cwdPath}
           onStop={() => void abortActive()}
         />
-        {rewindHint && (
+        {escHint && (
           <div
             role="status"
             className="ui-fade-up pointer-events-none mb-1.5 text-center text-[11.5px] text-[var(--fg-subtle)]"
           >
-            {rewindHint === "armed"
-              ? t("composer.rewindHint.armed")
-              : t("composer.rewindHint.unsupported")}
+            {t(`composer.escHint.${escHint}`)}
           </div>
         )}
 

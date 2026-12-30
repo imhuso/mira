@@ -1,6 +1,6 @@
 {
   "name": "@mira/cli",
-  "version": "0.1.39",
+  "version": "0.1.40",
   "private": true,
   "type": "module",
   "bin": {
@@ -24,6 +24,8 @@
     "@mira/runtime-api": "workspace:*",
     "@mira/runtime-dim": "workspace:*",
     "@mira/runtime-pi": "workspace:*",
+    "@mira/sandbox-api": "workspace:*",
+    "@mira/sandbox-macos": "workspace:*",
     "@mira/store-api": "workspace:*",
     "@mira/store-sqlite": "workspace:*",
     "@mira/supervisor-api": "workspace:*",
@@ -32,6 +34,7 @@
     "ws": "^8.23.4"
   },
   "devDependencies": {
+    "@mira/tool-api": "workspace:*",
     "@types/ws": "^8.5.14"
   }
 }

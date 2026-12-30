@@ -61,6 +61,9 @@ export function RollbackConfirmDialog({
           {trimmedPreview}
         </p>
       )}
+      <p className="mt-3 text-[11.5px] leading-[16px] text-[var(--fg-subtle)]">
+        {t("stream.rollbackConfirm.stopsWork")}
+      </p>
       {showRestoreFiles && (
         <div className="mt-3.5 border-t border-[var(--border)] pt-3">
           <label className="flex cursor-pointer items-center justify-between gap-3">

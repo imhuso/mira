@@ -2163,6 +2163,8 @@ export class WorkspaceCapabilityService {
     readonly runtimeId?: string;
     readonly model?: ModelRef;
     readonly sessionId?: string;
+    /** The tools the session is actually given; limits the list to exactly these. */
+    readonly delivered?: readonly RuntimeSessionTool[];
   }): Promise<
     readonly {
       readonly name: string;
@@ -2177,9 +2179,10 @@ export class WorkspaceCapabilityService {
     }[]
   > {
     const disabled = this.getDisabledTools(options?.cwd);
-    const providers = this.kernel.contributions.getAll<ToolProvider>(
+    const providers = this.kernel.contributions.getEntries<ToolProvider>(
       TOOL_EXTENSION_POINT,
     );
+    const undescribed = new Set(options?.delivered);
     const listCtx: ToolListContext = {
       ...(options?.cwd ? { cwd: options.cwd } : {}),
       ...(options?.runtimeId ? { runtimeId: options.runtimeId } : {}),
@@ -2198,7 +2201,7 @@ export class WorkspaceCapabilityService {
       readonly display?: ToolDisplayMetadata;
     }[] = [];
 
-    for (const provider of providers) {
+    for (const { owner, item: provider } of providers) {
       let defs: readonly ToolDefinition[];
       try {
         defs = await provider.listTools(listCtx);
@@ -2208,8 +2211,15 @@ export class WorkspaceCapabilityService {
       const source: "core" | "plugin" = provider.id.startsWith("mira.core.")
         ? "core"
         : "plugin";
+      const origin = owner === "core" ? "core" : "plugin";
       for (const def of defs) {
+        const given = options?.delivered?.find(
+          (tool) => tool.name === def.name && tool.origin === origin,
+        );
+        if (options?.delivered && !given) continue;
+        if (given) undescribed.delete(given);
         const isEnabled = !disabled.has(def.name.trim().toLowerCase());
+        const description = given?.description ?? def.description;
         const toolClass =
           typeof def.toolClass === "string"
             ? def.toolClass
@@ -2223,14 +2233,27 @@ export class WorkspaceCapabilityService {
           enabled: isEnabled,
           ...(def.variant ? { variant: def.variant } : {}),
           ...(toolClass ? { toolClass } : {}),
-          ...(def.description ? { description: def.description } : {}),
+          ...(description ? { description } : {}),
           ...(def.annotations?.title ? { title: def.annotations.title } : {}),
           ...(def.display ? { display: def.display } : {}),
         });
       }
     }
 
-    if (options?.cwd) {
+    // Tools built for the session itself, without a provider.
+    for (const tool of undescribed) {
+      entries.push({
+        name: tool.name,
+        source: tool.origin === "plugin" ? "plugin" : "core",
+        providerId: "session",
+        enabled: true,
+        ...(typeof tool.toolClass === "string" ? { toolClass: tool.toolClass } : {}),
+        ...(tool.description ? { description: tool.description } : {}),
+        ...(tool.label ? { title: tool.label } : {}),
+      });
+    }
+
+    if (options?.cwd && !options.delivered) {
       const mcpServers = this.listMcpServers(options.cwd).filter(
         (s) => s.enabled && s.trustState !== "untrusted",
       );
@@ -2257,15 +2280,15 @@ export class WorkspaceCapabilityService {
     listCtx?: ToolListContext,
   ): Promise<RuntimeSessionTool[]> {
     const disabled = this.getDisabledTools(listCtx?.cwd);
-    const providers = this.kernel.contributions.getAll<ToolProvider>(
+    const providers = this.kernel.contributions.getEntries<ToolProvider>(
       TOOL_EXTENSION_POINT,
     );
     const tools: RuntimeSessionTool[] = [];
 
     const providerDefs = await Promise.all(
-      providers.map(async (provider) => {
+      providers.map(async ({ owner, item: provider }) => {
         try {
-          return { provider, defs: await provider.listTools(listCtx) };
+          return { owner, provider, defs: await provider.listTools(listCtx) };
         } catch (err) {
           console.warn(
             `[capabilities] ToolProvider "${provider.id}" listTools() failed; skipping`,
@@ -2278,7 +2301,7 @@ export class WorkspaceCapabilityService {
 
     for (const entry of providerDefs) {
       if (!entry) continue;
-      const { provider, defs } = entry;
+      const { owner, provider, defs } = entry;
 
       for (const def of defs) {
         if (disabled.has(def.name.trim().toLowerCase())) {
@@ -2286,6 +2309,7 @@ export class WorkspaceCapabilityService {
         }
         tools.push({
           name: def.name,
+          origin: owner === "core" ? "core" : "plugin",
           label: def.annotations?.title ?? def.name,
           description: def.description,
           inputSchema: def.inputSchema,
@@ -2334,8 +2358,13 @@ export class WorkspaceCapabilityService {
                   ...(ctx?.cwd ? { cwd: ctx.cwd } : {}),
                   ...(ctx?.signal ? { signal: ctx.signal } : {}),
                   ...(ctx?.report ? { report: ctx.report } : {}),
-                  ...(ctx?.sessionId
-                    ? { metadata: { sessionId: ctx.sessionId } }
+                  ...(ctx?.metadata || ctx?.sessionId
+                    ? {
+                        metadata: {
+                          ...(ctx?.metadata ?? {}),
+                          ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
+                        },
+                      }
                     : {}),
                 },
               );

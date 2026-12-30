@@ -19,6 +19,7 @@ import { openExternalUrl } from "../../lib/project-actions.ts";
 import { useDelayedLoading } from "../../lib/use-ui-motion.ts";
 import { DESKTOP_UI_VERSION as DESKTOP_VERSION } from "../../store/daemon-store.ts";
 import { usePerfStore } from "../../store/perf-store.ts";
+import { useDebugLogStore } from "../../store/debug-log-store.ts";
 import { getCoreClient, useSessionStore } from "../../store/session-store.ts";
 import { useSettingsStore } from "../../store/settings-store.ts";
 import { toast } from "../../store/toast-store.ts";
@@ -34,6 +35,7 @@ import { StatusDot } from "../ui/status-dot.tsx";
 import { Switch } from "../ui/switch.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
 import { LicensesDialog } from "./LicensesDialog.tsx";
+import { SettingsRow } from "./settings-layout.tsx";
 
 type ConfigLayer = "default" | "compat" | "global" | "project" | "local";
 type ConfigDiagnosticCategory = "deprecated" | "unknown" | "invalid" | "scope";
@@ -277,6 +279,8 @@ export function AboutSettingsTab() {
   const perfEnabled = usePerfStore((s) => s.config.enabled);
   const updatePerfConfig = usePerfStore((s) => s.updateConfig);
   const [copyingSnapshot, setCopyingSnapshot] = useState(false);
+  const debugLogEnabled = useDebugLogStore((s) => s.enabled);
+  const debugLogCount = useDebugLogStore((s) => s.count);
 
   const handleCopyPerfSnapshot = useCallback(async () => {
     if (connectionState !== "connected" || copyingSnapshot) return;
@@ -562,7 +566,7 @@ export function AboutSettingsTab() {
     [t],
   );
 
-  const handleCopyDiagnostics = useCallback(() => {
+  const buildDiagnostics = useCallback(() => {
     const runtimeLabel =
       activeRuntime?.label ?? runtimeId ?? "unavailable";
     const runtimeVer = activeRuntime?.version
@@ -579,7 +583,7 @@ export function AboutSettingsTab() {
               ? "ok"
               : `${doctorResult.issues.length} issue(s)`;
 
-    const summary = [
+    return [
       `Mira Desktop: v${DESKTOP_VERSION} (${shellLabel})`,
       `Platform: ${detectPlatformLabel()}`,
       `Core: ${connectionState}${apiVersion ? ` (API ${apiVersion})` : ""}`,
@@ -588,8 +592,6 @@ export function AboutSettingsTab() {
       `Fonts: UI=${fontFamily}, Code=${codeFontFamily}`,
       `Config Health: ${healthText}`,
     ].join("\n");
-
-    copyTextWithToast(summary);
   }, [
     activeRuntime,
     runtimeId,
@@ -602,8 +604,19 @@ export function AboutSettingsTab() {
     theme,
     fontFamily,
     codeFontFamily,
-    copyTextWithToast,
   ]);
+
+  const handleCopyDebugLog = async () => {
+    try {
+      const { text } = await getCoreClient().query<Record<string, never>, { text: string }>({
+        name: "debugLog.show",
+        params: {},
+      });
+      copyTextWithToast(`${buildDiagnostics()}\n\n${text}`);
+    } catch (err: unknown) {
+      toast.error(formatUserError(err, t));
+    }
+  };
 
   const [licensesOpen, setLicensesOpen] = useState(false);
 
@@ -638,7 +651,7 @@ export function AboutSettingsTab() {
             <Button
               variant="secondary"
               size="sm"
-              onClick={handleCopyDiagnostics}
+              onClick={() => copyTextWithToast(buildDiagnostics())}
               className="shrink-0"
             >
               <Copy className="size-3.5" strokeWidth={1.5} />
@@ -1074,6 +1087,36 @@ export function AboutSettingsTab() {
               />
             </div>
           </div>
+          <SettingsRow
+            title={t("settings.about.debugLogLabel")}
+            hint={
+              debugLogEnabled
+                ? t("settings.about.debugLogOnHint")
+                : t("settings.about.debugLogHint")
+            }
+          >
+            {(debugLogEnabled || debugLogCount > 0) && (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={connectionState !== "connected"}
+                onClick={() => void handleCopyDebugLog()}
+              >
+                {t("settings.about.debugLogCopy")}
+              </Button>
+            )}
+            <Switch
+              checked={debugLogEnabled}
+              disabled={connectionState !== "connected"}
+              onCheckedChange={(checked) => {
+                void useDebugLogStore
+                  .getState()
+                  .setEnabled(checked)
+                  .catch((err: unknown) => toast.error(formatUserError(err, t)));
+              }}
+              aria-label={t("settings.about.debugLogLabel")}
+            />
+          </SettingsRow>
         </div>
       </section>
 

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { useCommandAllowed } from "../../../lib/use-command-allowed.ts";
+import type { AutopilotMode } from "../../../store/autopilot-store.ts";
 import { isDraftSessionId, useSessionStore } from "../../../store/session-store.ts";
 
 export type HostingMode = "standard" | "full";
@@ -8,6 +9,13 @@ export interface HostingStartRequest {
   readonly mode: HostingMode;
   /** Project the flow was opened from; defaults to the active project. */
   readonly projectPath?: string;
+  /** Full-hosting settings to begin with instead of the defaults. */
+  readonly initial?: {
+    readonly batchSize: number;
+    readonly mode: AutopilotMode;
+    readonly confirmBatches?: boolean;
+    readonly driver?: string;
+  };
 }
 
 interface HostingEntryState {

@@ -1331,7 +1331,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     tab: "remote",
     sectionKey: "settings.remote.imSection",
     labelKey: "settings.remote.imSection",
-    keywords: ["telegram", "wechat", "weixin", "bot", "qr", "im", "chat", "微信", "扫码绑定", "远程控制", "私聊"],
+    keywords: ["telegram", "wechat", "weixin", "bot", "qr", "im", "chat", "微信", "扫码绑定", "远程控制", "私聊", "群聊", "group"],
   },
   {
     id: "remoteControl.approval",
@@ -1353,7 +1353,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     tab: "about",
     labelKey: "settings.about.diagnosticsSection",
     labelDefault: "运行诊断与性能监控",
-    keywords: ["perf", "performance", "fps", "memory", "cpu", "hud", "latency", "性能", "帧率", "内存", "诊断"],
+    keywords: ["perf", "performance", "fps", "memory", "cpu", "hud", "latency", "debug", "log", "性能", "帧率", "内存", "诊断", "调试", "日志"],
   },
 ];
 

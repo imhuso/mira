@@ -29,6 +29,7 @@ import { useDaemonStore } from "../daemon-store.ts";
 import { useUpdateStore } from "../update-store.ts";
 import { useSecretaryStore } from "../secretary-store.ts";
 import { usePerfStore } from "../perf-store.ts";
+import { useDebugLogStore } from "../debug-log-store.ts";
 import { useSettingsStore } from "../settings-store.ts";
 import { type TopbarLayout, useTopbarStore } from "../topbar-store.ts";
 import {
@@ -549,6 +550,7 @@ export async function hydrateFromCore(
   void useDaemonStore.getState().fetchDaemon();
   void useUpdateStore.getState().fetchUpdate();
   void usePerfStore.getState().fetchConfig();
+  void useDebugLogStore.getState().fetch();
 
   // Sync registered workspaces between Core (SQLite / CLI) and Desktop sidebar.
   void client
