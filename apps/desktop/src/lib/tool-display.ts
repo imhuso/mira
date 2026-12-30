@@ -1034,15 +1034,25 @@ export interface ReadImageInfo {
 const READ_IMAGE_RE = /^\[(.+)\] Image file \((image\/(?:png|jpeg|gif|webp|bmp|avif|x-icon|tiff)), (\d+) bytes\)\.$/;
 const RASTER_PATH_RE = /\.(?:png|jpe?g|gif|webp|bmp|avif|ico|tiff?)$/i;
 
-/** Detects a successful raster image `read` from its output. */
+// Core stores large outputs as JSON cut in the middle of the image data, so it cannot be parsed whole.
+const STORED_IMAGE_OUTPUT_RE =
+  /^\{"content":\[\{"type":"text","text":("(?:[^"\\]|\\.)*")\},\{"type":"image",/;
+
+/** Detects a successful raster image `read` from its live or stored output. */
 export function extractReadImage(output: unknown): ReadImageInfo | null {
-  const match = READ_IMAGE_RE.exec(extractToolOutput(output, "read").text);
+  const storedText =
+    typeof output === "string" ? STORED_IMAGE_OUTPUT_RE.exec(output)?.[1] : undefined;
+  const text = storedText
+    ? (JSON.parse(storedText) as string)
+    : extractToolOutput(output, "read").text;
+  const match = READ_IMAGE_RE.exec(text);
   if (!match) return null;
   const [, path, mimeType, size] = match;
   const hasImageBlock =
-    isRecord(output) &&
-    Array.isArray(output.content) &&
-    output.content.some((block) => isRecord(block) && block.type === "image");
+    storedText !== undefined ||
+    (isRecord(output) &&
+      Array.isArray(output.content) &&
+      output.content.some((block) => isRecord(block) && block.type === "image"));
   if (!hasImageBlock && !RASTER_PATH_RE.test(path!)) return null;
   return { path: path!, mimeType: mimeType!, size: Number(size) };
 }

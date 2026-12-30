@@ -700,6 +700,7 @@
     "tooLarge": "图片太大，无法上传",
     "imageFallbackName": "图片",
     "previewAria": "查看图片 {{name}}",
+    "viewAllAria": "查看全部 {{count}} 张图片",
     "removeAria": "移除图片 {{name}}",
     "loadFailed": "无法读取此图片",
     "missingFile": "原图片文件已移动或删除",

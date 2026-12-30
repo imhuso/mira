@@ -700,6 +700,7 @@
     "tooLarge": "This image is too large to upload",
     "imageFallbackName": "Image",
     "previewAria": "Preview image {{name}}",
+    "viewAllAria": "View all {{count}} images",
     "removeAria": "Remove image {{name}}",
     "loadFailed": "Could not load image",
     "missingFile": "Original image file was moved or deleted",
