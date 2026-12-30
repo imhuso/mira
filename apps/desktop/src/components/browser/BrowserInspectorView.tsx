@@ -1738,6 +1738,7 @@ export function BrowserInspectorView({
           controlState={activeTab.controlState}
           canControl={canControl}
           canHandBack={Boolean(activeTab.ownerSessionId)}
+          isolatedFromProfile={activeTab.isolatedFromProfile}
           profile={
             activeTab.contextKind === "ephemeral"
               ? t("browser.temporaryEnvironment")

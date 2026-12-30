@@ -86,6 +86,27 @@ describe("browser panel", () => {
     );
   });
 
+  it.each([
+    ["work", "browser.isolatedSignedOutStatus", "browser.isolatedSignedOutDetail"],
+    ["ephemeral", "browser.isolatedStatus", "browser.isolatedDetail"],
+    [undefined, "browser.userInControl", null],
+  ])("explains a tab isolated from %s", (isolatedFromProfile, status, detail) => {
+    render(
+      <BrowserControlBar
+        controlState="manual"
+        canControl
+        canHandBack
+        profile="browser.temporaryEnvironment"
+        profileKind="Temporary"
+        isolatedFromProfile={isolatedFromProfile}
+        busy={null}
+        onTakeover={() => {}}
+        onResume={() => {}}
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toBe(`${status}${detail ?? ""}`);
+  });
+
   it("animates nothing when reduced motion is requested", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
     const { container } = render(

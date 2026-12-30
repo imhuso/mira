@@ -12,6 +12,7 @@ export function BrowserControlBar({
   canHandBack,
   profile,
   profileKind,
+  isolatedFromProfile,
   busy,
   onTakeover,
   onResume,
@@ -25,6 +26,8 @@ export function BrowserControlBar({
   readonly profile: string;
   /** Already translated; only shown in the full description. */
   readonly profileKind: string;
+  /** Set when the tab was moved off this profile into a temporary environment. */
+  readonly isolatedFromProfile?: string | undefined;
   readonly busy: string | null;
   readonly onTakeover: () => void;
   readonly onResume: () => void;
@@ -52,6 +55,16 @@ export function BrowserControlBar({
             ] as const);
   const buttonClass = "h-7 shrink-0 whitespace-nowrap rounded-full px-2.5 text-[11.5px]";
   const profileDetail = `${t("browser.profileBadgeLabel")}: ${profile} (${profileKind})`;
+  // "ephemeral" means the previous profile is unknown, so no sign-in is mentioned.
+  const isolation =
+    isolatedFromProfile === undefined
+      ? null
+      : isolatedFromProfile === "ephemeral"
+        ? { status: t("browser.isolatedStatus"), detail: t("browser.isolatedDetail") }
+        : {
+            status: t("browser.isolatedSignedOutStatus"),
+            detail: t("browser.isolatedSignedOutDetail", { profile: isolatedFromProfile }),
+          };
 
   return (
     <div
@@ -59,9 +72,10 @@ export function BrowserControlBar({
       className="@container relative flex h-[41px] shrink-0 items-center gap-2 border-t border-[var(--border)] px-3"
     >
       <Icon className={`size-3.5 shrink-0 @max-[340px]:hidden ${tone}`} strokeWidth={1.5} />
-      <Tooltip content={`${status} · ${profileDetail}`} side="top">
+      <Tooltip content={isolation?.detail ?? `${status} · ${profileDetail}`} side="top">
         <span role="status" className="min-w-0 truncate text-[12px] text-[var(--fg)]">
-          {status}
+          {isolation && controlState === "manual" ? isolation.status : status}
+          {isolation && <span className="sr-only">{isolation.detail}</span>}
         </span>
       </Tooltip>
       {/* The name truncates first; once under 3rem it wraps onto the clipped second line. */}
