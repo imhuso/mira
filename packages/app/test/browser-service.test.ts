@@ -1148,6 +1148,40 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     ).rejects.toThrow(/in use by another session/);
   }, 60_000);
 
+  it("opens a profile for sign-in even when its page is unreachable, and returns to the open tab next time", async () => {
+    const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
+    if (!chromeBin) return;
+    const port = await startLocalHttpServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("<html><body><h1>Sign in</h1></body></html>");
+    });
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+      getBinary: () => chromeBin,
+    });
+    services.push(svc);
+    svc.profiles.createProfile({ name: "buyer", scope: "project", projectCwd: projectDir });
+    const login = (url?: string) =>
+      svc.openProfileForHumanLogin({ profileName: "buyer", projectCwd: projectDir, url });
+
+    const first = await login("https://sign-in.invalid/");
+    expect(first.tab.controlState).toBe("manual");
+    expect(first.tab.activeStep).toBeUndefined();
+
+    const url = `http://127.0.0.1:${port}/`;
+    const second = await login(url);
+    expect(second.tab.id).toBe(first.tab.id);
+    expect(second.tab.url).toBe(url);
+
+    const third = await login();
+    expect(third.tab.id).toBe(first.tab.id);
+    expect(third.tab.url).toBe(url);
+
+    await svc.closeTab(first.tab.id);
+    expect((await login()).tab.url).toBe("about:blank");
+  }, 60_000);
+
   it("drags with the held button, waits for the pointer only while watched, and reports the site icon", async () => {
     const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
     if (!chromeBin) return;

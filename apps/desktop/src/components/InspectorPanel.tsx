@@ -134,6 +134,7 @@ export type InspectorTab =
   | `skill:${string}`;
 
 export function resolveInitialInspectorTab(options: {
+  readonly browserOpenRequestNonce?: number;
   readonly openPluginPageId?: string | null;
   readonly pluginPageRequestNonce?: number;
   readonly issuesRequestNonce?: number;
@@ -156,6 +157,9 @@ export function resolveInitialInspectorTab(options: {
   }
   if (options.openFileRequest) {
     return `file:${toWorkspaceRelativePath(options.openFileRequest.path, options.effectiveCwd)}`;
+  }
+  if ((options.browserOpenRequestNonce ?? 0) > 0) {
+    return "browser";
   }
   return "activity";
 }
@@ -494,6 +498,7 @@ export const InspectorPanel = memo(function InspectorPanel({
   const [taskUsage, setTaskUsage] = useState<TaskUsage | null>(null);
   const [tab, setTab] = useState<InspectorTab>(() =>
     resolveInitialInspectorTab({
+      browserOpenRequestNonce: useBrowserStore.getState().explicitOpenRequestNonce,
       openPluginPageId,
       pluginPageRequestNonce,
       issuesRequestNonce,
