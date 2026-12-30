@@ -138,6 +138,22 @@ describe("browser panel keyboard", () => {
     expect(document.activeElement).toBe(address);
   });
 
+  it("lands on the isolation status after Shift+Escape, past the page input", () => {
+    const { proxy } = renderPanel("manual");
+    act(() => {
+      useBrowserStore.setState((s) => ({
+        tabs: s.tabs.map((tab) => ({
+          ...tab,
+          ownerSessionId: undefined,
+          isolatedFromProfile: "default",
+        })),
+      }));
+    });
+    proxy.focus();
+    fireEvent.keyDown(proxy, { key: "Escape", shiftKey: true });
+    expect(document.activeElement?.getAttribute("role")).toBe("status");
+  });
+
   it("offers to take over when an address is entered while the agent drives", async () => {
     const { address } = renderPanel("agent");
     submitAddress(address, "example.org");

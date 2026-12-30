@@ -948,12 +948,16 @@ export function BrowserInspectorView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [visible]);
 
-  /** Leaves the page: to the control bar's action when there is one, else the address bar. */
+  /**
+   * Leaves the page: to the first stop of the control bar, else the address bar.
+   * The page input sits right before the bar and forwards Tab, so anything the bar
+   * holds before this landing spot could not be tabbed to.
+   */
   const focusOutOfPage = (surface: Element | null) => {
-    const action = surface?.querySelector<HTMLButtonElement>(
-      "[data-browser-control-bar] button:not(:disabled)",
+    const stop = surface?.querySelector<HTMLElement>(
+      '[data-browser-control-bar] [tabindex="0"], [data-browser-control-bar] button:not(:disabled)',
     );
-    (action ?? urlInputRef.current)?.focus();
+    (stop ?? urlInputRef.current)?.focus();
   };
 
   const security = browserConnectionSecurity(activeTab?.url ?? "");
