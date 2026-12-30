@@ -9,6 +9,7 @@ interface Card {
   readonly sessionId: string;
   readonly origins: readonly string[];
   readonly answer: (kind: "allow" | "deny", scope?: "always") => void;
+  readonly expire: () => void;
 }
 
 interface Verdict {
@@ -57,6 +58,7 @@ describe("browser site approvals", () => {
                 sessionId,
                 origins: req.detail.origins ?? [req.detail.origin],
                 answer: (kind, scope) => resolve({ kind, ...(scope ? { scope } : {}) }),
+                expire: () => resolve({ kind: "deny", reason: "timed out", automatic: true }),
               });
             });
           },
@@ -168,6 +170,18 @@ describe("browser site approvals", () => {
     const request = visit("https://a.test/");
     (await nextCard()).answer("deny");
     expect((await request).allow).toBe(false);
+  });
+
+  it("fails a timed-out card's requests together and asks again next time", async () => {
+    const requests = [visit("https://a.test/"), visit("https://a.test/x")];
+    // What the session service returns when nobody answers in time.
+    (await nextCard()).expire();
+    expect((await Promise.all(requests)).map((v) => v.allow)).toEqual([false, false]);
+    expect(cards).toHaveLength(1);
+
+    const retry = visit("https://a.test/");
+    (await nextCard(2)).answer("allow");
+    expect((await retry).allow).toBe(true);
   });
 
   it("does not count a card cancelled by an interrupted run as a refusal", async () => {

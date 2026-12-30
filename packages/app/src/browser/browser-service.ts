@@ -72,7 +72,7 @@ import {
   isPortOwnedByPidSet,
 } from "./egress-proxy.ts";
 import { FrameHub } from "./frame-hub.ts";
-import { SiteApprovals, type SiteRequest } from "./site-approvals.ts";
+import { SiteApprovals, type SiteAnswer, type SiteRequest } from "./site-approvals.ts";
 import { BrowserHostRegistry } from "./browser-host-bridge.ts";
 import {
   type AcquiredBrowserContext,
@@ -547,9 +547,9 @@ export class BrowserService {
   private async askSiteAccess(
     scope: string,
     sites: readonly SiteRequest[],
-  ): Promise<boolean> {
+  ): Promise<SiteAnswer> {
     const sessions = this.options.sessions?.();
-    if (!sessions) return false;
+    if (!sessions) return "unanswered";
     const origins = sites.map((site) => site.origin);
     const t = this.translator();
     const decision = await sessions.requestInteractiveApproval(scope, {
@@ -566,7 +566,7 @@ export class BrowserService {
         summary: origins.join(", "),
       },
     });
-    if (decision.kind !== "allow") return false;
+    if (decision.kind !== "allow") return decision.automatic ? "unanswered" : "deny";
     if (decision.scope === "always") {
       try {
         const added = origins.map((origin) => {
@@ -579,7 +579,7 @@ export class BrowserService {
         // The sites stay allowed for this session even if the rules cannot be saved.
       }
     }
-    return true;
+    return "allow";
   }
 
   /** Allowing a `browser` open call also allows the exact origin of its URL. */

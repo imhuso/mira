@@ -912,6 +912,7 @@ export class UnattendedService {
       category === "secret-read" ? ` ${SECRET_READ_CONFIG_GUIDANCE_ZH}` : "";
     await this.sessions.respond(sessionId, approvalId, {
       kind: "deny",
+      automatic: true,
       reason: `${baseReason}${guidance}`,
     });
   }

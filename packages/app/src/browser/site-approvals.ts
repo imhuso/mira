@@ -1,6 +1,9 @@
 /** Page loads ask for their origins in bursts; one card collects what arrives in this window. */
 const BATCH_WINDOW_MS = 500;
 
+/** `unanswered` refuses this time only; a later request asks again. */
+export type SiteAnswer = "allow" | "deny" | "unanswered";
+
 export interface SiteRequest {
   readonly origin: string;
   readonly url: string;
@@ -26,7 +29,7 @@ export class SiteApprovals {
   private readonly scopes = new Map<string, ScopeState>();
 
   constructor(
-    private readonly ask: (scope: string, sites: readonly SiteRequest[]) => Promise<boolean>,
+    private readonly ask: (scope: string, sites: readonly SiteRequest[]) => Promise<SiteAnswer>,
   ) {}
 
   isApproved(scope: string, origin: string): boolean {
@@ -113,18 +116,18 @@ export class SiteApprovals {
     const { run } = state;
     // The user may have approved some of them elsewhere while the batch was collecting.
     const open = items.filter((item) => !state.approved.has(item.origin));
-    let allowed = false;
+    let answer: SiteAnswer = "unanswered";
     if (open.length > 0) {
       try {
-        allowed = await this.ask(scope, open);
+        answer = await this.ask(scope, open);
       } catch {
         // Fail closed.
       }
     }
     for (const item of items) {
-      const allow = state.approved.has(item.origin) || allowed;
+      const allow = state.approved.has(item.origin) || answer === "allow";
       if (allow) state.approved.add(item.origin);
-      else if (state.run === run) state.declined.add(item.origin);
+      else if (answer === "deny" && state.run === run) state.declined.add(item.origin);
       state.waiting.delete(item.origin);
       item.resolve(allow);
     }

@@ -730,7 +730,12 @@ export type ApprovalRequestId = string;
 
 export type Decision =
   | { readonly kind: "allow"; readonly scope?: "once" | "session" | "always" }
-  | { readonly kind: "deny"; readonly reason?: string };
+  | {
+      readonly kind: "deny";
+      readonly reason?: string;
+      /** Set when no one refused: the request expired or was cancelled by the host. */
+      readonly automatic?: boolean;
+    };
 
 export interface TokenUsage {
   readonly inputTokens: number;

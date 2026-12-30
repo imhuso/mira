@@ -3365,6 +3365,7 @@ export class SessionService {
     for (const rec of this.listTeammateApprovals(managed.id)) {
       void this.respond(managed.id, rec.id, {
         kind: "deny",
+        automatic: true,
         reason:
           "The lead session already reported completion and its pull request is merged. Skip this action and finish now.",
       }).catch(ignoreError("approval.leftoverAutoDeny"));
@@ -3605,7 +3606,7 @@ export class SessionService {
     const reason = `Approval request for "${action}" timed out after ${timeoutSec}s in a scheduled/unattended session and was automatically denied. Skip this action or choose a non-privileged alternative (avoid writing to /tmp or paths outside the workspace) and continue with the remaining work.`;
 
     try {
-      await this.respond(sessionId, reqId, { kind: "deny", reason });
+      await this.respond(sessionId, reqId, { kind: "deny", reason, automatic: true });
     } catch (err) {
       logIgnoredError("approval.timeoutAutoDeny", err);
       // Fallback: ensure pending approval state never stays stuck in waiting_approval.
@@ -3621,7 +3622,7 @@ export class SessionService {
         requestId: reqId,
         sessionId,
         status: "denied",
-        decision: { kind: "deny", reason },
+        decision: { kind: "deny", reason, automatic: true },
       } satisfies SessionApprovalResolvedPayload);
     }
 
@@ -21795,7 +21796,7 @@ export class SessionService {
       this.clearApprovalTimeout(reqId);
       managed?.pendingApprovals.delete(reqId);
       managed?.pendingApprovalDetails.delete(reqId);
-      entry.resolve({ kind: "deny", reason });
+      entry.resolve({ kind: "deny", reason, automatic: true });
       this.kernel.events.emit(SESSION_APPROVAL_RESOLVED_TOPIC, {
         requestId: reqId,
         sessionId,
