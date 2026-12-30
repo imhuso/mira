@@ -7643,7 +7643,10 @@
     }
   },
   "browser": {
-    "thinking": "思考中…",
+    "leavePageHint": "按 Shift+Esc 离开页面",
+    "agentHoldsAddress": "代理正在操作，接管后才能打开网页。",
+    "takeoverAndOpen": "接管并打开",
+    "unsupportedAddress": "不支持打开本地文件，只能打开网页地址。",
     "siteInfo": "网站信息",
     "security": {
       "secure": "连接已加密",

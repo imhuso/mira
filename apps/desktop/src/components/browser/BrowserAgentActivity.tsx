@@ -3,7 +3,7 @@ import type { TFunction } from "i18next";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { useBrowserStore } from "../../store/browser-store.ts";
+import { cursorReceivedAt, useBrowserStore } from "../../store/browser-store.ts";
 import { BrowserActivityOverlay } from "./BrowserActivityOverlay.tsx";
 
 const CURSOR_EFFECT_HOLD_MS = 1900;
@@ -38,6 +38,8 @@ function stepLabel(cursor: BrowserCursorEvent, t: TFunction): string | null {
 export interface BrowserAgentActivityProps {
   readonly tabId: string;
   readonly controlState: BrowserTabView["controlState"];
+  /** False while disconnected or the page failed to load. */
+  readonly live: boolean;
   /** Fitted page rectangle inside the stage. */
   readonly place: {
     readonly left: number;
@@ -48,8 +50,6 @@ export interface BrowserAgentActivityProps {
   } | null;
   readonly native: boolean;
   readonly overlayContainer: HTMLElement | null;
-  /** Told only when a step effect starts or ends. */
-  readonly onEffectChange: (alive: boolean) => void;
 }
 
 /**
@@ -59,10 +59,10 @@ export interface BrowserAgentActivityProps {
 export function BrowserAgentActivity({
   tabId,
   controlState,
+  live,
   place,
   native,
   overlayContainer,
-  onEffectChange,
 }: BrowserAgentActivityProps) {
   const { t } = useTranslation();
   const cursor = useBrowserStore((s) => s.cursorsByTab[tabId]);
@@ -72,22 +72,20 @@ export function BrowserAgentActivity({
 
   useEffect(() => {
     if (!cursor) return;
-    setHeld(true);
     if (cursor.box) setBox(cursor.box);
     if (cursor.x !== undefined && cursor.y !== undefined) {
       setPointer({ x: cursor.x, y: cursor.y });
     }
-    const timer = setTimeout(() => setHeld(false), CURSOR_EFFECT_HOLD_MS);
+    // A remount (resize, sidebar toggle) must not replay a finished step.
+    const age = Date.now() - (cursorReceivedAt.get(cursor) ?? cursor.timestamp);
+    const remaining = CURSOR_EFFECT_HOLD_MS - age;
+    setHeld(remaining > 0);
+    if (remaining <= 0) return;
+    const timer = setTimeout(() => setHeld(false), remaining);
     return () => clearTimeout(timer);
   }, [cursor]);
 
-  const effectAlive = held && controlState !== "idle";
-  useEffect(() => {
-    onEffectChange(effectAlive);
-  }, [effectAlive, onEffectChange]);
-  useEffect(() => () => onEffectChange(false), [onEffectChange]);
-
-  if (!place) return null;
+  if (!place || !live || controlState !== "agent") return null;
   const overlay = (
     <BrowserActivityOverlay
       width={place.width}
@@ -96,12 +94,11 @@ export function BrowserAgentActivity({
       left={place.left}
       top={place.top}
       fill={native && overlayContainer !== null}
-      isAgentVisualActive={controlState === "agent" || effectAlive}
-      activeSpotlight={effectAlive ? (cursor?.box ?? box) : null}
-      effectAlive={effectAlive}
+      activeSpotlight={held ? (cursor?.box ?? box) : null}
+      effectAlive={held}
       activeCursor={cursor}
       pointer={pointer}
-      label={(effectAlive && cursor && stepLabel(cursor, t)) || t("browser.thinking")}
+      label={(held && cursor && stepLabel(cursor, t)) || ""}
     />
   );
   if (native) return overlayContainer ? createPortal(overlay, overlayContainer) : null;

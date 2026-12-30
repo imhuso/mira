@@ -12,9 +12,23 @@ describe("browser address bar", () => {
     ["react hooks", "https://www.bing.com/search?q=react%20hooks"],
     ["what is example.com", "https://www.bing.com/search?q=what%20is%20example.com"],
     ["天气", "https://www.bing.com/search?q=%E5%A4%A9%E6%B0%94"],
-    ["javascript:alert(1)", "https://www.bing.com/search?q=javascript%3Aalert(1)"],
+    ["error: not found", "https://www.bing.com/search?q=error%3A%20not%20found"],
   ])("resolves %s", (input, expected) => {
     expect(resolveBrowserAddress(input)).toBe(expected);
+  });
+
+  it.each([
+    "file:///Users/me/secret.txt",
+    "FILE:/etc/hosts",
+    "/Users/me/secret.txt",
+    "~/notes.md",
+    "javascript:alert(1)",
+    "data:text/html,hi",
+    "chrome://settings",
+    "ftp://example.com/x",
+    "about:config",
+  ])("refuses %s instead of searching for it", (input) => {
+    expect(resolveBrowserAddress(input)).toBeNull();
   });
 
   it("warns only about unencrypted remote sites", () => {

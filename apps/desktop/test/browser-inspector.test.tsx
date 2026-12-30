@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+import type { BrowserTabView } from "@mira/ui-api";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type * as ReactI18next from "react-i18next";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BrowserAgentActivity } from "../src/components/browser/BrowserAgentActivity.tsx";
+import { BrowserInspectorView } from "../src/components/browser/BrowserInspectorView.tsx";
+import { useBrowserStore } from "../src/store/browser-store.ts";
+
+const session = {
+  cwd: "/tmp",
+  connectionState: "disconnected",
+  deniedCommands: {},
+  registeredCommands: {},
+  sessions: [],
+};
+vi.mock("../src/store/session-store.ts", () => ({
+  useSessionStore: Object.assign((selector: (s: typeof session) => unknown) => selector(session), {
+    getState: () => session,
+    subscribe: () => () => {},
+  }),
+  getCoreClient: () => ({
+    dispatch: () => new Promise(() => {}),
+    getBrowserStreamEndpoint: () => null,
+  }),
+}));
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...(await importOriginal<typeof ReactI18next>()),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
+}));
+
+const openUrl = vi.fn(async () => ({}) as BrowserTabView);
+const takeoverTab = vi.fn(async () => ({}) as BrowserTabView);
+
+function renderPanel(controlState: BrowserTabView["controlState"]) {
+  const tab = {
+    id: "t",
+    url: "https://example.com/",
+    title: "Example",
+    loading: false,
+    controlState,
+    ownerSessionId: "s",
+    profileId: "p",
+    profileName: "default",
+    contextKind: "persistent",
+    viewport: { width: 1280, height: 800 },
+  } as unknown as BrowserTabView;
+  useBrowserStore.setState({
+    tabs: [tab],
+    selectedTabId: "t",
+    refreshAll: async () => {},
+    openUrl,
+    takeoverTab,
+  });
+  render(<BrowserInspectorView visible />);
+  return {
+    proxy: screen.getByLabelText("browser.inputProxyAria"),
+    address: screen.getByLabelText("browser.addressBar") as HTMLInputElement,
+  };
+}
+
+function submitAddress(address: HTMLInputElement, value: string) {
+  fireEvent.focus(address);
+  fireEvent.change(address, { target: { value } });
+  fireEvent.submit(address.closest("form")!);
+}
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  openUrl.mockClear();
+  takeoverTab.mockClear();
+  useBrowserStore.setState({ tabs: [], selectedTabId: null, cursorsByTab: {} });
+});
+
+describe("browser panel keyboard", () => {
+  it("lets Tab move focus while the agent drives, and sends it to the page otherwise", () => {
+    expect(fireEvent.keyDown(renderPanel("agent").proxy, { key: "Tab" })).toBe(true);
+    cleanup();
+    expect(fireEvent.keyDown(renderPanel("manual").proxy, { key: "Tab" })).toBe(false);
+  });
+
+  it("leaves the page with Shift+Escape and reaches the address bar with Meta+L", () => {
+    const { proxy, address } = renderPanel("manual");
+    proxy.focus();
+    fireEvent.keyDown(proxy, { key: "Escape", shiftKey: true });
+    expect(document.activeElement?.textContent).toBe("browser.handBack");
+    proxy.focus();
+    fireEvent.keyDown(proxy, { key: "l", metaKey: true });
+    expect(document.activeElement).toBe(address);
+  });
+
+  it("offers to take over when an address is entered while the agent drives", async () => {
+    const { address } = renderPanel("agent");
+    submitAddress(address, "example.org");
+    expect(openUrl).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByText("browser.takeoverAndOpen"));
+    });
+    expect(takeoverTab).toHaveBeenCalledWith("t");
+    expect(openUrl).toHaveBeenCalledWith(expect.objectContaining({ url: "https://example.org" }));
+  });
+
+  it("refuses a local file address without opening or searching it", () => {
+    const { address } = renderPanel("manual");
+    submitAddress(address, "file:///Users/me/secret.txt");
+    expect(screen.getByRole("alert").textContent).toBe("browser.unsupportedAddress");
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+});
+
+describe("agent activity", () => {
+  const activity = (controlState: BrowserTabView["controlState"], live = true) => (
+    <BrowserAgentActivity
+      tabId="t"
+      controlState={controlState}
+      live={live}
+      place={{ left: 0, top: 0, width: 400, height: 300, scale: 1 }}
+      native={false}
+      overlayContainer={null}
+    />
+  );
+  const step = () =>
+    useBrowserStore.getState().applyCursorEvent({
+      tabId: "t",
+      kind: "fill",
+      x: 20,
+      y: 20,
+      timestamp: Date.now(),
+    });
+
+  it.each([
+    ["manual", true],
+    ["idle", true],
+    ["paused_auth", true],
+    ["agent", false],
+  ] as const)("shows nothing when %s and live is %s", (controlState, live) => {
+    step();
+    const { container } = render(activity(controlState, live));
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("stops the glow and the step label once the step is over", () => {
+    vi.useFakeTimers();
+    step();
+    const { container } = render(activity("agent"));
+    expect(container.querySelector(".mira-browser-aura")).not.toBeNull();
+    act(() => vi.advanceTimersByTime(2000));
+    expect(container.querySelector(".mira-browser-aura")).toBeNull();
+    expect(container.textContent).toBe("");
+  });
+});

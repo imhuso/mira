@@ -31,6 +31,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -189,7 +190,12 @@ export function BrowserInspectorView({
   const [deviceDpr, setDeviceDpr] = useState(() =>
     typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
   );
-  const [effectAlive, setEffectAlive] = useState(false);
+  /** Why the last address was not opened; `url` is set when taking over would open it. */
+  const [refusal, setRefusal] = useState<{ readonly url: string | null } | null>(null);
+  const [proxyFocused, setProxyFocused] = useState(false);
+  const [tabsOverflow, setTabsOverflow] = useState({ start: false, end: false });
+  const tablistRef = useRef<HTMLDivElement | null>(null);
+  const leaveHintId = useId();
   const startInputRef = useRef<HTMLInputElement | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -391,6 +397,24 @@ export function BrowserInspectorView({
     deviceDpr,
   ]);
 
+  useEffect(() => setRefusal(null), [activeTab?.id, activeTab?.controlState]);
+
+  const measureTabs = useCallback(() => {
+    const list = tablistRef.current;
+    if (!list) return;
+    const start = list.scrollLeft > 1;
+    const end = list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+    setTabsOverflow((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+  }, []);
+
+  // Keep the active tab in sight when it changes or the panel gets narrower.
+  useEffect(() => {
+    tablistRef.current
+      ?.querySelector('[aria-selected="true"]')
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    measureTabs();
+  }, [activeTab?.id, tabs.length, stageGeo.width, popMounted, measureTabs]);
+
   // Allow Esc to dock pop-out modal back to sidebar when focus is not inside an interactive input
   useEffect(() => {
     if (!poppedOut) return;
@@ -583,7 +607,7 @@ export function BrowserInspectorView({
         : null,
     stageRef,
     place: fittedViewport,
-    overlayActive: activeTab?.controlState === "agent" || effectAlive,
+    overlayActive: activeTab?.controlState === "agent",
     onUserInput: () => {
       noteUserInteraction();
       const ws = streamWsRef.current;
@@ -630,11 +654,20 @@ export function BrowserInspectorView({
     const target = (raw ?? urlDraft).trim();
     if (!target) return;
     const normalized = resolveBrowserAddress(target);
+    if (normalized === null || activeTab?.controlState === "agent") {
+      setRefusal({ url: normalized });
+      return;
+    }
+    await openAddress(normalized);
+  };
+
+  const openAddress = async (url: string) => {
+    setRefusal(null);
     setBusyAction("nav");
     setUrlEditing(false);
     try {
       await openUrl({
-        url: normalized,
+        url,
         tabId: activeTab?.id,
         cwd: effectiveCwd,
       });
@@ -717,13 +750,15 @@ export function BrowserInspectorView({
   };
 
   const handleTakeover = async () => {
-    if (!activeTab) return;
+    if (!activeTab) return false;
     setBusyAction("takeover");
     try {
       await takeoverTab(activeTab.id);
       setTimeout(() => proxyInputRef.current?.focus(), 30);
+      return true;
     } catch (err) {
       toast.error(formatUserError(err, t));
+      return false;
     } finally {
       setBusyAction(null);
     }
@@ -873,9 +908,29 @@ export function BrowserInspectorView({
     setPoppedOut(!currentlyExpandedSurface);
   };
 
+  const handleTakeoverAndOpen = async (url: string) => {
+    if (await handleTakeover()) await openAddress(url);
+  };
+
+  /** Leaves the page: to the control bar's action when there is one, else the address bar. */
+  const focusOutOfPage = (surface: Element | null) => {
+    const action = surface?.querySelector<HTMLButtonElement>(
+      "[data-browser-control-bar] button:not(:disabled)",
+    );
+    (action ?? urlInputRef.current)?.focus();
+  };
+
   const security = browserConnectionSecurity(activeTab?.url ?? "");
   const renderWorkbenchSurface = (inModal: boolean) => (
     <div
+      data-browser-surface
+      onKeyDown={(e) => {
+        if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "l") return;
+        e.preventDefault();
+        e.stopPropagation();
+        urlInputRef.current?.focus();
+        urlInputRef.current?.select();
+      }}
       className={cn(
         "flex h-full min-h-0 flex-1 flex-col select-none",
         inModal ? "bg-[var(--surface-raised)]" : "bg-[var(--bg-sidebar)]",
@@ -893,6 +948,15 @@ export function BrowserInspectorView({
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-[var(--border)] px-2">
         <div
           role="tablist"
+          ref={tablistRef}
+          onScroll={measureTabs}
+          style={
+            tabsOverflow.start || tabsOverflow.end
+              ? {
+                  maskImage: `linear-gradient(to right, ${tabsOverflow.start ? "transparent, black 28px" : "black"}, ${tabsOverflow.end ? "black calc(100% - 28px), transparent" : "black"})`,
+                }
+              : undefined
+          }
           className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto no-scrollbar"
         >
           {tabs.map((item, index) => {
@@ -1223,6 +1287,28 @@ export function BrowserInspectorView({
         )}
       </div>
 
+      {refusal && (
+        <div
+          role="alert"
+          className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--warning)_12%,transparent)] px-3 py-1.5 text-[11.5px] text-[var(--fg)]"
+        >
+          <span className="min-w-0 flex-1">
+            {t(refusal.url === null ? "browser.unsupportedAddress" : "browser.agentHoldsAddress")}
+          </span>
+          {refusal.url !== null && (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busyAction !== null}
+              onClick={() => void handleTakeoverAndOpen(refusal.url!)}
+              className="h-7 rounded-full px-2.5 text-[11.5px]"
+            >
+              {t("browser.takeoverAndOpen")}
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* Main Viewport Stage */}
       {!activeTab ? (
         <BrowserStartPage
@@ -1501,12 +1587,24 @@ export function BrowserInspectorView({
                       sendStreamInput({ kind: "insertText", text: pasted });
                     }
                   }}
+                  aria-describedby={activeTab.controlState === "agent" ? undefined : leaveHintId}
+                  onFocus={() => setProxyFocused(true)}
                   onBlur={() => {
+                    setProxyFocused(false);
                     sendStreamInput({ kind: "releaseModifiers" });
                   }}
                   onKeyDown={(e) => {
                 if (composingRef.current || e.nativeEvent.isComposing) return;
                 const low = e.key.toLowerCase();
+                // While the agent drives, Tab moves focus through Mira, not the page.
+                if (e.key === "Tab" && activeTab.controlState === "agent") return;
+                if (e.key === "Escape" && e.shiftKey) {
+                  e.preventDefault();
+                  focusOutOfPage(e.currentTarget.closest("[data-browser-surface]"));
+                  return;
+                }
+                // Left to the panel, which focuses the address bar.
+                if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && low === "l") return;
                 if (e.metaKey && !e.altKey && DESKTOP_SHELL_SHORTCUT_KEYS.has(low)) {
                   return;
                 }
@@ -1568,10 +1666,10 @@ export function BrowserInspectorView({
             key={activeTab.id}
             tabId={activeTab.id}
             controlState={activeTab.controlState}
+            live={connectionState === "connected" && !loadError}
             place={fittedViewport}
             native={native}
             overlayContainer={overlayContainer}
-            onEffectChange={setEffectAlive}
           />
             </div>
           </ContextMenuTrigger>
@@ -1614,6 +1712,11 @@ export function BrowserInspectorView({
           canHandBack={Boolean(activeTab.ownerSessionId)}
           profile={`${activeTab.profileName} (${t(CONTEXT_KIND_LABEL_KEY[activeTab.contextKind])})`}
           busy={busyAction}
+          keyboardHint={
+            canInteract && activeTab.controlState !== "agent"
+              ? { id: leaveHintId, visible: proxyFocused }
+              : undefined
+          }
           onTakeover={() => void handleTakeover()}
           onResume={() => void handleResume()}
           onReveal={

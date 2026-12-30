@@ -10,7 +10,6 @@ export interface BrowserActivityOverlayProps {
   readonly left?: number;
   readonly top?: number;
   readonly fill?: boolean;
-  readonly isAgentVisualActive: boolean;
   readonly activeSpotlight: BrowserDomHighlightBox | null;
   readonly effectAlive: boolean;
   readonly activeCursor: BrowserCursorEvent | undefined;
@@ -29,7 +28,6 @@ export function BrowserActivityOverlay({
   left = 0,
   top = 0,
   fill = false,
-  isAgentVisualActive,
   activeSpotlight,
   effectAlive,
   activeCursor,
@@ -59,10 +57,10 @@ export function BrowserActivityOverlay({
       <div
         className={cn(
           "absolute inset-0 transition-opacity duration-[240ms] ease-[var(--ease)]",
-          isAgentVisualActive ? "opacity-100" : "opacity-0",
+          effectAlive ? "opacity-100" : "opacity-0",
         )}
       >
-        {isAgentVisualActive && (
+        {effectAlive && (
           <div className={cn("mira-browser-aura absolute inset-0", motion && "mira-browser-aura-breathe")} />
         )}
       </div>
@@ -111,7 +109,7 @@ export function BrowserActivityOverlay({
               top: `${Math.round(activeCursor.y! * scale)}px`,
               animationDelay: `${BROWSER_POINTER_GLIDE_MS + delay}ms`,
             }}
-            className="mira-browser-ripple absolute size-9 rounded-full border-2 border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_20%,transparent)] opacity-0"
+            className="mira-browser-ripple absolute size-10 rounded-full border-[3px] border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_28%,transparent)] opacity-0"
           />
         ))}
 
@@ -131,21 +129,29 @@ export function BrowserActivityOverlay({
         </span>
       )}
 
-      {isAgentVisualActive && pointer && (
-        <BrowserAgentPointer
-          x={Math.round(pointer.x * scale)}
-          y={Math.round(pointer.y * scale)}
-          stageWidth={width}
-          stageHeight={height}
-          kind={kind}
-          pressKey={
-            activeCursor?.kind === "click" || activeCursor?.kind === "dblclick"
-              ? activeCursor.timestamp
-              : undefined
-          }
-          motion={motion}
-          label={label}
-        />
+      {/* Stays mounted between steps so the next one glides from here. */}
+      {pointer && (
+        <div
+          className={cn(
+            "absolute inset-0 transition-opacity duration-[240ms] ease-[var(--ease)]",
+            effectAlive ? "opacity-100" : "opacity-0",
+          )}
+        >
+          <BrowserAgentPointer
+            x={Math.round(pointer.x * scale)}
+            y={Math.round(pointer.y * scale)}
+            stageWidth={width}
+            stageHeight={height}
+            kind={kind}
+            pressKey={
+              effectAlive && (activeCursor?.kind === "click" || activeCursor?.kind === "dblclick")
+                ? activeCursor.timestamp
+                : undefined
+            }
+            motion={motion}
+            label={label}
+          />
+        </div>
       )}
     </div>
   );

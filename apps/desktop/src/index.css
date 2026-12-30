@@ -1678,10 +1678,13 @@ svg g.status-arc-spin {
 @keyframes mira-browser-click-ripple {
   0% {
     transform: translate(-50%, -50%) scale(0.28);
-    opacity: 0.9;
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.85;
   }
   100% {
-    transform: translate(-50%, -50%) scale(1.9);
+    transform: translate(-50%, -50%) scale(2.1);
     opacity: 0;
   }
 }
@@ -1790,7 +1793,7 @@ svg g.status-arc-spin {
 }
 
 .mira-browser-ripple {
-  animation: mira-browser-click-ripple 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: mira-browser-click-ripple 800ms cubic-bezier(0.22, 0.8, 0.36, 1) forwards;
 }
 
 .mira-browser-cursor-press {

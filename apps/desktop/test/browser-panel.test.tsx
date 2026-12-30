@@ -76,7 +76,6 @@ describe("browser panel", () => {
         left={0}
         top={0}
         fill={false}
-        isAgentVisualActive
         activeSpotlight={{ x: 10, y: 10, width: 40, height: 20 }}
         effectAlive
         activeCursor={{ tabId: "t", kind: "click", x: 20, y: 20, timestamp: 1 }}

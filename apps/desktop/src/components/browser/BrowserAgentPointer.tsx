@@ -104,15 +104,17 @@ export function BrowserAgentPointer({
           <PointerShape kind={kind} />
         </div>
       </div>
-      <span
-        className={cn(
-          "absolute max-w-[180px] truncate rounded-full bg-[var(--accent)] px-2 py-0.5 text-[11px] leading-4 font-medium whitespace-nowrap text-[var(--bg)] shadow-[var(--shadow-control)]",
-          x > stageWidth - LABEL_ROOM_X ? "right-1" : "left-4",
-          y > stageHeight - LABEL_ROOM_Y ? "bottom-2" : "top-5",
-        )}
-      >
-        {label}
-      </span>
+      {label && (
+        <span
+          className={cn(
+            "absolute max-w-[180px] truncate rounded-full bg-[var(--accent)] px-2 py-0.5 text-[11px] leading-4 font-medium whitespace-nowrap text-[var(--bg)] shadow-[var(--shadow-control)]",
+            x > stageWidth - LABEL_ROOM_X ? "right-1" : "left-4",
+            y > stageHeight - LABEL_ROOM_Y ? "bottom-2" : "top-5",
+          )}
+        >
+          {label}
+        </span>
+      )}
     </div>
   );
 }

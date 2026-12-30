@@ -165,6 +165,9 @@ export interface BrowserStoreState {
   }) => Promise<BrowserEngineStatus>;
 }
 
+/** Local arrival time of each cursor event; Core's clock may differ from this one. */
+export const cursorReceivedAt = new WeakMap<BrowserCursorEvent, number>();
+
 export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
   tabs: EMPTY_BROWSER_TABS,
   selectedTabId: null,
@@ -311,6 +314,7 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
   },
 
   applyCursorEvent(ev) {
+    cursorReceivedAt.set(ev, Date.now());
     set((state) => {
       const currentSelectedTab = state.selectedTabId
         ? state.tabs.find((t) => t.id === state.selectedTabId)

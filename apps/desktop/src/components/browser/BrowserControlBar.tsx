@@ -13,6 +13,7 @@ export function BrowserControlBar({
   onTakeover,
   onResume,
   onReveal,
+  keyboardHint,
 }: {
   readonly controlState: BrowserTabView["controlState"];
   readonly canControl: boolean;
@@ -24,6 +25,8 @@ export function BrowserControlBar({
   readonly onResume: () => void;
   /** Present when the page also has a real window to finish in. */
   readonly onReveal?: () => void;
+  /** Tells how to leave the page while keystrokes go into it. */
+  readonly keyboardHint?: { readonly id: string; readonly visible: boolean };
 }) {
   const { t } = useTranslation();
   const [Icon, tone, status] =
@@ -45,7 +48,10 @@ export function BrowserControlBar({
   const buttonClass = "h-7 rounded-full px-2.5 text-[11.5px]";
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-[var(--border)] px-3 py-1.5">
+    <div
+      data-browser-control-bar
+      className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-[var(--border)] px-3 py-1.5"
+    >
       <Icon className={`size-3.5 shrink-0 ${tone}`} strokeWidth={1.5} />
       <span role="status" className="min-w-0 text-[12px] text-[var(--fg)]">
         {status}
@@ -53,6 +59,18 @@ export function BrowserControlBar({
       <span className="min-w-0 flex-1 break-words text-right text-[11.5px] text-[var(--fg-subtle)]">
         {`${t("browser.profileBadgeLabel")}: ${profile}`}
       </span>
+      {keyboardHint && (
+        <span
+          id={keyboardHint.id}
+          className={
+            keyboardHint.visible
+              ? "order-last w-full text-[11.5px] text-[var(--fg-subtle)]"
+              : "sr-only"
+          }
+        >
+          {t("browser.leavePageHint")}
+        </span>
+      )}
       {canControl && controlState === "agent" && (
         <Button size="sm" variant="danger" disabled={busy === "takeover"} onClick={onTakeover} className={buttonClass}>
           <Square className="size-3" strokeWidth={1.5} />
