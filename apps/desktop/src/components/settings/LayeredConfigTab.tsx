@@ -537,6 +537,17 @@ const TAB_GROUPS: Readonly<Record<LayeredTabKind, readonly FieldGroupSpec[]>> = 
   ],
 };
 
+/** Config namespaces a tab reads: its own plus those of fields it borrows from others. */
+function tabNamespaces(tab: LayeredTabKind): readonly string[] {
+  const namespaces = new Set<string>([tab]);
+  for (const group of TAB_GROUPS[tab]) {
+    for (const field of group.fields) {
+      namespaces.add(field.key.slice(0, field.key.indexOf(".")));
+    }
+  }
+  return [...namespaces];
+}
+
 function resolveDisplayScalar(value: unknown): unknown {
   if (
     value &&
@@ -626,22 +637,25 @@ export function LayeredConfigTab({
   const loadSection = useCallback(async () => {
     if (connectionState !== "connected") return;
     try {
-      const res = await getCoreClient().query<
-        { namespace: string; cwd?: string },
-        SectionOverviewResponse
-      >({
-        name: "config.section",
-        params: {
-          namespace,
-          ...(projectCwd ? { cwd: projectCwd } : {}),
-        },
-      });
+      const sections = await Promise.all(
+        tabNamespaces(namespace).map((ns) =>
+          getCoreClient().query<{ namespace: string; cwd?: string }, SectionOverviewResponse>({
+            name: "config.section",
+            params: {
+              namespace: ns,
+              ...(projectCwd ? { cwd: projectCwd } : {}),
+            },
+          }),
+        ),
+      );
       const map: Record<string, ConfigExplainEntry> = {};
-      for (const entry of res.entries ?? []) {
-        map[entry.key] = entry;
+      for (const section of sections) {
+        for (const entry of section.entries ?? []) {
+          map[entry.key] = entry;
+        }
       }
       setEntriesByKey(map);
-      setDiagnostics(res.diagnostics ?? []);
+      setDiagnostics(sections.flatMap((section) => section.diagnostics ?? []));
       setErrorMsg(null);
     } catch (err) {
       setErrorMsg(formatUserError(err, t));
