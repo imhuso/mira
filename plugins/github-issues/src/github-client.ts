@@ -102,6 +102,13 @@ export class GithubClient {
     this.t = options.t ?? defaultTranslate;
   }
 
+  /** Clears cached ETags, rate-limit snapshots, and cool-down state (e.g. on plugin dispose). */
+  reset(): void {
+    this.etagCache.clear();
+    this.limits.clear();
+    this.cooldownUntil = 0;
+  }
+
   /** Latest observed quota for a resource (`core`, `graphql`, …). */
   rateLimit(resource = "core"): RateLimitSnapshot | undefined {
     return this.limits.get(resource);

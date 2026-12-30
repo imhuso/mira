@@ -38,6 +38,7 @@ async function* iterateSseDataEvents(
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let completed = false;
 
   try {
     while (true) {
@@ -77,7 +78,11 @@ async function* iterateSseDataEvents(
         yield dataLines.join("\n");
       }
     }
+    completed = true;
   } finally {
+    if (!completed) {
+      await reader.cancel().catch(() => {});
+    }
     reader.releaseLock();
   }
 }

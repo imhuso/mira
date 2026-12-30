@@ -114,6 +114,101 @@ function safeRealpath(target: string): string {
   }
 }
 
+function isOutsideBase(baseDir: string, targetPath: string): boolean {
+  const rel = path.relative(baseDir, targetPath);
+  return !rel || rel === ".." || /^\.\.(?:[\\/]|$)/.test(rel) || path.isAbsolute(rel);
+}
+
+function resolveCanonicalWithMissing(targetPath: string, depth = 0): string {
+  if (depth > 32) {
+    throw new Error(`Too many levels of symbolic links: ${targetPath}`);
+  }
+  const resolved = path.resolve(targetPath);
+  const tail: string[] = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const real = fs.realpathSync.native(cursor);
+      return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw err;
+      }
+      // Catch dangling symlinks so multi-hop links cannot mask an escape target.
+      try {
+        if (fs.lstatSync(cursor).isSymbolicLink()) {
+          const dest = path.resolve(path.dirname(cursor), fs.readlinkSync(cursor));
+          const resolvedDest = resolveCanonicalWithMissing(dest, depth + 1);
+          return tail.length > 0
+            ? path.join(resolvedDest, ...tail.reverse())
+            : resolvedDest;
+        }
+      } catch (lstatErr) {
+        const lstatCode = (lstatErr as NodeJS.ErrnoException)?.code;
+        if (lstatCode !== "ENOENT" && lstatCode !== "ENOTDIR") {
+          throw lstatErr;
+        }
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return resolved;
+      }
+      tail.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function assertPathWithinBase(
+  baseDir: string,
+  targetPath: string,
+  errorMessage: string,
+): void {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(targetPath);
+  if (isOutsideBase(resolvedBase, resolvedTarget)) {
+    throw new Error(errorMessage);
+  }
+  const realBase = resolveCanonicalWithMissing(resolvedBase);
+  const rel = path.relative(resolvedBase, resolvedTarget);
+  const segments = rel.split(path.sep).filter(Boolean);
+  let cursor = resolvedBase;
+  for (const seg of segments) {
+    cursor = path.join(cursor, seg);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(cursor);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        break;
+      }
+      throw err;
+    }
+    if (stat.isSymbolicLink()) {
+      let realTarget: string;
+      try {
+        realTarget = resolveCanonicalWithMissing(cursor);
+      } catch {
+        throw new Error(errorMessage);
+      }
+      if (isOutsideBase(realBase, realTarget)) {
+        throw new Error(errorMessage);
+      }
+    }
+  }
+}
+
+function isFileWithinDir(baseDir: string, targetPath: string): boolean {
+  try {
+    assertPathWithinBase(baseDir, targetPath, "Issue path escapes issues directory");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 interface GitRootInfo {
   readonly isGit: boolean;
   readonly projectRoot: string;
@@ -199,15 +294,35 @@ export function resolveLocalIssueLocation(
   const resolvedCwd = path.resolve(expandHomePath(cwd));
   const git = resolveGitRoot(resolvedCwd);
   const projectRoot = git.projectRoot;
-  const projectId = options.projectId?.trim() || computeLocalProjectId(projectRoot);
-  const issuesDir = git.isGit
-    ? path.join(projectRoot, ".mira", LOCAL_ISSUES_DIR_NAME)
-    : path.join(
-        resolveMiraHomeDir(options.miraHomeDir),
-        "projects",
-        projectId,
-        LOCAL_ISSUES_DIR_NAME,
-      );
+  const rawProjectId = options.projectId?.trim();
+  if (
+    rawProjectId !== undefined &&
+    rawProjectId.length > 0 &&
+    (rawProjectId === "." ||
+      rawProjectId === ".." ||
+      rawProjectId.includes("/") ||
+      rawProjectId.includes("\\") ||
+      rawProjectId.includes("\0") ||
+      /^\.+$/.test(rawProjectId))
+  ) {
+    throw new Error(`Invalid projectId: ${options.projectId}`);
+  }
+  const projectId = rawProjectId || computeLocalProjectId(projectRoot);
+  let issuesDir: string;
+  if (git.isGit) {
+    issuesDir = path.join(projectRoot, ".mira", LOCAL_ISSUES_DIR_NAME);
+  } else {
+    const projectsBase = path.resolve(
+      resolveMiraHomeDir(options.miraHomeDir),
+      "projects",
+    );
+    const projectDir = path.resolve(projectsBase, projectId);
+    const targetDir = path.resolve(projectDir, LOCAL_ISSUES_DIR_NAME);
+    const errorMessage = `Invalid projectId: ${options.projectId ?? projectId}`;
+    assertPathWithinBase(projectsBase, projectDir, errorMessage);
+    assertPathWithinBase(projectDir, targetDir, errorMessage);
+    issuesDir = targetDir;
+  }
   return { projectRoot, isGit: git.isGit, projectId, issuesDir };
 }
 
@@ -604,6 +719,9 @@ function loadEntries(
         : undefined;
     group.forEach((file, index) => {
       const filePath = path.join(issuesDir, file.fileName);
+      if (!isFileWithinDir(issuesDir, filePath)) {
+        return;
+      }
       let raw = "";
       try {
         raw = fs.readFileSync(filePath, "utf8");
@@ -630,6 +748,68 @@ function loadEntries(
     });
   }
   return entries;
+}
+
+function loadEntryByKey(
+  issuesDir: string,
+  providerId: string,
+  key: string,
+  t: IssueLocalTranslate,
+): LocatedEntry | undefined {
+  const trimmed = key.trim();
+  const duplicateMatch = /^(\d+)-(\d+)$/.exec(trimmed);
+  const plainMatch = /^\d+$/.exec(trimmed);
+  if (!duplicateMatch && !plainMatch) {
+    return resolveEntry(loadEntries(issuesDir, providerId, t), trimmed);
+  }
+  const targetNumber = Number.parseInt(
+    duplicateMatch ? duplicateMatch[1]! : trimmed,
+    10,
+  );
+  const targetIndex = duplicateMatch
+    ? Number.parseInt(duplicateMatch[2]!, 10) - 1
+    : 0;
+  if (!Number.isFinite(targetNumber) || targetNumber <= 0 || targetIndex < 0) {
+    return undefined;
+  }
+  const group = scanIssueFiles(issuesDir).filter(
+    (file) => file.number === targetNumber,
+  );
+  const file = group[targetIndex];
+  if (!file) {
+    return undefined;
+  }
+  const conflict =
+    group.length > 1
+      ? t("error.duplicateNumber", { number: targetNumber, count: group.length })
+      : undefined;
+  const filePath = path.join(issuesDir, file.fileName);
+  if (!isFileWithinDir(issuesDir, filePath)) {
+    return undefined;
+  }
+  let raw = "";
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    raw = "";
+  }
+  const parsedDoc = parseIssueDocument(raw, targetNumber, t);
+  const doc: IssueDocument = {
+    ...parsedDoc,
+    id: targetNumber,
+    parent: parsedDoc.parent
+      ? normalizeIssueRefValue(providerId, parsedDoc.parent)
+      : undefined,
+    blockedBy: normalizeRefList(providerId, parsedDoc.blockedBy),
+  };
+  return {
+    filePath,
+    fileName: file.fileName,
+    number: targetNumber,
+    key: keyFromFileNumber(targetNumber, targetIndex),
+    ...(conflict ? { conflict } : {}),
+    document: doc,
+  };
 }
 
 function resolveEntry(
@@ -697,8 +877,18 @@ function ensureDirectory(dir: string): void {
 }
 
 function writeDocument(filePath: string, doc: IssueDocument): void {
-  ensureDirectory(path.dirname(filePath));
+  const dir = path.dirname(filePath);
+  assertPathWithinBase(dir, filePath, `Invalid issue file path: ${filePath}`);
+  ensureDirectory(dir);
   fs.writeFileSync(filePath, serializeIssueDocument(doc), "utf8");
+}
+
+function writeDocumentExclusive(filePath: string, doc: IssueDocument): void {
+  ensureDirectory(path.dirname(filePath));
+  fs.writeFileSync(filePath, serializeIssueDocument(doc), {
+    encoding: "utf8",
+    flag: "wx",
+  });
 }
 
 function normalizeBlockedBy(providerId: string, values: readonly string[] | undefined): string[] {
@@ -730,8 +920,8 @@ export function createIssueLocalProvider(
     return { location, entries: loadEntries(location.issuesDir, providerId, t) };
   };
   const findEntry = (scope: IssueScope, key: string): LocatedEntry => {
-    const { entries } = entriesFor(scope);
-    const entry = resolveEntry(entries, key);
+    const location = locationFor(scope);
+    const entry = loadEntryByKey(location.issuesDir, providerId, key, t);
     if (!entry) {
       throw new Error(t("error.notFound", { key }));
     }
@@ -794,29 +984,48 @@ export function createIssueLocalProvider(
       const status = input.status ? assertStatus(input.status, t) : "ready";
       const location = locationFor(scope);
       ensureDirectory(location.issuesDir);
-      const number = maxNumberFor(scope) + 1;
+      let number = maxNumberFor(scope) + 1;
       const timestamp = now().toISOString();
-      const doc: IssueDocument = {
-        id: number,
-        title,
-        status,
-        labels: normalizeIssueLabels(input.labels),
-        ...(input.assignee?.trim() ? { assignee: input.assignee.trim() } : {}),
-        ...(input.parent?.trim()
-          ? { parent: normalizeIssueRefValue(providerId, input.parent) }
-          : {}),
-        blockedBy: normalizeBlockedBy(providerId, input.blockedBy),
-        createdAt: timestamp,
-        updatedAt: timestamp,
-        ...(status === "done"
-          ? { completedAt: timestamp, closeReason: "completed" as const, completionSeq: 1 }
-          : {}),
-        body: (input.body ?? "").trim(),
-        comments: [],
-      };
-      const fileName = `${number}-${slugifyTitle(title)}.md`;
-      const filePath = path.join(location.issuesDir, fileName);
-      writeDocument(filePath, doc);
+      const slug = slugifyTitle(title);
+      const maxAttempts = 64;
+      let doc!: IssueDocument;
+      let fileName!: string;
+      let filePath!: string;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        doc = {
+          id: number,
+          title,
+          status,
+          labels: normalizeIssueLabels(input.labels),
+          ...(input.assignee?.trim() ? { assignee: input.assignee.trim() } : {}),
+          ...(input.parent?.trim()
+            ? { parent: normalizeIssueRefValue(providerId, input.parent) }
+            : {}),
+          blockedBy: normalizeBlockedBy(providerId, input.blockedBy),
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          ...(status === "done"
+            ? { completedAt: timestamp, closeReason: "completed" as const, completionSeq: 1 }
+            : {}),
+          body: (input.body ?? "").trim(),
+          comments: [],
+        };
+        fileName = `${number}-${slug}.md`;
+        filePath = path.join(location.issuesDir, fileName);
+        try {
+          writeDocumentExclusive(filePath, doc);
+          break;
+        } catch (err) {
+          if (
+            (err as NodeJS.ErrnoException)?.code === "EEXIST" &&
+            attempt + 1 < maxAttempts
+          ) {
+            number = Math.max(number + 1, maxNumberFor(scope) + 1);
+            continue;
+          }
+          throw err;
+        }
+      }
       const entry: LocatedEntry = {
         filePath,
         fileName,

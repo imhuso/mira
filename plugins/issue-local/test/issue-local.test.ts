@@ -185,4 +185,76 @@ describe("issue-local provider", () => {
     expect(first.completionKey).toBe(second.completionKey);
     expect(first.completedAt).toBe("2026-12-17T09:00:00.000Z");
   });
+
+  it("rejects path traversal projectId values in resolveLocalIssueLocation", () => {
+    const nonGit = tempDir("mira-issue-nongit-");
+    const home = tempDir("mira-issue-home-");
+    for (const bad of ["..", ".", "../escape", "a/b", "a\\b"]) {
+      expect(() =>
+        resolveLocalIssueLocation(nonGit, { miraHomeDir: home, projectId: bad }),
+      ).toThrow(/Invalid projectId/);
+    }
+    const dotPrefixed = resolveLocalIssueLocation(nonGit, {
+      miraHomeDir: home,
+      projectId: "..project",
+    });
+    expect(dotPrefixed.issuesDir).toBe(
+      path.resolve(home, "projects", "..project", "issues"),
+    );
+  });
+
+  it("blocks symlink escapes for projectId, issues dir, and issue files without blocking normal paths", async () => {
+    const root = tempDir("mira-issue-symlink-");
+    const nonGit = path.join(root, "plain-project");
+    const home = path.join(root, "mira-home");
+    const outside = path.join(root, "outside");
+    const projectsBase = path.join(home, "projects");
+    fs.mkdirSync(nonGit, { recursive: true });
+    fs.mkdirSync(projectsBase, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+
+    // Normal project directory under tmpdir (which may sit behind /tmp or /var symlink).
+    const normalIssues = path.join(projectsBase, "normal-project", "issues");
+    fs.mkdirSync(normalIssues, { recursive: true });
+    expect(
+      resolveLocalIssueLocation(nonGit, { miraHomeDir: home, projectId: "normal-project" })
+        .issuesDir,
+    ).toBe(path.resolve(normalIssues));
+
+    // Symlinked project directory pointing outside projectsBase.
+    fs.symlinkSync(outside, path.join(projectsBase, "escaped-project"));
+    expect(() =>
+      resolveLocalIssueLocation(nonGit, { miraHomeDir: home, projectId: "escaped-project" }),
+    ).toThrow(/Invalid projectId/);
+
+    // Symlinked issues directory pointing outside the project directory.
+    const linkedIssuesProject = path.join(projectsBase, "escaped-issues");
+    fs.mkdirSync(linkedIssuesProject, { recursive: true });
+    fs.symlinkSync(outside, path.join(linkedIssuesProject, "issues"));
+    expect(() =>
+      resolveLocalIssueLocation(nonGit, { miraHomeDir: home, projectId: "escaped-issues" }),
+    ).toThrow(/Invalid projectId/);
+
+    // Dangling chained symlink for issues directory pointing outside.
+    const danglingProject = path.join(projectsBase, "dangling-project");
+    fs.mkdirSync(danglingProject, { recursive: true });
+    const hop = path.join(danglingProject, "hop");
+    fs.symlinkSync(path.join(outside, "missing-dir"), hop);
+    fs.symlinkSync(hop, path.join(danglingProject, "issues"));
+    expect(() =>
+      resolveLocalIssueLocation(nonGit, { miraHomeDir: home, projectId: "dangling-project" }),
+    ).toThrow(/Invalid projectId/);
+
+    // Symlinked issue file inside a git repo's issues directory escaping issuesDir.
+    const repo = tempDir("mira-issue-file-symlink-");
+    fs.mkdirSync(path.join(repo, ".git"));
+    const repoIssuesDir = path.join(repo, ".mira", "issues");
+    fs.mkdirSync(repoIssuesDir, { recursive: true });
+    const secretFile = path.join(outside, "secret.md");
+    fs.writeFileSync(secretFile, "---\nid: 1\ntitle: \"Secret\"\nstatus: ready\n---\n", "utf8");
+    fs.symlinkSync(secretFile, path.join(repoIssuesDir, "1-secret.md"));
+    const { list, get } = requireProvider({ miraHomeDir: home, now: clock() });
+    expect(await list({ cwd: repo })).toEqual([]);
+    await expect(get({ cwd: repo }, "1")).rejects.toThrow();
+  });
 });

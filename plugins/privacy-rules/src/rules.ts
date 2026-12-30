@@ -304,7 +304,7 @@ const RULES: readonly Rule[] = [
   },
   {
     kind: "SECRET",
-    re: /(?:^|[\s"'])(?:proxy-)?(?:authorization|cookie)\\?["']?[ \t]*:[ \t]*\\?["']?((?:Bearer |Basic |Token )?[^\s"'\\][^\r\n"'\\]{7,})/gim,
+    re: /(?:^|[\s"'])(?:proxy-)?(?:authorization|cookie)\\?["']?[ \t]*:[ \t]*\\?["']?((?:Bearer |Basic |Token )?[^\s"'\\][^\r\n"'\\]{7,})/gimd,
     markers: ["uthorization", "ookie", "UTHORIZATION", "OOKIE"],
     accept: (v) =>
       !isReference(v.replace(/^(?:Bearer|Basic|Token) /i, "")) &&

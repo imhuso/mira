@@ -239,10 +239,21 @@ function parseFenceIssuePayload(raw: string): {
   };
 }
 
+const MAX_PREVIEW_CACHE_ENTRIES = 500;
+
 export function createGithubContentContribution(
   deps: GithubContentContributionDeps,
 ): ContentContribution {
   const previewCache = new Map<string, CachedEntityEntry>();
+  const setPreviewCache = (key: string, entry: CachedEntityEntry): void => {
+    if (previewCache.has(key)) {
+      previewCache.delete(key);
+    } else if (previewCache.size >= MAX_PREVIEW_CACHE_ENTRIES) {
+      const oldest = previewCache.keys().next().value;
+      if (oldest !== undefined) previewCache.delete(oldest);
+    }
+    previewCache.set(key, entry);
+  };
 
   const resolveFromLocalCache = async (
     parsed: NonNullable<ReturnType<typeof parseGithubEntityKey>>,
@@ -349,7 +360,7 @@ export function createGithubContentContribution(
         signal: ctrl.signal,
       });
       if (!resp.ok) {
-        previewCache.set(cacheKey, { preview: null, expiresAt: now + 60_000 });
+        setPreviewCache(cacheKey, { preview: null, expiresAt: now + 60_000 });
         return null;
       }
       const data = (await resp.json()) as Record<string, unknown>;
@@ -417,7 +428,7 @@ export function createGithubContentContribution(
           ? { deepLink: `mira://page/${deps.pageId}?item=${parsed.number}` }
           : {}),
       };
-      previewCache.set(cacheKey, {
+      setPreviewCache(cacheKey, {
         preview,
         expiresAt: now + ENTITY_PREVIEW_TTL_MS,
       });
