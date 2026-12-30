@@ -1,8 +1,9 @@
-import type {
-  IssueClaimSnapshot,
-  IssueDetail,
-  IssueProvider,
-  IssueScope,
+import {
+  ISSUE_BOARD_SERVICE_ID,
+  type IssueClaimSnapshot,
+  type IssueDetail,
+  type IssueProvider,
+  type IssueScope,
 } from "@mira/issue-api";
 import type { ClaimEngine, ClaimRecord, ClaimResult, ClaimTarget } from "./claims.ts";
 import {
@@ -21,7 +22,7 @@ import type {
   IssueTriageInput,
 } from "./start.ts";
 
-export const ISSUE_BOARD_SERVICE = "issue.board";
+export const ISSUE_BOARD_SERVICE = ISSUE_BOARD_SERVICE_ID;
 
 export interface IssueBoardMirrorClaimInput {
   readonly issueId: string;

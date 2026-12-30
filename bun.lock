@@ -153,6 +153,7 @@
       "name": "@mira/app",
       "version": "0.1.0",
       "dependencies": {
+        "@mira/issue-api": "workspace:*",
         "@mira/kernel": "workspace:*",
         "@mira/memory-api": "workspace:*",
         "@mira/model-api": "workspace:*",

@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import {
+  extractRepoIssueNumbersFromMetadata,
+  isIssueSessionMetadata,
+} from "@mira/issue-api";
 import type { Kernel, Unsubscribe } from "@mira/kernel";
 import type { ModelUsageReport } from "@mira/model-api";
 import {
@@ -671,35 +675,7 @@ function toPositiveIntList(raw: unknown): number[] {
 function readMetadataIssueNumbers(
   metadata: Readonly<Record<string, unknown>> | undefined,
 ): number[] {
-  const direct = toPositiveIntList(metadata?.issueNumbers);
-  if (direct.length > 0) return direct;
-  const found = new Set<number>();
-  const pushNumber = (raw: unknown) => {
-    if (typeof raw !== "string") return;
-    const match = /#(\d+)\s*$/.exec(raw.trim());
-    if (!match) return;
-    const n = Number(match[1]);
-    if (Number.isInteger(n) && n > 0) found.add(n);
-  };
-  const pushId = (raw: unknown) => {
-    if (typeof raw !== "string" || !raw.trim().startsWith("github:")) return;
-    pushNumber(raw);
-  };
-  const providerId =
-    typeof metadata?.issueProviderId === "string" ? metadata.issueProviderId : undefined;
-  const pushKey = (raw: unknown) => {
-    if (providerId !== undefined && providerId !== "github") return;
-    pushNumber(raw);
-  };
-  pushId(metadata?.issueId);
-  if (Array.isArray(metadata?.issueIds)) {
-    for (const item of metadata.issueIds) pushId(item);
-  }
-  pushKey(metadata?.issueKey);
-  if (Array.isArray(metadata?.issueKeys)) {
-    for (const item of metadata.issueKeys) pushKey(item);
-  }
-  return [...found];
+  return extractRepoIssueNumbersFromMetadata(metadata);
 }
 
 /** Read `metadata.pullRequests` (falling back to `metadata.pullRequest`). */
@@ -3933,45 +3909,20 @@ export class SessionService {
     // The user asked interactively while present and got a direct answer: nothing left unreported.
     // Programmatic turns (automation, GitHub Issue start, secretary dispatch) still require a report.
     if (turn.source === "user" && !turn.programmatic && !turn.away && turn.replied) return false;
-    if (this.isAutomationOrGithubIssueSession(managed)) return true;
+    if (this.isAutomationOrIssueSession(managed)) return true;
     if (typeof meta?.dispatchedBySecretary === "string" && meta.dispatchedBySecretary.trim()) {
       return true;
     }
     return turn.away && turn.source === "system" && turn.noticeKind === "unattended-resume";
   }
 
-  private isAutomationOrGithubIssueSession(managed: ManagedSession): boolean {
+  private isAutomationOrIssueSession(managed: ManagedSession): boolean {
     const meta = managed.metadata;
     if (!meta) return false;
     if (typeof meta.automationId === "string" && meta.automationId.trim().length > 0) {
       return true;
     }
-    const isIssueBoardGithubSource = (raw: unknown): boolean => {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
-      const rec = raw as Record<string, unknown>;
-      if (rec.pluginId === "github-issues" || rec.kind === "github-issue") {
-        return true;
-      }
-      return (
-        (rec.pluginId === "issue-board" && rec.kind === "issue") ||
-        rec.pageId === "issue.board"
-      );
-    };
-    if (isIssueBoardGithubSource(meta.source)) return true;
-    if (Array.isArray(meta.sources) && meta.sources.some(isIssueBoardGithubSource)) {
-      return true;
-    }
-    if (
-      meta.issueProviderId === "github" ||
-      (typeof meta.issueId === "string" && meta.issueId.startsWith("github:")) ||
-      (Array.isArray(meta.issueIds) &&
-        meta.issueIds.some(
-          (id) => typeof id === "string" && id.startsWith("github:"),
-        ))
-    ) {
-      return true;
-    }
-    return false;
+    return isIssueSessionMetadata(meta);
   }
 
   /** The session is asked once to report its own result before the user is bothered about it. */

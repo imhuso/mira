@@ -43,10 +43,8 @@ import {
   PluginStatePill,
   RecommendedBadge,
 } from "./plugin-visuals.tsx";
-import { GithubAppIdentitySection } from "./GithubAppIdentitySection.tsx";
-import { GithubPreflightSection } from "./GithubPreflightSection.tsx";
 import { PluginManageActions } from "./PluginManageActions.tsx";
-import { PluginChannelSection } from "../settings/RemoteBindDialogs.tsx";
+import { resolvePluginSettingsSections } from "./plugin-settings-sections.tsx";
 
 export type PluginDetailTab = "readme" | "console" | "settings" | "manifest";
 
@@ -326,12 +324,10 @@ export function PluginDetailView({
         </div>
       )}
 
-      {tab === "settings" && plugin.extensionPoints?.includes("channel") && (
-        <PluginChannelSection pluginId={plugin.id} />
-      )}
-
-      {tab === "settings" && plugin.id === "github-issues" && <GithubAppIdentitySection />}
-      {tab === "settings" && plugin.id === "github-issues" && <GithubPreflightSection />}
+      {tab === "settings" &&
+        resolvePluginSettingsSections(plugin).map(({ id, component: Section }) => (
+          <Section key={id} plugin={plugin} />
+        ))}
 
       {tab === "settings" && (
         <div className="rounded-[12px] border border-[var(--border)] bg-[var(--surface-raised)] px-4 py-3.5 shadow-[var(--shadow-card)]">

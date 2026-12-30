@@ -639,7 +639,9 @@ export function IssueBoardView({
                   )}
                   <button
                     type="button"
-                    onClick={() => openProviderSettings("github-issues")}
+                    onClick={() =>
+                      openProviderSettings(settingsProvider?.settingsTarget?.pluginId)
+                    }
                     className="text-[12px] text-[var(--fg-muted)] underline-offset-2 transition-colors duration-150 hover:text-[var(--fg)] hover:underline"
                   >
                     {t("issues.connectGithubHint")}

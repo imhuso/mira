@@ -7,6 +7,15 @@
  */
 export const ISSUE_PROVIDER_POINT = "issue.provider";
 
+/** Kernel service id exposed by the issue-board host plugin when active. */
+export const ISSUE_BOARD_SERVICE_ID = "issue.board";
+/** Plugin id of the built-in issue-board host plugin. */
+export const ISSUE_BOARD_PLUGIN_ID = "issue-board";
+/** Page id of the unified issue board view. */
+export const ISSUE_BOARD_PAGE_ID = "issue.board";
+/** Standard `source.kind` for issue-bound session sources. */
+export const ISSUE_SOURCE_KIND = "issue";
+
 /** Five-state status model shared by all providers. */
 export type IssueStatus = "ready" | "in_progress" | "review" | "blocked" | "done";
 
@@ -454,4 +463,276 @@ export function matchesIssueFilter(
     }
   }
   return true;
+}
+
+/**
+ * Returns true if a session source binding object represents an issue source
+ * (either the standard `kind: "issue"`, a legacy `*-issue` kind, or an `itemId`
+ * carrying a valid `providerId:key` issue id).
+ */
+export function isIssueSourceRecord(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return false;
+  }
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.kind === "string") {
+    if (rec.kind === ISSUE_SOURCE_KIND || rec.kind.endsWith("-issue")) {
+      return true;
+    }
+  }
+  if (rec.pageId === ISSUE_BOARD_PAGE_ID) {
+    return true;
+  }
+  if (typeof rec.itemId === "string" && rec.itemId.trim().length > 0) {
+    if (parseIssueId(rec.itemId) !== undefined) {
+      return true;
+    }
+    if (
+      typeof rec.pluginId === "string" &&
+      (rec.pluginId === ISSUE_BOARD_PLUGIN_ID || rec.pluginId.endsWith("-issues"))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if session metadata indicates the session is bound to an issue
+ * from any registered issue provider (or legacy persisted issue metadata).
+ */
+export function isIssueSessionMetadata(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+  if (!metadata) {
+    return false;
+  }
+  if (isIssueSourceRecord(metadata.source)) {
+    return true;
+  }
+  if (Array.isArray(metadata.sources) && metadata.sources.some(isIssueSourceRecord)) {
+    return true;
+  }
+  if (
+    typeof metadata.issueProviderId === "string" &&
+    metadata.issueProviderId.trim().length > 0
+  ) {
+    return true;
+  }
+  if (typeof metadata.issueId === "string" && parseIssueId(metadata.issueId) !== undefined) {
+    return true;
+  }
+  if (
+    Array.isArray(metadata.issueIds) &&
+    metadata.issueIds.some(
+      (id) => typeof id === "string" && parseIssueId(id) !== undefined,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export interface SessionIssueReference {
+  readonly providerId?: string;
+  readonly key: string;
+  readonly number?: number;
+}
+
+function trailingIssueNumber(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  const hashMatch = /#(\d+)\s*$/.exec(trimmed);
+  if (hashMatch) {
+    const n = Number(hashMatch[1]);
+    return Number.isInteger(n) && n > 0 ? n : undefined;
+  }
+  const bare = Number(trimmed);
+  if (/^\d+$/.test(trimmed) && Number.isInteger(bare) && bare > 0) {
+    return bare;
+  }
+  return undefined;
+}
+
+/**
+ * Extract provider-agnostic issue references, numeric issue numbers, and an optional
+ * fallback title from session metadata.
+ */
+export function extractSessionIssueSignals(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): {
+  readonly refs: readonly SessionIssueReference[];
+  readonly issueNumbers: readonly number[];
+  readonly sourceTitle?: string;
+} {
+  if (!metadata) {
+    return { refs: [], issueNumbers: [] };
+  }
+  const refs: SessionIssueReference[] = [];
+  const seenRefKeys = new Set<string>();
+  const issueNumbers: number[] = [];
+  const pushNum = (val: unknown) => {
+    const n = Number(val);
+    if (Number.isInteger(n) && n > 0 && !issueNumbers.includes(n)) {
+      issueNumbers.push(n);
+    }
+  };
+  const pushRef = (providerId: string | undefined, key: string, num?: number) => {
+    const cleanKey = key.trim();
+    if (!cleanKey) return;
+    const resolvedNum = num ?? trailingIssueNumber(cleanKey);
+    if (resolvedNum !== undefined) {
+      pushNum(resolvedNum);
+    }
+    const dedupeKey = `${providerId ?? ""}:${cleanKey}`;
+    if (seenRefKeys.has(dedupeKey)) return;
+    seenRefKeys.add(dedupeKey);
+    refs.push({
+      ...(providerId ? { providerId } : {}),
+      key: cleanKey,
+      ...(resolvedNum !== undefined ? { number: resolvedNum } : {}),
+    });
+  };
+  const pushIssueId = (raw: unknown) => {
+    if (typeof raw !== "string") return;
+    const parsed = parseIssueId(raw);
+    if (!parsed) return;
+    pushRef(parsed.providerId, parsed.key);
+  };
+  const metaProvider =
+    typeof metadata.issueProviderId === "string" && metadata.issueProviderId.trim()
+      ? metadata.issueProviderId.trim()
+      : undefined;
+  const pushIssueKey = (raw: unknown) => {
+    if (typeof raw !== "string" || !raw.trim()) return;
+    const parsed = parseIssueId(raw);
+    if (parsed) {
+      pushRef(parsed.providerId, parsed.key);
+    } else {
+      pushRef(metaProvider, raw.trim());
+    }
+  };
+
+  pushIssueId(metadata.issueId);
+  if (Array.isArray(metadata.issueIds)) {
+    for (const item of metadata.issueIds) pushIssueId(item);
+  }
+  pushIssueKey(metadata.issueKey);
+  if (Array.isArray(metadata.issueKeys)) {
+    for (const item of metadata.issueKeys) pushIssueKey(item);
+  }
+
+  const rawSources: unknown[] = Array.isArray(metadata.sources)
+    ? metadata.sources
+    : metadata.source
+      ? [metadata.source]
+      : [];
+  let sourceTitle: string | undefined;
+  for (const src of rawSources) {
+    if (!isIssueSourceRecord(src)) continue;
+    const rec = src as Record<string, unknown>;
+    let addedFromSource = false;
+    for (const rawRef of [rec.itemId, rec.issueId, rec.issueKey, rec.issueKeys]) {
+      if (Array.isArray(rawRef)) {
+        for (const item of rawRef) {
+          if (typeof item === "string" && item.trim()) {
+            pushIssueKey(item);
+            addedFromSource = true;
+          }
+        }
+      } else if (typeof rawRef === "string" && rawRef.trim()) {
+        pushIssueKey(rawRef);
+        addedFromSource = true;
+      }
+    }
+    if (rec.number !== undefined) {
+      const n = Number(rec.number);
+      if (Number.isInteger(n) && n > 0) {
+        pushNum(n);
+        if (!addedFromSource) {
+          pushRef(metaProvider, String(n), n);
+        }
+      }
+    }
+    if (!sourceTitle && typeof rec.title === "string" && rec.title.trim()) {
+      sourceTitle = rec.title.trim();
+    }
+  }
+
+  if (metadata.issueNumber !== undefined) {
+    const n = Number(metadata.issueNumber);
+    if (Number.isInteger(n) && n > 0) {
+      pushNum(n);
+      if (refs.length === 0) {
+        pushRef(metaProvider, String(n), n);
+      }
+    }
+  }
+  if (Array.isArray(metadata.issueNumbers)) {
+    for (const item of metadata.issueNumbers) {
+      const n = Number(item);
+      if (Number.isInteger(n) && n > 0) {
+        pushNum(n);
+        if (!refs.some((r) => r.number === n)) {
+          pushRef(metaProvider, String(n), n);
+        }
+      }
+    }
+  }
+
+  if (
+    !sourceTitle &&
+    typeof metadata.issueTitle === "string" &&
+    metadata.issueTitle.trim()
+  ) {
+    sourceTitle = metadata.issueTitle.trim();
+  }
+
+  return {
+    refs,
+    issueNumbers,
+    ...(sourceTitle ? { sourceTitle } : {}),
+  };
+}
+
+/**
+ * Extract repository-scoped `#<number>` issue numbers from session metadata
+ * (used when matching pull-request issue numbers without coupling to a specific provider id).
+ */
+export function extractRepoIssueNumbersFromMetadata(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): number[] {
+  if (!metadata) {
+    return [];
+  }
+  const direct = Array.isArray(metadata.issueNumbers)
+    ? metadata.issueNumbers
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+  if (direct.length > 0) {
+    return direct;
+  }
+  const found = new Set<number>();
+  const pushHashNumber = (raw: unknown) => {
+    if (typeof raw !== "string") return;
+    const match = /#(\d+)\s*$/.exec(raw.trim());
+    if (!match) return;
+    const n = Number(match[1]);
+    if (Number.isInteger(n) && n > 0) found.add(n);
+  };
+  const pushId = (raw: unknown) => {
+    if (typeof raw !== "string") return;
+    const parsed = parseIssueId(raw);
+    if (!parsed) return;
+    pushHashNumber(parsed.key);
+  };
+  pushId(metadata.issueId);
+  if (Array.isArray(metadata.issueIds)) {
+    for (const item of metadata.issueIds) pushId(item);
+  }
+  pushHashNumber(metadata.issueKey);
+  if (Array.isArray(metadata.issueKeys)) {
+    for (const item of metadata.issueKeys) pushHashNumber(item);
+  }
+  return [...found];
 }

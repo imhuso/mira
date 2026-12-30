@@ -596,8 +596,8 @@ describe("@mira/plugin-github-issues", () => {
       issueKeys: ["acme/demo#42"],
       issueTitle: expect.any(String),
       source: {
-        pluginId: "issue-board",
-        pageId: "issue.board",
+        pluginId: "github-issues",
+        pageId: "github.issues",
         itemId: "github:acme/demo#42",
         kind: "issue",
         repo: "acme/demo",

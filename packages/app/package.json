@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@mira/issue-api": "workspace:*",
     "@mira/kernel": "workspace:*",
     "@mira/memory-api": "workspace:*",
     "@mira/privacy-api": "workspace:*",
