@@ -1456,10 +1456,8 @@ export function App() {
   }, [rootThreadSessionId]);
   const layoutMode = useLayoutMode();
   useEffect(() => {
-    syncSecretaryViewportOverlay(
-      layoutMode !== "wide" || splitLayout.inspectorOverlay,
-    );
-  }, [layoutMode, splitLayout.inspectorOverlay, syncSecretaryViewportOverlay]);
+    syncSecretaryViewportOverlay(layoutMode !== "wide");
+  }, [layoutMode, syncSecretaryViewportOverlay]);
   // Composer and bottom sheets both sit on top of the soft keyboard.
   useVisualViewportInset(layoutMode === "compact" || coarsePointer);
   useAppShellSync();
@@ -1712,7 +1710,6 @@ export function App() {
         open={secretaryWorkbenchOpen}
         width={splitLayout.renderedInspectorWidth}
         maxWidth={splitLayout.effectiveInspectorMax}
-        overlay={splitLayout.inspectorOverlay}
         onSelectDispatchedSession={(sid, targetCwd) => {
           const norm = pathKey(targetCwd);
           const matchedProj = projects.find(
@@ -1738,7 +1735,6 @@ export function App() {
           open={inspectorOpen}
           width={splitLayout.renderedInspectorWidth}
           maxWidth={splitLayout.effectiveInspectorMax}
-          overlay={splitLayout.inspectorOverlay}
           expandTarget={splitLayout.inspectorExpandTarget}
           initialFilePath={inspectorFile}
           reviewRequestNonce={reviewRequestNonce}

@@ -104,7 +104,6 @@ export interface InspectorPanelProps {
   readonly open: boolean;
   readonly width: number;
   readonly maxWidth: number;
-  readonly overlay: boolean;
   readonly expandTarget: number | null;
   readonly initialFilePath?: string | null;
   readonly reviewRequestNonce?: number;
@@ -371,7 +370,6 @@ export const InspectorPanel = memo(function InspectorPanel({
   open,
   width,
   maxWidth,
-  overlay,
   expandTarget,
   initialFilePath,
   reviewRequestNonce = 0,
@@ -1476,50 +1474,29 @@ export const InspectorPanel = memo(function InspectorPanel({
 
   return (
     <>
-      {overlay && !fill && (
-        <div
-          aria-hidden="true"
-          onClick={onClose}
-          className={cn(
-            "fixed inset-0 z-30 bg-[var(--backdrop)] transition-opacity duration-[220ms] ease-[var(--ease)]",
-            open ? "opacity-100" : "pointer-events-none opacity-0",
-          )}
-        />
-      )}
-
       <aside
         data-inspector-panel="true"
-        style={
-          fill
-            ? undefined
-            : { width: overlay ? `${effectiveWidth}px` : open ? `${effectiveWidth}px` : "0px" }
-        }
+        style={fill ? undefined : { width: open ? `${effectiveWidth}px` : "0px" }}
         aria-hidden={!open || undefined}
         inert={!open || undefined}
         className={cn(
           "relative flex h-full shrink-0 flex-col overflow-hidden bg-[var(--bg-sidebar)] select-none",
           fill
             ? "w-full"
-            : overlay
-              ? "fixed top-0 right-0 bottom-0 z-40 border-l border-[var(--border)] shadow-[var(--shadow-pop)] transition-[transform,opacity] duration-[240ms] ease-[var(--ease)]"
-              : isDragging
-                ? "border-l border-[var(--border)] transition-opacity duration-[120ms]"
-                : "border-l transition-[width,opacity,border-color] duration-[240ms] ease-[var(--ease)]",
+            : isDragging
+              ? "border-l border-[var(--border)] transition-opacity duration-[120ms]"
+              : "border-l transition-[width,opacity,border-color] duration-[240ms] ease-[var(--ease)]",
           fill
             ? null
-            : overlay
-              ? open
-                ? "translate-x-0 opacity-100"
-                : "pointer-events-none translate-x-full opacity-0"
-              : open
-                ? willCollapse
-                  ? "border-[var(--border)] opacity-45"
-                  : "border-[var(--border)] opacity-100"
-                : "pointer-events-none border-transparent opacity-0",
+            : open
+              ? willCollapse
+                ? "border-[var(--border)] opacity-45"
+                : "border-[var(--border)] opacity-100"
+              : "pointer-events-none border-transparent opacity-0",
         )}
       >
         {/* Left-edge resize handle (docked wide mode only) */}
-        {open && !overlay && !fill && (
+        {open && !fill && (
           <PanelResizeHandle
             width={effectiveWidth}
             maxWidth={maxWidth}
@@ -1902,7 +1879,7 @@ export const InspectorPanel = memo(function InspectorPanel({
             pageId={tab.slice("plugin:".length)}
             workspaceCwdOverride={activeSession?.projectCwd ?? activeProject?.path ?? effectiveCwd}
             compact
-            closeOnSessionNavigate={overlay}
+            closeOnSessionNavigate={fill}
             onCloseRequest={onClose}
           />
         </div>
@@ -1915,7 +1892,7 @@ export const InspectorPanel = memo(function InspectorPanel({
           variant="inspector"
           cwd={activeSession?.projectCwd ?? activeProject?.path ?? effectiveCwd}
           onOpenSession={
-            overlay
+            fill
               ? (sid) => {
                   useSessionStore.getState().selectSession(sid);
                   onClose();

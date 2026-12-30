@@ -1735,7 +1735,7 @@ export const Sidebar = memo(function Sidebar({
           <div
             role="tablist"
             aria-label={t("sidebar.statusFilter")}
-            className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden"
+            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5"
           >
             {(
               [
@@ -2012,17 +2012,18 @@ export const Sidebar = memo(function Sidebar({
 
         {/* Bottom utility row: Settings + Archived threads modal button */}
         <div
-          className="flex items-center gap-1 p-2.5 pt-1.5"
+          className="flex items-center gap-0.5 p-2 pt-1.5"
           style={compact ? { paddingBottom: "calc(0.625rem + var(--safe-bottom))" } : undefined}
         >
           <button
             type="button"
             onClick={() => openSettings("general")}
-            className="group/settings ui-row flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[7.5px] px-2.5 text-[12.5px] text-[var(--fg-muted)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]"
+            className="group/settings ui-row @container flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-[7.5px] px-1.5 text-[12.5px] text-[var(--fg-muted)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]"
           >
             <Settings className="size-[15px] shrink-0" strokeWidth={1.5} />
             <span className="truncate">{t("common.settings")}</span>
-            <span className="touch-reveal ml-auto opacity-0 transition-opacity duration-[120ms] group-hover/settings:opacity-100 group-focus-visible/settings:opacity-100">
+            {/* The hint only takes room when the label still fits beside it. */}
+            <span className="touch-reveal ml-auto hidden opacity-0 transition-opacity duration-[120ms] group-hover/settings:opacity-100 group-focus-visible/settings:opacity-100 @[130px]:inline">
               {!coarse && <Kbd>{formatKeybindingDisplay(keybindings.openSettings)}</Kbd>}
             </span>
           </button>

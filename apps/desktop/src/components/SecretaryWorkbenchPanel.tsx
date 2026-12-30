@@ -40,7 +40,6 @@ export interface SecretaryWorkbenchPanelProps {
   readonly open: boolean;
   readonly width: number;
   readonly maxWidth?: number;
-  readonly overlay: boolean;
   readonly onSelectDispatchedSession: (sessionId: string, cwd: string) => void;
   readonly onNewSecretarySession: () => void;
   readonly onClose: () => void;
@@ -91,7 +90,6 @@ export const SecretaryWorkbenchPanel = memo(function SecretaryWorkbenchPanel({
   open,
   width,
   maxWidth = 920,
-  overlay,
   onSelectDispatchedSession,
   onNewSecretarySession,
   onClose,
@@ -289,7 +287,6 @@ export const SecretaryWorkbenchPanel = memo(function SecretaryWorkbenchPanel({
             : isDragging
               ? "relative flex h-full shrink-0 flex-col overflow-hidden border-l border-[var(--border)] bg-[var(--bg-sidebar)] transition-opacity duration-[120ms] select-none"
               : "relative flex h-full shrink-0 flex-col overflow-hidden border-l border-[var(--border)] bg-[var(--bg-sidebar)] transition-[width,opacity] duration-[240ms] ease-[var(--ease)]",
-        !fill && overlay && open && "fixed top-0 right-0 z-30 shadow-[var(--shadow-pop)]",
         !fill &&
           (open
             ? willCollapse
@@ -298,7 +295,7 @@ export const SecretaryWorkbenchPanel = memo(function SecretaryWorkbenchPanel({
             : "pointer-events-none border-l-0 opacity-0"),
       )}
     >
-      {open && !overlay && !fill && (
+      {open && !fill && (
         <PanelResizeHandle
           width={effectiveWidth}
           maxWidth={maxWidth}

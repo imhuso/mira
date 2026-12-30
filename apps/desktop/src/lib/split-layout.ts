@@ -24,10 +24,8 @@ export const MAIN_MIN_WIDTH = SIDEBAR_MAIN_MIN;
 
 /**
  * Golden ratio constant (φ ≈ 1.618). In docked 3-column mode, the center
- * conversation column maintains at least a φ : 1 (`61.8% : 38.2%`) ratio with
- * the right inspector by default; when the remaining width after the left
- * sidebar cannot fit `INSPECTOR_MIN` within that golden share, the right
- * inspector automatically floats as an overlay drawer instead of squishing main.
+ * conversation column keeps a φ : 1 (`61.8% : 38.2%`) ratio with the right
+ * inspector by default, as long as that share is at least `INSPECTOR_MIN`.
  */
 export const GOLDEN_RATIO = (1 + Math.sqrt(5)) / 2;
 export const INSPECTOR_GOLDEN_SHARE = 1 / (1 + GOLDEN_RATIO); // ≈ 0.381966
@@ -111,9 +109,9 @@ export interface SplitLayoutState {
  * Guarantees the center `<main>` column never shrinks below `MAIN_MIN_WIDTH`:
  * - When `sidebarRatio` is provided, the left sidebar scales proportionally
  *   with `viewportWidth` and clamps cleanly to `[SIDEBAR_MIN, effectiveSidebarMax]`.
- * - When the viewport cannot fit `sidebar + MAIN_MIN_WIDTH + INSPECTOR_MIN`
- *   (or is narrower than `INSPECTOR_OVERLAY_BREAKPOINT`, i.e. outside the `wide`
- *   tier), the inspector does not dock instead of crushing the conversation stream.
+ * - In the `wide` tier the inspector always docks: it shrinks toward `INSPECTOR_MIN`
+ *   and the left sidebar yields toward `SIDEBAR_MIN`. Saved widths are not rewritten.
+ * - Below `INSPECTOR_OVERLAY_BREAKPOINT` it does not dock.
  * - In docked mode, both sidebars share the remaining horizontal budget cleanly
  *   and never jump when starting a drag resize.
  */
@@ -142,14 +140,9 @@ export function computeSplitLayout({
     : clampSidebarWidth(desiredSidebarWidth, baseSidebarMax);
 
   const contentBudget = Math.max(0, safeViewport - tentativeSidebarWidth);
-  const goldenInspectorBudget = Math.floor(
-    contentBudget * INSPECTOR_GOLDEN_SHARE,
-  );
 
-  const inspectorOverlay =
-    safeViewport < INSPECTOR_OVERLAY_BREAKPOINT ||
-    goldenInspectorBudget < INSPECTOR_MIN ||
-    contentBudget - INSPECTOR_MIN < INSPECTOR_DOCKED_MAIN_MIN;
+  // Wide always fits: LAYOUT_WIDE_MIN - SIDEBAR_MIN - INSPECTOR_MIN > MAIN_MIN_WIDTH.
+  const inspectorOverlay = safeViewport < INSPECTOR_OVERLAY_BREAKPOINT;
 
   const effectiveInspectorMax = inspectorOverlay
     ? Math.min(INSPECTOR_MAX, Math.round(safeViewport * 0.86))
