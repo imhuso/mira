@@ -285,6 +285,8 @@ export interface ProfileManagerOptions {
   readonly maxNamedProcesses?: number;
   readonly idleReapMs?: number;
   readonly getViewerCountForProfile?: (profileId: string) => number;
+  /** True when the profile still has an open tab under human control. */
+  readonly hasHumanControlledTab?: (profileId: string) => boolean;
   readonly onProfilesChanged?: () => void;
 }
 
@@ -921,16 +923,19 @@ export class ProfileManager {
 
   private async evictLruIdleNamedProcessIfNeeded(): Promise<void> {
     if (this.namedProcesses.size < this.maxNamedProcesses) return;
+    const isDisconnected = (p: RunningProfileProcess) =>
+      !p.connection.isConnected() && !p.replacing;
     const idleCandidates = [...this.namedProcesses.values()]
       .filter((p) => {
-        if (!p.connection.isConnected()) return true;
+        if (isDisconnected(p)) return true;
         const viewers = this.options.getViewerCountForProfile?.(p.profileId) ?? 0;
         const lease = this.leases.get(p.profileId);
-        return (!lease || lease.transferable) && viewers === 0;
+        const humanHeld = this.options.hasHumanControlledTab?.(p.profileId) ?? false;
+        return (!lease || lease.transferable) && !humanHeld && viewers === 0;
       })
       .sort(
         (a, b) =>
-          Number(a.connection.isConnected()) - Number(b.connection.isConnected()) ||
+          Number(isDisconnected(b)) - Number(isDisconnected(a)) ||
           Number(this.leases.has(a.profileId)) - Number(this.leases.has(b.profileId)) ||
           a.lastActiveAt - b.lastActiveAt,
       );
