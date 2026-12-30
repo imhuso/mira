@@ -1247,6 +1247,65 @@ export class BrowserService {
     }
   }
 
+  private async isolateTabToUntaintedContext(tab: ManagedTab): Promise<boolean> {
+    const prevAcquired = tab.acquired;
+    const prevController = tab.controller;
+    const prevTargetId = tab.targetId;
+    const prevViewport = prevController.currentViewport;
+    tab.moving = true;
+    let nextAcquired: AcquiredBrowserContext | undefined;
+    try {
+      nextAcquired = await this.profiles.acquireContext({
+        profileSpec: "ephemeral",
+        holderKind: tab.controlState === "manual" ? "human" : "agent",
+        holderId: tab.ownerSessionId ?? "manual",
+        sessionId: tab.ownerSessionId,
+        projectCwd: tab.projectCwd,
+      });
+      if (this.tabs.get(tab.id) !== tab || this.disposing) {
+        await nextAcquired.release();
+        tab.moving = false;
+        return false;
+      }
+      const page = await this.attachPage(tab.id, nextAcquired, tab.ownerSessionId);
+      await page.controller.applyViewport(prevViewport);
+      tab.acquired = nextAcquired;
+      tab.targetId = page.targetId;
+      tab.controller = page.controller;
+      await this.frameHub.moveTab(tab.id, {
+        targetId: page.targetId,
+        connection: nextAcquired.connection,
+        headed: Boolean(nextAcquired.headed),
+        cdpSessionId: page.controller.cdpSessionId,
+      });
+      prevController.dispose();
+      if (prevAcquired.connection.isConnected()) {
+        await prevAcquired.connection
+          .send("Target.closeTarget", { targetId: prevTargetId }, { timeoutMs: 2_000 })
+          .catch(() => {});
+      }
+      const sibling = [...this.tabs.values()].find(
+        (other) => other.acquired.contextKey === prevAcquired.contextKey,
+      );
+      if (sibling) {
+        this.syncLease(sibling);
+      } else {
+        this.contextToSession.delete(prevAcquired.contextKey);
+        this.lastHolderByContext.delete(prevAcquired.contextKey);
+        await prevAcquired.release().catch(() => {});
+      }
+      tab.moving = false;
+      this.syncLease(tab);
+      return true;
+    } catch {
+      if (nextAcquired) {
+        await nextAcquired.release().catch(() => {});
+      }
+      tab.moving = false;
+      return false;
+    }
+  }
+
   private async navigateManagedTab(
     tab: ManagedTab,
     targetUrl: string,
@@ -1269,6 +1328,7 @@ export class BrowserService {
           other.id !== tab.id &&
           other.acquired.contextKey === ctxKey &&
           other.controller.url !== "about:blank" &&
+          !other.controller.loadError &&
           !this.isExplicitLocalTargetUrl(other.controller.url),
       );
       if (!siblingOnPublic) {
@@ -1279,6 +1339,13 @@ export class BrowserService {
           await tab.controller.navigate("about:blank").catch(() => {});
         }
         this.egressProxy.resetContextTaint(ctxKey);
+      } else if (tab.controlState === "manual") {
+        // Keep public sibling tabs in their tainted context so public -> private SSRF
+        // stays blocked, while giving manual localhost navigation its own clean context.
+        const moved = await this.isolateTabToUntaintedContext(tab);
+        if (moved) {
+          this.egressProxy.activateContextNavigation(tab.acquired.contextKey);
+        }
       }
     }
     return tab.controller.navigate(
@@ -1461,8 +1528,8 @@ export class BrowserService {
       this.publishWatchEvent({
         kind: "open",
         tabId,
-        profile: acquired.profileName,
-        contextKind: acquired.contextKind,
+        profile: managed.acquired.profileName,
+        contextKind: managed.acquired.contextKind,
         url: scrubSensitiveUrl(snapshot.url),
       });
       this.frameHub.nudgeTabFrame(tabId);
@@ -1505,7 +1572,11 @@ export class BrowserService {
       downloadsDir: this.profiles.downloadsDir(sessionId ?? tabId),
       screenshotDir: path.join(this.miraHome, "browser", "screenshots"),
       storageHydrationScript: acquired.storageHydrationScript,
-      onDetached: () => void this.closeTab(tabId),
+      onDetached: () => {
+        const m = this.tabs.get(tabId);
+        if (!m || m.moving) return;
+        void this.closeTab(tabId);
+      },
       onWindowOpen: (popupUrl) => {
         const m = this.tabs.get(tabId);
         if (m?.acquired.canOpenWindow) void this.followPopupInPlace(m, popupUrl).catch(() => {});

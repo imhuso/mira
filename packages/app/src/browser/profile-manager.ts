@@ -510,7 +510,10 @@ export class ProfileManager {
     nameOrId: string,
     projectCwd?: string,
   ): StoredProfileMeta | undefined {
-    const canonicalProject = projectCwd ? resolveCanonicalProjectRoot(projectCwd) : undefined;
+    const trimmedProject = projectCwd?.trim() || undefined;
+    const canonicalProject = trimmedProject
+      ? resolveCanonicalProjectRoot(trimmedProject)
+      : undefined;
     const all = this.readAllStoredMetas();
     // Exact ID match first (respecting project visibility)
     const byId = all.find((p) => p.id === nameOrId);
@@ -539,8 +542,9 @@ export class ProfileManager {
     readonly projectCwd?: string;
     readonly projectOnly?: boolean;
   }): readonly BrowserProfileView[] {
-    const canonicalProject = options?.projectCwd
-      ? resolveCanonicalProjectRoot(options.projectCwd)
+    const trimmedProject = options?.projectCwd?.trim() || undefined;
+    const canonicalProject = trimmedProject
+      ? resolveCanonicalProjectRoot(trimmedProject)
       : undefined;
     const all = this.readAllStoredMetas().filter((p) => {
       if (p.scope === "global") return !options?.projectOnly;
@@ -919,19 +923,25 @@ export class ProfileManager {
     if (this.namedProcesses.size < this.maxNamedProcesses) return;
     const idleCandidates = [...this.namedProcesses.values()]
       .filter((p) => {
+        if (!p.connection.isConnected()) return true;
         const viewers = this.options.getViewerCountForProfile?.(p.profileId) ?? 0;
         const lease = this.leases.get(p.profileId);
         return (!lease || lease.transferable) && viewers === 0;
       })
       .sort(
         (a, b) =>
+          Number(a.connection.isConnected()) - Number(b.connection.isConnected()) ||
           Number(this.leases.has(a.profileId)) - Number(this.leases.has(b.profileId)) ||
           a.lastActiveAt - b.lastActiveAt,
       );
 
     if (idleCandidates.length === 0) {
+      const busyNames = [...this.namedProcesses.values()]
+        .map((p) => p.meta.name)
+        .sort((a, b) => a.localeCompare(b))
+        .join(", ");
       throw new ProfileCapacityError(
-        `Maximum concurrent named browser profile processes (${this.maxNamedProcesses}) reached and all are busy. Use --fork or close an active profile tab.`,
+        `Maximum concurrent named browser profiles (${this.maxNamedProcesses}) are busy (${busyNames}). Close an active tab in one of those profiles and try again.`,
       );
     }
     await this.stopNamedProcess(idleCandidates[0]!.profileId);
@@ -1138,11 +1148,11 @@ export class ProfileManager {
       const isDeclared = Boolean(projYaml.profiles?.[specName]);
       if (isDeclared) {
         throw new Error(
-          `Project declares browser profile "${specName}" in .mira/browser.yml, but it has not been created yet. Run \`mira browser profile create ${specName} --project\` and \`mira browser profile login ${specName}\` first.`,
+          `Project declares browser profile "${specName}", but it has not been created yet. Open Settings > Browser to create it first.`,
         );
       }
       throw new Error(
-        `Browser profile "${specName}" not found. Create it with \`mira browser profile create ${specName}\` or use "ephemeral".`,
+        `Browser profile "${specName}" not found. Create it first or choose the temporary profile.`,
       );
     }
 
@@ -1152,7 +1162,8 @@ export class ProfileManager {
     const tryTakeLease = (): ActiveLease | undefined => {
       const held = this.leases.get(meta.id);
       if (held) {
-        if (!held.transferable) return undefined;
+        const sameHuman = input.holderKind === "human" && held.holderKind === "human";
+        if (!held.transferable && !sameHuman) return undefined;
         this.transferLease(held, input);
         return held;
       }
@@ -1195,7 +1206,7 @@ export class ProfileManager {
             ? "currently occupied by the user"
             : `currently leased by session "${currentHolder?.sessionId ?? currentHolder?.holderId ?? "another instance"}"`;
         throw new Error(
-          `Browser profile "${meta.name}" is ${who}. Pass \`--fork ${meta.name}\` to run in an isolated forked context or wait for it to finish.`,
+          `Browser profile "${meta.name}" is ${who}. Close that tab or wait for it to finish.`,
         );
       }
 

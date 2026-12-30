@@ -1884,4 +1884,227 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
       await new Promise<void>((r) => echoServer.close(() => r()));
     }
   }, 60_000);
+
+  it("handles project default, global, and no-project profile selection with readable errors and manual reuse", async () => {
+    const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
+    if (!chromeBin) return;
+
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+      getBinary: () => chromeBin,
+    });
+    services.push(svc);
+
+    await svc.profiles.createProfile({ name: "default", scope: "project", projectCwd: projectDir });
+    await svc.profiles.createProfile({ name: "g-a", scope: "global" });
+    await svc.profiles.createProfile({ name: "g-b", scope: "global" });
+    await svc.profiles.createProfile({ name: "g-c", scope: "global" });
+
+    // 1. Project-scoped `default` without a project returns a clear, backtick-free error.
+    await expect(
+      svc.openProfileForHumanLogin({ profileName: "default" }),
+    ).rejects.toSatisfy((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return /default/i.test(msg) && /not found/i.test(msg) && !msg.includes("`");
+    });
+
+    // 2. Project-scoped `default` with its project opens cleanly and reuses the user's tab on repeat login / manual open.
+    const firstLogin = await svc.openProfileForHumanLogin({
+      profileName: "default",
+      projectCwd: projectDir,
+    });
+    expect(firstLogin.tab.profileName).toBe("default");
+    expect(firstLogin.tab.controlState).toBe("manual");
+
+    const repeatLogin = await svc.openProfileForHumanLogin({
+      profileName: "default",
+      projectCwd: projectDir,
+    });
+    expect(repeatLogin.tab.id).toBe(firstLogin.tab.id);
+
+    const secondManualDefault = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "default",
+      controlState: "manual",
+      projectCwd: projectDir,
+    });
+    expect(secondManualDefault.tab.profileName).toBe("default");
+    await svc.closeTab(secondManualDefault.tab.id);
+    await svc.closeTab(firstLogin.tab.id);
+
+    // 3. Agent-leased global profile rejects manual open with a readable backtick-free reason.
+    const tabA = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "g-a",
+      controlState: "agent",
+      sessionId: "sess-a",
+    });
+    await expect(
+      svc.openTab({
+        url: "about:blank",
+        profileSpec: "g-a",
+        controlState: "manual",
+      }),
+    ).rejects.toSatisfy((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return /g-a/.test(msg) && /sess-a/.test(msg) && !msg.includes("`");
+    });
+
+    // 4. Filling all 3 named profile slots reports the busy profile names cleanly without backticks.
+    const tabB = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "g-b",
+      controlState: "agent",
+      sessionId: "sess-b",
+    });
+    const tabC = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "g-c",
+      controlState: "agent",
+      sessionId: "sess-c",
+    });
+    await expect(
+      svc.openProfileForHumanLogin({
+        profileName: "default",
+        projectCwd: projectDir,
+      }),
+    ).rejects.toSatisfy((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return (
+        msg.includes("g-a") &&
+        msg.includes("g-b") &&
+        msg.includes("g-c") &&
+        !msg.includes("`")
+      );
+    });
+
+    await svc.closeTab(tabA.tab.id);
+    await svc.closeTab(tabB.tab.id);
+    await svc.closeTab(tabC.tab.id);
+  }, 60_000);
+
+  it("allows a manual tab to open localhost when a sibling tab on the same profile is on a public origin without relaxing taint or hard denies", async () => {
+    const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
+    if (!chromeBin) return;
+
+    const localPort = await startLocalHttpServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("<html><head><title>Local App</title></head><body><h1>LOCAL_APP_OK</h1></body></html>");
+    });
+    const corePort = await startLocalHttpServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("CORE_SECRET");
+    });
+
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+      getBinary: () => chromeBin,
+      getForbiddenLocalPorts: () => new Set([corePort]),
+      dnsResolver: async (hostname) => {
+        if (hostname === "rebind.evil.test") return ["127.0.0.1"];
+        if (hostname === "169.254.169.254") return ["169.254.169.254"];
+        if (hostname === "127.0.0.1" || hostname === "localhost") return ["127.0.0.1"];
+        return ["198.18.2.10"];
+      },
+    });
+    services.push(svc);
+
+    await svc.profiles.createProfile({ name: "shared-local", scope: "global" });
+    const publicTab = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "shared-local",
+      controlState: "manual",
+    });
+
+    // Simulate the sibling tab sitting on a public origin and tainting the profile context.
+    const tabsMap = (
+      svc as unknown as {
+        tabs: Map<
+          string,
+          { acquired: { contextKey: string }; controller: { currentUrl: string } }
+        >;
+      }
+    ).tabs;
+    const pubRec = tabsMap.get(publicTab.tab.id)!;
+    const sharedCtx = pubRec.acquired.contextKey;
+    pubRec.controller.currentUrl = "https://example.com/";
+    const proxyInternals = svc.egressProxy as unknown as {
+      bindings: Map<string, { state: { taintedByPublicOrigin: boolean } }>;
+      adjudicate: (
+        binding: unknown,
+        method: string,
+        scheme: string,
+        host: string,
+        port: number,
+        fullUrl: string,
+      ) => Promise<{ readonly allow: boolean }>;
+    };
+    proxyInternals.bindings.get(sharedCtx)!.state.taintedByPublicOrigin = true;
+
+    const localTab = await svc.openTab({
+      url: `http://localhost:${localPort}/`,
+      profileSpec: "shared-local",
+      controlState: "manual",
+    });
+    expect(localTab.tab.loadError).toBeUndefined();
+    expect(localTab.snapshot.text).toContain("LOCAL_APP_OK");
+
+    // The public sibling context must remain tainted so public -> private stays blocked!
+    const sharedBinding = proxyInternals.bindings.get(sharedCtx)!;
+    expect(sharedBinding.state.taintedByPublicOrigin).toBe(true);
+    expect(
+      (
+        await proxyInternals.adjudicate(
+          sharedBinding,
+          "GET",
+          "http",
+          "127.0.0.1",
+          localPort,
+          `http://127.0.0.1:${localPort}/`,
+        )
+      ).allow,
+    ).toBe(false);
+
+    // Hard denies (cloud metadata, protected Core port, DNS rebinding) remain blocked on the local tab.
+    const localCtx = tabsMap.get(localTab.tab.id)!.acquired.contextKey;
+    const localBinding = proxyInternals.bindings.get(localCtx)!;
+    expect(
+      (
+        await proxyInternals.adjudicate(
+          localBinding,
+          "GET",
+          "http",
+          "169.254.169.254",
+          80,
+          "http://169.254.169.254/latest/meta-data/",
+        )
+      ).allow,
+    ).toBe(false);
+    expect(
+      (
+        await proxyInternals.adjudicate(
+          localBinding,
+          "GET",
+          "http",
+          "127.0.0.1",
+          corePort,
+          `http://127.0.0.1:${corePort}/`,
+        )
+      ).allow,
+    ).toBe(false);
+    expect(
+      (
+        await proxyInternals.adjudicate(
+          localBinding,
+          "GET",
+          "http",
+          "rebind.evil.test",
+          localPort,
+          `http://rebind.evil.test:${localPort}/`,
+        )
+      ).allow,
+    ).toBe(false);
+  }, 60_000);
 });
