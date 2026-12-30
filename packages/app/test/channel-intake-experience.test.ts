@@ -1452,9 +1452,18 @@ describe("allowlist and approval records", () => {
       ...(attentionKind ? { attentionKind } : {}),
     } satisfies SecretaryDispatchReportedPayload);
 
+  /** Keeps the execution running, so that only the reports a test emits itself exist. */
+  const concludesThenKeepsRunning: OnTurn = async (turn) => {
+    if (turn.spec.opts.tools?.some((t) => t.name === "investigation_conclude")) {
+      return concludes(true)(turn);
+    }
+    await turn.aborted;
+    return "";
+  };
+
   it("posts task progress to the group only while the project is allowlisted", async () => {
     for (const listed of [true, false]) {
-      const app = await setup({ onTurn: concludes(true) });
+      const app = await setup({ onTurn: concludesThenKeepsRunning });
       const sessionId = await approved(app);
       await quiet();
       const before = app.group.sent.length;
@@ -1550,16 +1559,7 @@ describe("allowlist and approval records", () => {
   });
 
   it("announces real blockers but not a task that waits for the owner's approval", async () => {
-    const app = await setup({
-      onTurn: async (turn) => {
-        if (turn.spec.opts.tools?.some((t) => t.name === "investigation_conclude")) {
-          return concludes(true)(turn);
-        }
-        // Keeps the execution running, so that only the reports below exist.
-        await turn.aborted;
-        return "";
-      },
-    });
+    const app = await setup({ onTurn: concludesThenKeepsRunning });
     const sessionId = await approved(app);
     await quiet();
     const before = app.group.sent.length;
