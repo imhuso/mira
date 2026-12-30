@@ -22,6 +22,8 @@ import {
 
 /** Default idle duration (90s) before a shared stdio MCP child process hibernates. */
 export const DEFAULT_STDIO_MCP_IDLE_TIMEOUT_MS = 90_000;
+/** Default timeout (15s) for re-initializing a woken physical stdio MCP process. */
+export const DEFAULT_STDIO_MCP_HANDSHAKE_TIMEOUT_MS = 15_000;
 
 type TransportFactory = NonNullable<McpExtensionOptions["createTransport"]>;
 type PiMcpEntryParam = Parameters<TransportFactory>[0];
@@ -66,6 +68,7 @@ interface InFlightClientCall {
 
 interface InFlightServerCall {
   readonly originalServerId: JsonRpcId;
+  readonly clientId: number;
 }
 
 interface ResolvedStdioSpec {
@@ -79,6 +82,8 @@ interface ResolvedStdioSpec {
 class SharedStdioPoolBucket {
   readonly spec: ResolvedStdioSpec;
   private readonly idleTimeoutMs: number;
+  private readonly handshakeTimeoutMs: number;
+  private readonly onEmpty?: (bucket: SharedStdioPoolBucket) => void;
   private readonly virtualClients = new Map<number, PooledVirtualStdioTransport>();
   private nextVirtualClientId = 1;
 
@@ -108,9 +113,16 @@ class SharedStdioPoolBucket {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
-  constructor(spec: ResolvedStdioSpec, idleTimeoutMs: number) {
+  constructor(
+    spec: ResolvedStdioSpec,
+    idleTimeoutMs: number,
+    handshakeTimeoutMs = DEFAULT_STDIO_MCP_HANDSHAKE_TIMEOUT_MS,
+    onEmpty?: (bucket: SharedStdioPoolBucket) => void,
+  ) {
     this.spec = spec;
     this.idleTimeoutMs = Math.max(250, idleTimeoutMs);
+    this.handshakeTimeoutMs = Math.max(50, handshakeTimeoutMs);
+    this.onEmpty = onEmpty;
   }
 
   createVirtualTransport(): McpTransport {
@@ -178,8 +190,16 @@ class SharedStdioPoolBucket {
         this.inFlightByMuxId.delete(muxId);
       }
     }
+    for (const [muxServerId, call] of [...this.inFlightServerByMuxId.entries()]) {
+      if (call.clientId === clientId) {
+        this.inFlightServerByMuxId.delete(muxServerId);
+      }
+    }
     if (this.virtualClients.size === 0) {
       await this.hibernatePhysical();
+      if (this.virtualClients.size === 0) {
+        this.onEmpty?.(this);
+      }
     } else {
       this.touchIdleTimer();
     }
@@ -211,6 +231,14 @@ class SharedStdioPoolBucket {
       transport.onError((err) => this.handlePhysicalError(transport, err));
       transport.onClose(() => this.handlePhysicalClose(transport));
       await transport.start();
+      if (this.disposed || this.virtualClients.size === 0) {
+        await transport.close().catch(() => {});
+        throw new Error(
+          this.disposed
+            ? "MCP stdio pool is disposed"
+            : "MCP stdio pool bucket has no active virtual clients",
+        );
+      }
       this.physical = transport;
       return transport;
     })().finally(() => {
@@ -232,29 +260,68 @@ class SharedStdioPoolBucket {
     }
 
     const handshakeTask = (async () => {
-      const internalId = `__mira_pool_init_${Date.now()}__`;
+      const internalId = `__mira_pool_init_${Date.now()}_${this.nextServerMuxSeq++}__`;
+      let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
       const respPromise = new Promise<JsonRpcResponse>((resolve, reject) => {
-        this.internalReqWaiters.set(internalId, { resolve, reject });
+        handshakeTimer = setTimeout(() => {
+          this.internalReqWaiters.delete(internalId);
+          reject(
+            new Error(
+              `MCP re-initialize handshake timed out after ${this.handshakeTimeoutMs}ms`,
+            ),
+          );
+        }, this.handshakeTimeoutMs);
+        handshakeTimer.unref?.();
+        this.internalReqWaiters.set(internalId, {
+          resolve: (msg) => {
+            if (handshakeTimer !== undefined) {
+              clearTimeout(handshakeTimer);
+              handshakeTimer = undefined;
+            }
+            resolve(msg);
+          },
+          reject: (err) => {
+            if (handshakeTimer !== undefined) {
+              clearTimeout(handshakeTimer);
+              handshakeTimer = undefined;
+            }
+            reject(err);
+          },
+        });
       });
-      await transport.send({
-        jsonrpc: "2.0",
-        id: internalId,
-        method: "initialize",
-        params: this.savedInitializeParams ?? {
-          protocolVersion: this.protocolVersion ?? "2024-11-05",
-          capabilities: {},
-          clientInfo: { name: "pi", version: "1.0.0" },
-        },
-      });
-      const resp = await respPromise;
-      if ("error" in resp) {
-        throw new Error(resp.error.message || "MCP re-initialize failed");
+      try {
+        await transport.send({
+          jsonrpc: "2.0",
+          id: internalId,
+          method: "initialize",
+          params: this.savedInitializeParams ?? {
+            protocolVersion: this.protocolVersion ?? "2024-11-05",
+            capabilities: {},
+            clientInfo: { name: "pi", version: "1.0.0" },
+          },
+        });
+        const resp = await respPromise;
+        if ("error" in resp) {
+          throw new Error(resp.error.message || "MCP re-initialize failed");
+        }
+        await transport.send({
+          jsonrpc: "2.0",
+          method: "notifications/initialized",
+        });
+        this.physicalInitialized = true;
+      } catch (err) {
+        if (handshakeTimer !== undefined) {
+          clearTimeout(handshakeTimer);
+          handshakeTimer = undefined;
+        }
+        this.internalReqWaiters.delete(internalId);
+        if (this.physical === transport) {
+          this.physical = null;
+          this.physicalInitialized = false;
+        }
+        await transport.close().catch(() => {});
+        throw err;
       }
-      await transport.send({
-        jsonrpc: "2.0",
-        method: "notifications/initialized",
-      });
-      this.physicalInitialized = true;
     })().finally(() => {
       this.physicalHandshaking = null;
     });
@@ -445,6 +512,7 @@ class SharedStdioPoolBucket {
       const muxServerId = `__srv_${this.nextServerMuxSeq++}__`;
       this.inFlightServerByMuxId.set(muxServerId, {
         originalServerId: srvReq.id,
+        clientId: activeTarget.clientId,
       });
       activeTarget.deliver({
         ...srvReq,
@@ -627,11 +695,17 @@ class PooledVirtualStdioTransport implements McpTransport {
  */
 export class PiSharedStdioMcpPool {
   private readonly idleTimeoutMs: number;
+  private readonly handshakeTimeoutMs: number;
   private readonly buckets = new Map<string, SharedStdioPoolBucket>();
 
-  constructor(options?: { readonly idleTimeoutMs?: number }) {
+  constructor(options?: {
+    readonly idleTimeoutMs?: number;
+    readonly handshakeTimeoutMs?: number;
+  }) {
     this.idleTimeoutMs =
       options?.idleTimeoutMs ?? DEFAULT_STDIO_MCP_IDLE_TIMEOUT_MS;
+    this.handshakeTimeoutMs =
+      options?.handshakeTimeoutMs ?? DEFAULT_STDIO_MCP_HANDSHAKE_TIMEOUT_MS;
   }
 
   readonly createTransport: TransportFactory = (
@@ -687,11 +761,21 @@ export class PiSharedStdioMcpPool {
           ...(sortedEnvEntries.length > 0 ? { env } : {}),
         },
         this.idleTimeoutMs,
+        this.handshakeTimeoutMs,
+        (emptyBucket) => {
+          if (this.buckets.get(key) === emptyBucket) {
+            this.buckets.delete(key);
+          }
+        },
       );
       this.buckets.set(key, bucket);
     }
     return bucket.createVirtualTransport();
   };
+
+  getBucketCount(): number {
+    return this.buckets.size;
+  }
 
   getActivePhysicalProcessCount(): number {
     let count = 0;

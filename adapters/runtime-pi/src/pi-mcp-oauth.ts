@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -150,7 +151,7 @@ function escapeHtml(text: string): string {
  */
 export class PiMcpCredentialStore {
   readonly filePath: string;
-  private readonly refreshLocks = new Map<string, Promise<unknown>>();
+  private fileLock: Promise<unknown> = Promise.resolve();
 
   constructor(agentDir: string) {
     this.filePath = path.join(agentDir, "mcp-auth.json");
@@ -168,28 +169,32 @@ export class PiMcpCredentialStore {
   private writeAll(states: Record<string, McpOAuthState>): void {
     const dir = path.dirname(this.filePath);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tmpPath = `${this.filePath}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmpPath, `${JSON.stringify(states, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    fs.renameSync(tmpPath, this.filePath);
+    const tmpPath = `${this.filePath}.tmp-${process.pid}-${randomUUID()}`;
+    try {
+      fs.writeFileSync(tmpPath, `${JSON.stringify(states, null, 2)}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      fs.renameSync(tmpPath, this.filePath);
+    } catch (err) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // ignore cleanup error
+      }
+      throw err;
+    }
   }
 
   private async withRefreshLock<T>(
-    key: string,
+    _key: string,
     fn: () => Promise<T>,
   ): Promise<T> {
-    const prior = this.refreshLocks.get(key) ?? Promise.resolve();
+    // Serialize read-modify-write refresh cycles across the shared credential file.
+    const prior = this.fileLock;
     const run = prior.catch(() => undefined).then(() => fn());
-    this.refreshLocks.set(key, run);
-    try {
-      return await run;
-    } finally {
-      if (this.refreshLocks.get(key) === run) {
-        this.refreshLocks.delete(key);
-      }
-    }
+    this.fileLock = run;
+    return await run;
   }
 
   forServer(name: string, serverUrl: string): McpOAuthServerStore {

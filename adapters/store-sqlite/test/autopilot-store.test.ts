@@ -781,7 +781,7 @@ describe("SqliteAutopilotStore", () => {
       // Reopen (idempotent) and verify user_version = 22 and persisted values.
       const rawCheck = openRaw();
       const uv = rawCheck.prepare("PRAGMA user_version").get();
-      expect(Number(uv?.user_version)).toBe(26);
+      expect(Number(uv?.user_version)).toBe(27);
       rawCheck.close();
 
       const store2 = createSqliteStore({ filename: dbFile });

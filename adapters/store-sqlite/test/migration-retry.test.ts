@@ -148,7 +148,7 @@ describe("SQLite schema migration retry and repair", () => {
 
     // Next startup retries and completes the upgrade, including plain & compressed event_kind backfill.
     const recovered = createSqliteStore({ filename: dbPath });
-    expect(readUserVersion()).toBe(26);
+    expect(readUserVersion()).toBe(27);
     expect(listColumns("event_log")).toContain("event_kind");
     expect(listIndexes()).toContain("idx_event_log_stream_kind_seq");
     expect(await recovered.kv.get("session:keep")).toEqual({
@@ -208,7 +208,7 @@ describe("SQLite schema migration retry and repair", () => {
 
     execRaw("DROP TABLE autopilot_items_v8_tmp;");
     const store = createSqliteStore({ filename: dbPath });
-    expect(readUserVersion()).toBe(26);
+    expect(readUserVersion()).toBe(27);
     expect(listColumns("autopilot_items")).not.toContain("issue_number");
     expect(listColumns("autopilot_items")).toContain("issue_id");
     expect(await store.autopilot.listItems("/repo/a")).toMatchObject([
@@ -267,7 +267,7 @@ describe("SQLite schema migration retry and repair", () => {
 
     execRaw("UPDATE unattended_ledger SET event_key = NULL;");
     const fixed = createSqliteStore({ filename: dbPath });
-    expect(readUserVersion()).toBe(26);
+    expect(readUserVersion()).toBe(27);
     expect(listIndexes()).toContain("idx_unattended_ledger_event_key");
     expect(await fixed.unattended.getLedger("ul-1")).toMatchObject({
       summary: "Keep decision",
@@ -309,10 +309,10 @@ describe("SQLite schema migration retry and repair", () => {
       ALTER TABLE autopilot_items DROP COLUMN timeline_json;
       DROP INDEX idx_unattended_ledger_event_key;
     `);
-    expect(readUserVersion()).toBe(26);
+    expect(readUserVersion()).toBe(27);
 
     const repaired = createSqliteStore({ filename: dbPath });
-    expect(readUserVersion()).toBe(26);
+    expect(readUserVersion()).toBe(27);
     expect(listColumns("agents")).toContain("review_state_json");
     expect(listColumns("autopilot_items")).toContain("timeline_json");
     expect(listIndexes()).toContain("idx_unattended_ledger_event_key");
@@ -439,7 +439,7 @@ describe("SQLite schema migration retry and repair", () => {
     `);
 
     const first = createSqliteStore({ filename: dbPath });
-    expect(readUserVersion()).toBe(26);
+    expect(readUserVersion()).toBe(27);
     expect(listColumns("unattended_ledger")).toContain("batch_id");
     expect(listColumns("unattended_ledger")).toContain("seen_at");
     expect(listColumns("automation_runs")).toContain("cache_write_tokens");
@@ -456,7 +456,7 @@ describe("SQLite schema migration retry and repair", () => {
     // Repeat the upgrade against the already-migrated schema.
     execRaw("PRAGMA user_version = 6;");
     const second = createSqliteStore({ filename: dbPath });
-    expect(readUserVersion()).toBe(26);
+    expect(readUserVersion()).toBe(27);
     expect(await second.unattended.getLedger("ul-old")).toMatchObject({
       kind: "incident",
       resolved: true,
@@ -486,7 +486,7 @@ describe("SQLite schema migration retry and repair", () => {
     );
     after.close();
 
-    expect(readUserVersion()).toBe(26);
+    expect(readUserVersion()).toBe(27);
     expect(changesAfter).toBe(changesBefore);
     expect(fs.statSync(dbPath).mtimeMs).toBe(mtimeBefore);
   });
@@ -518,7 +518,7 @@ describe("SQLite schema migration retry and repair", () => {
     }
 
     const recovered = createSqliteStore({ filename: dbPath });
-    expect(readUserVersion()).toBe(26);
+    expect(readUserVersion()).toBe(27);
     expect(listColumns("agents")).toContain("review_state_json");
     expect(await recovered.kv.get("session:ro")).toEqual({
       title: "Readonly safe",
@@ -552,7 +552,7 @@ describe("SQLite schema migration retry and repair", () => {
     expect(readUserVersion()).toBe(24);
 
     const recovered = createSqliteStore({ filename: dbPath });
-    expect(readUserVersion()).toBe(26);
+    expect(readUserVersion()).toBe(27);
     expect(await recovered.kv.get("session:lock")).toEqual({
       title: "Lock safe",
     });
@@ -578,7 +578,7 @@ describe("SQLite schema migration retry and repair", () => {
     for (const res of results) {
       expect(res.code, res.stderr).toBe(0);
     }
-    expect(readUserVersion()).toBe(26);
+    expect(readUserVersion()).toBe(27);
     expect(listColumns("agents")).toContain("review_state_json");
     expect(listColumns("autopilot_items")).toContain("timeline_json");
 

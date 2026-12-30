@@ -144,49 +144,52 @@ export class DimAppServerClient {
 
     // Try connecting to an already-running socket first; otherwise spawn app-server.
     let sock = await this.tryOpenSocket(config.socketPath);
-    if (!sock) {
-      await this.spawnServer(config);
-      sock = await this.openSocketWithRetry(config.socketPath, 8000);
-    }
+    try {
+      if (!sock) {
+        await this.spawnServer(config);
+        sock = await this.openSocketWithRetry(config.socketPath, 8000);
+      }
 
-    this.attachSocket(sock);
+      this.attachSocket(sock);
 
-    const hello = (await this.request(
-      "hello",
-      {
-        protocolVersion: DIM_PROTOCOL_VERSION,
-        clientKind: "other",
-        clientName: "mira",
-      },
-      10_000,
-    )) as DimHelloResult;
+      const hello = (await this.request(
+        "hello",
+        {
+          protocolVersion: DIM_PROTOCOL_VERSION,
+          clientKind: "other",
+          clientName: "mira",
+        },
+        10_000,
+      )) as DimHelloResult;
 
-    if (
-      typeof hello?.protocolVersion !== "number" ||
-      hello.protocolVersion < DIM_MIN_PROTOCOL_VERSION
-    ) {
-      await this.close();
-      throw new Error(
-        `Dim App Server protocol v${String(hello?.protocolVersion)} is below minimum supported v${DIM_MIN_PROTOCOL_VERSION}`,
+      if (
+        typeof hello?.protocolVersion !== "number" ||
+        hello.protocolVersion < DIM_MIN_PROTOCOL_VERSION
+      ) {
+        throw new Error(
+          `Dim App Server protocol v${String(hello?.protocolVersion)} is below minimum supported v${DIM_MIN_PROTOCOL_VERSION}`,
+        );
+      }
+
+      const features = new Set<string>(
+        Array.isArray(hello.features)
+          ? hello.features.filter((f): f is string => typeof f === "string")
+          : [],
       );
-    }
+      const missing = DIM_REQUIRED_FEATURES.filter((f) => !features.has(f));
+      if (missing.length > 0) {
+        throw new Error(
+          `Dim App Server is missing required features: ${missing.join(", ")}`,
+        );
+      }
 
-    const features = new Set<string>(
-      Array.isArray(hello.features)
-        ? hello.features.filter((f): f is string => typeof f === "string")
-        : [],
-    );
-    const missing = DIM_REQUIRED_FEATURES.filter((f) => !features.has(f));
-    if (missing.length > 0) {
-      await this.close();
-      throw new Error(
-        `Dim App Server is missing required features: ${missing.join(", ")}`,
-      );
+      this.helloResult = hello;
+      this.featureSet = features;
+      return hello;
+    } catch (err) {
+      await this.close().catch(() => {});
+      throw err;
     }
-
-    this.helloResult = hello;
-    this.featureSet = features;
-    return hello;
   }
 
   private async spawnServer(config: DimServerLaunchConfig): Promise<void> {
@@ -232,6 +235,8 @@ export class DimAppServerClient {
       const cleanup = () => {
         clearTimeout(timer);
         child.stdout?.off("data", onStdout);
+        // Keep draining stdout after readiness so the OS pipe buffer never fills and deadlocks the daemon.
+        child.stdout?.resume();
         stdoutBuf = "";
       };
       const timer = setTimeout(() => {
@@ -350,6 +355,13 @@ export class DimAppServerClient {
       if (start > 0) {
         this.readBuf =
           start >= this.readBuf.length ? "" : this.readBuf.slice(start);
+      }
+      if (this.readBuf.length > 32 * 1024 * 1024) {
+        const overflowSize = this.readBuf.length;
+        this.readBuf = "";
+        sock.destroy(
+          new Error(`Dim RPC read buffer exceeded limit (${overflowSize} chars)`),
+        );
       }
     });
 
@@ -544,21 +556,29 @@ export class DimAppServerClient {
     const child = this.child;
     this.child = undefined;
     if (child && child.exitCode === null) {
-      child.kill("SIGTERM");
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          try {
-            child.kill("SIGKILL");
-          } catch {
-            // Ignore
-          }
-          resolve();
-        }, 2500);
-        child.once("exit", () => {
-          clearTimeout(timer);
-          resolve();
+      let sentSigterm = false;
+      try {
+        sentSigterm = child.kill("SIGTERM");
+      } catch {
+        sentSigterm = false;
+      }
+      if (sentSigterm) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // Ignore
+            }
+            resolve();
+          }, 2500);
+          timer.unref?.();
+          child.once("exit", () => {
+            clearTimeout(timer);
+            resolve();
+          });
         });
-      });
+      }
     }
 
     if (this.launchConfig?.socketPath) {

@@ -592,7 +592,19 @@ class DimRuntimeSession implements RuntimeSession {
     // A second pass must not wait again, even if the parser failed.
     if (preparing && !this.preparedApprovals.has(params)) {
       this.preparedApprovals.add(params);
-      void preparing.then(() => this.handleApprovalRequest(params));
+      void preparing
+        .then(() => {
+          if (this.disposed) {
+            return;
+          }
+          this.handleApprovalRequest(params);
+        })
+        .catch(() => {
+          if (this.disposed) {
+            return;
+          }
+          this.handleApprovalRequest(params);
+        });
       return;
     }
 
@@ -1646,13 +1658,13 @@ export class DimRuntime implements AgentRuntime {
       disposed: false,
     };
     this.registeredProviders.add(entry);
-    void this.handleProviderConfigChanged();
+    void this.handleProviderConfigChanged().catch(() => {});
     return {
       dispose: () => {
         if (!entry.disposed) {
           entry.disposed = true;
           this.registeredProviders.delete(entry);
-          void this.handleProviderConfigChanged();
+          void this.handleProviderConfigChanged().catch(() => {});
         }
       },
     };
@@ -1716,7 +1728,7 @@ export class DimRuntime implements AgentRuntime {
   onSessionTurnSettled(): void {
     if (this.pendingConfigRestart && !this.hasAnyActiveTurn()) {
       this.pendingConfigRestart = false;
-      void this.handleProviderConfigChanged();
+      void this.handleProviderConfigChanged().catch(() => {});
     }
   }
 
@@ -1964,7 +1976,15 @@ export class DimRuntime implements AgentRuntime {
     });
     this.sessions.add(session);
     if (opts?.model) {
-      await session.setModel(opts.model);
+      try {
+        await session.setModel(opts.model);
+      } catch (err) {
+        this.sessions.delete(session);
+        await this.client
+          .request("session.detach", { sessionId: ref.sessionId })
+          .catch(() => {});
+        throw err;
+      }
     }
     return session;
   }

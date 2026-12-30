@@ -4214,7 +4214,21 @@ export class PiRuntime implements AgentRuntime {
         cacheWarmer.onAgentSettled();
       }
     });
-    await piSession.bindExtensions({ mode: "rpc" });
+    try {
+      await piSession.bindExtensions({ mode: "rpc" });
+    } catch (err) {
+      try {
+        unsubWarmerEvents();
+      } catch {
+        // ignore unsubscribe errors during cleanup
+      }
+      try {
+        piSession.dispose();
+      } catch {
+        // ignore dispose errors during cleanup
+      }
+      throw err;
+    }
     // PI replays the transcript's tool loadout on resume and applies `toolModifiers` to it.
     // The `-read`/`-bash`/… entries meant for PI built-ins also strip the Core-injected
     // tools sharing those names. Re-activate every Core tool; MCP/extension tools stay.
