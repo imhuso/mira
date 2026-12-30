@@ -6137,6 +6137,9 @@
       "intakeOffHint": "No new issues; stops when current work is done",
       "pauseFailed": "Could not stop taking new issues",
       "resumeFailed": "Could not resume",
+      "continueHint": "Stopped; new issues are not picked up. Continue to work on every ready issue on the board, up to {{size}} at a time, and pick up new ones automatically.",
+      "continueIntake": "Keep taking issues",
+      "continueAdjust": "Adjust and start",
       "queueHoldTitle": "Paused starting new issues — teammate queue is long",
       "queueHoldDetail": "{{queued}} queued ({{occupancy}} in use); resumes automatically at {{resumeAt}} or fewer"
     },

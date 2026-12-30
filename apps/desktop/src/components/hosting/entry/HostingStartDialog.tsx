@@ -97,11 +97,11 @@ export function HostingStartDialog() {
     setSelected(initial ? [initial] : []);
     setConfirming(null);
     setOutcome(null);
-    setBatchSizeText(String(AUTOPILOT_DEFAULT_BATCH_SIZE));
+    setBatchSizeText(String(request.initial?.batchSize ?? AUTOPILOT_DEFAULT_BATCH_SIZE));
     setWarningSize(null);
-    setPace(AUTOPILOT_DEFAULT_MODE);
-    setConfirmBatches(false);
-    setSelectedDriver(undefined);
+    setPace(request.initial?.mode ?? AUTOPILOT_DEFAULT_MODE);
+    setConfirmBatches(request.initial?.confirmBatches ?? false);
+    setSelectedDriver(request.initial?.driver);
     setTargetScope("all");
     setTargetText(String(AUTOPILOT_DEFAULT_TARGET));
     void fetchDrivers().catch(() => {});
