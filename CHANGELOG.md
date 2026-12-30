@@ -14,9 +14,13 @@ This is the first public version of Mira. Changes made before it are not listed.
 - Antigravity: the model settings show which account is signed in.
 - Debug log: turn it on in **Settings → About**, make a problem happen, and copy the log to report it. It is off by default, does not record conversations, and is not saved to disk. Also available as `mira debugLog set on` and `mira debugLog show`.
 - Automations: the run history also shows when an automation was turned on or off, and by what. `mira automation get` includes the same record.
+- Plugins: private plugins, which run from a folder on this computer, have their own filter and badge. Their cards show the folder, and you can open it, copy its path, or reload the plugin after changing its code.
+- Plugins can bring their own languages. Texts are English by default, and Mira shows the interface language when the plugin has it. See [docs/plugins.md](docs/plugins.md).
 
 ### Changed
 
+- Plugin settings: each field is saved on its own, so saving one keeps unsaved text in the others. Enter saves and Esc undoes. A stored key is never shown, only that it is set.
+- Plugins: `readme` is now an English string, with other languages in `locales`. A plugin that still uses `{ zh, en }` loads, but its guide is not shown.
 - The permission mode has its own shortcut, `Mod+Shift+P`, which you can change in Settings. `Shift+Tab` now only changes the thinking effort. The shortcut skips modes the runtime does not support and never enters Turbo. Every switch can be undone, and a failed one is rolled back and reported.
 - Merges and high-risk operations can only be approved with the button on the card, not with a shortcut. Esc no longer denies an approval while you have unsent text.
 - Stopping a reply with Esc now takes two presses; the first one shows a hint. The stop button still works at once. Either way, queued messages go back to the input box in front of what you are typing.
