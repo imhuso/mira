@@ -708,7 +708,6 @@ export function App() {
   const browserTabs = useBrowserStore((s) => s.tabs);
   const browserUnreadIds = useBrowserStore((s) => s.unreadActivityTabIds);
   const browserExplicitOpenNonce = useBrowserStore((s) => s.explicitOpenRequestNonce);
-  const browserAutoFocusNonce = useBrowserStore((s) => s.autoFocusRequestNonce);
   const refreshBrowserTabs = useBrowserStore((s) => s.refreshTabs);
   const hasBrowserAttentionDot =
     !inspectorOpen &&
@@ -1462,36 +1461,11 @@ export function App() {
   // Composer and bottom sheets both sit on top of the soft keyboard.
   useVisualViewportInset(layoutMode === "compact" || coarsePointer);
   useAppShellSync();
-  const isBrowserPanelDismissed = useBrowserPanelAutoOpen({
+  useBrowserPanelAutoOpen({
     activeSessionId,
-    enabled: layoutMode === "wide",
+    layoutMode,
     panelOpen: isEmpty ? null : inspectorOpen,
   });
-  // When the foreground session's agent opens (or pauses) a browser tab, reveal the
-  // right panel on the Browser tab so the user can watch live. Phones keep the badge only.
-  const lastBrowserAutoNonceRef = useRef(browserAutoFocusNonce);
-  useEffect(() => {
-    if (browserAutoFocusNonce === lastBrowserAutoNonceRef.current) return;
-    lastBrowserAutoNonceRef.current = browserAutoFocusNonce;
-    if (layoutMode === "compact" || isBrowserPanelDismissed()) return;
-    const store = useBrowserStore.getState();
-    // The panel is already on screen; the store picks the tab to show.
-    if (store.inspectorVisible && store.tabs.some((bt) => bt.id === store.selectedTabId)) return;
-    const foregroundTab = [
-      ...store.tabs.filter((bt) => bt.id === store.selectedTabId),
-      ...store.tabs.toReversed(),
-    ].find(
-      (bt) =>
-        (bt.controlState === "agent" || bt.controlState === "paused_auth") &&
-        (!bt.rootSessionId ||
-          bt.rootSessionId === activeSessionId ||
-          bt.ownerSessionId === activeSessionId),
-    );
-    if (foregroundTab) {
-      store.requestOpenBrowserInspector(foregroundTab.id);
-    }
-  }, [browserAutoFocusNonce, layoutMode, activeSessionId, isBrowserPanelDismissed]);
-
 
   const currentSecretaryId = secretaryBoard?.activeSecretarySessionId ?? null;
   const switchPendingFrom = useSecretaryStore((s) => s.switchPendingFrom);

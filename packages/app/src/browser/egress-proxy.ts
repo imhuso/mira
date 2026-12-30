@@ -47,7 +47,8 @@ export interface EgressProxyOptions {
     readonly sessionId?: string;
     readonly origin: string;
     readonly url: string;
-  }) => Promise<boolean>;
+    /** `undefined`: nobody was asked, so the request is refused without recording a refusal. */
+  }) => Promise<boolean | undefined>;
   readonly onBlocked?: (ev: EgressBlockedEvent) => void;
   readonly onOriginVisited?: (contextId: string, origin: string) => void;
 }
@@ -715,7 +716,7 @@ export class EgressProxy {
             return { allow: false, reason };
           }
           allowed = true;
-        } else {
+        } else if (ok === false) {
           const reason = `User declined browser access to ${origin}`;
           this.emitBlocked({
             contextId: binding.state.contextId,

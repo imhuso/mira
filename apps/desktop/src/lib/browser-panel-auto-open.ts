@@ -1,24 +1,29 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useBrowserStore } from "../store/browser-store.ts";
 import { useSessionStore } from "../store/session-store.ts";
 import { pendingSiteApproval } from "./approval-display.ts";
+import type { LayoutMode } from "./layout-mode.ts";
 
 /**
- * Opens the browser panel when the foreground session waits for a site approval, and again on
- * returning to a session whose agent still drives a tab. Closing the panel in a session stops
- * automatic opening there until the user opens it again.
+ * Opens the browser panel when the foreground session's agent opens or pauses a tab, when the
+ * session waits for a site approval, and again on returning to a session whose agent still
+ * drives a tab. Closing the panel in a session stops automatic opening there until the user
+ * opens it again.
  */
 export function useBrowserPanelAutoOpen({
   activeSessionId,
-  enabled,
+  layoutMode,
   panelOpen,
 }: {
   readonly activeSessionId: string | null;
-  /** False where the panel would cover the conversation; only the attention dot shows there. */
-  readonly enabled: boolean;
+  readonly layoutMode: LayoutMode;
   /** `null` while the app itself owns the panel state, as in an empty session. */
   readonly panelOpen: boolean | null;
-}): () => boolean {
+}): void {
+  // Elsewhere the panel would cover the conversation; only the attention dot shows there.
+  const enabled = layoutMode === "wide";
+  const autoFocusNonce = useBrowserStore((s) => s.autoFocusRequestNonce);
+  const lastNonceRef = useRef(autoFocusNonce);
   const waitingId = useSessionStore((s) =>
     activeSessionId
       ? pendingSiteApproval(s.approvalsBySession[activeSessionId])?.id
@@ -51,8 +56,25 @@ export function useBrowserPanelAutoOpen({
     if (waitingId || (switched && tab)) store.requestOpenBrowserInspector(tab?.id);
   }, [activeSessionId, enabled, waitingId]);
 
-  return useCallback(
-    () => Boolean(activeSessionId && dismissedRef.current.has(activeSessionId)),
-    [activeSessionId],
-  );
+  // The foreground session's agent opened or paused a tab: show it so the user can watch.
+  useEffect(() => {
+    if (autoFocusNonce === lastNonceRef.current) return;
+    lastNonceRef.current = autoFocusNonce;
+    if (!enabled) return;
+    if (activeSessionId && dismissedRef.current.has(activeSessionId)) return;
+    const store = useBrowserStore.getState();
+    // The panel is already on screen; the store picks the tab to show.
+    if (store.inspectorVisible && store.tabs.some((t) => t.id === store.selectedTabId)) return;
+    const tab = [
+      ...store.tabs.filter((t) => t.id === store.selectedTabId),
+      ...store.tabs.toReversed(),
+    ].find(
+      (t) =>
+        (t.controlState === "agent" || t.controlState === "paused_auth") &&
+        (!t.rootSessionId ||
+          t.rootSessionId === activeSessionId ||
+          t.ownerSessionId === activeSessionId),
+    );
+    if (tab) store.requestOpenBrowserInspector(tab.id);
+  }, [autoFocusNonce, enabled, activeSessionId]);
 }

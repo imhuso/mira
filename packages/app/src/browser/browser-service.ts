@@ -307,6 +307,8 @@ export class BrowserService {
   private readonly unsubscribeActivity: () => void;
   private readonly unsubscribeSessions: () => void;
   private readonly unsubscribeUserApprovals: () => void;
+  /** Sessions whose last run ended or was interrupted. */
+  private readonly endedRuns = new Set<string>();
   private readonly siteApprovals = new SiteApprovals((scope, sites) =>
     this.askSiteAccess(scope, sites),
   );
@@ -330,10 +332,10 @@ export class BrowserService {
       onApprovalRequired: async (req) => {
         const scope = this.approvalScope(req.sessionId);
         if (!scope || this.siteApprovals.isDeclined(scope.id, req.origin)) return false;
-        return (
-          scope.unprompted ||
-          this.siteApprovals.request(scope.id, { origin: req.origin, url: req.url })
-        );
+        if (scope.unprompted) return true;
+        // A tab left open after the run keeps loading; there is nobody to ask for it.
+        if (req.sessionId && !this.isContextDriven(req.sessionId, req.contextId)) return undefined;
+        return this.siteApprovals.request(scope.id, { origin: req.origin, url: req.url });
       },
       onOriginVisited: (contextId, origin) => {
         const sid = this.contextToSession.get(contextId);
@@ -409,9 +411,13 @@ export class BrowserService {
           readonly activity?: { readonly state?: string };
         };
         const state = payload?.activity?.state;
-        if (payload?.sessionId && (state === "idle" || state === "interrupted")) {
+        if (!payload?.sessionId || !state) return;
+        if (state === "idle" || state === "interrupted") {
+          this.endedRuns.add(payload.sessionId);
           this.siteApprovals.abandon(payload.sessionId);
           this.releaseSessionTabs(payload.sessionId, state === "idle");
+        } else {
+          this.endedRuns.delete(payload.sessionId);
         }
       },
     );
@@ -528,6 +534,14 @@ export class BrowserService {
       }
     }
     return isPortOwnedByPidSet(port, rootPids);
+  }
+
+  /** False once the run is over, unless a tab of this context is driven by someone again. */
+  private isContextDriven(sessionId: string, contextKey: string): boolean {
+    if (!this.endedRuns.has(sessionId)) return true;
+    return [...this.tabs.values()].some(
+      (t) => t.acquired.contextKey === contextKey && t.controlState !== "idle",
+    );
   }
 
   /** Site approvals belong to the root session; `unprompted` modes never show a card. */
