@@ -237,7 +237,7 @@ export function ImageLightbox() {
       aria-modal="true"
       aria-label={displayName}
       data-closing={closing ? "true" : undefined}
-      className="ui-backdrop fixed inset-0 z-50 flex flex-col select-none"
+      className="ui-backdrop fixed inset-0 z-50 flex flex-col pt-[var(--safe-top)] pr-[var(--safe-right)] pb-[var(--safe-bottom)] pl-[var(--safe-left)] select-none"
       onMouseDown={(e) => {
         if (!closing && e.target === e.currentTarget) setState(null);
       }}
@@ -258,27 +258,27 @@ export function ImageLightbox() {
       {/* Top toolbar */}
       <div
         className={cn(
-          "flex h-11 shrink-0 items-center justify-between gap-3 px-4",
+          "flex min-h-11 shrink-0 items-center justify-between gap-3 px-4 max-sm:flex-col-reverse max-sm:items-end max-sm:gap-2 max-sm:pt-2",
           isDesktopShell() && "pl-[76px]",
         )}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex min-w-0 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-raised)] px-3.5 py-1 text-[12.5px] shadow-[var(--shadow-pop)]">
+        <div className="flex max-w-full min-w-0 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-raised)] px-3.5 py-1 text-[12.5px] shadow-[var(--shadow-pop)]">
           <span className="max-w-[280px] truncate font-medium text-[var(--fg)]">
             {displayName}
           </span>
           {dims && (
-            <span className="font-mono text-[11.5px] text-[var(--fg-subtle)] tabular-nums">
+            <span className="shrink-0 font-mono text-[11.5px] whitespace-nowrap text-[var(--fg-subtle)] tabular-nums">
               {dims.w}×{dims.h}
             </span>
           )}
           {sizeLabel && (
-            <span className="font-mono text-[11.5px] text-[var(--fg-subtle)] tabular-nums">
+            <span className="shrink-0 font-mono text-[11.5px] whitespace-nowrap text-[var(--fg-subtle)] tabular-nums">
               {sizeLabel}
             </span>
           )}
           {total > 1 && (
-            <span className="font-mono text-[11.5px] text-[var(--fg-muted)] tabular-nums">
+            <span className="shrink-0 font-mono text-[11.5px] whitespace-nowrap text-[var(--fg-muted)] tabular-nums">
               {activeState.index + 1} / {total}
             </span>
           )}
@@ -381,7 +381,12 @@ export function ImageLightbox() {
       </div>
 
       {/* Main viewport */}
-      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-6">
+      <div
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-6 max-sm:p-3"
+        onClick={(e) => {
+          if (!closing && e.target === e.currentTarget) setState(null);
+        }}
+      >
         {total > 1 && (
           <div
             className="absolute left-4 z-10 rounded-full border border-[var(--border)] bg-[var(--surface-raised)] p-0.5 shadow-[var(--shadow-pop)]"
