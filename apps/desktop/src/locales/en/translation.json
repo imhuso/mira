@@ -541,8 +541,9 @@
     "privacyUnsupported": "No masking",
     "privacyUnsupportedTitle": "This model does not support masking",
     "privacyUnsupportedHint": "An external program connects it to its provider directly. Messages and the files it reads are sent as they are.",
-    "rewindHint": {
-      "armed": "Press Esc again to choose a rewind point",
+    "escHint": {
+      "interrupt": "Press Esc again to stop",
+      "rewind": "Press Esc again to choose a rewind point",
       "unsupported": "This runtime doesn't support rewinding"
     },
     "teamSuggestion": {
@@ -1215,6 +1216,7 @@
       "desc_other": "This will revert this and the next turns ({{count}} in total) and put the original message back in the input box so you can edit and resend.",
       "restoreFiles_one": "Also restore {{count}} changed file",
       "restoreFiles_other": "Also restore {{count}} changed files",
+      "stopsWork": "The reply in progress, agents and background jobs will stop, and undoing does not restart them. Queued messages go back to the input box.",
       "restoreFilesHint": "When off, only conversation history is reverted and workspace files stay untouched.",
       "confirm": "Revert",
       "cancel": "Cancel"
@@ -3829,6 +3831,10 @@
       "globalConfigFile": "Global configuration file",
       "sessionStoreFile": "Session & state store",
       "diagnosticsSection": "Runtime Diagnostics & Performance",
+      "debugLogLabel": "Debug log",
+      "debugLogHint": "Turn on when something goes wrong, make it happen again, then copy the log for the developers. Conversations are not recorded.",
+      "debugLogOnHint": "Recording. Make the problem happen, then copy the log. You can still copy it after turning this off; turning it on again starts over.",
+      "debugLogCopy": "Copy log",
       "perfHudLabel": "Bottom-right performance HUD",
       "perfHudHint": "Off by default so shared builds stay clean; toggle anytime via {{shortcut}}, the command palette, or mira perf toggle.",
       "healthIssues": "{{count}} configuration issues found",

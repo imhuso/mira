@@ -46,6 +46,7 @@ import { setRemoteCoreClientGetter } from "./remote-store.ts";
 import { bindBrowserStoreClient } from "./browser-store.ts";
 import { setSecretaryCoreClientGetter } from "./secretary-store.ts";
 import { setPerfCoreClientGetter } from "./perf-store.ts";
+import { setDebugLogCoreClientGetter } from "./debug-log-store.ts";
 import {
   registerStatusClientGetter,
   useStatusStore,
@@ -178,6 +179,7 @@ bindBrowserStoreClient(
 );
 setSecretaryCoreClientGetter(() => client);
 setPerfCoreClientGetter(() => client);
+setDebugLogCoreClientGetter(() => client);
 setPluginAppsCoreClientGetter(() => client);
 setContentRenderCoreClientGetter(() => client);
 setToolMetadataCoreClientGetter(() => client);

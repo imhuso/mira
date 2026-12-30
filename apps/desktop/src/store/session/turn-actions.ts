@@ -4,15 +4,12 @@ import type {
   ThinkingLevel,
   UserAttachment,
 } from "@mira/runtime-api";
-import { requestComposerDraft } from "../../lib/composer-focus.ts";
 import type { CoreWsClient } from "../../lib/core-client.ts";
 import { errorRawText, formatUserError } from "../../lib/humanize-error.ts";
 import { i18n } from "../../i18n/index.ts";
+import { returnToComposer } from "./composer-return.ts";
 import { fetchSessionHistoryIfMissing } from "./hydration.ts";
-import {
-  readSessionComposerDraft,
-  showRollbackUndoToast,
-} from "./rollback-undo-toast.ts";
+import { showRollbackUndoToast } from "./rollback-undo-toast.ts";
 import { nativeBridge } from "../../lib/native-bridge.ts";
 import { toast } from "../toast-store.ts";
 import {
@@ -35,6 +32,7 @@ import {
 import type {
   ChatMessage,
   EditMessageResult,
+  QueuedPromptItem,
   RollbackResult,
   RollbackUndoResult,
   SessionStoreGet,
@@ -518,6 +516,7 @@ export function createTurnActions(
                 sessionId: resolvedSessionId,
                 turnIndex: retryTurnIndex,
                 restoreFiles: false,
+                keepWork: true,
               },
             });
           } catch {
@@ -592,7 +591,7 @@ export function createTurnActions(
     async rollbackToMessage(
       sessionId: string,
       userMessageId: string,
-      options?: { readonly restoreFiles?: boolean },
+      options?: { readonly restoreFiles?: boolean; readonly keepWork?: boolean },
     ): Promise<RollbackResult | null> {
       const list = get().messagesBySession[sessionId] ?? [];
       const target = locateUserTurn(list, userMessageId);
@@ -655,7 +654,12 @@ export function createTurnActions(
 
       try {
         const res = await client.dispatch<
-          { sessionId: string; turnIndex: number; restoreFiles: boolean },
+          {
+            sessionId: string;
+            turnIndex: number;
+            restoreFiles: boolean;
+            keepWork?: boolean;
+          },
           {
             ok: boolean;
             turnIndex: number;
@@ -664,6 +668,7 @@ export function createTurnActions(
             filesRestored: boolean;
             undoToken?: string;
             droppedTurns?: number;
+            takenQueue?: readonly QueuedPromptItem[];
           }
         >({
           name: "session.rollback",
@@ -671,6 +676,7 @@ export function createTurnActions(
             sessionId,
             turnIndex,
             restoreFiles: options?.restoreFiles === true,
+            ...(options?.keepWork ? { keepWork: true } : {}),
           },
         });
 
@@ -702,6 +708,7 @@ export function createTurnActions(
           promptText: res?.promptText ?? fallbackText,
           ...(attachments ? { attachments } : {}),
           ...(res?.undoToken ? { undoToken: res.undoToken } : {}),
+          ...(res?.takenQueue ? { takenQueue: res.takenQueue } : {}),
           droppedTurns:
             typeof res?.droppedTurns === "number"
               ? res.droppedTurns
@@ -799,6 +806,7 @@ export function createTurnActions(
             turnIndex: number;
             undoToken?: string;
             filesRestored: boolean;
+            takenQueue?: readonly QueuedPromptItem[];
           }
         >({
           name: "session.edit",
@@ -810,6 +818,7 @@ export function createTurnActions(
             restoreFiles: input.restoreFiles === true,
           },
         });
+        returnToComposer(sessionId, get().activeSessionId === sessionId, res?.takenQueue ?? []);
         return {
           ...(res?.undoToken ? { undoToken: res.undoToken } : {}),
           filesRestored: res?.filesRestored === true,
@@ -978,24 +987,31 @@ export function createTurnActions(
         readonly cascade?: boolean;
         readonly jobs?: boolean;
         readonly throwOnError?: boolean;
+        readonly takeQueue?: boolean;
       },
     ) {
       if (!sessionId) {
-        return;
+        return [];
       }
+      let takenQueue: readonly QueuedPromptItem[] = [];
       pendingDeltas.delete(sessionId);
       if (isDraftSessionId(sessionId)) {
         abortedDraftIds.add(sessionId);
       } else {
         try {
-          await client.dispatch({
+          const res = await client.dispatch<
+            Record<string, unknown>,
+            { takenQueue?: readonly QueuedPromptItem[] }
+          >({
             name: "session.abort",
             payload: {
               sessionId,
               ...(options?.cascade === true ? { cascade: true } : {}),
               ...(options?.jobs === true ? { jobs: true } : {}),
+              ...(options?.takeQueue === true ? { takeQueue: true } : {}),
             },
           });
+          takenQueue = res?.takenQueue ?? [];
         } catch (err) {
           if (options?.throwOnError) throw err;
           // Ignore abort race
@@ -1048,6 +1064,7 @@ export function createTurnActions(
           ...(isCurrentActive ? { submitting: false } : {}),
         };
       });
+      return takenQueue;
     },
 
     async abortActive() {
@@ -1055,7 +1072,8 @@ export function createTurnActions(
       if (!sessionId) {
         return;
       }
-      await get().abortSession(sessionId);
+      const queue = await get().abortSession(sessionId, { takeQueue: true });
+      returnToComposer(sessionId, get().activeSessionId === sessionId, queue);
     },
 
     async abortOrRetract() {
@@ -1075,23 +1093,29 @@ export function createTurnActions(
       const hasOutput = list
         .slice(userIdx + 1)
         .some((m) => m.role === "assistant" && assistantHasOutput(m));
+      const isActive = () => get().activeSessionId === sessionId;
       // Abort first and wait for it so stream events cannot re-mark the turn after rollback.
-      await get().abortSession(sessionId);
+      const queue = await get().abortSession(sessionId, { takeQueue: true });
       if (!userMsg || hasOutput) {
+        returnToComposer(sessionId, isActive(), queue);
         return;
       }
       if (!sessionSupportsRewind(get(), sessionId)) {
-        requestComposerDraft(userMsg.text, userMsg.attachments);
+        returnToComposer(sessionId, isActive(), [userMsg, ...queue]);
         return;
       }
-      const prevDraft = readSessionComposerDraft(sessionId);
       const res = await get().rollbackToMessage(sessionId, userMsg.id, {
         restoreFiles: false,
+        keepWork: true,
       });
       if (!res) {
+        returnToComposer(sessionId, isActive(), queue);
         return;
       }
-      requestComposerDraft(res.promptText, res.attachments);
+      const restoreComposer = returnToComposer(sessionId, isActive(), queue, {
+        text: res.promptText,
+        attachments: res.attachments,
+      });
       if (res.undoToken) {
         const undoToken = res.undoToken;
         showRollbackUndoToast({
@@ -1099,8 +1123,7 @@ export function createTurnActions(
             count: res.droppedTurns,
           }),
           undo: () => get().undoRollback(sessionId, undoToken),
-          prevDraft,
-          composerRefilled: true,
+          restoreComposer: () => restoreComposer(isActive()),
         });
       }
     },

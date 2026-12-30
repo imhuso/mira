@@ -357,6 +357,28 @@ describe("session.prompt retryTurnIndex origin restoration", () => {
     return { tmpDir, cwd, store, kernel, rt, models, sessions, router, emittedPrompts };
   }
 
+  it("undoing a rollback of a running turn restores it without starting anything", async () => {
+    const { sessions, rt, cwd, kernel } = await setupHarness({ gated: true });
+    try {
+      const session = await sessions.createSession({ cwd });
+      const turn = sessions.beginPrompt(session.id, { text: "work" });
+      await waitFor(() => rt.gates.length === 1);
+      sessions.enqueuePrompt(session.id, { text: "queued" });
+
+      const res = await sessions.rollbackSession(session.id, { turnIndex: 0 });
+      await turn.catch(() => {});
+      expect(rt.gates[0]!.aborted()).toBe(true);
+      expect(res.takenQueue?.map((q) => q.text)).toEqual(["queued"]);
+
+      await sessions.undoRollback(session.id, res.undoToken!);
+      expect(sessions.getSession(session.id)?.status).not.toBe("running");
+      expect(sessions.getQueue(session.id)).toEqual([]);
+      expect(rt.prompts.map((p) => p.text)).toEqual(["work"]);
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
   it("restores source:'inbox' and inboxMeta on retry after in-place rollback (bus + persisted events)", async () => {
     const { cwd, store, kernel, sessions, router, emittedPrompts } = await setupHarness({
       rewind: "in-place",

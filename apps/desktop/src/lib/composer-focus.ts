@@ -30,12 +30,11 @@ export interface ComposerDraftPayload {
   readonly attachments?: readonly UserAttachment[];
   /** Append to the current input (keeping its attachments) instead of replacing it. */
   readonly append?: boolean;
+  /** Put in front of the current input (keeping its attachments) instead of replacing it. */
+  readonly prepend?: boolean;
 }
 
-export interface ComposerDraftOptions {
-  /** Append to the current input (keeping its attachments) instead of replacing it. */
-  readonly append?: boolean;
-}
+export type ComposerDraftOptions = Pick<ComposerDraftPayload, "append" | "prepend">;
 
 type ComposerDraftListener = (
   text: string,
@@ -51,7 +50,11 @@ export function onComposerDraftRequest(listener: ComposerDraftListener): () => v
   if (pendingDraft !== null) {
     const next = pendingDraft;
     pendingDraft = null;
-    listener(next.text, next.attachments, next.append ? { append: true } : undefined);
+    listener(
+      next.text,
+      next.attachments,
+      next.append ? { append: true } : next.prepend ? { prepend: true } : undefined,
+    );
   }
   return () => {
     draftListeners.delete(listener);
@@ -67,8 +70,18 @@ export function requestComposerDraft(
     text: draft,
     ...(attachments && attachments.length > 0 ? { attachments } : {}),
     ...(options?.append ? { append: true } : {}),
+    ...(options?.prepend ? { prepend: true } : {}),
   };
   if (draftListeners.size === 0) {
+    if (payload.prepend && pendingDraft) {
+      const merged = [...(attachments ?? []), ...(pendingDraft.attachments ?? [])];
+      pendingDraft = {
+        ...pendingDraft,
+        text: [draft, pendingDraft.text].filter((part) => part.trim()).join("\n\n"),
+        ...(merged.length > 0 ? { attachments: merged } : {}),
+      };
+      return;
+    }
     // Two appends before any Composer mounts must both survive.
     pendingDraft =
       payload.append && pendingDraft

@@ -1353,7 +1353,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     tab: "about",
     labelKey: "settings.about.diagnosticsSection",
     labelDefault: "运行诊断与性能监控",
-    keywords: ["perf", "performance", "fps", "memory", "cpu", "hud", "latency", "性能", "帧率", "内存", "诊断"],
+    keywords: ["perf", "performance", "fps", "memory", "cpu", "hud", "latency", "debug", "log", "性能", "帧率", "内存", "诊断", "调试", "日志"],
   },
 ];
 

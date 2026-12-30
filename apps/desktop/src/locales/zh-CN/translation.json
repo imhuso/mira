@@ -541,8 +541,9 @@
     "privacyUnsupported": "不支持脱敏",
     "privacyUnsupportedTitle": "此模型不支持隐私脱敏",
     "privacyUnsupportedHint": "它由外部程序直接连接服务商，消息和读取的文件会按原文发送。",
-    "rewindHint": {
-      "armed": "再按 Esc 选择回退点",
+    "escHint": {
+      "interrupt": "再按一次 Esc 停止",
+      "rewind": "再按 Esc 选择回退点",
       "unsupported": "当前运行时不支持回退"
     },
     "teamSuggestion": {
@@ -1215,6 +1216,7 @@
       "desc_other": "将撤回此条及之后的 {{count}} 轮对话，原消息内容将放回输入框，方便修改后重发。",
       "restoreFiles_one": "同时恢复 {{count}} 个文件改动",
       "restoreFiles_other": "同时恢复 {{count}} 个文件改动",
+      "stopsWork": "正在进行的回复、子代理和后台任务会一并停止，撤销回滚不会重新启动它们。排队中的消息会放回输入框。",
       "restoreFilesHint": "关闭时仅回滚对话记录，保留当前工作区文件。",
       "confirm": "确认回滚",
       "cancel": "取消"
@@ -3829,6 +3831,10 @@
       "globalConfigFile": "全局配置文件",
       "sessionStoreFile": "会话与状态存储",
       "diagnosticsSection": "运行诊断与性能监控",
+      "debugLogLabel": "调试日志",
+      "debugLogHint": "遇到问题时打开，重现一次，再复制日志发给开发者。不记录对话内容。",
+      "debugLogOnHint": "正在记录。重现问题后复制日志。关闭后仍可复制，再次打开会重新记录。",
+      "debugLogCopy": "复制日志",
       "perfHudLabel": "右下角性能监控浮窗",
       "perfHudHint": "默认关闭，对外演示或分发时不露出；也可随时用 {{shortcut}}、命令面板或终端 mira perf toggle 显隐。",
       "healthIssues": "发现 {{count}} 项配置问题",
