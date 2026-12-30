@@ -40,6 +40,8 @@ export interface EgressProxyOptions {
     sessionId: string | undefined,
     port: number,
   ) => boolean;
+  /** Whether this session may still use an origin, without asking anyone. */
+  readonly isOriginApproved?: (sessionId: string | undefined, origin: string) => boolean;
   readonly onApprovalRequired?: (req: {
     readonly contextId: string;
     readonly sessionId?: string;
@@ -266,7 +268,7 @@ interface ActiveConnection {
   readonly destroy: () => void;
 }
 
-function formatOrigin(scheme: string, cleanHost: string, port: number): string {
+export function formatOrigin(scheme: string, cleanHost: string, port: number): string {
   return `${scheme}://${cleanHost.includes(":") ? `[${cleanHost}]` : cleanHost}:${port}`;
 }
 
@@ -285,8 +287,6 @@ interface ContextProxyBinding {
   readonly state: EgressContextState;
   readonly server: http.Server;
   readonly port: number;
-  readonly approvedOrigins: Set<string>;
-  readonly declinedOrigins: Set<string>;
   readonly activeConnections: Set<ActiveConnection>;
   stateVersion: number;
   released: boolean;
@@ -325,9 +325,6 @@ export class EgressProxy {
       taintedByPublicOrigin: false,
       visitedOrigins: new Set<string>(),
     };
-    const approvedOrigins = new Set<string>();
-    const declinedOrigins = new Set<string>();
-
     const server = http.createServer((req, res) => {
       void this.handleHttp(binding, req, res);
     });
@@ -349,8 +346,6 @@ export class EgressProxy {
       state,
       server,
       port,
-      approvedOrigins,
-      declinedOrigins,
       activeConnections: new Set<ActiveConnection>(),
       stateVersion: 0,
       released: false,
@@ -477,7 +472,10 @@ export class EgressProxy {
     }
 
     const rulePolicy = evaluateBrowserRules(rules, conn.host, conn.port, conn.scheme);
-    if (rulePolicy === "allow" || binding.approvedOrigins.has(conn.origin)) {
+    if (
+      rulePolicy === "allow" ||
+      this.options.isOriginApproved?.(binding.state.ownerSessionId, conn.origin)
+    ) {
       return { allowed: true };
     }
 
@@ -523,31 +521,11 @@ export class EgressProxy {
     closeUnapprovedForAgent: boolean,
   ): number {
     const rules = this.options.getRules?.(binding.state.projectCwd) ?? [];
-    for (const origin of [...binding.approvedOrigins]) {
-      try {
-        const parsed = new URL(origin);
-        const scheme = parsed.protocol.slice(0, -1);
-        const host = parsed.hostname.replace(/^\[|\]$/g, "");
-        const port = parsed.port
-          ? Number(parsed.port)
-          : scheme === "https" || scheme === "wss"
-            ? 443
-            : 80;
-        if (evaluateBrowserRules(rules, host, port, scheme) === "deny") {
-          binding.approvedOrigins.delete(origin);
-        }
-      } catch {
-        // ignore malformed origin key
-      }
-    }
     let closed = 0;
     for (const conn of [...binding.activeConnections]) {
       const check = this.isConnectionStillAllowed(binding, conn, rules, closeUnapprovedForAgent);
       if (!check.allowed) {
         binding.activeConnections.delete(conn);
-        if (check.denial?.category === "rule_deny") {
-          binding.approvedOrigins.delete(conn.origin);
-        }
         conn.destroy();
         closed++;
       }
@@ -684,7 +662,9 @@ export class EgressProxy {
     const isExplicitLocalOrLiteralHost = isExplicitLocalOrLiteralHostName(cleanHost);
     const rulePolicy = evaluateBrowserRules(rules, cleanHost, port, scheme);
 
-    let allowed = rulePolicy === "allow" || binding.approvedOrigins.has(origin);
+    let allowed =
+      rulePolicy === "allow" ||
+      (this.options.isOriginApproved?.(binding.state.ownerSessionId, origin) ?? false);
 
     // Rule 4a: Loopback auto-trust for ports owned by the active session's bash child tree,
     // or explicit human manual browsing (e.g. `profile login` / manual address-bar navigation).
@@ -705,29 +685,14 @@ export class EgressProxy {
 
     // Rule 4b: Human-controlled tabs may access public origins without approval.
     // Security denials (deny rules, reserved ports, link-local, DNS rebinding,
-    // public-to-private taint) were already returned above. Do not record into
-    // `approvedOrigins` so handing the tab back to an agent still requires approval,
-    // and evaluate before `declinedOrigins` so a prior no-session refusal does not
-    // keep blocking the user after takeover.
+    // (public-to-private taint) were already returned above. Nothing is recorded as
+    // approved, so handing the tab back to an agent still requires approval.
     if (!allowed && !anyPrivate && binding.state.holderKind === "human") {
       allowed = true;
     }
 
     // Ask user approval when required
     if (!allowed) {
-      if (binding.declinedOrigins.has(origin)) {
-        const reason = `Origin ${origin} was declined by user`;
-        this.emitBlocked({
-          contextId: binding.state.contextId,
-          category: "user_declined",
-          method,
-          url: fullUrl,
-          resolvedIps: ips,
-          reason,
-        });
-        return { allow: false, reason };
-      }
-
       if (this.options.onApprovalRequired) {
         const ok = await this.options.onApprovalRequired({
           contextId: binding.state.contextId,
@@ -749,10 +714,8 @@ export class EgressProxy {
             });
             return { allow: false, reason };
           }
-          binding.approvedOrigins.add(origin);
           allowed = true;
         } else {
-          binding.declinedOrigins.add(origin);
           const reason = `User declined browser access to ${origin}`;
           this.emitBlocked({
             contextId: binding.state.contextId,

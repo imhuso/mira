@@ -25,6 +25,7 @@
     "pendingMessage": "{{repo}} 有 {{count}} 项待处理事项"
   },
   "browser": {
+    "allowSitesAction": "允许浏览器访问 {{count}} 个网站",
     "allowAccessAction": "允许浏览器访问 {{origin}}",
     "waitingSignInTitle": "浏览器等待人工登录或验证（{{profile}}）",
     "waitingSignInSummary": "请在右侧浏览器面板完成登录或验证后点击继续执行。",

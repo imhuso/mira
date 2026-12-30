@@ -1455,7 +1455,7 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     // DNS rebinding still blocked for manual
     expect((await adjudicateProbe(ctxKey, "GET", `http://rebind.evil.test:${localSecretPort}/`)).allow).toBe(false);
 
-    // Verify manual visit did NOT add public.test to approvedOrigins:
+    // Verify manual visit did NOT record public.test as approved:
     // Open an agent sibling tab on the SAME profile!
     const agentSibling = await svc.openTab({
       url: "about:blank",
@@ -1488,7 +1488,7 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     await svc.closeTab(agentSibling.tab.id);
     expect(getContextHolderKind(ctxKey)).toBe("human");
 
-    // 2. Prior no-session refusal in declinedOrigins must NOT block user after takeoverTab,
+    // 2. Prior no-session refusal must NOT block user after takeoverTab,
     //    and handing back (`resumeTab`) still requires approval for origins visited by the user.
     const noSessionTab = await svc.openTab({
       url: "about:blank",
