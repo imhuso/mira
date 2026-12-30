@@ -90,7 +90,7 @@ bun run build:electron
 2. **打开项目。** 把一个本地文件夹添加到项目列表。
 3. **开始会话。** 选择 **新会话**，说出你想做什么。
 
-安装版的 macOS 应用还会在 `~/.local/bin` 放一个 `mira` 命令（同名命令已被占用时不会覆盖）。如果终端找不到它，请重新打开终端。Windows 和 Linux 安装包目前不会安装 `mira` 命令。
+安装版的 macOS 应用还会在 `~/.local/bin` 放一个 `mira` 命令（同名命令已被占用时不会覆盖）。安装版的 Windows 应用会把自带的 `mira` 命令加入用户 PATH（已有其他程序提供同名命令时不会添加）。如果终端找不到它，请重新打开终端。Linux 安装包目前不会安装 `mira` 命令。
 
 ```bash
 mira workspace add ~/code/my-app

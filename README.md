@@ -90,7 +90,7 @@ The output is under `apps/desktop/dist/electron-release/`. See [CONTRIBUTING.md]
 2. **Open a project.** Add a local folder to the project list.
 3. **Start a session.** Choose **New thread** and describe what you want.
 
-The installed macOS app also puts a `mira` command in `~/.local/bin`, unless something else already uses that name. Reopen your terminal if the command is not found. The Windows and Linux packages do not install a `mira` command yet.
+The installed macOS app also puts a `mira` command in `~/.local/bin`, unless something else already uses that name. The installed Windows app adds its `mira` command to your user PATH, unless another program already provides one. Reopen your terminal if the command is not found. The Linux packages do not install a `mira` command yet.
 
 ```bash
 mira workspace add ~/code/my-app
