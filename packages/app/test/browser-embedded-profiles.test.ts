@@ -1697,4 +1697,144 @@ describe("Embedded persistent browser profiles", () => {
     expect(svc.listProfiles({ projectCwd: projectDir }).find((p) => p.id === prefProf.id)?.lease).toBeUndefined();
     expect(svc.listProfiles({ projectCwd: projectDir }).find((p) => p.id === prefProf.id)?.processRunning).toBe(false);
   });
+
+  it("refuses new origins for idle embedded tabs across reconnect, fallback, and popup navigation while keeping manual tabs working", async () => {
+    const fakeChrome = writeFakePipeChromeBinary(tmpDir);
+    const kernel = createKernel();
+    const cards: Array<{ sessionId: string; origins: readonly string[] }> = [];
+    const blocked: string[] = [];
+    kernel.events.on("browser.event", (raw) => {
+      const ev = raw as { readonly kind: string; readonly category: string };
+      if (ev.kind === "blocked") blocked.push(ev.category);
+    });
+
+    const svc = new BrowserService({
+      kernel,
+      miraHome,
+      getBinary: () => fakeChrome,
+      hostReconnectGraceMs: 40,
+      dnsResolver: async () => ["198.18.0.10"],
+      sessions: () =>
+        ({
+          getSession: (id: string) => ({ id, permissionMode: "default" }),
+          requestInteractiveApproval: (
+            sessionId: string,
+            req: { detail: { origin: string; origins?: string[] } },
+          ) => {
+            cards.push({ sessionId, origins: req.detail.origins ?? [req.detail.origin] });
+            return Promise.resolve({ kind: "deny" });
+          },
+        }) as never,
+    });
+    services.push(svc);
+
+    type ProxyInternals = {
+      bindings: Map<string, { state: { holderKind?: "agent" | "human" } }>;
+      adjudicate: (...args: unknown[]) => Promise<{ allow: boolean; reason?: string }>;
+    };
+    const proxy = svc.egressProxy as unknown as ProxyInternals;
+    const adjudicate = (contextId: string, url: string) => {
+      svc.egressProxy.activateContextNavigation(contextId);
+      const parsed = new URL(url);
+      const scheme = parsed.protocol.slice(0, -1);
+      return proxy.adjudicate(
+        proxy.bindings.get(contextId),
+        "GET",
+        scheme,
+        parsed.hostname,
+        Number(parsed.port) || (scheme === "https" ? 443 : 80),
+        url,
+      );
+    };
+
+    const host1 = await attachFakeHost(svc, {
+      capabilities: { nativeView: true, persistentContexts: true },
+    });
+    const prof = await svc.createProfile({
+      name: "idle-guard",
+      scope: "project",
+      projectCwd: projectDir,
+    });
+    const ctxId = `named:${prof.id}`;
+    const opened = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "idle-guard",
+      projectCwd: projectDir,
+      sessionId: "root",
+      controlState: "agent",
+    });
+    expect(opened.tab.host).toBe("embedded");
+
+    const getTab = (tabId: string) => svc.listTabs().find((t) => t.id === tabId);
+
+    // 1. Run ends -> idle embedded tab refuses new origins with no approval card or user_declined.
+    kernel.events.emit("session.activity.changed", {
+      sessionId: "root",
+      activity: { state: "idle" },
+    });
+    expect(getTab(opened.tab.id)?.controlState).toBe("idle");
+    expect((await adjudicate(ctxId, "https://late-embedded.test/")).allow).toBe(false);
+    expect(cards).toHaveLength(0);
+    expect(blocked).toEqual(["rule_deny"]);
+
+    // 2. Host disconnect + reconnect preserves fail-closed agent holderKind during and after reattach.
+    const reattachSpy = vi.spyOn(svc.profiles, "reattachEmbeddedProfile");
+    host1.sock.close();
+    const host2 = await attachFakeHost(svc, {
+      capabilities: { nativeView: true, persistentContexts: true },
+    });
+    await vi.waitFor(() => {
+      expect(reattachSpy).toHaveBeenCalledTimes(1);
+      const tab = getTab(opened.tab.id);
+      expect(tab?.host).toBe("embedded");
+      expect(tab?.controlState).toBe("idle");
+      expect(host2.commands.some((c) => c.method === "Target.attachToTarget")).toBe(true);
+    });
+    expect(reattachSpy).toHaveBeenCalledWith(prof.id, "root", projectDir, "agent");
+    expect(proxy.bindings.get(ctxId)?.state.holderKind).toBe("agent");
+    blocked.length = 0;
+    expect((await adjudicate(ctxId, "https://after-reconnect.test/")).allow).toBe(false);
+    expect(cards).toHaveLength(0);
+    expect(blocked).toEqual(["rule_deny"]);
+
+    // 3. Same-tab popup navigation on an idle embedded tab still refuses new origins without asking.
+    const navBefore = host2.commands.filter((c) => c.method === "Page.navigate").length;
+    const managed = (svc as unknown as { tabs: Map<string, unknown> }).tabs.get(opened.tab.id);
+    await (
+      svc as unknown as { navigatePopupInPlace: (tab: unknown, url: string) => Promise<void> }
+    ).navigatePopupInPlace(managed, "https://popup-idle.test/");
+    expect(host2.commands.filter((c) => c.method === "Page.navigate").length).toBeGreaterThan(
+      navBefore,
+    );
+    blocked.length = 0;
+    expect((await adjudicate(ctxId, "https://popup-idle.test/")).allow).toBe(false);
+    expect(cards).toHaveLength(0);
+    expect(blocked).toEqual(["rule_deny"]);
+
+    // 4. Host disconnect + fallback to external preserves fail-closed agent holderKind.
+    const fallbackSpy = vi.spyOn(svc.profiles, "fallbackProfileToExternal");
+    host2.sock.close();
+    await vi.waitFor(
+      () => {
+        expect(fallbackSpy).toHaveBeenCalledTimes(1);
+        const tab = getTab(opened.tab.id);
+        expect(tab?.host).toBe("external");
+        expect(tab?.controlState).toBe("idle");
+      },
+      { timeout: 5_000 },
+    );
+    expect(fallbackSpy).toHaveBeenCalledWith(prof.id, "root", projectDir, "agent");
+    expect(proxy.bindings.get(ctxId)?.state.holderKind).toBe("agent");
+    blocked.length = 0;
+    expect((await adjudicate(ctxId, "https://after-fallback.test/")).allow).toBe(false);
+    expect(cards).toHaveLength(0);
+    expect(blocked).toEqual(["rule_deny"]);
+
+    // 5. Taking manual control keeps working as intended: public origins allowed without approval.
+    svc.takeoverTab(opened.tab.id);
+    expect(getTab(opened.tab.id)?.controlState).toBe("manual");
+    expect(proxy.bindings.get(ctxId)?.state.holderKind).toBe("human");
+    expect((await adjudicate(ctxId, "https://manual-allowed.test/")).allow).toBe(true);
+    expect(cards).toHaveLength(0);
+  });
 });

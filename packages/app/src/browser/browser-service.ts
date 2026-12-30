@@ -1031,6 +1031,18 @@ export class BrowserService {
     void this.options.attention?.()?.notifyChanged();
   }
 
+  private contextHolderKind(
+    tabs: ReadonlyArray<{ readonly controlState: BrowserTabControlState }>,
+  ): "agent" | "human" {
+    const controlling =
+      tabs.find(
+        (t) => t.controlState === "agent" || t.controlState === "paused_auth",
+      ) ??
+      tabs.find((t) => t.controlState === "manual") ??
+      tabs[0];
+    return controlling?.controlState === "manual" ? "human" : "agent";
+  }
+
   /**
    * Synchronizes the EgressProxy context controller with the tabs sharing `contextKey`.
    * If any sibling tab is agent-controlled (`agent` or `paused_auth`), agent rules apply;
@@ -1047,8 +1059,7 @@ export class BrowserService {
       ) ??
       siblings.find((t) => t.controlState === "manual") ??
       siblings[0]!;
-    const holderKind: "agent" | "human" =
-      controlling.controlState === "manual" ? "human" : "agent";
+    const holderKind: "agent" | "human" = this.contextHolderKind(siblings);
     const prevHolder = this.lastHolderByContext.get(contextKey);
     this.lastHolderByContext.set(contextKey, holderKind);
     const revoked = this.egressProxy.updateContextOwner(
@@ -1924,10 +1935,7 @@ export class BrowserService {
     }
 
     const lead = alive[0]!.tab;
-    const holderKind: "agent" | "human" =
-      alive.some((s) => s.tab.controlState === "agent" || s.tab.controlState === "paused_auth")
-        ? "agent"
-        : "human";
+    const holderKind = this.contextHolderKind(alive.map((s) => s.tab));
     try {
       const proc = await this.profiles.reattachEmbeddedProfile(
         profileId,
@@ -1960,10 +1968,7 @@ export class BrowserService {
     }
 
     const lead = alive[0]!.tab;
-    const holderKind: "agent" | "human" =
-      alive.some((s) => s.tab.controlState === "agent" || s.tab.controlState === "paused_auth")
-        ? "agent"
-        : "human";
+    const holderKind = this.contextHolderKind(alive.map((s) => s.tab));
     try {
       const proc = await this.profiles.fallbackProfileToExternal(
         profileId,
