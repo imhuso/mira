@@ -101,6 +101,26 @@ describe("browser site approvals", () => {
     return cards[count - 1]!;
   };
 
+  const activity = (state: string, sessionId = "root") =>
+    kernel.events.emit("session.activity.changed", { sessionId, activity: { state } });
+
+  it("neither asks nor allows nor records a refusal while the session is idle, and asks on the next run", async () => {
+    const blocked: string[] = [];
+    kernel.events.on("browser.event", (raw) => {
+      const ev = raw as { readonly kind: string; readonly category: string };
+      if (ev.kind === "blocked") blocked.push(ev.category);
+    });
+    activity("idle");
+    expect((await visit("https://late.test/")).allow).toBe(false);
+    expect(cards).toHaveLength(0);
+    expect(blocked).toEqual(["rule_deny"]);
+
+    activity("thinking");
+    const again = visit("https://late.test/");
+    (await nextCard()).answer("allow");
+    expect((await again).allow).toBe(true);
+  });
+
   it("asks once for concurrent requests to one origin and remembers it across contexts and subagents", async () => {
     const requests = Array.from({ length: 6 }, () => visit("https://a.test/"));
     (await nextCard()).answer("allow");
@@ -194,6 +214,7 @@ describe("browser site approvals", () => {
     card.answer("deny");
     expect((await request).allow).toBe(false);
 
+    activity("thinking");
     const retry = visit("https://a.test/");
     (await nextCard(2)).answer("allow");
     expect((await retry).allow).toBe(true);

@@ -40,3 +40,4 @@ This is the first public version of Mira. Changes made before it are not listed.
 - Windows: `agy` is found in its default install folder without restarting Mira.
 - macOS: switching to another version registers the background service again, so the system does not hold the new version to the old one's launch restrictions.
 - Browser: in a medium or narrow window the browser panel no longer opens by itself over the approval buttons. The attention dot still shows, and you can open the panel by hand.
+- Browser: Chrome no longer asks for access to Google sites on its own behalf, and tabs left open after a run ends no longer raise approval cards. Their new sites are refused until the next run asks.

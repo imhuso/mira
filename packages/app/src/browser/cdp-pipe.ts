@@ -252,7 +252,11 @@ export function buildPipeChromeArgs(
     "--no-pings",
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
-    "--disable-features=OptimizationHints,MediaRouter,Translate,AutofillServerCommunication,PasswordLeakDetection,Glic,GlicWarming,GlicFreWarming,GlicSidePanel,GlicActor,ContextualCueing",
+    // The last three stop Chrome calling Google on its own (AI Mode eligibility, the search
+    // preconnect, the Safe Browsing lookup key); each would raise a site approval card.
+    "--disable-features=OptimizationHints,MediaRouter,Translate,AutofillServerCommunication,PasswordLeakDetection,Glic,GlicWarming,GlicFreWarming,GlicSidePanel,GlicActor,ContextualCueing,AimEnabled,PreconnectToSearch,SafeBrowsingHashPrefixRealTimeLookups",
+    // No accounts.google.com/ListAccounts until the profile holds a Google sign-in cookie.
+    "--enable-features=SkipListAccountsWithoutGaiaCookies",
     "--mute-audio",
     "--window-size=1280,800",
   );
