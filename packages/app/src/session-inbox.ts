@@ -244,8 +244,10 @@ function itemBody(item: InboxRecord): string {
 function extractSummaryLine(body: string): string {
   const trimmed = body.trim();
   if (!trimmed) return "";
-  const fenceMatch = /^```(?:json)?\s*\n([\s\S]*?)\n```/i.exec(trimmed);
-  const jsonCandidate = fenceMatch ? fenceMatch[1]!.trim() : trimmed;
+  const fence = /^```(?:json)?\s*/i.exec(trimmed)?.[0] ?? "";
+  const fenceEnd = fence.includes("\n") ? trimmed.indexOf("\n```", fence.length) : -1;
+  const jsonCandidate =
+    fenceEnd >= 0 ? trimmed.slice(fence.length, fenceEnd).trim() : trimmed;
   if (jsonCandidate.startsWith("{")) {
     try {
       const parsed: unknown = JSON.parse(jsonCandidate);

@@ -265,7 +265,8 @@ export function attributeDecision(
 // Redaction & sensitive-data-safe decision formatting
 // ---------------------------------------------------------------------------
 
-const HARD_GATE_URL_TOKEN_RE = /([a-z][a-z0-9+.-]*:\/\/)([^\s'"]+)/gi;
+// Starts at `://` and looks back for the scheme, so long words are not rescanned from every letter.
+const HARD_GATE_URL_TOKEN_RE = /:\/\/(?<=[a-z][0-9+.-]*:\/\/)([^\s'"]+)/gi;
 
 const HARD_GATE_AUTH_HEADER_RE =
   /\b(Bearer\s+|Basic\s+)(?!\[REDACTED\])[^\s'"`,;]+/gi;
@@ -298,7 +299,7 @@ const HARD_GATE_SENSITIVE_FIELD_RE =
 function redactUrlCredentials(text: string): string {
   return text.replace(
     HARD_GATE_URL_TOKEN_RE,
-    (full: string, scheme: string, rest: string) => {
+    (full: string, rest: string) => {
       const lastAt = rest.lastIndexOf("@");
       if (lastAt <= 0) {
         return full;
@@ -314,7 +315,7 @@ function redactUrlCredentials(text: string): string {
       if (!hostAndPath) {
         return full;
       }
-      return `${scheme}[REDACTED]@${hostAndPath}${suffix}`;
+      return `://[REDACTED]@${hostAndPath}${suffix}`;
     },
   );
 }

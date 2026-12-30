@@ -9,7 +9,12 @@ import { DEFAULT_CHANGE_GATE_BLOCKED_PATHS } from "../config/config-schema.ts";
 import { matchPathGlob } from "../path-glob.ts";
 import { isSecretFilePath } from "../tool-permissions.ts";
 import { hardenedGitEnv } from "../untrusted-worktree.ts";
-import { redactOutbound, redactSecrets, type OutboundRedactionContext } from "./sanitize.ts";
+import {
+  redactOutbound,
+  redactSecrets,
+  replacePrivateKeyBlocks,
+  type OutboundRedactionContext,
+} from "./sanitize.ts";
 
 // ---------------------------------------------------------------------------
 // Core hard caps for read-only external investigation (plugins can only tighten)
@@ -658,8 +663,6 @@ function summarizeListing(paths: readonly string[], base: string): TrackedFileLi
   };
 }
 
-const PRIVATE_KEY_BLOCK_RE =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
 const UNTERMINATED_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/;
 
 /**
@@ -668,7 +671,7 @@ const UNTERMINATED_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]
  */
 function redactFileText(text: string, cutOff: boolean): string {
   const mask = (block: string) => `[REDACTED]${"\n".repeat(block.split("\n").length - 1)}`;
-  const masked = text.replace(PRIVATE_KEY_BLOCK_RE, mask);
+  const masked = replacePrivateKeyBlocks(text, mask);
   return redactSecrets(cutOff ? masked.replace(UNTERMINATED_PRIVATE_KEY_RE, mask) : masked);
 }
 

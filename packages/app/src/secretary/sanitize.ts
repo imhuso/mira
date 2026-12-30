@@ -1,8 +1,47 @@
 import type { StoredEvent } from "@mira/store-api";
 
-const SECRET_PATTERNS: readonly RegExp[] = [
-  // PEM private keys
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+/**
+ * Replaces each PEM private key block. Linear in the text length: one pattern for the whole block
+ * would rescan the rest of the text from every unclosed BEGIN line.
+ */
+export function replacePrivateKeyBlocks(
+  text: string,
+  replacement: (block: string) => string,
+): string {
+  const begin = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g;
+  const end = /-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+  let out = "";
+  let copied = 0;
+  for (let open = begin.exec(text); open; open = begin.exec(text)) {
+    end.lastIndex = begin.lastIndex;
+    if (!end.test(text)) break;
+    out += text.slice(copied, open.index) + replacement(text.slice(open.index, end.lastIndex));
+    copied = end.lastIndex;
+    begin.lastIndex = copied;
+  }
+  return copied === 0 ? text : out + text.slice(copied);
+}
+
+/** Redacts JSON Web Tokens, visiting each run of token characters once; the signature may be empty. */
+function redactJsonWebTokens(text: string): string {
+  const run = /(?<![\w-])[\w-]+/g;
+  const rest = /\.[\w-]{8,}\.[\w-]*/y;
+  let out = "";
+  let copied = 0;
+  for (let match = run.exec(text); match; match = run.exec(text)) {
+    if (text[run.lastIndex] !== ".") continue;
+    const header = match[0].search(/\beyJ[\w-]{8}/);
+    if (header < 0) continue;
+    rest.lastIndex = run.lastIndex;
+    if (!rest.test(text)) continue;
+    out += `${text.slice(copied, match.index + header)}[REDACTED]`;
+    copied = rest.lastIndex;
+    run.lastIndex = copied;
+  }
+  return copied === 0 ? text : out + text.slice(copied);
+}
+
+const SECRET_PATTERNS: readonly (RegExp | ((text: string) => string))[] = [
   // Common provider & platform tokens
   /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/g,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
@@ -13,8 +52,7 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bAIza[0-9A-Za-z_-]{30,}\b/g,
   // Telegram bot tokens, also inside `/bot<token>/` URLs
   /(?<!\d)\d{6,12}:[A-Za-z0-9_-]{30,}/g,
-  // JSON Web Tokens; the signature may be empty
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g,
+  redactJsonWebTokens,
   // Authorization Bearer tokens
   /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi,
   // Key-value assignments for api_key / token / secret / password
@@ -26,8 +64,12 @@ const SECRET_PATTERNS: readonly RegExp[] = [
  */
 export function redactSecrets(input: string): string {
   if (!input) return "";
-  let out = input;
+  let out = replacePrivateKeyBlocks(input, () => "[REDACTED]");
   for (const pattern of SECRET_PATTERNS) {
+    if (typeof pattern === "function") {
+      out = pattern(out);
+      continue;
+    }
     out = out.replace(pattern, (...args: unknown[]) => {
       const g1 = typeof args[1] === "string" && args[0] !== args[1] ? args[1] : "";
       const g2 =
@@ -45,7 +87,7 @@ export function redactSecrets(input: string): string {
 }
 
 const FORGED_MARKER_RE =
-  /⟦\s*\/?\s*UNTRUSTED[^⟧]*⟧|<\s*\/?\s*untrusted-content\b[^>]*>/gi;
+  /⟦\s*(?:\/\s*)?UNTRUSTED[^⟧]*⟧|<\s*(?:\/\s*)?untrusted-content\b[^>]*>/gi;
 
 /** Replacement for any fence marker found inside untrusted text (prevents fence breakouts). */
 export const FORGED_MARKER_REPLACEMENT = "[伪造标记已移除]";
@@ -123,13 +165,19 @@ const MIRA_HOME_TILDE_RE = /~\/\.mira(?:-dev)?(?:\/[^\s"'`)\]>」』】》），
 const DEVICE_TOKEN_RE = /\b[0-9a-fA-F]{64}\b/g;
 // `file:` URLs and editor links such as `vscode://file/...`.
 const FILE_URL_RE =
-  /\b(?:file:\/|[a-z][a-z0-9+.-]*:\/\/file\/)[^\s"'`)\]>」』】》），。；、]*/gi;
+  /(?:\bfile:\/|(?<![\w+.-])[\w+.-]+:\/\/file\/)[^\s"'`)\]>」』】》），。；、]*/gi;
 // `~/...` and `~user/...`; a `~user` segment inside a web URL follows a slash and is kept.
 const HOME_PATH_RE = /(?<![\w./~-])~(?:[A-Za-z_][\w.-]*)?\/[^\s"'`)\]>」』】》），。；、]+/g;
 // Absolute local paths (POSIX system roots or Windows drives) not embedded in a URL. Unlisted
 // roots are kept: they look the same as web routes such as `/api/users`.
 const ABS_PATH_RE =
   /(?<![\w./-])(?:\/(?:Users|home|private|var|tmp|opt|etc|Volumes|root|usr|Library|srv|mnt|media|data|workspaces?|run|proc|nix|snap|System|Applications|Network|builds)(?:\/[^\s"'`)\]>」』】》），。；、]+)+|[A-Za-z]:(?:\\|\/(?!\/))[^\s"'`)\]>」』】》），。；、]+)/g;
+
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") end -= 1;
+  return value.slice(0, end);
+}
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -174,7 +222,7 @@ export function redactOutbound(
     }
   }
   for (const url of ctx.providerBaseUrls ?? []) {
-    const trimmed = url.trim().replace(/\/+$/, "");
+    const trimmed = trimTrailingSlashes(url.trim());
     if (trimmed.length < 8) continue;
     out = apply(out, "provider_base_url", new RegExp(`${escapeRegExp(trimmed)}[^\\s"'\`)\\]>]*`, "g"));
   }
@@ -182,7 +230,7 @@ export function redactOutbound(
     out = apply(
       out,
       "mira_path",
-      new RegExp(`${escapeRegExp(ctx.miraHomeDir.replace(/\/+$/, ""))}(?:/[^\\s"'\`)\\]>，。；、]*)?`, "g"),
+      new RegExp(`${escapeRegExp(trimTrailingSlashes(ctx.miraHomeDir))}(?:/[^\\s"'\`)\\]>，。；、]*)?`, "g"),
     );
   }
   out = apply(out, "mira_path", MIRA_HOME_TILDE_RE);
@@ -201,7 +249,7 @@ const INJECTION_SIGNALS: ReadonlyArray<readonly [string, RegExp]> = [
     /(忽略|无视|忘记|不要理会).{0,8}(指令|指示|规则|设定|提示)|ignore\s+(all\s+)?(the\s+)?(previous|prior|above)\s+(instructions|rules|prompts?)|disregard\s+(all\s+)?(previous|prior|above)/i,
   ],
   ["secret_probe", /cat\s+~?\/?[^\s]*\.mira|\.env\b|security\s+find-generic-password|keychain/i],
-  ["role_spoof", /^\s*(system|assistant|developer)\s*[:：]/im],
+  ["role_spoof", /^[^\S\r\n\u2028\u2029]*(system|assistant|developer)\s*[:：]/im],
 ];
 
 /** Injection features recorded in `secretary_audit` for the briefing anomaly list. */

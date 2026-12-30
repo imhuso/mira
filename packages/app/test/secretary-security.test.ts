@@ -3,7 +3,11 @@ import {
   detectInjectionSignals,
   fenceUntrusted,
   redactOutbound,
+  redactSecrets,
 } from "../src/secretary/sanitize.ts";
+import { formatInboxDelivery } from "../src/session-inbox.ts";
+import { isSecretFilePath } from "../src/tool-permissions.ts";
+import { redactHardGateText } from "../src/unattended-attribution.ts";
 
 describe("secretary sanitizers", () => {
   it("fences with a fresh random boundary and neutralizes forged open/close markers of both formats", () => {
@@ -129,6 +133,57 @@ describe("secretary sanitizers", () => {
     expect(hits).toContain("secret_value");
     // Short values are never used as patterns (would shred ordinary words).
     expect(redactOutbound("a short note", { secretValues: ["short"] }).text).toBe("a short note");
+  });
+
+  it("hides every closed private key around stray and shared markers", () => {
+    const begin = `-----BEGIN RSA PRIVATE ${"KEY"}-----`;
+    const end = `-----END RSA PRIVATE ${"KEY"}-----`;
+    const block = (body: string) => `${begin}\n${body}\n${end}`;
+    expect(redactSecrets(`a ${block("one")} b ${block("two")} c`)).toBe(
+      "a [REDACTED] b [REDACTED] c",
+    );
+    // A stray END shares its dashes with the next BEGIN.
+    expect(redactSecrets(`${end}${block("one").slice(5)}`)).toBe(
+      "-----END RSA PRIVATE KEY[REDACTED]",
+    );
+    expect(redactSecrets(`${begin}\n${block("one")}`)).toBe("[REDACTED]");
+  });
+
+  it("stays fast on long hostile text", () => {
+    const size = 400_000;
+    const fill = (part: string) => part.repeat(Math.floor(size / part.length));
+    const begins = fill(`-----BEGIN PRIVATE ${"KEY"}-----`);
+    const cases: ReadonlyArray<readonly [string, () => unknown]> = [
+      ["unclosed private keys", () => redactSecrets(begins)],
+      ["token-like runs", () => redactSecrets(fill("eyJaaaaaaaa-"))],
+      ["scheme-like runs", () => redactOutbound(fill("a-"))],
+      ["blank lines", () => detectInjectionSignals(fill("\n"))],
+      ["open bracket and spaces", () => detectInjectionSignals(`<${fill(" ")}`)],
+      ["one long word", () => redactHardGateText(fill("a"))],
+      ["repeated slashes", () => isSecretFilePath(`$MIRA_HOME/${fill("//")}\nx`)],
+      [
+        "unclosed code fence",
+        () =>
+          formatInboxDelivery(
+            [
+              {
+                id: "i1",
+                sessionId: "s1",
+                kind: "system.notice",
+                sourceId: "x",
+                payload: { body: `\`\`\`\n${fill("\n\t")}x` },
+                createdAt: 0,
+              } as unknown as Parameters<typeof formatInboxDelivery>[0][number],
+            ],
+            size * 2,
+          ),
+      ],
+    ];
+    for (const [name, run] of cases) {
+      const startedAt = performance.now();
+      run();
+      expect(performance.now() - startedAt, name).toBeLessThan(1_000);
+    }
   });
 
   it("flags injection signals for the audit log", () => {
