@@ -45,6 +45,7 @@ import { SessionTeamModeBadge } from "./components/TeamTopbarControl.tsx";
 import { HostingStartDialog } from "./components/hosting/entry/HostingStartDialog.tsx";
 import { TopbarControls } from "./components/topbar/TopbarControls.tsx";
 import type { TopbarControlsProps } from "./components/topbar/topbar-types.ts";
+import type { InspectorViewMemory } from "./components/InspectorPanel.tsx";
 import { TopbarCustomizeDialog } from "./components/topbar/TopbarCustomizeDialog.tsx";
 import { AutopilotCockpitAura } from "./components/autopilot/AutopilotCockpitAura.tsx";
 import { AutopilotSessionBanner } from "./components/autopilot/AutopilotSessionBanner.tsx";
@@ -304,6 +305,11 @@ export function App() {
   const { t } = useTranslation();
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorEverOpened, setInspectorEverOpened] = useState(false);
+  // Carries the panel's view across a remount (the drawer unmounts under Settings).
+  const inspectorViewRef = useRef<InspectorViewMemory | null>(null);
+  useEffect(() => {
+    if (!inspectorOpen) inspectorViewRef.current = null;
+  }, [inspectorOpen]);
   useEffect(() => {
     if (inspectorOpen && !inspectorEverOpened) {
       setInspectorEverOpened(true);
@@ -1450,10 +1456,8 @@ export function App() {
   }, [rootThreadSessionId]);
   const layoutMode = useLayoutMode();
   useEffect(() => {
-    syncSecretaryViewportOverlay(
-      layoutMode !== "wide" || splitLayout.inspectorOverlay,
-    );
-  }, [layoutMode, splitLayout.inspectorOverlay, syncSecretaryViewportOverlay]);
+    syncSecretaryViewportOverlay(layoutMode !== "wide");
+  }, [layoutMode, syncSecretaryViewportOverlay]);
   // Composer and bottom sheets both sit on top of the soft keyboard.
   useVisualViewportInset(layoutMode === "compact" || coarsePointer);
   useAppShellSync();
@@ -1706,7 +1710,6 @@ export function App() {
         open={secretaryWorkbenchOpen}
         width={splitLayout.renderedInspectorWidth}
         maxWidth={splitLayout.effectiveInspectorMax}
-        overlay={splitLayout.inspectorOverlay}
         onSelectDispatchedSession={(sid, targetCwd) => {
           const norm = pathKey(targetCwd);
           const matchedProj = projects.find(
@@ -1728,10 +1731,10 @@ export function App() {
     (inspectorEverOpened || inspectorOpen) && (
       <Suspense fallback={null}>
         <InspectorPanel
+          viewMemory={inspectorViewRef}
           open={inspectorOpen}
           width={splitLayout.renderedInspectorWidth}
           maxWidth={splitLayout.effectiveInspectorMax}
-          overlay={splitLayout.inspectorOverlay}
           expandTarget={splitLayout.inspectorExpandTarget}
           initialFilePath={inspectorFile}
           reviewRequestNonce={reviewRequestNonce}
@@ -1768,7 +1771,8 @@ export function App() {
   // compact: bottom sheet. The panels fill the AdaptivePanel container outside wide.
   const rightPanel = (
     <AdaptivePanel
-      open={rightPanelOpen}
+      // The drawer and sheet are modal layers above Settings; keep them away while it is open.
+      open={rightPanelOpen && !settingsOpen}
       onOpenChange={(open) => {
         if (open) return;
         if (isSecretarySession) {

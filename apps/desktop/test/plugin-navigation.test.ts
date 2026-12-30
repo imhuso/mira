@@ -178,7 +178,6 @@ describe("Plugin page placement across Sidebar, Settings, and CommandPalette", (
             open: true,
             width: 420,
             maxWidth: 680,
-            overlay: false,
             expandTarget: null,
             openPluginPageId: "github.issues",
             pluginPageRequestNonce: 1,

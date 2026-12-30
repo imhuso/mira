@@ -162,6 +162,7 @@ export type AppErrorCode =
   | "STORAGE_CONFIRMATION_REQUIRED"
   | "STORAGE_RUN_NOT_AWAITING"
   | "STORAGE_RUN_NOT_FOUND"
+  | "BROWSER_PROFILES_BUSY"
   | "INTAKE_NOT_RUNNING";
 
 export class AppError extends Error {

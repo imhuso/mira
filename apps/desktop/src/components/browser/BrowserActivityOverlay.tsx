@@ -1,4 +1,5 @@
-import type { BrowserCursorEvent, BrowserDomHighlightBox } from "@mira/ui-api";
+import { BROWSER_POINTER_GLIDE_MS, type BrowserCursorEvent, type BrowserDomHighlightBox } from "@mira/ui-api";
+import { ChevronsDown } from "lucide-react";
 import { cn } from "../../lib/cn.ts";
 import { BrowserAgentPointer } from "./BrowserAgentPointer.tsx";
 
@@ -9,9 +10,10 @@ export interface BrowserActivityOverlayProps {
   readonly left?: number;
   readonly top?: number;
   readonly fill?: boolean;
-  readonly isAgentVisualActive: boolean;
   readonly activeSpotlight: BrowserDomHighlightBox | null;
   readonly effectAlive: boolean;
+  /** Waiting for the next step: the pointer stays, with an animated label. */
+  readonly thinking: boolean;
   readonly activeCursor: BrowserCursorEvent | undefined;
   readonly pointer: { readonly x: number; readonly y: number } | null;
   readonly label: string;
@@ -28,13 +30,15 @@ export function BrowserActivityOverlay({
   left = 0,
   top = 0,
   fill = false,
-  isAgentVisualActive,
   activeSpotlight,
   effectAlive,
+  thinking,
   activeCursor,
   pointer,
   label,
 }: BrowserActivityOverlayProps) {
+  const motion = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const kind = effectAlive ? activeCursor?.kind : undefined;
   return (
     <div
       aria-hidden="true"
@@ -56,10 +60,12 @@ export function BrowserActivityOverlay({
       <div
         className={cn(
           "absolute inset-0 transition-opacity duration-[240ms] ease-[var(--ease)]",
-          isAgentVisualActive ? "opacity-100" : "opacity-0",
+          effectAlive ? "opacity-100" : "opacity-0",
         )}
       >
-        {isAgentVisualActive && <div className="mira-browser-aura absolute inset-0" />}
+        {effectAlive && (
+          <div className={cn("mira-browser-aura absolute inset-0", motion && "mira-browser-aura-breathe")} />
+        )}
       </div>
 
       {activeSpotlight && (
@@ -69,39 +75,82 @@ export function BrowserActivityOverlay({
             width: `${Math.max(12, Math.round(activeSpotlight.width * scale))}px`,
             height: `${Math.max(12, Math.round(activeSpotlight.height * scale))}px`,
           }}
-          className="mira-browser-spotlight absolute top-0 left-0 rounded-[6px] transition-[transform,width,height] duration-[240ms] ease-[var(--ease)]"
-        />
+          className="absolute top-0 left-0"
+        >
+          {/* Keyed per step so the highlight closes in on every new target. */}
+          <div
+            key={activeCursor?.timestamp}
+            className={cn(
+              "mira-browser-spotlight absolute inset-0 rounded-[6px]",
+              motion && "mira-browser-target-in",
+            )}
+          />
+          {motion && kind === "fill" && (
+            <span className="mira-browser-typing absolute right-1.5 bottom-1 flex gap-0.5">
+              {[0, 1, 2].map((dot) => (
+                <span
+                  key={dot}
+                  style={{ animationDelay: `${dot * 120}ms` }}
+                  className="size-1.5 rounded-full bg-[var(--accent)]"
+                />
+              ))}
+            </span>
+          )}
+        </div>
       )}
 
-      {effectAlive &&
-        activeCursor &&
-        (activeCursor.kind === "click" || activeCursor.kind === "dblclick") &&
-        activeCursor.x !== undefined &&
-        activeCursor.y !== undefined && (
+      {motion &&
+        (kind === "click" || kind === "dblclick") &&
+        activeCursor?.x !== undefined &&
+        activeCursor.y !== undefined &&
+        // Two rings, starting once the pointer has arrived.
+        [0, 110].map((delay) => (
           <span
-            key={`ripple-${activeCursor.timestamp}`}
+            key={`ripple-${activeCursor.timestamp}-${delay}`}
             style={{
-              left: `${Math.round(activeCursor.x * scale)}px`,
-              top: `${Math.round(activeCursor.y * scale)}px`,
+              left: `${Math.round(activeCursor.x! * scale)}px`,
+              top: `${Math.round(activeCursor.y! * scale)}px`,
+              animationDelay: `${BROWSER_POINTER_GLIDE_MS + delay}ms`,
             }}
-            className="mira-browser-ripple absolute size-8 rounded-full border-[1.5px] border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_20%,transparent)]"
+            className="mira-browser-ripple absolute size-10 rounded-full border-[3px] border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_28%,transparent)] opacity-0"
           />
-        )}
+        ))}
 
-      {isAgentVisualActive && pointer && (
-        <BrowserAgentPointer
-          x={Math.round(pointer.x * scale)}
-          y={Math.round(pointer.y * scale)}
-          stageWidth={width}
-          stageHeight={height}
-          kind={effectAlive ? activeCursor?.kind : undefined}
-          pressKey={
-            activeCursor?.kind === "click" || activeCursor?.kind === "dblclick"
-              ? activeCursor.timestamp
-              : undefined
-          }
-          label={label}
-        />
+      {motion && kind === "scroll" && pointer && (
+        <span
+          key={`scroll-${activeCursor?.timestamp}`}
+          style={{
+            left: `${Math.round(pointer.x * scale) - 30}px`,
+            top: `${Math.round(pointer.y * scale) - 16}px`,
+          }}
+          className={cn(
+            "absolute flex size-6 items-center justify-center text-[var(--accent)]",
+            (activeCursor?.deltaY ?? 1) < 0 && "rotate-180",
+          )}
+        >
+          <ChevronsDown className="mira-browser-scroll-hint size-6" strokeWidth={2.25} />
+        </span>
+      )}
+
+      {/* Stays mounted between steps so the next one glides from here. */}
+      {pointer && (
+        <div className="absolute inset-0">
+          <BrowserAgentPointer
+            x={Math.min(width, Math.max(0, Math.round(pointer.x * scale)))}
+            y={Math.min(height, Math.max(0, Math.round(pointer.y * scale)))}
+            stageWidth={width}
+            stageHeight={height}
+            kind={kind}
+            pressKey={
+              effectAlive && (activeCursor?.kind === "click" || activeCursor?.kind === "dblclick")
+                ? activeCursor.timestamp
+                : undefined
+            }
+            motion={motion}
+            pulse={motion && thinking}
+            label={label}
+          />
+        </div>
       )}
     </div>
   );

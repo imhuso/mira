@@ -33,6 +33,7 @@ import { Button } from "../ui/button.tsx";
 import { ConfirmDialog } from "../ui/confirm-dialog.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { Input } from "../ui/input.tsx";
+import { SettingsNotice } from "./settings-layout.tsx";
 import { SegmentedControl } from "../ui/segmented-control.tsx";
 import { Switch } from "../ui/switch.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
@@ -72,7 +73,8 @@ export function BrowserSettingsTab() {
     const found = s.projects.find((p) => p.id === s.activeProjectId);
     return found?.path ?? null;
   });
-  const effectiveCwd = activeProjectPath ?? sessionCwd;
+  // "." is the session store's "no project opened" placeholder.
+  const effectiveCwd = activeProjectPath ?? (sessionCwd === "." ? undefined : sessionCwd);
 
   const [newProfileName, setNewProfileName] = useState("");
   const [newProfileScope, setNewProfileScope] = useState<BrowserProfileScope>("project");
@@ -85,6 +87,8 @@ export function BrowserSettingsTab() {
   const [expandedSnapshotsFor, setExpandedSnapshotsFor] = useState<string | null>(null);
   const [engineOpen, setEngineOpen] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  // Sign-in failures stay on their card: a toast would cover the button to retry with.
+  const [loginErrors, setLoginErrors] = useState<Readonly<Record<string, string>>>({});
 
   useEffect(() => {
     void refreshAll(effectiveCwd);
@@ -130,11 +134,12 @@ export function BrowserSettingsTab() {
 
   const handleLoginProfile = async (name: string) => {
     setBusyKey(`login:${name}`);
+    setLoginErrors(({ [name]: _previous, ...rest }) => rest);
     try {
       await loginProfile(name, undefined, effectiveCwd);
       closeSettings();
     } catch (err) {
-      toast.error(formatUserError(err, t));
+      setLoginErrors((errors) => ({ ...errors, [name]: formatUserError(err, t) }));
     } finally {
       setBusyKey(null);
     }
@@ -261,18 +266,21 @@ export function BrowserSettingsTab() {
             profiles.map((prof) => {
               const snaps = snapshotsByProfile[prof.name];
               const isExpanded = expandedSnapshotsFor === prof.name;
+              const loginError = loginErrors[prof.name];
               return (
                 <div
                   key={prof.id}
                   className="rounded-[12px] border border-[var(--border)] bg-[var(--surface-raised)] shadow-[var(--shadow-card)] p-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1 basis-60">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 [&>span]:whitespace-nowrap">
                         <Lock className="size-3.5 shrink-0 text-[var(--fg-muted)]" strokeWidth={1.5} />
-                        <span className="truncate font-mono text-[13px] font-medium text-[var(--fg)]">
-                          {prof.name}
-                        </span>
+                        <Tooltip content={prof.name}>
+                          <span className="min-w-0 truncate font-mono text-[13px] font-medium text-[var(--fg)]">
+                            {prof.name}
+                          </span>
+                        </Tooltip>
                         <span className="rounded-[5px] bg-[var(--hover)] px-1.5 py-0.5 text-[10.5px] text-[var(--fg-muted)]">
                           {prof.scope === "project"
                             ? t("settings.browser.scopeProject")
@@ -291,6 +299,11 @@ export function BrowserSettingsTab() {
                           </span>
                         )}
                       </div>
+                      {prof.name === "default" && (
+                        <p className="mt-1 text-[11.5px] text-[var(--fg-muted)]">
+                          {t("settings.browser.defaultProfileHint")}
+                        </p>
+                      )}
                       {(prof.description || prof.boundOrigins.length > 0) && (
                         <p className="mt-1 truncate text-[11.5px] text-[var(--fg-muted)]">
                           {prof.description
@@ -302,18 +315,24 @@ export function BrowserSettingsTab() {
                     </div>
 
                     {canManageLocal && (
-                      <div className="flex shrink-0 items-center gap-1">
+                      <div className="flex max-w-full flex-wrap items-center gap-1">
                         <Button
                           size="sm"
                           variant="secondary"
                           disabled={busyKey === `login:${prof.name}`}
                           onClick={() => void handleLoginProfile(prof.name)}
                         >
-                          <KeyRound className="size-3.5" strokeWidth={1.5} />
+                          {busyKey === `login:${prof.name}` ? (
+                            <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" strokeWidth={1.5} />
+                          ) : (
+                            <KeyRound className="size-3.5" strokeWidth={1.5} />
+                          )}
                           <span>
-                            {prof.declaredOnly
-                              ? t("settings.browser.createAndLoginBtn")
-                              : t("settings.browser.loginBtn")}
+                            {busyKey === `login:${prof.name}`
+                              ? t("settings.browser.loginOpening")
+                              : prof.declaredOnly
+                                ? t("settings.browser.createAndLoginBtn")
+                                : t("settings.browser.loginBtn")}
                           </span>
                         </Button>
                         {!prof.declaredOnly && (
@@ -367,6 +386,12 @@ export function BrowserSettingsTab() {
                     )}
                   </div>
 
+                  {loginError && (
+                    <div className="mt-2">
+                      <SettingsNotice message={loginError} />
+                    </div>
+                  )}
+
                   {isExpanded && snaps && (
                     <div className="mt-2.5 space-y-1.5 border-t border-[var(--border)] pt-2.5">
                       {snaps.length === 0 ? (
@@ -382,7 +407,8 @@ export function BrowserSettingsTab() {
                             <div className="min-w-0 flex-1">
                               <span className="font-mono text-[var(--fg)]">{snap.name}</span>
                               <span className="ml-2 text-[11px] text-[var(--fg-muted)]">
-                                {snap.origins.join(", ") || `${snap.cookieCount} cookies`}
+                                {snap.origins.join(", ") ||
+                                  t("settings.browser.snapshotCookies", { count: snap.cookieCount })}
                               </span>
                               {snap.possiblyExpired && (
                                 <span className="ml-2 text-[10.5px] text-[var(--warning)]">
@@ -469,7 +495,7 @@ export function BrowserSettingsTab() {
                   </span>
                   {rule.scope === "project" && (
                     <span className="text-[10.5px] text-[var(--fg-subtle)]">
-                      (.mira/browser.yml)
+                      {t("settings.browser.scopeProject")}
                     </span>
                   )}
                 </div>

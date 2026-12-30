@@ -62,6 +62,7 @@ import {
 import {
   defaultDnsResolver,
   EgressProxy,
+  evaluateBrowserRules,
   type DnsResolverFn,
   isPortOwnedByPidSet,
 } from "./egress-proxy.ts";
@@ -113,6 +114,8 @@ interface ManagedTab {
   };
   /** Profile picked by default rather than requested: persistent project profile or temporary. */
   implicitProfile?: "project" | "ephemeral";
+  /** Previous profile name when moved to an isolated ephemeral context for security isolation. */
+  isolatedFromProfile?: string;
   /** The real browser window is currently shown to the user. */
   revealed?: boolean;
   activeStep?: string;
@@ -122,6 +125,9 @@ interface ManagedTab {
   humanActiveUntil?: number;
   /** Settles once every agent action accepted so far has finished; unset when none is running. */
   agentActions?: Promise<void>;
+  /** Pending HTTP cache invalidation after rule changes or human -> agent handback. */
+  needsCacheClear?: boolean;
+  cacheClearInFlight?: Promise<void>;
   readonly createdAt: number;
   updatedAt: number;
 }
@@ -286,6 +292,7 @@ export class BrowserService {
   private readonly windowSwitches = new Map<string, Promise<void>>();
   private readonly windowIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly contextToSession = new Map<string, string>();
+  private readonly lastHolderByContext = new Map<string, "agent" | "human">();
   private readonly hostFactsBySession = new Map<string, AgentHostFactsAccumulator>();
   private readonly finalizedHostFacts = new Map<string, BrowserHostFacts>();
   private externalCdpConn: CdpConnection | null = null;
@@ -293,6 +300,8 @@ export class BrowserService {
   private unregisterAttention?: () => void;
   private readonly unsubscribeActivity: () => void;
   private readonly unsubscribeSessions: () => void;
+  private readonly unsubscribeConfig: () => void;
+  private knownDenyPatterns = new Set<string>();
 
   constructor(private readonly options: BrowserServiceOptions) {
     this.miraHome = options.miraHome ?? resolveMiraHomeDir();
@@ -406,6 +415,7 @@ export class BrowserService {
       getBinary: options.getBinary,
       getBrowserHost: () => this.browserHost.getActiveConnection(),
       getViewerCountForProfile: (pid) => this.frameHub.getViewerCountForProfile(pid),
+      hasHumanControlledTab: (pid) => this.hasHumanControlledTab(pid),
       onProfilesChanged: () => this.publishProfilesUpdated(),
     });
 
@@ -425,6 +435,19 @@ export class BrowserService {
     this.unsubscribeSessions = options.kernel.events.on(SESSION_UPDATED_TOPIC, (raw) => {
       const summary = raw as { readonly id?: string; readonly archived?: boolean };
       if (summary?.id && summary.archived) this.releaseSessionTabs(summary.id);
+    });
+    this.knownDenyPatterns = this.collectGlobalDenyPatterns();
+    this.unsubscribeConfig = options.kernel.events.on("config.updated", (raw) => {
+      const payload = raw as
+        | { readonly key?: string; readonly scope?: string; readonly cwd?: string }
+        | undefined;
+      if (
+        payload?.key === undefined ||
+        payload.key === "browser" ||
+        payload.key === "browser.rules"
+      ) {
+        this.syncRuleChanges(payload?.scope === "project" || Boolean(payload?.cwd));
+      }
     });
 
     const initialAttention = options.attention?.();
@@ -655,6 +678,82 @@ export class BrowserService {
     return out;
   }
 
+  private isUrlDeniedByRule(rawUrl: string, projectCwd?: string): boolean {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      const scheme = parsed.protocol.slice(0, -1);
+      const port = parsed.port ? Number(parsed.port) : scheme === "https" ? 443 : 80;
+      return (
+        evaluateBrowserRules(this.listRules(projectCwd), parsed.hostname, port, scheme) === "deny"
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private collectGlobalDenyPatterns(): Set<string> {
+    return new Set(
+      this.listRules()
+        .filter((r) => r.policy === "deny")
+        .map((r) => r.pattern.toLowerCase()),
+    );
+  }
+
+  private ensureTabCacheFresh(tab: ManagedTab): Promise<void> {
+    if (!tab.needsCacheClear) {
+      return tab.cacheClearInFlight ?? Promise.resolve();
+    }
+    tab.needsCacheClear = false;
+    const run = tab.controller
+      .clearCache()
+      .catch(() => {})
+      .finally(() => {
+        if (tab.cacheClearInFlight === run) {
+          tab.cacheClearInFlight = undefined;
+        }
+      });
+    tab.cacheClearInFlight = run;
+    return run;
+  }
+
+  private markContextCacheDirty(contextKey: string): void {
+    let leadTab: ManagedTab | undefined;
+    for (const tab of this.tabs.values()) {
+      if (tab.acquired.contextKey !== contextKey) continue;
+      if (!leadTab) {
+        leadTab = tab;
+        tab.needsCacheClear = true;
+        const p = this.ensureTabCacheFresh(tab);
+        for (const sibling of this.tabs.values()) {
+          if (sibling.acquired.contextKey === contextKey && sibling !== tab) {
+            sibling.needsCacheClear = false;
+            sibling.cacheClearInFlight = p;
+          }
+        }
+      }
+    }
+  }
+
+  private syncRuleChanges(forceCacheClear = false): readonly BrowserActuationRule[] {
+    const nextRules = this.listRules();
+    const nextDeny = new Set(
+      nextRules.filter((r) => r.policy === "deny").map((r) => r.pattern.toLowerCase()),
+    );
+    const addedDeny = [...nextDeny].some((pat) => !this.knownDenyPatterns.has(pat));
+    this.knownDenyPatterns = nextDeny;
+    const revoked = this.egressProxy.enforceRules();
+    if (addedDeny || forceCacheClear || revoked > 0) {
+      const seenContexts = new Set<string>();
+      for (const tab of this.tabs.values()) {
+        if (seenContexts.has(tab.acquired.contextKey)) continue;
+        seenContexts.add(tab.acquired.contextKey);
+        this.markContextCacheDirty(tab.acquired.contextKey);
+      }
+    }
+    return nextRules;
+  }
+
   setGlobalRules(rules: readonly BrowserActuationRule[]): readonly BrowserActuationRule[] {
     const cleaned = rules
       .filter(
@@ -665,7 +764,7 @@ export class BrowserService {
       )
       .map((r) => ({ pattern: r.pattern.trim(), policy: r.policy }));
     this.options.configService?.set("browser.rules", cleaned, { scope: "global" });
-    return this.listRules();
+    return this.syncRuleChanges();
   }
 
   isExternalCdpEnabled(): { readonly enabled: boolean; readonly url?: string } {
@@ -724,6 +823,7 @@ export class BrowserService {
       profileName: tab.acquired.profileName,
       ...(tab.acquired.profileId ? { profileId: tab.acquired.profileId } : {}),
       contextKind: tab.acquired.contextKind,
+      ...(tab.isolatedFromProfile ? { isolatedFromProfile: tab.isolatedFromProfile } : {}),
       controlState: tab.controlState,
       ...(tab.ownerSessionId ? { ownerSessionId: tab.ownerSessionId } : {}),
       ...(tab.rootSessionId ? { rootSessionId: tab.rootSessionId } : {}),
@@ -731,6 +831,7 @@ export class BrowserService {
       viewport: tab.controller.currentViewport,
       viewportMode: tab.viewportMode ?? "auto",
       loading: tab.controller.isLoading,
+      ...(tab.controller.loadError ? { loadError: tab.controller.loadError } : {}),
       ...(tab.activeStep ? { activeStep: tab.activeStep } : {}),
       screencastActive: this.frameHub.isScreencastActive(tab.id),
       viewerCount: this.frameHub.getViewerCount(tab.id),
@@ -802,7 +903,53 @@ export class BrowserService {
     void this.options.attention?.()?.notifyChanged();
   }
 
+  /**
+   * Synchronizes the EgressProxy context controller with the tabs sharing `contextKey`.
+   * If any sibling tab is agent-controlled (`agent` or `paused_auth`), agent rules apply;
+   * otherwise `manual` tabs use `human`, and all-`idle` contexts stay fail-closed as `agent`.
+   */
+  private syncEgressContext(contextKey: string): void {
+    const siblings = [...this.tabs.values()].filter(
+      (t) => t.acquired.contextKey === contextKey,
+    );
+    if (siblings.length === 0) return;
+    const controlling =
+      siblings.find(
+        (t) => t.controlState === "agent" || t.controlState === "paused_auth",
+      ) ??
+      siblings.find((t) => t.controlState === "manual") ??
+      siblings[0]!;
+    const holderKind: "agent" | "human" =
+      controlling.controlState === "manual" ? "human" : "agent";
+    const prevHolder = this.lastHolderByContext.get(contextKey);
+    this.lastHolderByContext.set(contextKey, holderKind);
+    const revoked = this.egressProxy.updateContextOwner(
+      contextKey,
+      controlling.ownerSessionId,
+      controlling.projectCwd,
+      holderKind,
+    );
+    if ((prevHolder === "human" && holderKind === "agent") || revoked > 0) {
+      this.markContextCacheDirty(contextKey);
+    }
+    if (controlling.ownerSessionId) {
+      this.contextToSession.set(contextKey, controlling.ownerSessionId);
+    } else {
+      this.contextToSession.delete(contextKey);
+    }
+  }
+
+  private hasHumanControlledTab(profileId: string): boolean {
+    return [...this.tabs.values()].some(
+      (t) =>
+        t.acquired.profileId === profileId &&
+        t.controlState === "manual" &&
+        (t.moving || t.acquired.connection.isConnected()),
+    );
+  }
+
   private syncLease(tab: ManagedTab): void {
+    this.syncEgressContext(tab.acquired.contextKey);
     const profileId = tab.acquired.profileId;
     if (!profileId) return;
     const driven = [...this.tabs.values()].some(
@@ -873,13 +1020,18 @@ export class BrowserService {
         tab.controller = page.controller;
         tab.revealed = false;
         tab.moving = false;
+        this.syncLease(tab);
         await this.frameHub.moveTab(tab.id, {
           targetId: page.targetId,
           connection,
           headed,
           cdpSessionId: page.controller.cdpSessionId,
         });
-        if (url !== "about:blank") await this.navigateManagedTab(tab, url);
+        if (url !== "about:blank") {
+          await this.navigateManagedTab(tab, url, {
+            allowLoadError: tab.controlState === "manual",
+          });
+        }
         this.frameHub.nudgeTabFrame(tab.id);
         if (tab.pauseWaiter?.untilChallengeCleared && !tab.controller.challengeActive) {
           this.resumeTab(tab.id);
@@ -915,8 +1067,12 @@ export class BrowserService {
     if (profileId && !this.profiles.reacquireLease(profileId, sessionId, tab.projectCwd)) {
       return false;
     }
+    if (!tab.ownerSessionId) {
+      tab.ownerSessionId = sessionId;
+    }
     this.contextToSession.set(tab.acquired.contextKey, sessionId);
     tab.controlState = "agent";
+    this.syncLease(tab);
     this.publishTabsUpdated();
     return true;
   }
@@ -1104,15 +1260,91 @@ export class BrowserService {
     }
   }
 
-  private async navigateManagedTab(tab: ManagedTab, targetUrl: string): Promise<PageSnapshotOutput> {
+  private async isolateTabToUntaintedContext(tab: ManagedTab): Promise<boolean> {
+    const prevAcquired = tab.acquired;
+    const prevController = tab.controller;
+    const prevTargetId = tab.targetId;
+    const prevViewport = prevController.currentViewport;
+    tab.moving = true;
+    let nextAcquired: AcquiredBrowserContext | undefined;
+    try {
+      nextAcquired = await this.profiles.acquireContext({
+        profileSpec: "ephemeral",
+        holderKind: tab.controlState === "manual" ? "human" : "agent",
+        holderId: tab.ownerSessionId ?? "manual",
+        sessionId: tab.ownerSessionId,
+        projectCwd: tab.projectCwd,
+      });
+      if (this.tabs.get(tab.id) !== tab || this.disposing) {
+        await nextAcquired.release();
+        tab.moving = false;
+        return false;
+      }
+      const page = await this.attachPage(tab.id, nextAcquired, tab.ownerSessionId);
+      await page.controller.applyViewport(prevViewport);
+      tab.acquired = nextAcquired;
+      tab.targetId = page.targetId;
+      tab.controller = page.controller;
+      await this.frameHub.moveTab(tab.id, {
+        targetId: page.targetId,
+        connection: nextAcquired.connection,
+        headed: Boolean(nextAcquired.headed),
+        cdpSessionId: page.controller.cdpSessionId,
+      });
+      prevController.dispose();
+      if (prevAcquired.connection.isConnected()) {
+        await prevAcquired.connection
+          .send("Target.closeTarget", { targetId: prevTargetId }, { timeoutMs: 2_000 })
+          .catch(() => {});
+      }
+      const sibling = [...this.tabs.values()].find(
+        (other) => other.acquired.contextKey === prevAcquired.contextKey,
+      );
+      if (sibling) {
+        this.syncLease(sibling);
+      } else {
+        this.contextToSession.delete(prevAcquired.contextKey);
+        this.lastHolderByContext.delete(prevAcquired.contextKey);
+        await prevAcquired.release().catch(() => {});
+      }
+      tab.moving = false;
+      tab.isolatedFromProfile = prevAcquired.profileName || "ephemeral";
+      tab.updatedAt = Date.now();
+      this.syncLease(tab);
+      this.publishTabsUpdated();
+      return true;
+    } catch {
+      if (nextAcquired) {
+        await nextAcquired.release().catch(() => {});
+      }
+      tab.moving = false;
+      return false;
+    }
+  }
+
+  private async navigateManagedTab(
+    tab: ManagedTab,
+    targetUrl: string,
+    options?: { readonly allowLoadError?: boolean },
+  ): Promise<PageSnapshotOutput> {
     const ctxKey = tab.acquired.contextKey;
     this.egressProxy.activateContextNavigation(ctxKey);
+    const revoked = this.egressProxy.enforceRules(ctxKey);
+    if (revoked > 0) {
+      this.markContextCacheDirty(ctxKey);
+    }
+    await this.ensureTabCacheFresh(tab);
+    if (revoked > 0) {
+      await new Promise<void>((r) => setImmediate(r));
+    }
+    const bypassCache = this.isUrlDeniedByRule(targetUrl, tab.projectCwd);
     if (this.isExplicitLocalTargetUrl(targetUrl)) {
       const siblingOnPublic = [...this.tabs.values()].some(
         (other) =>
           other.id !== tab.id &&
           other.acquired.contextKey === ctxKey &&
           other.controller.url !== "about:blank" &&
+          !other.controller.loadError &&
           !this.isExplicitLocalTargetUrl(other.controller.url),
       );
       if (!siblingOnPublic) {
@@ -1123,9 +1355,19 @@ export class BrowserService {
           await tab.controller.navigate("about:blank").catch(() => {});
         }
         this.egressProxy.resetContextTaint(ctxKey);
+      } else if (tab.controlState === "manual") {
+        // Keep public sibling tabs in their tainted context so public -> private SSRF
+        // stays blocked, while giving manual localhost navigation its own clean context.
+        const moved = await this.isolateTabToUntaintedContext(tab);
+        if (moved) {
+          this.egressProxy.activateContextNavigation(tab.acquired.contextKey);
+        }
       }
     }
-    return tab.controller.navigate(targetUrl);
+    return tab.controller.navigate(
+      targetUrl,
+      bypassCache ? { ...options, bypassCache: true } : options,
+    );
   }
 
   async openTab(input: {
@@ -1146,17 +1388,23 @@ export class BrowserService {
 
     const projectCwd = this.resolveProjectCwd(input.sessionId, input.projectCwd);
     const rootSessionId = this.resolveRootSessionId(input.sessionId);
+    const effectiveControlState: BrowserTabControlState =
+      input.controlState ?? (input.sessionId ? "agent" : "manual");
 
     // Reuse existing tab if explicitly specified or owned by the same subagent with matching profile
     if (input.tabId && this.tabs.has(input.tabId)) {
       const existing = this.resolveTargetTabForSession(
         input.tabId,
         input.sessionId,
-        input.controlState === "agent",
+        effectiveControlState === "agent",
       );
-      if (input.controlState === "agent") this.assertNotWaitingForUser(existing);
-      let snapshot = await this.navigateManagedTab(existing, url);
-      if (input.controlState === "agent" && existing.controller.challengeActive) {
+      if (effectiveControlState === "agent") this.assertNotWaitingForUser(existing);
+      this.syncLease(existing);
+      let snapshot = await this.navigateManagedTab(existing, url, {
+        allowLoadError:
+          existing.controlState === "manual" || effectiveControlState === "manual",
+      });
+      if (effectiveControlState === "agent" && existing.controller.challengeActive) {
         snapshot = (await this.passChallenge(existing)).snapshot;
       }
       existing.activeStep = undefined;
@@ -1230,7 +1478,7 @@ export class BrowserService {
     } else {
       acquired = await this.profiles.acquireContext({
         profileSpec: input.profileSpec,
-        holderKind: input.controlState === "manual" ? "human" : "agent",
+        holderKind: effectiveControlState === "manual" ? "human" : "agent",
         holderId: input.sessionId ?? "manual",
         sessionId: input.sessionId,
         projectCwd,
@@ -1256,7 +1504,7 @@ export class BrowserService {
         acquired,
         controller,
         externalCdp,
-        controlState: input.controlState ?? (input.sessionId ? "agent" : "manual"),
+        controlState: effectiveControlState,
         ...(input.sessionId ? { ownerSessionId: input.sessionId } : {}),
         ...(rootSessionId ? { rootSessionId } : {}),
         ...(projectCwd ? { projectCwd } : {}),
@@ -1284,7 +1532,9 @@ export class BrowserService {
 
       this.publishTabsUpdated();
       if (replacedTabId) await this.closeTab(replacedTabId);
-      let snapshot = await this.navigateManagedTab(managed, url);
+      let snapshot = await this.navigateManagedTab(managed, url, {
+        allowLoadError: managed.controlState === "manual",
+      });
       if (managed.controlState === "agent" && managed.controller.challengeActive) {
         snapshot = (await this.passChallenge(managed)).snapshot;
       }
@@ -1294,8 +1544,8 @@ export class BrowserService {
       this.publishWatchEvent({
         kind: "open",
         tabId,
-        profile: acquired.profileName,
-        contextKind: acquired.contextKind,
+        profile: managed.acquired.profileName,
+        contextKind: managed.acquired.contextKind,
         url: scrubSensitiveUrl(snapshot.url),
       });
       this.frameHub.nudgeTabFrame(tabId);
@@ -1338,7 +1588,11 @@ export class BrowserService {
       downloadsDir: this.profiles.downloadsDir(sessionId ?? tabId),
       screenshotDir: path.join(this.miraHome, "browser", "screenshots"),
       storageHydrationScript: acquired.storageHydrationScript,
-      onDetached: () => void this.closeTab(tabId),
+      onDetached: () => {
+        const m = this.tabs.get(tabId);
+        if (!m || m.moving) return;
+        void this.closeTab(tabId);
+      },
       onWindowOpen: (popupUrl) => {
         const m = this.tabs.get(tabId);
         if (m?.acquired.canOpenWindow) void this.followPopupInPlace(m, popupUrl).catch(() => {});
@@ -1442,9 +1696,7 @@ export class BrowserService {
       tab.controller = page.controller;
       tab.moving = false;
       this.contextToSession.delete(prevAcquired.contextKey);
-      if (tab.ownerSessionId) {
-        this.contextToSession.set(nextAcquired.contextKey, tab.ownerSessionId);
-      }
+      this.syncLease(tab);
       await this.frameHub.moveTab(tabId, {
         targetId: page.targetId,
         connection: nextAcquired.connection,
@@ -1452,7 +1704,9 @@ export class BrowserService {
         cdpSessionId: page.controller.cdpSessionId,
       });
       if (prevUrl && prevUrl !== "about:blank") {
-        await this.navigateManagedTab(tab, prevUrl);
+        await this.navigateManagedTab(tab, prevUrl, {
+          allowLoadError: tab.controlState === "manual",
+        });
       }
       this.frameHub.nudgeTabFrame(tabId);
       await prevAcquired.release().catch(() => {});
@@ -1515,7 +1769,8 @@ export class BrowserService {
         throw new Error("Browser open requires an http:// or https:// URL.");
       }
       // An unreachable page still leaves a usable tab: the user can retry or go elsewhere.
-      await this.navigateManagedTab(tab, url).catch((err: unknown) => {
+      this.syncLease(tab);
+      await this.navigateManagedTab(tab, url, { allowLoadError: true }).catch((err: unknown) => {
         console.warn("[browser] sign-in page failed to load:", err);
       });
       tab.activeStep = undefined;
@@ -1732,15 +1987,26 @@ export class BrowserService {
 
     try {
       let snapshot: PageSnapshotOutput | undefined;
+      if (act !== "snapshot" && act !== "diagnostics") {
+        const revoked = this.egressProxy.enforceRules(tab.acquired.contextKey);
+        if (revoked > 0) {
+          this.markContextCacheDirty(tab.acquired.contextKey);
+        }
+      }
 
       if (act === "snapshot") {
         snapshot = await tab.controller.snapshot();
       } else if (act === "back") {
+        await this.ensureTabCacheFresh(tab);
         snapshot = await tab.controller.goBack();
       } else if (act === "forward") {
+        await this.ensureTabCacheFresh(tab);
         snapshot = await tab.controller.goForward();
       } else if (act === "reload") {
-        snapshot = await tab.controller.reload();
+        await this.ensureTabCacheFresh(tab);
+        snapshot = await tab.controller.reload({
+          ignoreCache: this.isUrlDeniedByRule(tab.controller.url, tab.projectCwd),
+        });
       } else if (act === "click") {
         if (!input.target) throw new Error('Action "click" requires `target` (e.g. `@e2`).');
         snapshot = await tab.controller.click(input.target);
@@ -1915,7 +2181,13 @@ export class BrowserService {
       event.kind === "key" ||
       event.kind === "insertText" ||
       event.kind === "imeComposition";
-    if (active) this.noteHumanActivity(tabId);
+    if (active) {
+      this.noteHumanActivity(tabId);
+      const revoked = this.egressProxy.enforceRules(tab.acquired.contextKey);
+      if (revoked > 0) {
+        this.markContextCacheDirty(tab.acquired.contextKey);
+      }
+    }
     const res = await tab.controller.dispatchTakeoverInput(event);
     if (!(event.kind === "mouse" && event.type === "mouseMoved")) {
       this.frameHub.nudgeTabFrame(tabId, 45);
@@ -2051,6 +2323,7 @@ export class BrowserService {
     );
     if (!stillUsingContext) {
       this.contextToSession.delete(tab.acquired.contextKey);
+      this.lastHolderByContext.delete(tab.acquired.contextKey);
       await tab.acquired.release();
     } else {
       this.syncLease(tab);
@@ -2136,6 +2409,7 @@ export class BrowserService {
     this.unregisterAttention?.();
     this.unsubscribeActivity();
     this.unsubscribeSessions();
+    this.unsubscribeConfig();
     await this.closeAllTabs();
     await this.frameHub.disposeAll();
     await this.profiles.disposeAll();

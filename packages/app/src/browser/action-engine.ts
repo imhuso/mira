@@ -9,6 +9,8 @@ import type {
   BrowserDomHighlightBox,
   BrowserInputEvent,
   BrowserNetworkDiagnostic,
+  BrowserTabLoadError,
+  BrowserTabLoadErrorReason,
   BrowserViewportSize,
 } from "@mira/ui-api";
 import type { CdpConnection, CdpEventMessage } from "./cdp-pipe.ts";
@@ -324,6 +326,48 @@ const KEY_DEFINITIONS: Readonly<
   PageDown: { key: "PageDown", code: "PageDown", keyCode: 34 },
 };
 
+function isErrorPageUrl(rawUrl: string): boolean {
+  return /^chrome-error:\/\//i.test(rawUrl.trim());
+}
+
+function normalizeBrowserErrorCode(errorText?: string): string {
+  const raw = errorText?.trim() ?? "";
+  if (!raw) return "ERR_FAILED";
+  return raw.replace(/^net::/i, "");
+}
+
+function mapEgressCategoryToLoadErrorReason(
+  category: string,
+): BrowserTabLoadErrorReason | undefined {
+  switch (category) {
+    case "rule_deny":
+      return "blocked_rule";
+    case "hard_deny_port":
+    case "hard_deny_ip":
+    case "public_to_private":
+      return "blocked_private";
+    case "user_declined":
+      return "declined";
+    case "dns_error":
+      return "dns";
+    default:
+      return undefined;
+  }
+}
+
+function buildLoadError(
+  rawErrorText: string | undefined,
+  egressCategory?: string,
+): BrowserTabLoadError {
+  const code = normalizeBrowserErrorCode(rawErrorText);
+  const mappedReason = egressCategory
+    ? mapEgressCategoryToLoadErrorReason(egressCategory)
+    : undefined;
+  const reason: BrowserTabLoadErrorReason =
+    mappedReason ?? (code === "ERR_NAME_NOT_RESOLVED" ? "dns" : "network");
+  return { code, reason };
+}
+
 export interface PageControllerOptions {
   readonly tabId: string;
   readonly connection: CdpConnection;
@@ -350,6 +394,7 @@ export interface PageControllerOptions {
     readonly url?: string;
     readonly title?: string;
     readonly loading?: boolean;
+    readonly loadError?: BrowserTabLoadError;
   }) => void;
   readonly onUncaughtError?: () => void;
   readonly onFailedRequest?: () => void;
@@ -395,11 +440,16 @@ export class BrowserPageController {
   private readonly dialogs: BrowserDialogRecord[] = [];
   private readonly inflightRequestUrls = new Map<
     string,
-    { method: string; url: string }
+    { method: string; url: string; type?: string; frameId?: string }
   >();
   private static readonly MAX_EGRESS_BLOCKS = 200;
   private readonly egressBlockByUrl = new Map<string, string>();
   private readonly egressBlockByOrigin = new Map<string, string>();
+  private readonly navEgressBlockCategoryByUrl = new Map<string, string>();
+  private readonly navEgressBlockCategoryByOrigin = new Map<string, string>();
+  private loadErrorState: BrowserTabLoadError | undefined;
+  private pendingNavUrl: string | undefined;
+  private lastFailedDocUrl: string | undefined;
   private readonly loadWaiters = new Set<() => void>();
   private nextDialogPolicy: { accept: boolean; promptText?: string } | null = null;
   private activeModifiers = 0;
@@ -434,6 +484,10 @@ export class BrowserPageController {
 
   get isLoading(): boolean {
     return this.loading;
+  }
+
+  get loadError(): BrowserTabLoadError | undefined {
+    return this.loadErrorState;
   }
 
   get currentViewport(): BrowserViewportSize {
@@ -646,8 +700,16 @@ export class BrowserPageController {
         this.loading = false;
         for (const fn of this.loadWaiters) fn();
         this.loadWaiters.clear();
-        this.options.onPageUpdated?.({ loading: false });
-        void this.refreshPageIdentity().catch(() => {});
+        if (!this.loadErrorState) {
+          this.navEgressBlockCategoryByUrl.clear();
+          this.navEgressBlockCategoryByOrigin.clear();
+          this.pendingNavUrl = undefined;
+          this.lastFailedDocUrl = undefined;
+          this.options.onPageUpdated?.({ loading: false });
+          void this.refreshPageIdentity().catch(() => {});
+        } else {
+          this.options.onPageUpdated?.({ loading: false });
+        }
       } else if (
         ev.method === "Page.frameStoppedLoading" &&
         ev.params?.frameId === this.options.targetId &&
@@ -659,6 +721,12 @@ export class BrowserPageController {
       } else if (ev.method === "Page.frameNavigated" && ev.params?.frame) {
         const frame = ev.params.frame as { parentId?: string; url?: string; name?: string };
         if (!frame.parentId && typeof frame.url === "string") {
+          if (isErrorPageUrl(frame.url) || this.loadErrorState) {
+            return;
+          }
+          if (/^(?:about:|data:)/i.test(frame.url)) {
+            this.clearNavigationErrorState();
+          }
           this.currentUrl = frame.url;
           this.options.onPageUpdated?.({ url: frame.url });
         }
@@ -718,10 +786,14 @@ export class BrowserPageController {
     if (ev.method === "Network.requestWillBeSent" && ev.params) {
       const reqId = typeof ev.params.requestId === "string" ? ev.params.requestId : "";
       const req = (ev.params.request ?? {}) as { method?: string; url?: string };
+      const reqType = typeof ev.params.type === "string" ? ev.params.type : undefined;
+      const frameId = typeof ev.params.frameId === "string" ? ev.params.frameId : undefined;
       if (reqId && typeof req.url === "string" && /^https?:\/\//i.test(req.url)) {
         this.inflightRequestUrls.set(reqId, {
           method: req.method ?? "GET",
           url: scrubSensitiveUrl(req.url),
+          ...(reqType ? { type: reqType } : {}),
+          ...(frameId ? { frameId } : {}),
         });
         if (this.inflightRequestUrls.size > 500) {
           const firstKey = this.inflightRequestUrls.keys().next().value;
@@ -738,7 +810,11 @@ export class BrowserPageController {
         url?: string;
         headers?: Record<string, string>;
       };
-      if (ev.params.type === "Document" && ev.params.frameId === this.options.targetId) {
+      const isMainDocument =
+        ev.sessionId === this.mainSessionId &&
+        ev.params.type === "Document" &&
+        ev.params.frameId === this.options.targetId;
+      if (isMainDocument) {
         this.setChallenge(
           Object.entries(resp.headers ?? {}).some(
             ([k, v]) => k.toLowerCase() === "cf-mitigated" && v.toLowerCase() === "challenge",
@@ -750,9 +826,26 @@ export class BrowserPageController {
       if (typeof resp.status === "number" && resp.status < 400) {
         const origin = this.normalizeOrigin(scrubbedRespUrl);
         if (origin) this.egressBlockByOrigin.delete(origin);
+        if (isMainDocument && !isErrorPageUrl(scrubbedRespUrl)) {
+          this.clearNavigationErrorState();
+        }
       } else if (typeof resp.status === "number" && resp.status >= 400) {
         const blockedReason =
           resp.status === 403 ? this.lookupEgressBlock(scrubbedRespUrl) : undefined;
+        if (isMainDocument && resp.status === 403) {
+          const category = this.lookupNavEgressBlockCategory(scrubbedRespUrl);
+          if (category) {
+            this.lastFailedDocUrl = scrubbedRespUrl;
+            this.loadErrorState = buildLoadError("HTTP_403", category);
+            this.currentUrl = this.pendingNavUrl ?? scrubbedRespUrl;
+            this.currentTitle = "";
+            this.options.onPageUpdated?.({
+              url: this.currentUrl,
+              title: this.currentTitle,
+              loadError: this.loadErrorState,
+            });
+          }
+        }
         this.pushBounded(this.failedRequests, {
           method: tracked?.method ?? "GET",
           url: scrubbedRespUrl,
@@ -771,18 +864,36 @@ export class BrowserPageController {
       this.inflightRequestUrls.delete(reqId);
       if (ev.params.canceled === true) return;
       if (tracked) {
+        const errorText =
+          typeof ev.params.errorText === "string" ? ev.params.errorText : undefined;
         const egressReason = this.lookupEgressBlock(tracked.url);
         const blockedReason =
           egressReason ??
           (typeof ev.params.blockedReason === "string"
             ? ev.params.blockedReason
             : undefined);
+        const failedType =
+          typeof ev.params.type === "string" ? ev.params.type : tracked.type;
+        const isMainDocument =
+          ev.sessionId === this.mainSessionId &&
+          failedType === "Document" &&
+          tracked.frameId === this.options.targetId;
+        if (isMainDocument && errorText !== "net::ERR_ABORTED") {
+          this.lastFailedDocUrl = tracked.url;
+          const category = this.lookupNavEgressBlockCategory(tracked.url);
+          this.loadErrorState = buildLoadError(errorText, category);
+          this.currentUrl = this.pendingNavUrl ?? tracked.url;
+          this.currentTitle = "";
+          this.options.onPageUpdated?.({
+            url: this.currentUrl,
+            title: this.currentTitle,
+            loadError: this.loadErrorState,
+          });
+        }
         this.pushBounded(this.failedRequests, {
           method: tracked.method,
           url: tracked.url,
-          ...(typeof ev.params.errorText === "string"
-            ? { errorText: ev.params.errorText }
-            : {}),
+          ...(errorText ? { errorText } : {}),
           ...(blockedReason ? { blockedReason } : {}),
           timestamp: Date.now(),
         });
@@ -913,11 +1024,26 @@ export class BrowserPageController {
     };
   }
 
-  async navigate(url: string): Promise<PageSnapshotOutput> {
+  async clearCache(): Promise<void> {
+    await this.options.connection
+      .send(
+        "Network.clearBrowserCache",
+        {},
+        { sessionId: this.mainSessionId, timeoutMs: 3_000 },
+      )
+      .catch(() => {});
+  }
+
+  async navigate(
+    url: string,
+    options?: { readonly allowLoadError?: boolean; readonly bypassCache?: boolean },
+  ): Promise<PageSnapshotOutput> {
     this.emitCursor("thinking", undefined, undefined, `Opening ${scrubSensitiveUrl(url)}`);
     this.refMap.clear();
     this.nodeKeyToRef.clear();
     this.refSeq = 0;
+    this.clearNavigationErrorState();
+    this.pendingNavUrl = url;
     const loadDone = new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
         this.loadWaiters.delete(onDone);
@@ -931,17 +1057,74 @@ export class BrowserPageController {
       this.loadWaiters.add(onDone);
     });
 
-    const navRes = await this.options.connection.send<{ errorText?: string }>(
-      "Page.navigate",
-      { url },
-      { sessionId: this.mainSessionId },
-    );
-    if (navRes.errorText && navRes.errorText !== "net::ERR_ABORTED") {
-      throw new Error(`Navigation to "${scrubSensitiveUrl(url)}" failed: ${navRes.errorText}`);
+    if (options?.bypassCache) {
+      await this.options.connection
+        .send("Network.setCacheDisabled", { cacheDisabled: true }, { sessionId: this.mainSessionId })
+        .catch(() => {});
     }
-    await loadDone;
-    await new Promise((r) => setTimeout(r, 150));
-    return this.snapshot();
+    try {
+      const navRes = await this.options.connection.send<{ errorText?: string }>(
+        "Page.navigate",
+        { url },
+        { sessionId: this.mainSessionId },
+      );
+      if (navRes.errorText && navRes.errorText !== "net::ERR_ABORTED") {
+        this.loading = false;
+        for (const fn of this.loadWaiters) fn();
+        this.loadWaiters.clear();
+        const category =
+          this.lookupNavEgressBlockCategory(this.lastFailedDocUrl ?? url) ??
+          this.lookupNavEgressBlockCategory(url);
+        this.loadErrorState = buildLoadError(navRes.errorText, category);
+        this.currentUrl = url;
+        this.currentTitle = "";
+        this.options.onPageUpdated?.({
+          url: this.currentUrl,
+          title: this.currentTitle,
+          loading: false,
+          loadError: this.loadErrorState,
+        });
+        if (!options?.allowLoadError) {
+          throw new Error(`Navigation to "${scrubSensitiveUrl(url)}" failed: ${navRes.errorText}`);
+        }
+        return {
+          url: this.currentUrl,
+          title: this.currentTitle,
+          text: "",
+          elements: [],
+        };
+      }
+      await loadDone;
+      await new Promise((r) => setTimeout(r, 150));
+      if (this.loadErrorState) {
+        this.currentUrl = url;
+        this.currentTitle = "";
+        this.options.onPageUpdated?.({
+          url: this.currentUrl,
+          title: this.currentTitle,
+          loading: false,
+          loadError: this.loadErrorState,
+        });
+        return {
+          url: this.currentUrl,
+          title: this.currentTitle,
+          text: "",
+          elements: [],
+        };
+      }
+      this.pendingNavUrl = undefined;
+      return this.snapshot();
+    } finally {
+      if (options?.bypassCache) {
+        await this.options.connection
+          .send(
+            "Network.setCacheDisabled",
+            { cacheDisabled: false },
+            { sessionId: this.mainSessionId },
+          )
+          .catch(() => {});
+      }
+    }
   }
 
   async goBack(): Promise<PageSnapshotOutput> {
@@ -953,6 +1136,8 @@ export class BrowserPageController {
       throw new Error("No previous entry in tab navigation history.");
     }
     const target = hist.entries[hist.currentIndex - 1]!;
+    this.clearNavigationErrorState();
+    this.pendingNavUrl = target.url;
     await this.options.connection.send(
       "Page.navigateToHistoryEntry",
       { entryId: target.id },
@@ -971,6 +1156,8 @@ export class BrowserPageController {
       throw new Error("No forward entry in tab navigation history.");
     }
     const target = hist.entries[hist.currentIndex + 1]!;
+    this.clearNavigationErrorState();
+    this.pendingNavUrl = target.url;
     await this.options.connection.send(
       "Page.navigateToHistoryEntry",
       { entryId: target.id },
@@ -980,8 +1167,14 @@ export class BrowserPageController {
     return this.snapshot();
   }
 
-  async reload(): Promise<PageSnapshotOutput> {
-    await this.options.connection.send("Page.reload", {}, { sessionId: this.mainSessionId });
+  async reload(options?: { readonly ignoreCache?: boolean }): Promise<PageSnapshotOutput> {
+    this.clearNavigationErrorState();
+    this.pendingNavUrl = this.currentUrl;
+    await this.options.connection.send(
+      "Page.reload",
+      options?.ignoreCache ? { ignoreCache: true } : {},
+      { sessionId: this.mainSessionId },
+    );
     await new Promise((r) => setTimeout(r, 250));
     return this.snapshot();
   }
@@ -1078,13 +1271,19 @@ export class BrowserPageController {
       };
     }
 
-    this.currentUrl = mainWalk.url || this.currentUrl;
-    this.currentTitle = mainWalk.title || this.currentTitle;
-    this.options.onPageUpdated?.({
-      url: this.currentUrl,
-      title: this.currentTitle,
-      loading: false,
-    });
+    if (!isErrorPageUrl(mainWalk.url) && !this.loadErrorState) {
+      this.currentUrl = mainWalk.url || this.currentUrl;
+      this.currentTitle = mainWalk.title || this.currentTitle;
+      this.options.onPageUpdated?.({
+        url: this.currentUrl,
+        title: this.currentTitle,
+        loading: false,
+      });
+    } else {
+      this.options.onPageUpdated?.({
+        loading: false,
+      });
+    }
 
     const elements: SnapshotElementRef[] = [];
 
@@ -2347,10 +2546,32 @@ export class BrowserPageController {
     const scrubbedUrl = scrubSensitiveUrl(input.url);
     const formatted = `egress-blocked (${input.category}): ${scrubDiagnosticText(input.reason)}`;
     this.setBoundedMapEntry(this.egressBlockByUrl, scrubbedUrl, formatted);
+    this.setBoundedMapEntry(this.navEgressBlockCategoryByUrl, scrubbedUrl, input.category);
     const origin = this.normalizeOrigin(scrubbedUrl);
     if (origin) {
       this.setBoundedMapEntry(this.egressBlockByOrigin, origin, formatted);
+      this.setBoundedMapEntry(this.navEgressBlockCategoryByOrigin, origin, input.category);
     }
+  }
+
+  private clearNavigationErrorState(): void {
+    const hadError = this.loadErrorState !== undefined;
+    this.loadErrorState = undefined;
+    this.lastFailedDocUrl = undefined;
+    this.navEgressBlockCategoryByUrl.clear();
+    this.navEgressBlockCategoryByOrigin.clear();
+    if (hadError) {
+      this.options.onPageUpdated?.({ loadError: undefined });
+    }
+  }
+
+  private lookupNavEgressBlockCategory(rawUrl: string): string | undefined {
+    const scrubbedUrl = scrubSensitiveUrl(rawUrl);
+    const exact = this.navEgressBlockCategoryByUrl.get(scrubbedUrl);
+    if (exact) return exact;
+    const origin = this.normalizeOrigin(scrubbedUrl);
+    if (origin) return this.navEgressBlockCategoryByOrigin.get(origin);
+    return undefined;
   }
 
   private lookupEgressBlock(scrubbedUrl: string): string | undefined {
@@ -2468,5 +2689,10 @@ export class BrowserPageController {
     this.childSessions.clear();
     this.egressBlockByUrl.clear();
     this.egressBlockByOrigin.clear();
+    this.navEgressBlockCategoryByUrl.clear();
+    this.navEgressBlockCategoryByOrigin.clear();
+    this.loadErrorState = undefined;
+    this.pendingNavUrl = undefined;
+    this.lastFailedDocUrl = undefined;
   }
 }

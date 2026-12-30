@@ -237,6 +237,12 @@ export function AdaptivePanel({
           data-testid={testId}
           data-layout-mode={mode}
           data-side={sheet ? undefined : side}
+          // Shift+Esc is never a dismiss, and `data-owns-escape` content consumes Esc itself.
+          onEscapeKeyDown={(event) => {
+            const owned =
+              event.target instanceof Element && event.target.closest("[data-owns-escape]") !== null;
+            if (event.shiftKey || owned) event.preventDefault();
+          }}
           // Never pop the soft keyboard by auto-focusing an input; focus the panel itself.
           onOpenAutoFocus={(event) => {
             event.preventDefault();

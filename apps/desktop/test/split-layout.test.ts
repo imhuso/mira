@@ -88,7 +88,7 @@ describe("3-column split-pane layout solver", () => {
     expect(clamped.inspectorExpandTarget).toBeNull();
   });
 
-  it("switches inspector to floating overlay drawer when content cannot keep golden ratio at INSPECTOR_MIN", () => {
+  it("docks at INSPECTOR_MIN when the golden share is too narrow", () => {
     // 1200px wide with 260px sidebar -> contentBudget = 940 -> 940 * 0.382 = 359 < 380 (INSPECTOR_MIN)
     const withSidebar = computeSplitLayout({
       viewportWidth: 1200,
@@ -97,7 +97,8 @@ describe("3-column split-pane layout solver", () => {
       inspectorOpen: true,
       inspectorWidth: INSPECTOR_DEFAULT,
     });
-    expect(withSidebar.inspectorOverlay).toBe(true);
+    expect(withSidebar.inspectorOverlay).toBe(false);
+    expect(withSidebar.renderedInspectorWidth).toBe(INSPECTOR_MIN);
 
     // Collapsing left sidebar frees 1200px contentBudget -> golden inspector = 458px, main = 742px
     const withoutSidebar = computeSplitLayout({
@@ -145,6 +146,30 @@ describe("3-column split-pane layout solver", () => {
     expect(LAYOUT_WIDE_MIN - layout.renderedInspectorWidth).toBeGreaterThanOrEqual(
       INSPECTOR_DOCKED_MAIN_MIN,
     );
+  });
+
+  it("keeps the chat column usable at every width and restores the saved panel width when widened", () => {
+    const solve = (viewportWidth: number) =>
+      computeSplitLayout({
+        viewportWidth,
+        sidebarCollapsed: false,
+        sidebarWidth: SIDEBAR_MAX,
+        inspectorOpen: true,
+        inspectorWidth: 700,
+      });
+    // 840 (desktop minimum) is `medium`: the panel is a closable drawer, not a column.
+    expect(solve(840).inspectorOverlay).toBe(true);
+    for (const viewportWidth of [1024, 1280, 1920]) {
+      const layout = solve(viewportWidth);
+      expect(layout.inspectorOverlay).toBe(false);
+      expect(layout.renderedInspectorWidth).toBeGreaterThanOrEqual(INSPECTOR_MIN);
+      expect(
+        viewportWidth - layout.renderedSidebarWidth - layout.renderedInspectorWidth,
+      ).toBeGreaterThanOrEqual(360);
+    }
+    expect(solve(1024).renderedInspectorWidth).toBe(INSPECTOR_MIN);
+    expect(solve(1024).renderedSidebarWidth).toBe(SIDEBAR_MIN);
+    expect(solve(1920).renderedInspectorWidth).toBe(700);
   });
 
   it("limits left sidebar max width when inspector is open and docked", () => {

@@ -3183,6 +3183,18 @@ export interface BrowserInputResult {
   readonly cursor?: string;
 }
 
+export type BrowserTabLoadErrorReason =
+  | "blocked_rule"
+  | "blocked_private"
+  | "declined"
+  | "dns"
+  | "network";
+
+export interface BrowserTabLoadError {
+  readonly code: string;
+  readonly reason: BrowserTabLoadErrorReason;
+}
+
 export interface BrowserTabView {
   readonly id: string;
   readonly title: string;
@@ -3190,6 +3202,8 @@ export interface BrowserTabView {
   readonly profileName: string;
   readonly profileId?: string;
   readonly contextKind: BrowserContextKind;
+  /** Original profile name when this tab was moved to an ephemeral context for security isolation (`"ephemeral"` if it was already ephemeral). */
+  readonly isolatedFromProfile?: string;
   readonly controlState: BrowserTabControlState;
   readonly ownerSessionId?: string;
   readonly rootSessionId?: string;
@@ -3197,6 +3211,7 @@ export interface BrowserTabView {
   readonly viewport: BrowserViewportSize;
   readonly viewportMode?: BrowserViewportMode;
   readonly loading: boolean;
+  readonly loadError?: BrowserTabLoadError;
   readonly canGoBack?: boolean;
   readonly canGoForward?: boolean;
   readonly activeStep?: string;
