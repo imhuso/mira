@@ -1566,6 +1566,12 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
             "Also kill running non-service background jobs in the session tree (default: false)",
           default: false,
         },
+        takeQueue: {
+          type: "boolean",
+          description:
+            "Remove the user's unsent prompts from the queue and return them as takenQueue (default: false)",
+          default: false,
+        },
         reason: {
           type: "string",
           description: "Why the session is being stopped; shown to the user",
@@ -1593,9 +1599,14 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
         p.jobs === true ||
         p.jobs === "true" ||
         p.jobs === "1";
+      const takeQueue =
+        p.takeQueue === true ||
+        p.takeQueue === "true" ||
+        p.takeQueue === "1";
       const res = await ctx.sessions.abort(sessionId, {
         cascade,
         jobs,
+        ...(takeQueue ? { takeQueue } : {}),
         interruptedBy: resolveAbortSource(ctx, sessionId, p, caller),
       });
       return {
@@ -1606,6 +1617,7 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
         ...(jobs
           ? { stoppedJobsCount: res?.stoppedJobsCount ?? 0 }
           : {}),
+        ...(takeQueue ? { takenQueue: res?.takenQueue ?? [] } : {}),
       };
     },
   });
@@ -1616,7 +1628,7 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
     action: "rollback",
     kind: "command",
     description:
-      "Roll back a session to before the specified 0-based turn index, optionally restoring workspace files",
+      "Roll back a session to before the specified 0-based turn index, optionally restoring workspace files. Stops its subagents and background jobs and empties its queue unless --keepWork is set",
     positionalArgs: ["sessionId", "turnIndex"],
     inputSchema: {
       type: "object",
@@ -1632,6 +1644,12 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
           type: "boolean",
           description:
             "Also restore workspace files to the pre-turn Git checkpoint snapshot",
+          default: false,
+        },
+        keepWork: {
+          type: "boolean",
+          description:
+            "Leave subagents, background jobs and queued prompts alone; only the running turn stops",
           default: false,
         },
         driverEpoch: DRIVER_EPOCH_SCHEMA,
@@ -1658,6 +1676,10 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
           type: "string",
           description: "Pass to session.rollbackUndo to undo this rollback (until the next turn starts)",
         },
+        takenQueue: {
+          type: "array",
+          description: "Unsent user prompts removed from the queue, oldest first",
+        },
       },
     },
     handler: async (p, caller) => {
@@ -1681,9 +1703,13 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
       ) {
         throw new RpcParamError('Parameter "restoreFiles" must be a boolean');
       }
+      if (p.keepWork !== undefined && typeof p.keepWork !== "boolean") {
+        throw new RpcParamError('Parameter "keepWork" must be a boolean');
+      }
       return ctx.sessions.rollbackSession(sessionId, {
         turnIndex: parsedTurn,
         restoreFiles: p.restoreFiles === true,
+        keepWork: p.keepWork === true,
       });
     },
   });
@@ -1763,6 +1789,10 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
         turnIndex: { type: "integer" },
         filesRestored: { type: "boolean" },
         undoToken: { type: "string" },
+        takenQueue: {
+          type: "array",
+          description: "Unsent user prompts removed from the queue, oldest first",
+        },
       },
     },
     handler: async (p, caller) => {

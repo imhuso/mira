@@ -1902,6 +1902,11 @@ interface PendingTurnAddition {
 export interface RollbackSessionOptions {
   readonly turnIndex: number;
   readonly restoreFiles?: boolean;
+  /**
+   * Leave subagents, background jobs and queued prompts alone. For callers that only take back or
+   * resend a turn; a rewind otherwise stops the work that belongs to the abandoned turns.
+   */
+  readonly keepWork?: boolean;
 }
 
 export interface RollbackSessionResult {
@@ -1915,6 +1920,8 @@ export interface RollbackSessionResult {
   readonly forkedFromTurn?: number;
   readonly droppedTurns: number;
   readonly undoToken?: string;
+  /** Unsent user prompts taken out of the queue, oldest first. */
+  readonly takenQueue?: readonly QueuedPromptItem[];
 }
 
 export interface EditSessionOptions {
@@ -1930,6 +1937,8 @@ export interface EditSessionResult {
   readonly turnIndex: number;
   readonly filesRestored: boolean;
   readonly undoToken?: string;
+  /** Unsent user prompts taken out of the queue, oldest first. */
+  readonly takenQueue?: readonly QueuedPromptItem[];
 }
 
 export interface RollbackUndoResult {
@@ -17830,6 +17839,26 @@ export class SessionService {
     };
   }
 
+  /** Takes the user's own unsent prompts out of the queue; other queued prompts stay unless dropped. */
+  private takeQueuedUserPrompts(
+    managed: ManagedSession,
+    options?: { readonly dropOthers?: boolean },
+  ): readonly QueuedPromptItem[] {
+    if (managed.queuedPrompts.length === 0) return [];
+    const taken: QueuedPromptItem[] = [];
+    const others: QueuedPromptItem[] = [];
+    for (const item of managed.queuedPrompts) {
+      const typedByUser = (item.source ?? "user") === "user" && !item.programmatic;
+      (typedByUser ? taken : others).push(item);
+    }
+    const kept = options?.dropOthers ? [] : others;
+    if (kept.length !== managed.queuedPrompts.length) {
+      managed.queuedPrompts.splice(0, managed.queuedPrompts.length, ...kept);
+      this.emitQueueUpdated(managed);
+    }
+    return taken;
+  }
+
   /**
    * Immediately steers (force-pushes) a prompt on the session by aborting any
    * currently running turn, waiting for it to settle, and starting the target
@@ -18425,6 +18454,8 @@ export class SessionService {
       readonly jobs?: boolean;
       readonly wait?: boolean;
       readonly waitTimeoutMs?: number;
+      /** Take the user's unsent prompts out of the queue once the turn has settled. */
+      readonly takeQueue?: boolean;
       /** Who stopped the session; omit when unknown. */
       readonly interruptedBy?: SessionInterruptedBy;
       readonly cascadeTermination?: {
@@ -18437,6 +18468,7 @@ export class SessionService {
   ): Promise<{
     readonly stoppedAgentsCount: number;
     readonly stoppedJobsCount: number;
+    readonly takenQueue?: readonly QueuedPromptItem[];
   }> {
     const managed = this.requireSession(sessionId);
     const activeTurn = managed.activePrompt;
@@ -18596,7 +18628,43 @@ export class SessionService {
         throw new Error(`Session "${sessionId}" is still running after abort`);
       }
     }
-    return { stoppedAgentsCount, stoppedJobsCount };
+    if (options?.takeQueue !== true) {
+      return { stoppedAgentsCount, stoppedJobsCount };
+    }
+    // Messages added to the turn but not yet read return to the queue only when it settles.
+    if (activeTurn) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        activeTurn.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 2_000);
+        }),
+      ]);
+      clearTimeout(timer);
+    }
+    return {
+      stoppedAgentsCount,
+      stoppedJobsCount,
+      takenQueue: this.takeQueuedUserPrompts(managed),
+    };
+  }
+
+  /** Stops the session's own turn, or the automatic retry it waits for, and lets it settle. */
+  private async stopOwnTurn(managed: ManagedSession): Promise<void> {
+    const active = managed.activePrompt;
+    if (
+      !active &&
+      managed.status !== "running" &&
+      !this.rateLimitRetryTimers.has(managed.id)
+    ) {
+      return;
+    }
+    try {
+      await this.abort(managed.id);
+    } catch (err: unknown) {
+      logIgnoredError("stopOwnTurn.abort", err);
+    }
+    await active?.catch(ignoreError("stopOwnTurn.awaitActiveTurn"));
   }
 
   /**
@@ -20171,6 +20239,8 @@ export class SessionService {
    * truncating runtime context and persisted events, and optionally restoring
    * workspace files to that turn's pre-prompt Git snapshot. What it removes is stashed
    * in memory so {@link undoRollback} can put it back until the next turn starts.
+   * Unless `opts.keepWork` is set, it also stops the session's subagents and background jobs, which
+   * undoing does not restart, and hands back the user's queued prompts.
    */
   async rollbackSession(
     sessionId: string,
@@ -20194,15 +20264,7 @@ export class SessionService {
       );
     }
 
-    const active = managed.activePrompt;
-    if (active || managed.status === "running") {
-      try {
-        await managed.runtimeSession?.abort();
-      } catch (err: unknown) {
-        logIgnoredError("rollback.abort", err);
-      }
-      await active?.catch(ignoreError("rollback.awaitActiveTurn"));
-    }
+    await this.stopOwnTurn(managed);
 
     await this.ensureCheckpointsLoaded(managed);
     const turnIndex = Math.floor(opts.turnIndex);
@@ -20234,6 +20296,12 @@ export class SessionService {
         `Runtime "${managed.runtimeId}" does not support conversation rewind`,
         { capability: "rewind", runtimeId: managed.runtimeId },
       );
+    }
+    let takenQueue: readonly QueuedPromptItem[] = [];
+    if (opts.keepWork !== true) {
+      // Before files are restored, so nothing still running writes over them.
+      await this.abort(sessionId, { cascade: true, jobs: true });
+      takenQueue = this.takeQueuedUserPrompts(managed, { dropOthers: true });
     }
     let filesRestored = false;
     const droppedTurns = managed.checkpoints.length - turnIndex;
@@ -20318,6 +20386,7 @@ export class SessionService {
         ...(target.attachments ? { attachments: target.attachments } : {}),
         filesRestored,
         droppedTurns,
+        ...(takenQueue.length > 0 ? { takenQueue } : {}),
       };
     }
 
@@ -20436,6 +20505,7 @@ export class SessionService {
       ...(forkedFromTurn !== undefined ? { forkedFromTurn } : {}),
       droppedTurns,
       ...(undoToken ? { undoToken } : {}),
+      ...(takenQueue.length > 0 ? { takenQueue } : {}),
     };
   }
 
@@ -20470,15 +20540,7 @@ export class SessionService {
     managed.rollbackUndo = undefined;
     managed.lastRolledBackTurn = undefined;
 
-    const active = managed.activePrompt;
-    if (active || managed.status === "running") {
-      try {
-        await managed.runtimeSession?.abort();
-      } catch (err: unknown) {
-        logIgnoredError("rollbackUndo.abort", err);
-      }
-      await active?.catch(ignoreError("rollbackUndo.awaitActiveTurn"));
-    }
+    await this.stopOwnTurn(managed);
 
     const turnIndex = stash.checkpoints[0]?.info.turnIndex ?? managed.checkpoints.length;
     managed.checkpoints.splice(turnIndex);
@@ -20582,6 +20644,7 @@ export class SessionService {
       turnIndex: rolled.turnIndex,
       filesRestored: rolled.filesRestored,
       ...(rolled.undoToken ? { undoToken: rolled.undoToken } : {}),
+      ...(rolled.takenQueue ? { takenQueue: rolled.takenQueue } : {}),
     };
   }
 

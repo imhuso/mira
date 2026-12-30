@@ -1971,6 +1971,18 @@ export interface DeepLinkOpenResult {
 }
 
 // ---------------------------------------------------------------------------
+// Debug log (`debugLog.*`)
+// ---------------------------------------------------------------------------
+
+export const DEBUG_LOG_CHANGED_TOPIC = "debugLog.changed";
+
+export interface DebugLogState {
+  readonly enabled: boolean;
+  /** Recorded entries. */
+  readonly count: number;
+}
+
+// ---------------------------------------------------------------------------
 // Real-Time Performance HUD & Diagnostics (`perf.*`)
 // ---------------------------------------------------------------------------
 

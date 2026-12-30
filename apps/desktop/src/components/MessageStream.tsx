@@ -28,7 +28,7 @@ import {
   selectStabilizedDescendantSessions,
 } from "../lib/changed-files-summary.ts";
 import { cn } from "../lib/cn.ts";
-import { requestComposerDraft, requestComposerFocus } from "../lib/composer-focus.ts";
+import { requestComposerFocus } from "../lib/composer-focus.ts";
 import { formatUserError } from "../lib/humanize-error.ts";
 import { onRewindPickerRequest } from "../lib/rewind-picker.ts";
 import {
@@ -69,10 +69,8 @@ import {
   useSessionStore,
 } from "../store/session-store.ts";
 import { useSettingsStore } from "../store/settings-store.ts";
-import {
-  readSessionComposerDraft,
-  showRollbackUndoToast,
-} from "../store/session/rollback-undo-toast.ts";
+import { returnToComposer } from "../store/session/composer-return.ts";
+import { showRollbackUndoToast } from "../store/session/rollback-undo-toast.ts";
 import { toast } from "../store/toast-store.ts";
 import { DecisionDock } from "./decision/PendingDecisions.tsx";
 import {
@@ -1336,7 +1334,6 @@ export const MessageStream = memo(function MessageStream() {
       if (!sid || !target || rollbackBusy) return;
       setRollbackBusy(true);
       try {
-        const prevDraft = readSessionComposerDraft(sid);
         const res = await rollbackToMessage(sid, target.messageId, options);
         if (!res) {
           const rollbackError =
@@ -1346,13 +1343,16 @@ export const MessageStream = memo(function MessageStream() {
           return;
         }
         setRollbackTarget(null);
-        requestComposerDraft(res.promptText, res.attachments);
+        const isActive = () => useSessionStore.getState().activeSessionId === sid;
+        const restoreComposer = returnToComposer(sid, isActive(), res.takenQueue ?? [], {
+          text: res.promptText,
+          attachments: res.attachments,
+        });
         const undoToken = res.undoToken;
         showRollbackUndoToast({
           message: t("stream.undo.rolledBack", { count: res.droppedTurns }),
           ...(undoToken ? { undo: () => undoRollback(sid, undoToken) } : {}),
-          prevDraft,
-          composerRefilled: true,
+          restoreComposer: () => restoreComposer(isActive()),
         });
       } finally {
         setRollbackBusy(false);

@@ -279,6 +279,11 @@ export function isCommandAllowedForCaller(
     return false;
   }
 
+  // The debug log covers every session on this computer, so only local callers may use it.
+  if (commandId.startsWith("debugLog.")) {
+    return false;
+  }
+
   // Privacy stays read-only over remote channels, in every scope including `full`: settings,
   // word lists (values and IDs), previews and reveals are local-only.
   if (commandId.startsWith("privacy.") && !REMOTE_PRIVACY_READONLY.has(commandId)) {

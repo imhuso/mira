@@ -12,12 +12,15 @@ This is the first public version of Mira. Changes made before it are not listed.
 
 - Antigravity: when the `agy` command is missing, Mira can download, verify and install it, from **Add provider** or the runtime settings.
 - Antigravity: the model settings show which account is signed in.
+- Debug log: turn it on in **Settings → About**, make a problem happen, and copy the log to report it. It is off by default, does not record conversations, and is not saved to disk. Also available as `mira debugLog set on` and `mira debugLog show`.
 - Automations: the run history also shows when an automation was turned on or off, and by what. `mira automation get` includes the same record.
 
 ### Changed
 
 - The permission mode has its own shortcut, `Mod+Shift+P`, which you can change in Settings. `Shift+Tab` now only changes the thinking effort. The shortcut skips modes the runtime does not support and never enters Turbo. Every switch can be undone, and a failed one is rolled back and reported.
 - Merges and high-risk operations can only be approved with the button on the card, not with a shortcut. Esc no longer denies an approval while you have unsent text.
+- Stopping a reply with Esc now takes two presses; the first one shows a hint. The stop button still works at once. Either way, queued messages go back to the input box in front of what you are typing.
+- Reverting to an earlier message also stops the agents and background jobs of that conversation, cancels a pending automatic retry, and puts queued messages back in the input box. `mira session rollback --keepWork` leaves them alone.
 - Code blocks ask before they run a dangerous or multi-line command.
 - The command palette shows what a Core command does, has a button to copy its CLI form, and asks before it runs a command that is hard to undo, lowers protection or widens access.
 
