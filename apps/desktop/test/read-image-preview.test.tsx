@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "../src/i18n/index.ts";
+import { ToolGroup } from "../src/components/stream/ToolGroup.tsx";
 import { ToolDetailView } from "../src/components/stream/ToolDetailView.tsx";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 import { seedImagePreviewCache } from "../src/lib/attachment-client.ts";
@@ -16,6 +17,10 @@ const imageOutput = (path: string) => ({
     { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
   ],
 });
+
+/** What Core keeps of a large image read: JSON cut in the middle of the image data. */
+const storedOutput = (path: string) =>
+  `{"content":[{"type":"text","text":${JSON.stringify(sentence(path))}},{"type":"image","data":"iVBOR\n…[truncated 55298 chars]…\nCC","mimeType":"image/png"}]}`;
 
 const renderRead = (path: string, output: unknown, status = "completed", error?: string) =>
   render(
@@ -45,6 +50,16 @@ describe("extractReadImage", () => {
     const expected = { path: "/tmp/x.png", mimeType: "image/png", size: 84494 };
     expect(extractReadImage(imageOutput("/tmp/x.png"))).toEqual(expected);
     expect(extractReadImage(sentence("/tmp/x.png"))).toEqual(expected);
+  });
+
+  it("accepts the shortened output stored in history", () => {
+    for (const path of ["/tmp/x.png", '/tmp/a "b" \\ 图.png']) {
+      expect(extractReadImage(storedOutput(path))).toEqual({
+        path,
+        mimeType: "image/png",
+        size: 84494,
+      });
+    }
   });
 
   it("ignores text files quoting the sentence, batched reads and SVG", () => {
@@ -108,5 +123,48 @@ describe("read image preview", () => {
 
     const running = renderRead("/tmp/x.png", undefined, "running");
     expect(running.container.querySelector("img")).toBeNull();
+  });
+});
+
+describe("images in a collapsed run of steps", () => {
+  const renderGroup = (paths: readonly string[]) => {
+    for (const path of paths) {
+      seedImagePreviewCache(path, `data:image/png;base64,${btoa(path)}`, { size: 84494 });
+    }
+    return render(
+      <TooltipProvider>
+        <ToolGroup
+          tools={
+            paths.map((path, i) => ({
+              id: `r${i}`,
+              name: "read",
+              status: "done",
+              input: { path },
+              output: storedOutput(path),
+            })) as never
+          }
+        />
+      </TooltipProvider>,
+    );
+  };
+
+  it("shows each image once without a click and opens them together", () => {
+    const opened = vi.fn();
+    window.addEventListener("mira:open-image-lightbox", opened);
+    const { container } = renderGroup(["/tmp/a.png", "/tmp/b.png", "/tmp/a.png"]);
+
+    expect(container.querySelectorAll("img")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: /(Preview image|查看图片) b\.png/ }));
+    const { detail } = opened.mock.calls[0]![0] as CustomEvent;
+    expect(detail.index).toBe(1);
+    expect(detail.items.map((x: { path: string }) => x.path)).toEqual(["/tmp/a.png", "/tmp/b.png"]);
+    window.removeEventListener("mira:open-image-lightbox", opened);
+  });
+
+  it("limits the thumbnails and says how many more there are", () => {
+    const { container } = renderGroup([1, 2, 3, 4, 5, 6].map((n) => `/tmp/m${n}.png`));
+
+    expect(container.querySelectorAll("img")).toHaveLength(4);
+    expect(screen.getByRole("button", { name: /View all 6 images|查看全部 6 张图片/ }).textContent).toBe("+2");
   });
 });

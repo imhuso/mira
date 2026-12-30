@@ -1,6 +1,8 @@
 import {
   classifyTool,
+  extractReadImage,
   extractToolFileTarget,
+  type ReadImageInfo,
   type ToolFileTarget,
 } from "../../lib/tool-display.ts";
 import type { ToolCallItem } from "../../store/session-store.ts";
@@ -17,6 +19,12 @@ export function compactSingleLine(raw: string | null): string | null {
   if (!raw) return null;
   const collapsed = raw.replace(/\s*\n+\s*/g, " ↵ ").trim();
   return collapsed.length > 0 ? collapsed : null;
+}
+
+/** The image a finished `read` step returned, if any. */
+export function resolveReadImage(tool: ToolCallItem): ReadImageInfo | null {
+  if (tool.status === "running" || tool.status === "error" || tool.error) return null;
+  return classifyTool(tool.name).kind === "read" ? extractReadImage(tool.output) : null;
 }
 
 export function shortenDisambiguatingDir(dirName: string): string {

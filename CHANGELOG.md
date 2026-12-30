@@ -21,6 +21,7 @@ This is the first public version of Mira. Changes made before it are not listed.
 
 - Plugin settings: each field is saved on its own, so saving one keeps unsaved text in the others. Enter saves and Esc undoes. A stored key is never shown, only that it is set.
 - Plugins: `readme` is now an English string, with other languages in `locales`. A plugin that still uses `{ zh, en }` loads, but its guide is not shown.
+- Images the agent reads show as thumbnails in the conversation, without opening the step first. Click one to enlarge it.
 - The permission mode has its own shortcut, `Mod+Shift+P`, which you can change in Settings. `Shift+Tab` now only changes the thinking effort. The shortcut skips modes the runtime does not support and never enters Turbo. Every switch can be undone, and a failed one is rolled back and reported.
 - Merges and high-risk operations can only be approved with the button on the card, not with a shortcut. Esc no longer denies an approval while you have unsent text.
 - Stopping a reply with Esc now takes two presses; the first one shows a hint. The stop button still works at once. Either way, queued messages go back to the input box in front of what you are typing.
@@ -30,6 +31,7 @@ This is the first public version of Mira. Changes made before it are not listed.
 
 ### Fixed
 
+- Images the agent read earlier show as images again after a conversation is reloaded, not as raw text.
 - Autopilot: turning off **Take new issues** now also holds for an outside AI that drives the run. It is told at once, whatever events it waits for, and Mira refuses new issues it tries to start or add until you turn the switch back on.
 - Updates: checking a new version before switching no longer continues subagents, inbox messages or hosted projects in a second copy, which could make the check time out and the update fail.
 - Updates: Mira shows when it is checking the new version and announces the restart only after the check passes. A failed update stays visible in the sidebar with its reason and a retry.

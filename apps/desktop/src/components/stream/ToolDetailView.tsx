@@ -23,7 +23,6 @@ import {
   extractToolOutput,
   parseReadCodeOutput,
   safeJson,
-  extractReadImage,
   shortenWorkspacePath,
   toWorkspaceRelativePath,
 } from "../../lib/tool-display.ts";
@@ -49,6 +48,7 @@ import { WebSearchCard } from "./WebSearchCard.tsx";
 import { buildAgentBatchEntries, parseTaskToolOutput } from "./AgentBatchCard.tsx";
 import { CopyMiniButton } from "./CopyMiniButton.tsx";
 import { ReadImagePreviewCard } from "./ReadImagePreviewCard.tsx";
+import { resolveReadImage } from "./tool-group-helpers.ts";
 import { DispatchRejectionNote } from "./DispatchRejectionNote.tsx";
 import { resolveDispatchRejection } from "./dispatch-rejection.ts";
 import { extractAskDisplay } from "../../lib/ask-display.ts";
@@ -519,13 +519,7 @@ export const ToolDetailView = memo(function ToolDetailView({
     }
   }, [isRunning, outputLines.length]);
 
-  const readImage = useMemo(
-    () =>
-      kind === "read" && tool.status !== "running" && tool.status !== "error" && !tool.error
-        ? extractReadImage(tool.output)
-        : null,
-    [kind, tool.status, tool.error, tool.output],
-  );
+  const readImage = useMemo(() => resolveReadImage(tool), [tool]);
   const isReadWithCode =
     !readImage &&
     kind === "read" &&
