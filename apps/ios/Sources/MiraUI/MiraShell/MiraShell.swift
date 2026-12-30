@@ -257,6 +257,8 @@ final class MiraShellCoordinator: NSObject, WKNavigationDelegate, WKScriptMessag
     private weak var webView: WKWebView?
     private var loadedProfileId: String?
     private var currentAppURL: URL?
+    static let maxPendingNativeEvents = 64
+
     private(set) var isPageReady: Bool = false
     private(set) var pendingNativeEvents: [MiraNativeEvent] = []
     var lastReloadToken: Int = 0
@@ -301,6 +303,11 @@ final class MiraShellCoordinator: NSObject, WKNavigationDelegate, WKScriptMessag
 
     func enqueueOrDispatch(_ event: MiraNativeEvent) {
         guard isPageReady, let webView else {
+            if pendingNativeEvents.count >= Self.maxPendingNativeEvents {
+                pendingNativeEvents.removeFirst(
+                    pendingNativeEvents.count - Self.maxPendingNativeEvents + 1
+                )
+            }
             pendingNativeEvents.append(event)
             return
         }

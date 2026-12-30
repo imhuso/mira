@@ -1789,7 +1789,7 @@ export const Composer = memo(function Composer() {
                   ? {
                       ...n,
                       loading: false,
-                      error: err instanceof Error ? err.message : String(err),
+                      error: formatUserError(err, t),
                     }
                   : n,
               ),
@@ -1868,7 +1868,7 @@ export const Composer = memo(function Composer() {
                   ? {
                       ...n,
                       loading: false,
-                      error: err instanceof Error ? err.message : String(err),
+                      error: formatUserError(err, t),
                     }
                   : n,
               ),
@@ -2516,7 +2516,7 @@ export const Composer = memo(function Composer() {
                     ? {
                         ...n,
                         loading: false,
-                        error: err instanceof Error ? err.message : String(err),
+                        error: formatUserError(err, t),
                       }
                     : n,
                 ),

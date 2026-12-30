@@ -59,6 +59,7 @@ public actor MiraRpcClient {
     private var pingTask: Task<Void, Never>?
     private var nextRequestId: Int = 1
     private var pendingCalls: [Int: CheckedContinuation<Data, Error>] = [:]
+    private var pendingTimeoutTasks: [Int: Task<Void, Never>] = [:]
     private var manualStop = false
     private var reconnectAttempt = 0
 
@@ -200,20 +201,25 @@ public actor MiraRpcClient {
         let rawResponseData: Data = try await withCheckedThrowingContinuation { continuation in
             pendingCalls[id] = continuation
 
-            Task {
+            Task { [weak self] in
                 do {
                     try await ws.send(.string(encoded))
                 } catch {
-                    if let cont = self.removePending(id: id) {
+                    if let cont = await self?.removePending(id: id) {
                         cont.resume(throwing: error)
                     }
                 }
             }
 
-            Task {
+            pendingTimeoutTasks[id] = Task { [weak self] in
                 let nanos = UInt64(max(1.0, timeoutSeconds) * 1_000_000_000)
-                try? await Task.sleep(nanoseconds: nanos)
-                if let cont = self.removePending(id: id) {
+                do {
+                    try await Task.sleep(nanoseconds: nanos)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, let self else { return }
+                if let cont = await self.removePending(id: id) {
                     cont.resume(throwing: MiraRpcClientError.timeout(method: method))
                 }
             }
@@ -239,10 +245,16 @@ public actor MiraRpcClient {
     }
 
     private func removePending(id: Int) -> CheckedContinuation<Data, Error>? {
-        pendingCalls.removeValue(forKey: id)
+        pendingTimeoutTasks.removeValue(forKey: id)?.cancel()
+        return pendingCalls.removeValue(forKey: id)
     }
 
     private func failAllPending(with error: Error) {
+        let timeouts = pendingTimeoutTasks.values
+        pendingTimeoutTasks.removeAll()
+        for timeoutTask in timeouts {
+            timeoutTask.cancel()
+        }
         let all = pendingCalls.values
         pendingCalls.removeAll()
         for cont in all {
@@ -272,14 +284,36 @@ public actor MiraRpcClient {
         }
     }
 
+    private static let pingTimeoutSeconds: Double = 10
+
+    private static func sendPingWithTimeout(
+        task: URLSessionWebSocketTask,
+        timeoutSeconds: Double = pingTimeoutSeconds
+    ) async -> Error? {
+        await withCheckedContinuation { continuation in
+            let gate = PingContinuationGate(continuation: continuation)
+            let timer = Task {
+                let nanos = UInt64(max(1.0, timeoutSeconds) * 1_000_000_000)
+                do {
+                    try await Task.sleep(nanoseconds: nanos)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                gate.finish(with: MiraRpcClientError.timeout(method: "ws.ping"))
+            }
+            gate.setTimeoutTask(timer)
+
+            task.sendPing { err in
+                gate.finish(with: err)
+            }
+        }
+    }
+
     private func startPingLoop(for task: URLSessionWebSocketTask) {
         pingTask = Task { [weak self] in
             // Initial ping confirms the HTTP 101 WebSocket handshake completed cleanly.
-            let handshakeError: Error? = await withCheckedContinuation { cont in
-                task.sendPing { err in
-                    cont.resume(returning: err)
-                }
-            }
+            let handshakeError = await Self.sendPingWithTimeout(task: task)
             guard let self else { return }
             if let handshakeError {
                 await self.handleSocketFailure(task: task, error: handshakeError)
@@ -290,11 +324,7 @@ public actor MiraRpcClient {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
                 if Task.isCancelled { break }
-                let pingErr: Error? = await withCheckedContinuation { cont in
-                    task.sendPing { err in
-                        cont.resume(returning: err)
-                    }
-                }
+                let pingErr = await Self.sendPingWithTimeout(task: task)
                 if let pingErr {
                     await self.handleSocketFailure(task: task, error: pingErr)
                     break
@@ -335,7 +365,7 @@ public actor MiraRpcClient {
             return
         }
         if let id = obj["id"] as? Int {
-            if let cont = pendingCalls.removeValue(forKey: id) {
+            if let cont = removePending(id: id) {
                 cont.resume(returning: data)
             }
             return
@@ -393,4 +423,39 @@ private struct ResultEnvelope<T: Decodable>: Decodable {
 
 private struct ErrorOnlyEnvelope: Decodable {
     let error: JsonRpcErrorObject?
+}
+
+private final class PingContinuationGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Error?, Never>?
+    private var timeoutTask: Task<Void, Never>?
+
+    init(continuation: CheckedContinuation<Error?, Never>) {
+        self.continuation = continuation
+    }
+
+    func setTimeoutTask(_ task: Task<Void, Never>) {
+        lock.lock()
+        if continuation == nil {
+            lock.unlock()
+            task.cancel()
+            return
+        }
+        timeoutTask = task
+        lock.unlock()
+    }
+
+    func finish(with error: Error?) {
+        lock.lock()
+        guard let cont = continuation else {
+            lock.unlock()
+            return
+        }
+        continuation = nil
+        let pendingTimeout = timeoutTask
+        timeoutTask = nil
+        lock.unlock()
+        pendingTimeout?.cancel()
+        cont.resume(returning: error)
+    }
 }
