@@ -164,6 +164,7 @@ export async function startCore(
     CoreRpcRouter,
     MiraConfigStore,
     ModelService,
+    resolveCoreLocale,
     RuntimeService,
     SessionService,
     STORAGE_AREA_EXTENSION_POINT,
@@ -227,6 +228,11 @@ export async function startCore(
 
   const kernel = createKernel({
     ...(pluginsConfig ? { pluginsConfig } : {}),
+    language: () =>
+      resolveCoreLocale(
+        kernel.services.tryGet<InstanceType<typeof MiraConfigStore>>("mira.config.store")?.read()
+          .language,
+      ),
   });
 
   const contributeRuntimeStorageArea = (rt: unknown, owner: string): void => {

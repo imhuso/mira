@@ -23,12 +23,13 @@ import {
 } from "./claim-reclaim.ts";
 import type { ClaimEngine, ClaimRecord, ClaimTarget } from "./claims.ts";
 import { ISSUE_BOARD_SOURCE_ID } from "./config.ts";
+import { fallbackIssueBoardT, type IssueBoardTranslate } from "./i18n.ts";
 import { checkIssuePathOverlap, collectWorktreeChanges, type WorktreeChange } from "./paths.ts";
 import type { IssueProviderSource } from "./registry.ts";
 
 export const issueAutomationSourceConfigSchema = z.object({
-  provider: z.string().trim().optional().describe("需求来源标识；留空自动选择当前项目可用的来源"),
-  labels: z.array(z.string().trim().min(1)).optional().describe("只处理包含这些标签的需求"),
+  provider: z.string().trim().optional().describe("Issue provider id; leave empty to auto-select for this project"),
+  labels: z.array(z.string().trim().min(1)).optional().describe("Only process issues carrying these labels"),
 });
 
 /** Each check costs several remote requests; run a few at a time. */
@@ -72,20 +73,26 @@ export interface IssueAutomationSourceDeps {
   readonly source: IssueProviderSource;
   readonly claims: ClaimEngine;
   readonly inFlightStarts?: InFlightStartTracker;
+  readonly t?: IssueBoardTranslate;
 }
 
 export function createIssueAutomationSource(
   deps: IssueAutomationSourceDeps,
 ): AutomationSourceContribution {
+  const t = deps.t ?? fallbackIssueBoardT;
   return {
     id: ISSUE_BOARD_SOURCE_ID,
-    title: "需求",
-    description: "按优先级返回状态为可开工、没有未完成依赖且未被认领的需求",
+    get title() {
+      return t("automation.title");
+    },
+    get description() {
+      return t("automation.description");
+    },
     scope: "project",
     configSchema: issueAutomationSourceConfigSchema,
     async poll({ config, cwd, signal }) {
       if (signal.aborted) {
-        throw new Error("需求轮询已取消");
+        throw new Error(t("automation.aborted"));
       }
       const parsedConfig = issueAutomationSourceConfigSchema.parse(config ?? {});
       if (!cwd || !cwd.trim()) {
@@ -191,7 +198,8 @@ export function createIssueAutomationSource(
       ): AutomationSourceExcludedItem => {
         const nowMs = deps.claims.getNow().getTime();
         const expired = isExpiredClaimTimestamp(claim.expiresAt, nowMs);
-        const holderLabel = claim.holder?.trim() || claim.sessionId?.trim() || "未知持有者";
+        const holderLabel =
+          claim.holder?.trim() || claim.sessionId?.trim() || t("claim.unknownHolder");
         const detail: Record<string, unknown> = {
           expired,
           ...(claim.holder ? { holder: claim.holder } : {}),
@@ -202,10 +210,12 @@ export function createIssueAutomationSource(
           ...(claim.worktree ? { worktree: claim.worktree } : {}),
           ...(claim.expiresAt ? { expiresAt: claim.expiresAt } : {}),
         };
-        const expiresHint = claim.expiresAt ? `，过期时间：${claim.expiresAt}` : "";
+        const expiresHint = claim.expiresAt
+          ? t("claim.expiresAtSuffix", { expiresAt: claim.expiresAt })
+          : "";
         const message = expired
-          ? `认领已过期，需要手动接管（持有者：${holderLabel}${expiresHint}）`
-          : `已被认领（持有者：${holderLabel}${expiresHint}）`;
+          ? t("claim.expiredNeedsTakeover", { holder: holderLabel, expiresHint })
+          : t("claim.activeClaimed", { holder: holderLabel, expiresHint });
         const action = expired
           ? ({
               kind: "release_claim",
@@ -282,7 +292,7 @@ export function createIssueAutomationSource(
 
       const checkIssue = async (issue: IssueSummary): Promise<CheckOutcome> => {
         if (signal.aborted) {
-          throw new Error("需求轮询已取消");
+          throw new Error(t("automation.aborted"));
         }
         if (issue.status !== "ready") {
           return undefined;
@@ -299,7 +309,9 @@ export function createIssueAutomationSource(
               issue,
               resolvedProviderId,
               "label_mismatch",
-              `缺少必需标签：${missingLabels.join("、")}`,
+              t("automation.missingLabels", {
+                labels: missingLabels.join(t("common.listSeparator")),
+              }),
               { missingLabels, requiredLabels: [...labelFilter] },
             ),
           };
@@ -365,7 +377,9 @@ export function createIssueAutomationSource(
               issue,
               resolvedProviderId,
               "blocked_dependency",
-              `存在未关闭的前置依赖：${labels.join("、")}`,
+              t("automation.openBlockers", {
+                labels: labels.join(t("common.listSeparator")),
+              }),
               { blockers: openBlockers },
             ),
           };
@@ -386,7 +400,7 @@ export function createIssueAutomationSource(
               issue,
               resolvedProviderId,
               reason,
-              checked.message || `无法启动需求 #${issue.ref.key}`,
+              checked.message || t("automation.startFailed", { key: issue.ref.key }),
               detail,
             );
             return {
@@ -429,6 +443,7 @@ export function createIssueAutomationSource(
               body: resolved.detail.body,
               cwd: scope.cwd,
               loadChanges,
+              t,
             });
             if (!overlap.ok) {
               return {
@@ -497,7 +512,7 @@ export function createIssueAutomationSource(
             issue,
             issue.providerId ?? issue.ref.providerId,
             "blocking_label",
-            `被标签「${blockingLabel}」拦下`,
+            t("automation.blockingLabel", { label: blockingLabel }),
             { label: blockingLabel },
           ),
         );

@@ -1,3 +1,7 @@
+import {
+  type LocalizedPlugin,
+  resolvePluginDisplayName as resolveLocalizedPluginName,
+} from "../plugins/plugin-types.ts";
 import { formatTokenCount } from "@mira/ui-api";
 import type {
   ModelInfo,
@@ -301,20 +305,10 @@ function formatPluginSlugName(rawId?: string): string {
 
 export function resolvePluginDisplayName(
   provider: Pick<DesktopProviderView, "ownerPluginId" | "sourceLabel">,
-  plugins?: readonly { readonly id: string; readonly name?: string }[],
-  t?: TFunction,
+  plugins?: readonly LocalizedPlugin[],
 ): string {
-  if (t && provider.ownerPluginId) {
-    const catalogKey = `settings.plugins.catalog.${provider.ownerPluginId}.name`;
-    const translated = t(catalogKey, { defaultValue: "" }).trim();
-    if (translated && translated !== catalogKey) {
-      return translated;
-    }
-  }
-  const matchedName = plugins
-    ?.find((p) => p.id === provider.ownerPluginId)
-    ?.name?.trim();
-  if (matchedName) return matchedName;
+  const owner = plugins?.find((p) => p.id === provider.ownerPluginId);
+  if (owner?.name) return resolveLocalizedPluginName(owner);
   const rawLabel = provider.sourceLabel?.trim();
   if (
     rawLabel &&
@@ -332,10 +326,10 @@ export function resolveProviderSourceBadge(
     "source" | "sourceLabel" | "ownerPluginId" | "accountSignIn"
   >,
   t: TFunction,
-  plugins?: readonly { readonly id: string; readonly name?: string }[],
+  plugins?: readonly LocalizedPlugin[],
 ): string {
   if (provider.source === "plugin") {
-    return resolvePluginDisplayName(provider, plugins, t);
+    return resolvePluginDisplayName(provider, plugins);
   }
   if (provider.source === "runtime") {
     return provider.accountSignIn
@@ -479,7 +473,7 @@ export function resolveProviderOriginTag(
     "source" | "sourceLabel" | "ownerPluginId" | "runtimeId" | "key"
   >,
   options?: {
-    readonly plugins?: readonly { readonly id: string; readonly name?: string }[];
+    readonly plugins?: readonly LocalizedPlugin[];
     readonly runtimes?: readonly { readonly id: string; readonly label?: string }[];
     readonly t?: TFunction;
   },
@@ -491,7 +485,7 @@ export function resolveProviderOriginTag(
     );
   }
   if (provider.source === "plugin") {
-    return resolvePluginDisplayName(provider, options?.plugins, options?.t);
+    return resolvePluginDisplayName(provider, options?.plugins);
   }
   return null;
 }

@@ -1,0 +1,21 @@
+{
+  "name": "本地需求",
+  "description": "用项目目录里的 Markdown 文件保存需求，没有 GitHub 的项目也能建立需求看板。",
+  "settings": {
+    "defaultAuthor": {
+      "label": "默认作者",
+      "description": "新增评论与认领记录中显示的名字。"
+    }
+  },
+  "messages": {
+    "providerLabel": "本地需求",
+    "common.listSeparator": "、",
+    "comment.unknownAuthor": "未知",
+    "issue.fallbackTitle": "需求 {{id}}",
+    "error.invalidStatus": "无效的需求状态：{{status}}（可用：{{statuses}}）",
+    "error.duplicateNumber": "编号 {{number}} 重复（{{count}} 个文件）",
+    "error.notFound": "需求不存在：{{key}}",
+    "error.emptyTitle": "需求标题不能为空",
+    "error.emptyComment": "评论内容不能为空"
+  }
+}

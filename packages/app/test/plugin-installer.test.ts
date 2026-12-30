@@ -80,6 +80,12 @@ describe("PluginInstaller", () => {
     writePlugin(tmp, "src", "alpha", "1.1.0");
     expect((await installer.update("alpha")).updated).toMatchObject([{ version: "1.1.0" }]);
 
+    expect(installer.origins(kernel.listPlugins()).get("alpha")).toEqual({
+      source: "local",
+      dir: path.join(tmp, "src"),
+      managed: true,
+    });
+
     kernel.setPluginEnabled("alpha", true);
     await installer.remove("alpha");
     expect(kernel.getPluginRecord("alpha")).toBeUndefined();
@@ -130,6 +136,26 @@ describe("PluginInstaller", () => {
     expect(fs.readdirSync(sources)).toHaveLength(1);
     await installer.remove("beta");
     expect(fs.readdirSync(sources)).toEqual([]);
+  });
+
+  it("reports the repository of downloaded plugins without credentials, and unmanaged folders", async () => {
+    const kernel = createKernel();
+    const installer = new PluginInstaller(kernel, pluginsDir);
+    const { url } = createRepo();
+    const { dir } = await installer.add(url, "alpha");
+    const checkout = path.dirname(dir);
+    git(checkout, "remote", "set-url", "origin", "https://user:secret@example.com/acme/plugins.git");
+    writePlugin(pluginsDir, "by-hand", "by-hand", "1.0.0");
+    const { plugins } = await loadExternalPlugins([pluginsDir]);
+
+    const origins = installer.origins(plugins);
+    expect(origins.get("alpha")).toEqual({
+      source: "git",
+      dir,
+      repository: "https://example.com/acme/plugins",
+      managed: true,
+    });
+    expect(origins.get("by-hand")).toMatchObject({ source: "local", managed: false });
   });
 
   it("restores the previous checkout when an update does not load", async () => {

@@ -446,7 +446,7 @@ describe("orphan placeholder claim auto-reclaim rules", () => {
       for (const expiredKey of ["github:3", "github:4", "github:5", "github:6", "github:7", "github:8"]) {
         const entry = excludedByKey.get(expiredKey);
         expect(entry?.reason).toBe("claim_expired");
-        expect(entry?.message).toContain("认领已过期，需要手动接管");
+        expect(entry?.message).toContain("Claim expired; manual takeover required");
         expect(entry?.data?.action).toMatchObject({ kind: "release_claim" });
       }
       expect(excludedByKey.get("github:4")?.message).toContain("mira@remote-box");
@@ -1213,7 +1213,7 @@ describe("claim binding retry, failure rollback, and reassignment protection", (
 
     const single = await startIssues(ctx, { cwd, ids: [issue1.id], mode: "single" });
     expect(single.skipReason).toBe("claim_expired");
-    expect(single.message).toContain("认领已过期，需要手动接管");
+    expect(single.message).toContain("Claim expired; manual takeover required");
     expect(single.message).toContain("alice");
 
     const batch = await startIssues(ctx, {
@@ -1412,7 +1412,7 @@ describe("claim binding retry, failure rollback, and reassignment protection", (
     expect(res.skipReason).toBe("claim_bind_failed");
     expect(releaseInputs).toHaveLength(0);
     expect(state.claim?.sessionId).toBe("sess-charlie");
-    expect(res.message).toContain("未改动");
+    expect(res.message).toContain("was left untouched");
   });
 
   it("reports rollback errors truthfully: stop failure keeps lock, missing abort fails stop, archive failure does not fail stop, release failure is surfaced", async () => {
@@ -1504,8 +1504,8 @@ describe("claim binding retry, failure rollback, and reassignment protection", (
       expect(releaseCalls).toHaveLength(0);
       expect(state.claim).not.toBeNull();
       expect(res.message).toContain("sess-stuck-1");
-      expect(res.message).toContain("手动停止");
-      expect(res.message).not.toContain("已停止会话");
+      expect(res.message).toContain("Stop session");
+      expect(res.message).not.toContain("stopped session");
     }
 
     // Case B: missing abort capability -> treated as stop failure, lock NOT released
@@ -1537,7 +1537,7 @@ describe("claim binding retry, failure rollback, and reassignment protection", (
       expect(releaseCalls).toHaveLength(0);
       expect(state.claim).not.toBeNull();
       expect(res.message).toContain("sess-no-abort");
-      expect(res.message).toContain("手动停止");
+      expect(res.message).toContain("Stop session");
     }
 
     // Case C: abort succeeds, archive throws -> still treated as stopped, lock released cleanly
@@ -1572,7 +1572,7 @@ describe("claim binding retry, failure rollback, and reassignment protection", (
       expect(res.skipReason).toBe("claim_bind_failed");
       expect(releaseCalls).toHaveLength(1);
       expect(state.claim).toBeNull();
-      expect(res.message).toContain("已停止会话 sess-archive-err 并释放认领锁");
+      expect(res.message).toContain("stopped session sess-archive-err and released claim lock");
     }
 
     // Case D: stop succeeds, release fails -> message truthfully states lock could not be released
@@ -1597,8 +1597,8 @@ describe("claim binding retry, failure rollback, and reassignment protection", (
       expect(res.skipReason).toBe("claim_bind_failed");
       expect(releaseCalls).toHaveLength(1);
       expect(state.claim).not.toBeNull();
-      expect(res.message).toContain("认领锁未能释放");
-      expect(res.message).not.toContain("并释放认领锁");
+      expect(res.message).toContain("failed to release claim lock");
+      expect(res.message).not.toContain("and released claim lock");
     }
   });
 
@@ -1698,7 +1698,7 @@ describe("claim binding retry, failure rollback, and reassignment protection", (
       expect(releaseCalls).toEqual([]);
       expect(claimsByKey.size).toBe(2);
       expect(res.message).toContain("sess-batch-stuck");
-      expect(res.message).toContain("手动停止");
+      expect(res.message).toContain("Stop session");
     }
 
     // Batch release failure on #62 -> #61 released, #62 failure truthfully reported
@@ -1724,7 +1724,7 @@ describe("claim binding retry, failure rollback, and reassignment protection", (
       expect(releaseCalls).toEqual(["61", "62"]);
       expect(claimsByKey.has("61")).toBe(false);
       expect(claimsByKey.has("62")).toBe(true);
-      expect(res.message).toContain("认领锁未能释放");
+      expect(res.message).toContain("failed to release claim lock");
       expect(res.message).toContain("#62");
     }
   });

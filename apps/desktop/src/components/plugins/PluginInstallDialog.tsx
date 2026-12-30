@@ -1,12 +1,15 @@
-import { Loader2 } from "lucide-react";
+import { FolderOpen, Loader2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { isRemoteShell } from "../../lib/core-client.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import { OFFICIAL_PLUGIN_IDS, OFFICIAL_PLUGIN_REPO } from "../../lib/official-plugins.ts";
+import { pickDirectoryPath } from "../../lib/worktree-client.ts";
 import { getCoreClient } from "../../store/session-store.ts";
 import { toast } from "../../store/toast-store.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog, DialogHeader } from "../ui/dialog.tsx";
+import { IconButton } from "../ui/icon-button.tsx";
 import { Input } from "../ui/input.tsx";
 import { Switch } from "../ui/switch.tsx";
 
@@ -104,6 +107,20 @@ export function PluginInstallDialog({
               placeholder="owner/repo/plugin"
               aria-label={t("settings.plugins.install.sourceLabel")}
             />
+            {!isRemoteShell() && (
+              <IconButton
+                label={t("settings.plugins.install.chooseFolder")}
+                variant="secondary"
+                disabled={busy}
+                onClick={() => {
+                  void pickDirectoryPath().then((dir) => {
+                    if (dir) setSource(dir);
+                  });
+                }}
+              >
+                <FolderOpen className="size-3.5" strokeWidth={1.5} />
+              </IconButton>
+            )}
             <Button
               variant="primary"
               size="sm"

@@ -109,7 +109,7 @@ export async function loadPluginFromDir(pluginDir: string): Promise<PluginManife
   if (!isValidPluginManifest(candidate)) {
     throw new Error("Entry module does not export a valid PluginManifest (id, api, apply)");
   }
-  return candidate;
+  return { ...candidate, builtin: false, dir: fs.realpathSync(pluginDir) };
 }
 
 /**
@@ -158,10 +158,7 @@ export async function loadExternalPlugins(
         continue;
       }
       seenIds.add(candidate.id);
-      plugins.push({
-        ...candidate,
-        builtin: false,
-      });
+      plugins.push(candidate);
     }
   }
 

@@ -4,7 +4,7 @@ import * as path from "node:path";
 import {
   defaultExternalPluginsDir,
   loadExternalPlugins,
-  type Kernel,
+  type PluginRecord,
 } from "@mira/kernel";
 import {
   UI_MENU_CONTRIBUTION_POINT,
@@ -13,7 +13,7 @@ import {
   type UiSlotContribution,
 } from "@mira/ui-api";
 import { buildDeepLinkUri } from "../deeplink-service.ts";
-import { PluginInstaller } from "../plugin-installer.ts";
+import { PluginInstaller, type PluginOrigin } from "../plugin-installer.ts";
 import { AppError } from "../session-service.ts";
 import {
   isRecord,
@@ -24,7 +24,11 @@ import {
 import { RpcParamError, type RpcContext } from "./types.ts";
 
 export function registerPluginRpcCommands(ctx: RpcContext): void {
-  const serializePlugin = (p: ReturnType<Kernel["listPlugins"]>[number]) => {
+  const installer = new PluginInstaller(ctx.kernel);
+  const serializePlugin = (
+    p: PluginRecord,
+    origin: PluginOrigin | undefined = installer.origins([p]).get(p.id),
+  ) => {
     const schema = ctx.kernel.getSettingsJsonSchema(p.id) as
       | { properties?: Record<string, unknown> }
       | undefined;
@@ -47,6 +51,8 @@ export function registerPluginRpcCommands(ctx: RpcContext): void {
         : {}),
       hasSettings,
       ...(p.readme !== undefined ? { readme: p.readme } : {}),
+      ...(p.locales !== undefined ? { locales: p.locales } : {}),
+      ...(origin !== undefined ? { origin } : {}),
       enabled: p.enabled,
       essential: p.essential,
       state: p.state,
@@ -61,7 +67,11 @@ export function registerPluginRpcCommands(ctx: RpcContext): void {
     description: "List registered plugins, metadata, and lifecycle states",
     inputSchema: { type: "object", properties: {} },
     outputSchema: { type: "array" },
-    handler: () => ctx.kernel.listPlugins().map(serializePlugin),
+    handler: () => {
+      const plugins = ctx.kernel.listPlugins();
+      const origins = installer.origins(plugins);
+      return plugins.map((p) => serializePlugin(p, origins.get(p.id)));
+    },
   });
 
   ctx.commands.register({
@@ -357,7 +367,6 @@ export function registerPluginRpcCommands(ctx: RpcContext): void {
     },
   });
 
-  const installer = new PluginInstaller(ctx.kernel);
   const applyInstalledPlugins = async (): Promise<void> => {
     await ctx.kernel.reconcile();
     ctx.models.syncProviders();

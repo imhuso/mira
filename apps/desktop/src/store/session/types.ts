@@ -1,3 +1,4 @@
+import type { LocalizedPlugin } from "../../components/plugins/plugin-types.ts";
 import type { ProviderAuthRecovery } from "../../lib/provider-auth-recovery.ts";
 import type {
   Decision,
@@ -437,10 +438,9 @@ export interface ChatMessage {
   readonly timestamp: number;
 }
 
-export interface PluginInfoRecord {
-  readonly id: string;
+export interface PluginInfoRecord extends LocalizedPlugin {
   readonly state: string;
-  readonly name?: string;
+  readonly builtin?: boolean;
 }
 
 export interface DesktopRuntimeEntry {

@@ -1,5 +1,7 @@
 import pluginReadme from "../README.md" with { type: "text" };
 import pluginReadmeZh from "../README.zh-CN.md" with { type: "text" };
+import en from "../locales/en.json";
+import zhCN from "../locales/zh-CN.json";
 import { ISSUE_PROVIDER_POINT } from "@mira/issue-api";
 import { definePlugin, type PluginManifest } from "@mira/kernel";
 import { z } from "zod";
@@ -22,7 +24,7 @@ export const issueLocalSettingsSchema = z.object({
     .min(1)
     .max(60)
     .default(LOCAL_DEFAULT_AUTHOR)
-    .describe("新增评论与认领记录中显示的名字"),
+    .describe("Name shown on new comments and claim records."),
 });
 
 export type IssueLocalSettings = z.output<typeof issueLocalSettingsSchema>;
@@ -36,12 +38,13 @@ export function createIssueLocalPlugin(
 ): PluginManifest<typeof issueLocalSettingsSchema> {
   return definePlugin({
     id: options.pluginId?.trim() || ISSUE_LOCAL_PLUGIN_ID,
-    name: "本地需求",
-    description: "用项目目录里的 Markdown 文件保存需求，没有 GitHub 的项目也能建立需求看板。",
+    name: en.name,
+    description: en.description,
     version: "0.1.0",
     builtin: true,
-    api: "^1",
-    readme: { en: pluginReadme, zh: pluginReadmeZh },
+    api: "^1.1",
+    readme: pluginReadme,
+    locales: { en, "zh-CN": { ...zhCN, readme: pluginReadmeZh } },
     extensionPoints: [ISSUE_PROVIDER_POINT],
     settings: issueLocalSettingsSchema,
     apply(ctx) {
@@ -53,6 +56,7 @@ export function createIssueLocalPlugin(
         ...(options.defaultAuthor !== undefined
           ? { defaultAuthor: options.defaultAuthor }
           : { defaultAuthor: () => ctx.config.defaultAuthor }),
+        t: ctx.t,
       });
       ctx.contribute(ISSUE_PROVIDER_POINT, provider);
     },

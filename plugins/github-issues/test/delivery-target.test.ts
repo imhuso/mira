@@ -622,9 +622,9 @@ describe("GitHub deliveryTarget policy, prompt injection, and hard guard", () =>
     expect(highRisk.allow).toBe(false);
     expect(highRisk.ruleId).toBe("delivery-target.auto.high-risk");
     expect(highRisk.reason).toContain("mira github merge-gate request 77");
-    expect(highRisk.reason).toContain("不要重试 `gh pr merge`");
-    expect(highRisk.reason).toContain("不要派其它代理代为合并");
-    expect(highRisk.reason).toContain("不要查找或修改守卫配置");
+    expect(highRisk.reason).toContain("Do not retry `gh pr merge`");
+    expect(highRisk.reason).toContain("do not dispatch another agent to merge");
+    expect(highRisk.reason).toContain("do not look up or modify guard configuration");
     expect(highRisk.reason).toContain('read("team://guard")');
     expect(highRisk.reason).not.toContain("mira change gate policy get");
     expect(
@@ -646,7 +646,7 @@ describe("GitHub deliveryTarget policy, prompt injection, and hard guard", () =>
     expect(blockedRes.canMerge).toBe(false);
     expect(blockedRes.message).toContain("mira github merge-gate request 77");
     expect(prComments.length).toBe(1);
-    expect(prComments[0]!.body).toContain("命中的高风险规则");
+    expect(prComments[0]!.body).toContain("Matched high-risk rules");
     expect(notices.length).toBe(noticesBefore + 1);
     expect(notices[noticesBefore]!.title).toContain("PR #77");
   });
@@ -667,9 +667,9 @@ describe("GitHub deliveryTarget policy, prompt injection, and hard guard", () =>
       "gh pr merge 88 --squash",
     );
     expect(guardRes.allow).toBe(false);
-    expect(guardRes.reason).toContain("不要重试 `gh pr merge`");
-    expect(guardRes.reason).toContain("不要派其它代理代为合并");
-    expect(guardRes.reason).toContain("不要查找或修改守卫配置");
+    expect(guardRes.reason).toContain("Do not retry `gh pr merge`");
+    expect(guardRes.reason).toContain("do not dispatch another agent to merge");
+    expect(guardRes.reason).toContain("do not look up or modify guard configuration");
     expect(guardRes.reason).toContain('read("team://guard")');
     expect(guardRes.reason).not.toContain("mira change gate policy get");
   });

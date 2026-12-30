@@ -15,16 +15,21 @@ import {
   filterPlugins,
   groupPluginsByCategory,
   isBuiltinPlugin,
+  isLocalPlugin,
   PLUGIN_CATEGORY_ORDER,
   type PluginCategoryFilter,
   type PluginFilter,
   type PluginListItem,
   type PluginSettingsSnapshot,
   resolvePluginCategoryLabel,
+  resolvePluginDisplayName,
 } from "./plugins/plugin-types.ts";
+import { SettingsNotice } from "./settings/settings-layout.tsx";
 import { Button } from "./ui/button.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 import { SegmentedControl } from "./ui/segmented-control.tsx";
+import { Select } from "./ui/select.tsx";
+import { ListSkeleton } from "./ui/skeleton.tsx";
 
 export function PluginsSettingsTab() {
   const { t } = useTranslation();
@@ -54,7 +59,8 @@ export function PluginsSettingsTab() {
     {},
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [showErrorDetail, setShowErrorDetail] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
   const canInstall = useCommandAllowed("plugin.add");
   const listScrollRef = useRef<HTMLDivElement>(null);
@@ -74,8 +80,9 @@ export function PluginsSettingsTab() {
       setItems(
         storePlugins.map((p) => ({
           id: p.id,
-          name: "",
-          builtin: isBuiltinPlugin({ id: p.id }),
+          name: p.name ?? p.id,
+          ...(p.locales ? { locales: p.locales } : {}),
+          builtin: isBuiltinPlugin(p),
           enabled: p.state === "active",
           essential: false,
           state: p.state,
@@ -90,11 +97,13 @@ export function PluginsSettingsTab() {
       if (Array.isArray(list)) {
         setItems(list);
       }
+      setLoaded(true);
+      setLoadError(null);
       void fetchPluginPages();
-    } catch {
-      // Fall back to core.info snapshot.
+    } catch (err: unknown) {
+      setLoadError(formatUserError(err, t));
     }
-  }, [connectionState, storePlugins, fetchPluginPages]);
+  }, [connectionState, storePlugins, fetchPluginPages, t]);
 
   useEffect(() => {
     void loadPlugins();
@@ -109,11 +118,11 @@ export function PluginsSettingsTab() {
           params: { id: pluginId },
         });
         setSettingsByPlugin((prev) => ({ ...prev, [pluginId]: snap }));
-      } catch {
-        // Ignore if plugin defines no settings schema.
+      } catch (err: unknown) {
+        setErrorMsg(formatUserError(err, t));
       }
     },
-    [connectionState],
+    [connectionState, t],
   );
 
   // After a plugin is selected (including after reconnecting), fetch the settings snapshot once more so a failed first request does not stay stuck on "no configurable settings".
@@ -145,6 +154,7 @@ export function PluginsSettingsTab() {
   }, [focusedPluginRequest, items, loadPluginSettings, clearFocusedPluginRequest]);
 
   const openDetail = (pluginId: string, tab: PluginDetailTab = "readme") => {
+    setErrorMsg(null);
     setSelectedId(pluginId);
     setDetailTab(tab);
     void loadPluginSettings(pluginId);
@@ -176,7 +186,7 @@ export function PluginsSettingsTab() {
     }
   };
 
-  const saveField = async (pluginId: string, key: string, value: unknown) => {
+  const saveField = async (pluginId: string, key: string, value: unknown): Promise<boolean> => {
     setBusyId(`${pluginId}.${key}`);
     setErrorMsg(null);
     try {
@@ -187,8 +197,10 @@ export function PluginsSettingsTab() {
       await loadPluginSettings(pluginId);
       await loadPlugins();
       void refreshModels().catch(() => {});
+      return true;
     } catch (err: unknown) {
       setErrorMsg(formatUserError(err, t));
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -219,7 +231,14 @@ export function PluginsSettingsTab() {
           ),
         );
       } else {
-        toast.success(t("settings.plugins.manage.updated", { id: plugin.id }));
+        toast.success(
+          t(
+            isLocalPlugin(plugin)
+              ? "settings.plugins.manage.reloaded"
+              : "settings.plugins.manage.updated",
+            { name: resolvePluginDisplayName(plugin) },
+          ),
+        );
       }
     } catch (err: unknown) {
       toast.error(formatUserError(err, t));
@@ -234,7 +253,9 @@ export function PluginsSettingsTab() {
       await getCoreClient().dispatch({ name: "plugin.remove", payload: { id: plugin.id } });
       setSelectedId(null);
       await reloadAfterInstall();
-      toast.success(t("settings.plugins.manage.removed", { id: plugin.id }));
+      toast.success(
+        t("settings.plugins.manage.removed", { name: resolvePluginDisplayName(plugin) }),
+      );
     } catch (err: unknown) {
       toast.error(formatUserError(err, t));
     } finally {
@@ -246,12 +267,16 @@ export function PluginsSettingsTab() {
     let enabled = 0;
     let builtin = 0;
     let external = 0;
+    let local = 0;
+    let failed = 0;
     for (const p of items) {
       if (p.enabled) enabled++;
+      if (p.state === "failed") failed++;
       if (isBuiltinPlugin(p)) builtin++;
+      else if (isLocalPlugin(p)) local++;
       else external++;
     }
-    return { all: items.length, enabled, builtin, external };
+    return { all: items.length, enabled, failed, builtin, external, local };
   }, [items]);
 
   const sourceFilteredItems = useMemo(
@@ -285,44 +310,7 @@ export function PluginsSettingsTab() {
     const contributedPage = pluginPages.find((pg) => pg.pluginId === selectedPlugin.id);
     return (
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto [scrollbar-gutter:stable]">
-        {errorMsg && (
-          <div className="rounded-[10px] border border-[color-mix(in_srgb,var(--danger)_28%,var(--border))] bg-[color-mix(in_srgb,var(--danger)_7%,var(--surface))] px-3.5 py-2.5 text-[12px] text-[var(--danger)]">
-            <div className="flex items-center justify-between gap-2">
-              <span>{t("common.operationFailed")}</span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 px-2 text-[11.5px]"
-                  onClick={() => void loadPlugins()}
-                >
-                  {t("common.retry")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 px-2 text-[11.5px]"
-                  onClick={() => setShowErrorDetail((v) => !v)}
-                >
-                  {t("common.details")}
-                </Button>
-              </div>
-            </div>
-            <div
-              className="ui-disclosure"
-              data-open={showErrorDetail ? "true" : "false"}
-              inert={!showErrorDetail || undefined}
-            >
-              <div className="ui-disclosure-inner">
-                <div className="mt-1.5 break-all font-mono text-[11px] opacity-85 select-text">
-                  {errorMsg}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+        {errorMsg && <SettingsNotice message={errorMsg} />}
         <PluginDetailView
           plugin={selectedPlugin}
           initialTab={detailTab}
@@ -333,7 +321,10 @@ export function PluginsSettingsTab() {
           onCloseSettings={closeSettings}
           snapshot={settingsByPlugin[selectedPlugin.id]}
           busyId={busyId}
-          onBack={() => setSelectedId(null)}
+          onBack={() => {
+            setErrorMsg(null);
+            setSelectedId(null);
+          }}
           onToggle={(checked) => void handleToggle(selectedPlugin, checked)}
           onSaveField={(key, val) => saveField(selectedPlugin.id, key, val)}
           onUpdate={() => void handleUpdate(selectedPlugin)}
@@ -343,45 +334,27 @@ export function PluginsSettingsTab() {
     );
   }
 
-  const filterTabs: readonly {
-    readonly id: PluginFilter;
-    readonly label: string;
-    readonly count: number;
-  }[] = [
-    { id: "all", label: t("settings.plugins.filters.all"), count: counts.all },
-    {
-      id: "enabled",
-      label: t("settings.plugins.filters.enabled"),
-      count: counts.enabled,
-    },
-    {
-      id: "builtin",
-      label: t("settings.plugins.filters.builtin"),
-      count: counts.builtin,
-    },
-    ...(counts.external > 0
-      ? [
-          {
-            id: "external" as const,
-            label: t("settings.plugins.filters.external"),
-            count: counts.external,
-          },
-        ]
-      : []),
-  ];
+  // Empty groups are left out, except the one that is currently selected.
+  const filterTabs = (["all", "enabled", "failed", "builtin", "external", "local"] as const)
+    .filter((id) => id === "all" || counts[id] > 0 || filter === id)
+    .map((id) => ({
+      value: id,
+      label: t(`settings.plugins.filters.${id}`),
+      count: counts[id],
+      ...(id === "local" ? { tooltip: t("settings.plugins.localTooltip") } : {}),
+    }));
 
-  const categoryTabs = [
+  const categoryOptions = [
     {
-      value: "all" as const,
-      label: t("settings.plugins.categories.all"),
-      count: sourceFilteredItems.length,
+      value: "all" as PluginCategoryFilter,
+      label: `${t("settings.plugins.categories.all")} (${sourceFilteredItems.length})`,
     },
-    ...PLUGIN_CATEGORY_ORDER.map((cat) => ({
-      value: cat as PluginCategoryFilter,
-      label: resolvePluginCategoryLabel(t, cat),
-      count: categoryCounts[cat],
-      disabled: categoryCounts[cat] === 0 && category !== cat,
-    })),
+    ...PLUGIN_CATEGORY_ORDER.filter((cat) => categoryCounts[cat] > 0 || category === cat).map(
+      (cat) => ({
+        value: cat as PluginCategoryFilter,
+        label: `${resolvePluginCategoryLabel(t, cat)} (${categoryCounts[cat]})`,
+      }),
+    ),
   ];
 
   return (
@@ -391,49 +364,12 @@ export function PluginsSettingsTab() {
           {t("settings.plugins.description")}
         </p>
 
-        {errorMsg && (
-          <div className="rounded-[10px] border border-[color-mix(in_srgb,var(--danger)_28%,var(--border))] bg-[color-mix(in_srgb,var(--danger)_7%,var(--surface))] px-3.5 py-2.5 text-[12px] text-[var(--danger)]">
-            <div className="flex items-center justify-between gap-2">
-              <span>{t("common.operationFailed")}</span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 px-2 text-[11.5px]"
-                  onClick={() => void loadPlugins()}
-                >
-                  {t("common.retry")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 px-2 text-[11.5px]"
-                  onClick={() => setShowErrorDetail((v) => !v)}
-                >
-                  {t("common.details")}
-                </Button>
-              </div>
-            </div>
-            <div
-              className="ui-disclosure"
-              data-open={showErrorDetail ? "true" : "false"}
-              inert={!showErrorDetail || undefined}
-            >
-              <div className="ui-disclosure-inner">
-                <div className="mt-1.5 break-all font-mono text-[11px] opacity-85 select-text">
-                  {errorMsg}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+        {errorMsg && <SettingsNotice message={errorMsg} />}
 
         {/* Search + filter toolbar + category quick-switcher */}
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="ui-search-box flex h-[30px] min-w-[200px] flex-1 items-center gap-2 rounded-[7.5px] pr-1 pl-2.5 sm:max-w-[300px]">
+            <div className="ui-search-box flex h-[30px] min-w-[200px] flex-1 items-center gap-2 rounded-[7.5px] pr-1 pl-2.5">
               <Search className="size-3.5 shrink-0 text-[var(--fg-subtle)]" strokeWidth={1.5} />
               <input
                 type="text"
@@ -462,17 +398,6 @@ export function PluginsSettingsTab() {
               )}
             </div>
 
-            <SegmentedControl<PluginFilter>
-              value={filter}
-              onValueChange={handleFilterChange}
-              className="max-w-full overflow-x-auto"
-              options={filterTabs.map((tab) => ({
-                value: tab.id,
-                label: tab.label,
-                count: tab.count,
-              }))}
-            />
-
             {canInstall && (
               <Button
                 type="button"
@@ -489,25 +414,36 @@ export function PluginsSettingsTab() {
           </div>
 
           {items.length > 0 && (
-            <div className="-mx-0.5 overflow-x-auto px-0.5 pb-0.5">
-              <SegmentedControl<PluginCategoryFilter>
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="-mx-0.5 max-w-full overflow-x-auto px-0.5">
+                <SegmentedControl<PluginFilter>
+                  value={filter}
+                  onValueChange={handleFilterChange}
+                  ariaLabel={t("settings.plugins.filters.ariaLabel")}
+                  options={filterTabs}
+                />
+              </div>
+              <Select<PluginCategoryFilter>
                 value={category}
                 onValueChange={handleCategoryChange}
-                size="sm"
-                ariaLabel={t("settings.plugins.categories.switcherAriaLabel")}
-                options={categoryTabs}
+                aria-label={t("settings.plugins.categories.switcherAriaLabel")}
+                options={categoryOptions}
               />
             </div>
           )}
         </div>
       </div>
 
-      <div
-        ref={listScrollRef}
-        className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
-      >
-        {items.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 rounded-[12px] border border-[var(--border)] bg-[var(--surface-raised)] py-12 text-center text-[13px] text-[var(--fg-subtle)] shadow-[var(--shadow-card)]">
+      <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+        {loadError && (
+          <div className="pb-3">
+            <SettingsNotice message={loadError} onRetry={() => void loadPlugins()} />
+          </div>
+        )}
+        {items.length === 0 && !loaded ? (
+          !loadError && <ListSkeleton rows={6} />
+        ) : items.length === 0 ? (
+          <div className="flex flex-col items-center gap-2 py-12 text-center text-[13px] text-[var(--fg-subtle)]">
             <Puzzle className="size-5 opacity-70" strokeWidth={1.5} />
             <span>{t("settings.plugins.empty")}</span>
           </div>

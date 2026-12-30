@@ -1,5 +1,7 @@
 import pluginReadme from "../README.md" with { type: "text" };
 import pluginReadmeZh from "../README.zh-CN.md" with { type: "text" };
+import en from "../locales/en.json";
+import zhCN from "../locales/zh-CN.json";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -23,35 +25,35 @@ export const ecosystemDiscoverySettingsSchema = z.object({
   agentsMd: z
     .boolean()
     .default(true)
-    .describe("自动加载工作区 AGENTS.md 指令链"),
+    .describe("Automatically load workspace AGENTS.md instruction chains."),
   agentsSkills: z
     .boolean()
     .default(true)
-    .describe("扫描 ~/.agents/skills 与 <repo>/.agents/skills 技能包"),
+    .describe("Scan ~/.agents/skills and <repo>/.agents/skills for skill packages."),
   claudeSkills: z
     .boolean()
     .default(true)
     .describe(
-      "扫描 ~/.claude/skills、<repo>/.claude/skills 与已启用 Claude 插件内的技能包",
+      "Scan ~/.claude/skills, <repo>/.claude/skills, and enabled Claude plugins for skill packages.",
     ),
   runtimeSkills: z
     .boolean()
     .default(true)
-    .describe("导入当前运行时的内置技能目录"),
+    .describe("Import the built-in skill directory from the active runtime."),
   claudeMcp: z
     .boolean()
     .default(true)
     .describe(
-      "自动识别 ~/.claude.json、已启用 Claude 插件与项目 .mcp.json 中的 MCP 服务",
+      "Automatically discover MCP servers from ~/.claude.json, enabled Claude plugins, and project .mcp.json.",
     ),
   cursorMcp: z
     .boolean()
     .default(true)
-    .describe("自动识别 ~/.cursor/mcp.json 与项目 .cursor/mcp.json 中的 MCP 服务"),
+    .describe("Automatically discover MCP servers from ~/.cursor/mcp.json and project .cursor/mcp.json."),
   runtimeMcp: z
     .boolean()
     .default(true)
-    .describe("导入当前运行时的全局 MCP 配置"),
+    .describe("Import global MCP configuration from the active runtime."),
 });
 
 export type EcosystemDiscoverySettings = z.output<
@@ -696,9 +698,8 @@ export function createEcosystemDiscoveryPlugin(
   const homeDir = options.homeDir ?? os.homedir();
   return definePlugin({
     id: "ecosystem-discovery",
-    name: "外部生态发现",
-    description:
-      "只读发现本机其他编码工具已有的技能包、MCP 服务与工作区 AGENTS.md 指令链，无需搬迁即可在 Mira 中统一查看与开关。",
+    name: en.name,
+    description: en.description,
     version: "0.2.0",
     author: "Mira",
     builtin: true,
@@ -707,8 +708,9 @@ export function createEcosystemDiscoveryPlugin(
       MCP_SOURCE_EXTENSION_POINT,
       CONTEXT_SOURCE_EXTENSION_POINT,
     ],
-    readme: { en: pluginReadme, zh: pluginReadmeZh },
-    api: "^1",
+    readme: pluginReadme,
+    locales: { en, "zh-CN": { ...zhCN, readme: pluginReadmeZh } },
+    api: "^1.1",
     essential: false,
     settings: ecosystemDiscoverySettingsSchema,
     apply(ctx) {
@@ -727,7 +729,7 @@ export function createEcosystemDiscoveryPlugin(
             if (typeof runtime?.listBuiltinSkills === "function") {
               try {
                 const runtimeSkills = await runtime.listBuiltinSkills(cwd);
-                const label = runtime.id === "pi" ? "内置运行时" : runtime.id;
+                const label = runtime.id === "pi" ? ctx.t("builtinRuntime") : runtime.id;
                 for (const rs of runtimeSkills) {
                   byName.set(rs.name, {
                     name: rs.name,
@@ -814,7 +816,7 @@ export function createEcosystemDiscoveryPlugin(
             if (typeof runtime?.listBuiltinMcpServers === "function") {
               try {
                 const runtimeServers = runtime.listBuiltinMcpServers(cwd);
-                const label = runtime.id === "pi" ? "内置运行时" : runtime.id;
+                const label = runtime.id === "pi" ? ctx.t("builtinRuntime") : runtime.id;
                 for (const srv of runtimeServers) {
                   const cleanName = sanitizeMcpServerName(srv.name);
                   if (!cleanName) continue;

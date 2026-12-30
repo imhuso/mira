@@ -7,6 +7,7 @@ import {
 } from "./config.ts";
 import { ContributionRegistry } from "./contribution-registry.ts";
 import { EventBus } from "./event-bus.ts";
+import { translatePluginMessage } from "./plugin-locale.ts";
 import { ServiceRegistry } from "./service-registry.ts";
 import type {
   DisposeFn,
@@ -66,6 +67,7 @@ export class Kernel {
   readonly contributions = new ContributionRegistry();
 
   private readonly logger: KernelLogger;
+  private readonly language: () => string;
   private readonly plugins = new Map<string, ManagedPlugin>();
   private schemaVersion?: number;
   private preset: PluginPreset = "all";
@@ -74,8 +76,9 @@ export class Kernel {
   private lifecycleChain: Promise<void> = Promise.resolve();
 
   constructor(options: KernelOptions = {}) {
-    this.apiVersion = options.apiVersion ?? "1.0.0";
+    this.apiVersion = options.apiVersion ?? "1.1.0";
     this.logger = options.logger ?? defaultLogger;
+    this.language = options.language ?? (() => "en");
     this.events.setLogger(this.logger);
     this.services.onUnregister(() => {
       void this.reconcile();
@@ -210,6 +213,8 @@ export class Kernel {
         ? { extensionPoints: m.extensionPoints }
         : {}),
       ...(m.readme !== undefined ? { readme: m.readme } : {}),
+      ...(m.locales !== undefined ? { locales: m.locales } : {}),
+      ...(m.dir !== undefined ? { dir: m.dir } : {}),
       enabled: this.isDesiredEnabled(m),
       essential: Boolean(m.essential),
       state: managed.state,
@@ -539,6 +544,8 @@ export class Kernel {
         assertContextActive("emit");
         this.events.emit(event, payload);
       },
+      t: (key, params) =>
+        translatePluginMessage(managed.manifest.locales, this.language(), key, params),
       get config() {
         return managed.currentConfig;
       },

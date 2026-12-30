@@ -86,7 +86,6 @@ const SETTINGS_CARD_LEGACY = new Set(
   [
     "DefaultModelsSettingsTab.tsx",
     "MemorySettingsTab.tsx",
-    "PluginsSettingsTab.tsx",
     "SettingsModal.tsx",
     "capabilities/GlobalInstructionsSettingsTab.tsx",
     "capabilities/GlobalMcpSettingsTab.tsx",
@@ -94,8 +93,6 @@ const SETTINGS_CARD_LEGACY = new Set(
     "capabilities/ProjectSections.tsx",
     "plugins/GithubAppIdentitySection.tsx",
     "plugins/GithubPreflightSection.tsx",
-    "plugins/PluginCard.tsx",
-    "plugins/PluginDetailView.tsx",
     "ProjectSettingsModal.tsx",
     "settings/AboutSettingsTab.tsx",
     "settings/AutomationSettingsTab.tsx",

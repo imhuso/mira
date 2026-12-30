@@ -1,71 +1,95 @@
 import type { ChangeVerdict } from "@mira/ui-api";
+import { defaultTranslate, type PluginTranslator } from "./i18n.ts";
 
 export const CHANGE_GATE_COMMENT_MARKER = "<!-- mira-change-gate:v1 -->";
 
-const FINDING_LABELS: Record<string, string> = {
-  "rule:blockedPaths": "敏感路径",
-  "rule:sqlScan": "破坏性 SQL",
-  "rule:blockedLabels": "阻断标签",
+const FINDING_LABEL_KEYS: Record<string, string> = {
+  "rule:blockedPaths": "changeGate.label.blockedPaths",
+  "rule:sqlScan": "changeGate.label.sqlScan",
+  "rule:blockedLabels": "changeGate.label.blockedLabels",
 };
 
-function findingLabel(source: string): string {
-  const known = FINDING_LABELS[source];
-  if (known) return known;
-  if (source.startsWith("check:")) return `扩展检查 \`${source.slice(6)}\``;
+function findingLabel(source: string, t: PluginTranslator): string {
+  const knownKey = FINDING_LABEL_KEYS[source];
+  if (knownKey) return t(knownKey);
+  if (source.startsWith("check:")) {
+    return t("changeGate.label.extensionCheck", { name: source.slice(6) });
+  }
   return `\`${source}\``;
 }
 
 /** Matched high-risk rules, one sentence each (shared by approval cards, notifications, and guard hints). */
-export function describeFailedFindings(verdict: ChangeVerdict): string[] {
+export function describeFailedFindings(
+  verdict: ChangeVerdict,
+  t: PluginTranslator = defaultTranslate,
+): string[] {
   return verdict.findings
     .filter((f) => !f.passed)
-    .map((f) => `${findingLabel(f.source).replace(/`/g, "")}：${f.reason}`);
+    .map((f) =>
+      t("changeGate.findingLine", {
+        label: findingLabel(f.source, t).replace(/`/g, ""),
+        reason: f.reason,
+      }),
+    );
 }
 
 /** One-line verdict: shared by PR comment headings and notification titles so both use the same wording. */
-function verdictHeadline(verdict: ChangeVerdict): string {
-  return verdict.allowed ? "未命中高风险规则，可直接合并" : "命中高风险规则，需你在 Mira 中批准合并";
+function verdictHeadline(verdict: ChangeVerdict, t: PluginTranslator): string {
+  return verdict.allowed
+    ? t("changeGate.headline.allowed")
+    : t("changeGate.headline.blocked");
 }
 
-function findingTable(items: ChangeVerdict["findings"]): string[] {
+function findingTable(items: ChangeVerdict["findings"], t: PluginTranslator): string[] {
   return [
     "",
-    "| | 检查项 | 说明 |",
+    t("changeGate.tableHeader"),
     "|:-:|---|---|",
     ...items.map(
       (f) =>
-        `| ${f.passed ? "✅" : "❌"} | ${findingLabel(f.source)} | ${f.reason.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>")} |`,
+        `| ${f.passed ? "✅" : "❌"} | ${findingLabel(f.source, t)} | ${f.reason.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>")} |`,
     ),
   ];
 }
 
-export function formatGithubChangeVerdictComment(verdict: ChangeVerdict, prNumber: number): string {
+export function formatGithubChangeVerdictComment(
+  verdict: ChangeVerdict,
+  prNumber: number,
+  t: PluginTranslator = defaultTranslate,
+): string {
   const failed = verdict.findings.filter((f) => !f.passed);
   const passed = verdict.findings.filter((f) => f.passed);
   const lines: string[] = [
     CHANGE_GATE_COMMENT_MARKER,
-    `### ${verdict.allowed ? "✅" : "⛔"} 改动闸门：${verdictHeadline(verdict)}`,
+    t("changeGate.comment.title", {
+      icon: verdict.allowed ? "✅" : "⛔",
+      headline: verdictHeadline(verdict, t),
+    }),
     "",
-    `PR #${prNumber} · 提交 \`${verdict.revision.slice(0, 8)}\``,
+    t("changeGate.comment.meta", { prNumber, sha: verdict.revision.slice(0, 8) }),
   ];
   if (failed.length > 0) {
-    lines.push("", `**命中的高风险规则（${failed.length} 项）**`, ...findingTable(failed));
+    lines.push(
+      "",
+      t("changeGate.comment.failedHeading", { count: failed.length }),
+      ...findingTable(failed, t),
+    );
   }
   if (passed.length > 0) {
     lines.push(
       "",
-      `<details><summary>已通过 ${passed.length} 项检查</summary>`,
-      ...findingTable(passed),
+      t("changeGate.comment.passedSummary", { count: passed.length }),
+      ...findingTable(passed, t),
       "",
       "</details>",
     );
   }
   if (verdict.allowed) {
-    lines.push("", "> 结论只对当前提交有效，推送新提交后会重新评估。");
+    lines.push("", t("changeGate.comment.allowedNote"));
   } else {
     lines.push(
       "",
-      "> 已停在 PR。会话运行下面的命令后，Mira 会在会话里插入批准卡片，由你本人点「批准合并」后按当前提交合并（多个 PR 可一次传入）。在聊天里说「可以合并」不算数。",
+      t("changeGate.comment.blockedNote"),
       "",
       "```bash",
       `mira github merge-gate request ${prNumber}`,
@@ -85,21 +109,26 @@ export function formatGithubApprovedMergeComment(
     readonly branchName?: string;
     readonly branchDeleted?: boolean;
   },
+  t: PluginTranslator = defaultTranslate,
 ): string {
   const meta = [
-    `PR #${prNumber}`,
-    `已批准提交 \`${verdict.revision.slice(0, 8)}\``,
-    `合并方式 \`${options.mergeMethod}\``,
+    t("changeGate.approved.metaPr", { prNumber }),
+    t("changeGate.approved.metaApprovedSha", { sha: verdict.revision.slice(0, 8) }),
+    t("changeGate.approved.metaMethod", { method: options.mergeMethod }),
   ];
-  if (options.mergedSha) meta.push(`合并提交 \`${options.mergedSha.slice(0, 8)}\``);
+  if (options.mergedSha) {
+    meta.push(t("changeGate.approved.metaMergedSha", { sha: options.mergedSha.slice(0, 8) }));
+  }
   if (options.branchName) {
     meta.push(
-      options.branchDeleted ? `分支 \`${options.branchName}\` 已删除` : `分支 \`${options.branchName}\``,
+      options.branchDeleted
+        ? t("changeGate.approved.metaBranchDeleted", { branch: options.branchName })
+        : t("changeGate.approved.metaBranch", { branch: options.branchName }),
     );
   }
   const lines: string[] = [
     CHANGE_GATE_COMMENT_MARKER,
-    "### ✅ 改动闸门：用户在 Mira 中批准合并",
+    t("changeGate.approved.title"),
     "",
     meta.join(" · "),
   ];
@@ -107,13 +136,13 @@ export function formatGithubApprovedMergeComment(
   if (failed.length > 0) {
     lines.push(
       "",
-      `<details><summary>批准时命中的高风险规则（${failed.length} 项）</summary>`,
-      ...findingTable(failed),
+      t("changeGate.approved.failedSummary", { count: failed.length }),
+      ...findingTable(failed, t),
       "",
       "</details>",
     );
   }
-  lines.push("", "> 用户在 Mira 会话的批准卡片上点了「批准合并」，已按卡片上的提交完成合并。");
+  lines.push("", t("changeGate.approved.note"));
   return lines.join("\n");
 }
 
@@ -129,20 +158,27 @@ export function buildChangeGateNotice(
   verdict: ChangeVerdict,
   prNumber: number,
   prUrl: string,
+  t: PluginTranslator = defaultTranslate,
 ): ChangeGateNotice | undefined {
   if (verdict.allowed) return undefined;
-  const headline = verdictHeadline(verdict);
-  const reasons = describeFailedFindings(verdict).slice(0, 3);
-  const reasonText = reasons.length > 0 ? `${reasons.join("；")}。` : "";
+  const headline = verdictHeadline(verdict, t);
+  const reasons = describeFailedFindings(verdict, t).slice(0, 3);
+  const joinedReasons = reasons.join(t("common.semicolon"));
+  const reasonText =
+    reasons.length > 0
+      ? t("changeGate.notice.reasonSentence", { reasons: joinedReasons })
+      : "";
   return {
-    title: `PR #${prNumber} ${headline}`,
-    message: `${reasonText}会话发起合并请求后会出现批准卡片，你点「批准合并」才会合并，点「不合」则停在 PR。`,
+    title: t("changeGate.notice.title", { prNumber, headline }),
+    message: t("changeGate.notice.message", { reasonText }),
     tone: "warning",
     channelText: [
-      `[GitHub] PR #${prNumber} ${headline}`,
-      ...(reasons.length > 0 ? [`命中规则：${reasons.join("；")}`] : []),
-      "请在 Mira 应用的会话里处理批准卡片",
-      `PR：${prUrl}`,
+      t("changeGate.notice.channelTitle", { prNumber, headline }),
+      ...(reasons.length > 0
+        ? [t("changeGate.notice.channelRules", { reasons: joinedReasons })]
+        : []),
+      t("changeGate.notice.channelHint"),
+      t("changeGate.notice.channelPr", { url: prUrl }),
     ].join("\n"),
   };
 }

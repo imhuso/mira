@@ -1,5 +1,6 @@
 import type { UiLanguage } from "@mira/ui-api";
 import { z } from "zod";
+import { defaultTranslate, type PluginTranslator } from "./i18n.ts";
 
 export const CLAIM_MODES = ["local", "remote", "off"] as const;
 export type ClaimMode = (typeof CLAIM_MODES)[number];
@@ -54,14 +55,20 @@ export const deliveryTargetFieldSchema = z.preprocess(
   z.enum(DELIVERY_TARGETS),
 );
 
-export function formatDeliveryTargetLabel(target: DeliveryTarget): string {
-  return target === "pr" ? "提交 PR（不合并）" : "自动（低风险自动合并）";
+export function formatDeliveryTargetLabel(
+  target: DeliveryTarget,
+  t: PluginTranslator = defaultTranslate,
+): string {
+  return target === "pr"
+    ? t("policy.deliveryTarget.pr")
+    : t("policy.deliveryTarget.auto");
 }
 
 export function formatDeliveryTargetBadge(
   target: DeliveryTarget,
+  t: PluginTranslator = defaultTranslate,
 ): string | undefined {
-  return target === "pr" ? "提 PR 不合并" : undefined;
+  return target === "pr" ? t("policy.deliveryTarget.badgePr") : undefined;
 }
 
 const DELIVERY_TARGET_INSTRUCTIONS: Readonly<

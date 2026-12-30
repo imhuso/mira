@@ -1,0 +1,4 @@
+{
+  "name": "Web Search",
+  "description": "Multi-engine web search backend (Parallel, Exa, Tavily, Perplexity, Brave, SearXNG, DuckDuckGo, and Hacker News) with zero-key out-of-the-box support and automatic fallback."
+}

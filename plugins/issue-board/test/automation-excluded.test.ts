@@ -229,7 +229,7 @@ describe("createIssueAutomationSource excluded candidates", () => {
         },
       },
     });
-    expect(byKey.get("github:3")?.message).toContain("认领已过期，需要手动接管");
+    expect(byKey.get("github:3")?.message).toContain("Claim expired; manual takeover required");
     expect(byKey.get("github:3")?.message).toContain("bob");
 
     expect(byKey.get("github:4")).toMatchObject({

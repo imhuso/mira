@@ -1,0 +1,4 @@
+{
+  "name": "File Memory",
+  "description": "Default lightweight memory backend storing plain Markdown lists in ~/.mira/memory/MEMORY.md and <repo>/.mira/memory/MEMORY.md with zero model calls."
+}

@@ -53,7 +53,37 @@ export default {
 };
 ```
 
-Optional fields also include `readme` and `settings` (a Zod schema, from which Mira builds the settings form). `readme` is a string or `{ zh, en }`, and one language is enough. With only one, Mira shows it as is; with both, it follows the interface language.
+Optional fields are `readme` and `settings` (a Zod schema that Mira turns into the settings form).
+
+### Languages
+
+Write `name`, `description`, `readme` and the `.describe()` texts of settings in English, and put other languages into `locales`. Mira picks the interface language and shows English for anything missing:
+
+```ts
+import en from "../locales/en.json";
+import zhCN from "../locales/zh-CN.json";
+
+export default {
+  // ...
+  api: "^1.1",              // ctx.t is available since host API 1.1
+  name: en.name,
+  description: en.description,
+  locales: { en, "zh-CN": zhCN },
+};
+```
+
+```json
+{
+  "name": "My Plugin",
+  "description": "What it does",
+  "settings": {
+    "mode": { "label": "Mode", "description": "How it runs", "options": { "fast": "Fast" } }
+  },
+  "messages": { "synced": "Synced {{count}} items" }
+}
+```
+
+A locale can also carry a `readme`. Read run-time texts with `ctx.t("synced", { count })` when you show them, so that a language change takes effect.
 
 ### Bundling
 
@@ -72,6 +102,7 @@ bun build src/index.ts --target=bun --outfile dist/index.js
 | `ctx.contribute(point, item)` | Add to an extension point |
 | `ctx.contributions(point)`, `ctx.onContributionsChange(fn)` | Read and watch contributions |
 | `ctx.on(event, fn)`, `ctx.emit(event, payload)` | Subscribe to and publish events |
+| `ctx.t(key, params)` | Read the plugin's own text in the interface language |
 | `ctx.config`, `ctx.onConfig(fn)` | Read and watch settings; invalid values fall back to defaults |
 | `ctx.onDispose(fn)` | Clean up when the plugin stops |
 

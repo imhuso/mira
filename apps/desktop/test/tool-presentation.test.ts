@@ -6,10 +6,10 @@ import {
 } from "../src/lib/tool-display.ts";
 import {
   humanizeIdentifier,
-  resolveLocalizedText,
   resolveToolPresentation,
   splitReadableToolOutput,
 } from "../src/lib/tool-presentation.ts";
+import { resolveLocalizedText } from "../src/lib/localized-text.ts";
 import type { ToolMetadataEntry } from "../src/store/tool-metadata-store.ts";
 
 const ZH_STRINGS: Record<string, string> = {

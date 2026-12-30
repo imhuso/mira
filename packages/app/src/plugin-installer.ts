@@ -24,6 +24,16 @@ export interface InstalledPlugin {
   readonly source: "git" | "path";
 }
 
+/** Where an external plugin comes from, as shown to the user. */
+export interface PluginOrigin {
+  /** `local`: a folder on this computer; `git`: a checkout managed by Mira. */
+  readonly source: "git" | "local";
+  readonly dir: string;
+  readonly repository?: string;
+  /** Installed with `plugin.add`, so `plugin.update` and `plugin.remove` work on it. */
+  readonly managed: boolean;
+}
+
 export interface PluginUpdateResult {
   readonly updated: readonly InstalledPlugin[];
   readonly errors: readonly { readonly id: string; readonly reason: string }[];
@@ -45,6 +55,17 @@ function installError(
 function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+/** Remote URL of a checkout, without credentials that may be embedded in it. */
+function readRepositoryUrl(checkout: string): string | undefined {
+  try {
+    const config = fs.readFileSync(path.join(checkout, ".git", "config"), "utf8");
+    const url = /^\s*url\s*=\s*(.+)$/m.exec(config)?.[1]?.trim();
+    return url?.replace(/^([a-z]+:\/\/)[^/@]*@/, "$1").replace(/\.git$/, "");
+  } catch {
+    return undefined;
+  }
 }
 
 function errorText(err: unknown): string {
@@ -120,6 +141,24 @@ export class PluginInstaller {
 
   remove(id: string): Promise<{ readonly id: string }> {
     return this.exclusive(() => this.doRemove(id));
+  }
+
+  /** Origins of the given external plugins, keyed by plugin id. */
+  origins(plugins: readonly { readonly id: string; readonly dir?: string }[]): Map<string, PluginOrigin> {
+    const links = new Map(this.installedLinks().map((link) => [link.id, link]));
+    const origins = new Map<string, PluginOrigin>();
+    for (const { id, dir } of plugins) {
+      if (!dir) continue;
+      const link = links.get(id);
+      const repository = link?.checkout ? readRepositoryUrl(link.checkout) : undefined;
+      origins.set(id, {
+        source: link?.checkout ? "git" : "local",
+        dir,
+        ...(repository ? { repository } : {}),
+        managed: link !== undefined,
+      });
+    }
+    return origins;
   }
 
   private exclusive<T>(task: () => Promise<T>): Promise<T> {

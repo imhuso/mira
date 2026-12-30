@@ -6,6 +6,7 @@
  * 1. Locale catalog parity & hygiene:
  *    - `apps/desktop/src/locales/{en,zh-CN}/translation.json`
  *    - `packages/app/src/locales/{en,zh-CN}.json` and every `packages/app/src/locales/{en,zh-CN}/*.json`
+ *    - `plugins/<id>/locales/{en,zh-CN}.json`
  *    Checks identical key sets, zero CJK characters in English catalogs, and zero leaked internal terms.
  * 2. Zero inline locale-flag / language-branching code across `apps/`, `packages/`, `plugins/`, `adapters/`:
  *    - Forbids `isEn`, `isZh`, `isEnglish`, `isChinese`, `isEnglishUiLanguage`, `isEnglishUi`,
@@ -152,6 +153,16 @@ for (const domainFile of [...coreDomains].sort()) {
   );
 }
 
+for (const plugin of fs.readdirSync(path.join(ROOT, "plugins")).sort()) {
+  const dir = path.join(ROOT, "plugins", plugin, "locales");
+  if (!fs.existsSync(dir)) continue;
+  totalCatalogKeys += checkCatalogPair(
+    path.join(dir, "en.json"),
+    path.join(dir, "zh-CN.json"),
+    `plugins/${plugin}`,
+  );
+}
+
 // 2. Scan all source files for forbidden inline locale flags and branching
 const allFiles = SCAN_ROOTS.flatMap((dir) => walkSourceFiles(path.join(ROOT, dir)));
 for (const file of allFiles) {
@@ -192,5 +203,5 @@ if (violations.length > 0) {
 }
 
 console.log(
-  `✓ i18n check passed (${allFiles.length} source files, ${totalCatalogKeys} locale keys across desktop + core)`,
+  `✓ i18n check passed (${allFiles.length} source files, ${totalCatalogKeys} locale keys across desktop, core and plugins)`,
 );

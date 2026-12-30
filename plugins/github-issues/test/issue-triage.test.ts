@@ -819,7 +819,7 @@ describe("github.triage command", () => {
       promptFile: "../outside.md",
     })) as { ok: boolean; message: string };
     expect(traversalRes.ok).toBe(false);
-    expect(traversalRes.message).toContain("超出仓库目录范围");
+    expect(traversalRes.message).toContain("outside the repository directory");
 
     // Absolute path must be rejected
     const absRes = (await triageCmd.handler({
@@ -828,7 +828,7 @@ describe("github.triage command", () => {
       promptFile: "/etc/passwd",
     })) as { ok: boolean; message: string };
     expect(absRes.ok).toBe(false);
-    expect(absRes.message).toContain("相对路径");
+    expect(absRes.message).toContain("repo-relative path");
 
     // Valid repo-relative promptFile with askStart=false
     const okRes = (await triageCmd.handler({

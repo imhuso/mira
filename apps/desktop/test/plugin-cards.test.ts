@@ -12,6 +12,7 @@ import {
   type PluginListItem,
   resolvePluginCategory,
   resolvePluginCategoryLabel,
+  resolvePluginDescription,
   resolvePluginDisplayName,
   resolvePluginEnumLabel,
   resolvePluginFieldText,
@@ -23,7 +24,7 @@ describe("plugin card filtering & rendering", () => {
   const samplePlugins: readonly PluginListItem[] = [
     {
       id: "ecosystem-discovery",
-      name: "外部生态发现",
+      name: "Ecosystem discovery",
       description: "只读发现 AGENTS.md 与 SKILL.md",
       version: "0.1.0",
       builtin: true,
@@ -74,7 +75,7 @@ describe("plugin card filtering & rendering", () => {
     ]);
   });
 
-  it("renders built-in badge and README indicator on built-in plugin cards, and omits built-in badge on external cards", () => {
+  it("renders the built-in badge only on built-in plugin cards", () => {
     const builtinHtml = renderToStaticMarkup(
       createElement(
         TooltipProvider,
@@ -87,8 +88,6 @@ describe("plugin card filtering & rendering", () => {
         }),
       ),
     );
-    expect(builtinHtml.includes("说明文档") || builtinHtml.includes("README")).toBe(true);
-    expect(builtinHtml).toContain("skill.source");
     expect(builtinHtml.includes("内置") || builtinHtml.includes("Built-in")).toBe(true);
 
     const externalHtml = renderToStaticMarkup(
@@ -104,52 +103,69 @@ describe("plugin card filtering & rendering", () => {
       ),
     );
     expect(externalHtml).toContain("Jira Sync");
-    expect(externalHtml.includes("说明文档") || externalHtml.includes("README")).toBe(true);
     expect(externalHtml).not.toContain("内置");
     expect(externalHtml).not.toContain("Built-in");
   });
 
-  it("resolves localized plugin names, setting field labels/descriptions, and enum labels in both zh-CN and en", () => {
-    const tZh = i18n.getFixedT("zh-CN");
-    const tEn = i18n.getFixedT("en");
+  it("shows a plugin's own texts in the UI language and falls back to English, then to the raw key", () => {
+    const plugin = {
+      id: "sample",
+      name: "Sample",
+      description: "English text",
+      locales: {
+        en: { settings: { mode: { label: "Mode", options: { fast: "Fast" } } } },
+        "zh-CN": { name: "示例", settings: { mode: { label: "模式" } } },
+      },
+    };
+    const meta = { type: "string", description: "Raw help" };
+    expect(resolvePluginDisplayName(plugin, "zh-CN")).toBe("示例");
+    expect(resolvePluginDisplayName(plugin, "en")).toBe("Sample");
+    expect(resolvePluginDisplayName({ id: "bare" }, "zh-CN")).toBe("bare");
+    expect(resolvePluginDescription(i18n.t, plugin, "zh-CN")).toBe("English text");
+    expect(resolvePluginFieldText(plugin, "mode", meta, "zh-CN")).toEqual({
+      label: "模式",
+      description: "Raw help",
+    });
+    expect(resolvePluginEnumLabel(plugin, "mode", "fast", "zh-CN")).toBe("Fast");
+    expect(resolvePluginEnumLabel(plugin, "mode", "slow", "zh-CN")).toBeUndefined();
+    expect(resolvePluginFieldText({ id: "bare" }, "apiKey", {}, "en")).toEqual({});
+  });
 
-    expect(resolvePluginDisplayName(tZh, { id: "github-issues" })).toBe("GitHub Issues 看板");
-    expect(resolvePluginDisplayName(tEn, { id: "github-issues" })).toBe("GitHub Issues");
-    const zhField = resolvePluginFieldText(tZh, "ecosystem-discovery", "agentsMd", {
-      type: "boolean",
-      description: "Load AGENTS.md context files from the workspace",
-    });
-    expect(zhField.hasTranslatedLabel).toBe(true);
-    expect(zhField.label).toBe("加载 AGENTS.md");
-    expect(zhField.description).toContain("AGENTS.md");
+  it("separates private plugins from downloaded ones and finds them by path", () => {
+    const base = { ...samplePlugins[1]!, builtin: false };
+    const plugins: PluginListItem[] = [
+      samplePlugins[0]!,
+      { ...base, id: "mine", origin: { source: "local", dir: "/Users/me/code/mine", managed: true } },
+      {
+        ...base,
+        id: "shared",
+        state: "failed",
+        origin: {
+          source: "git",
+          dir: "/Users/me/.mira/plugins/.sources/x/shared",
+          repository: "https://github.com/acme/plugins",
+          managed: true,
+        },
+      },
+    ];
+    const ids = (filter: Parameters<typeof filterPlugins>[1], query = "") =>
+      filterPlugins(plugins, filter, query).map((p) => p.id);
+    expect(ids("local")).toEqual(["mine"]);
+    expect(ids("external")).toEqual(["shared"]);
+    expect(ids("failed")).toEqual(["shared"]);
+    expect(ids("all", "code/mine")).toEqual(["mine"]);
+    expect(ids("all", "acme/plugins")).toEqual(["shared"]);
 
-    const enField = resolvePluginFieldText(tEn, "github-issues", "repo", {
-      type: "string",
-      description: "目标 GitHub 仓库",
-    });
-    expect(enField.hasTranslatedLabel).toBe(true);
-    expect(enField.label).toBe("Target Repository");
-    expect(enField.description).toContain("owner/repo");
-
-    expect(resolvePluginEnumLabel(tZh, "github-issues", "state", "open")).toEqual({
-      label: "进行中 (open)",
-      translated: true,
-    });
-    expect(resolvePluginEnumLabel(tEn, "github-issues", "state", "closed")).toEqual({
-      label: "Closed",
-      translated: true,
-    });
-
-    // External/unknown plugin fields gracefully fall back to raw schema metadata.
-    const fallback = resolvePluginFieldText(tZh, "custom-ext", "apiKey", {
-      type: "string",
-      description: "Custom API key",
-    });
-    expect(fallback).toEqual({
-      label: "apiKey",
-      description: "Custom API key",
-      hasTranslatedLabel: false,
-    });
+    const render = (plugin: PluginListItem) =>
+      renderToStaticMarkup(
+        createElement(
+          TooltipProvider,
+          null,
+          createElement(PluginCard, { plugin, busy: false, onSelect: vi.fn(), onToggle: vi.fn() }),
+        ),
+      );
+    expect(render(plugins[1]!)).toContain("~/code/mine");
+    expect(render(plugins[2]!)).toContain("github.com/acme/plugins");
   });
 
   it("exposes the Console button and underline tab for enabled plugins contributing a ui.page", () => {
@@ -200,7 +216,7 @@ describe("plugin card filtering & rendering", () => {
           busyId: null,
           onBack: vi.fn(),
           onToggle: vi.fn(),
-          onSaveField: async () => {},
+          onSaveField: async () => true,
           onUpdate: () => {},
           onRemove: () => {},
         }),
@@ -220,7 +236,7 @@ describe("plugin card filtering & rendering", () => {
           busyId: null,
           onBack: vi.fn(),
           onToggle: vi.fn(),
-          onSaveField: async () => {},
+          onSaveField: async () => true,
           onUpdate: () => {},
           onRemove: () => {},
         }),
@@ -231,42 +247,35 @@ describe("plugin card filtering & rendering", () => {
     );
   });
 
-  it("shows the plugin readme in the UI language, falling back to the one provided", async () => {
+  it("shows the plugin readme in the UI language, falling back to English", async () => {
     const previous = i18n.language;
-    const render = (readme: PluginListItem["readme"]) =>
+    const render = (texts: Pick<PluginListItem, "readme" | "locales">) =>
       renderToStaticMarkup(
         createElement(
           TooltipProvider,
           null,
           createElement(PluginDetailView, {
-            plugin: { ...samplePlugins[1]!, readme },
+            plugin: { ...samplePlugins[1]!, ...texts },
             initialTab: "readme",
             snapshot: undefined,
             busyId: null,
             onBack: vi.fn(),
             onToggle: vi.fn(),
-            onSaveField: async () => {},
+            onSaveField: async () => true,
             onUpdate: () => {},
             onRemove: () => {},
           }),
         ),
       );
-    const both = { en: "English guide", zh: "中文指南" };
+    const both = { readme: "English guide", locales: { "zh-CN": { readme: "中文指南" } } };
     try {
-      for (const [language, shown, hidden] of [
-        ["zh-CN", both.zh, both.en],
-        ["en", both.en, both.zh],
-      ] as const) {
-        await i18n.changeLanguage(language);
-        expect(render(both)).toContain(shown);
-        expect(render(both)).not.toContain(hidden);
-        // An external plugin (not built in) may ship a plain string or a single language.
-        expect(render("Plain guide")).toContain("Plain guide");
-        expect(render({ zh: "只有中文" })).toContain("只有中文");
-        expect(render({ en: "English only" })).toContain("English only");
-        expect(render({ zh: "  ", en: "Filled" })).toContain("Filled");
-        expect(render({ zh: "已填写", en: "" })).toContain("已填写");
-      }
+      await i18n.changeLanguage("zh-CN");
+      expect(render(both)).toContain("中文指南");
+      expect(render(both)).not.toContain("English guide");
+      expect(render({ readme: "English guide" })).toContain("English guide");
+      await i18n.changeLanguage("en");
+      expect(render(both)).toContain("English guide");
+      expect(render(both)).not.toContain("中文指南");
     } finally {
       await i18n.changeLanguage(previous);
     }
@@ -434,7 +443,7 @@ describe("plugin card filtering & rendering", () => {
           busyId: null,
           onBack: vi.fn(),
           onToggle: vi.fn(),
-          onSaveField: async () => {},
+          onSaveField: async () => true,
           onUpdate: () => {},
           onRemove: () => {},
         }),

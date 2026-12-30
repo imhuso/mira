@@ -1,5 +1,7 @@
 import pluginReadme from "../README.md" with { type: "text" };
 import pluginReadmeZh from "../README.zh-CN.md" with { type: "text" };
+import en from "../locales/en.json";
+import zhCN from "../locales/zh-CN.json";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -233,14 +235,14 @@ export function createMemoryFilePlugin(
 ): PluginManifest<typeof memoryFileSettingsSchema> {
   return definePlugin({
     id: "memory-file",
-    name: "文件记忆",
-    description:
-      "默认长期记忆后端：读写 ~/.mira/memory/MEMORY.md 与项目 .mira/memory/MEMORY.md，纯 Markdown 列表，零模型调用。",
+    name: en.name,
+    description: en.description,
     version: "0.1.0",
     author: "Mira",
     builtin: true,
     extensionPoints: [MEMORY_PROVIDER_EXTENSION_POINT],
-    readme: { en: pluginReadme, zh: pluginReadmeZh },
+    readme: pluginReadme,
+    locales: { en, "zh-CN": { ...zhCN, readme: pluginReadmeZh } },
     api: "^1",
     essential: true,
     settings: memoryFileSettingsSchema,

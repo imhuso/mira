@@ -37,7 +37,7 @@ import { ProviderDetail } from "../src/components/models/ProviderDetail.tsx";
 import { resolveProviderBrandIcon } from "../src/components/models/ProviderIcon.tsx";
 import { ProviderList } from "../src/components/models/ProviderList.tsx";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
-import { applyLanguage } from "../src/i18n/index.ts";
+import { applyLanguage, i18n } from "../src/i18n/index.ts";
 describe("AddProvider presets and wizard helpers", () => {
   it("defines cloud presets with required keys, local inference without keys, and local gateway with optional keys", () => {
     expect(CLOUD_PRESETS.length).toBeGreaterThanOrEqual(5);
@@ -272,24 +272,18 @@ describe("AddProvider presets and wizard helpers", () => {
         ownerPluginId: "models-acme-gateway",
       }),
     ).toBe("Acme Gateway");
-    const catalogT = ((key: string, opts?: Record<string, unknown>) =>
-      key === "settings.plugins.catalog.models-magpie.name"
-        ? "Magpie Model Gateway"
-        : String(opts?.defaultValue ?? key)) as unknown as Parameters<
-      typeof resolveProviderSourceBadge
-    >[1];
     expect(
-      resolveProviderSourceBadge(
-        {
-          source: "plugin",
-          sourceLabel: "models-magpie",
-          ownerPluginId: "models-magpie",
-          accountSignIn: false,
-        },
-        catalogT,
-        [{ id: "models-magpie", name: "Magpie 模型网关" }],
+      resolvePluginDisplayName(
+        { sourceLabel: "models-magpie", ownerPluginId: "models-magpie" },
+        [
+          {
+            id: "models-magpie",
+            name: "Magpie Model Gateway",
+            locales: { [i18n.language]: { name: "Localized gateway" } },
+          },
+        ],
       ),
-    ).toBe("Magpie Model Gateway");
+    ).toBe("Localized gateway");
     expect(
       resolveProviderStatusReason(
         {

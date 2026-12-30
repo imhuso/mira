@@ -3425,10 +3425,10 @@
       "advancedToggle": "Advanced: engine capabilities & custom system prompt"
     },
     "plugins": {
-      "description": "Browse and manage built-in and external plugins. Click any card to view its README documentation and settings.",
+      "description": "Turn plugins on or off, and select one to see its guide and settings.",
       "empty": "No plugins registered yet",
       "noMatch": "No matching plugins",
-      "searchPlaceholder": "Search plugin name, ID, or capability…",
+      "searchPlaceholder": "Search by name, ID or path…",
       "install": {
         "title": "Install plugin",
         "trust": "Plugins run with the same access as Mira. Only install plugins from sources you trust.",
@@ -3442,15 +3442,34 @@
         "installName": "Install {{name}}",
         "installedName": "{{name}} is installed",
         "done": "Installed {{id}}",
-        "startFailed": "{{id}} was installed but could not start. Open it to see details."
+        "startFailed": "{{id}} was installed but could not start. Open it to see details.",
+        "chooseFolder": "Choose a local folder"
       },
       "official": {
-        "telegram": { "name": "Telegram", "description": "Notifications and remote control through a Telegram bot" },
-        "weixin": { "name": "WeChat", "description": "Remote control from a personal WeChat chat" },
-        "secretary": { "name": "Secretary", "description": "A cross-project secretary role" },
-        "models-magpie": { "name": "Magpie", "description": "Models from a local Magpie gateway" },
-        "models-ccswitch": { "name": "CC Switch", "description": "Model services configured in CC Switch" },
-        "memory-hindsight": { "name": "Hindsight", "description": "Long-term memory in a Hindsight service" }
+        "telegram": {
+          "name": "Telegram",
+          "description": "Notifications and remote control through a Telegram bot"
+        },
+        "weixin": {
+          "name": "WeChat",
+          "description": "Remote control from a personal WeChat chat"
+        },
+        "secretary": {
+          "name": "Secretary",
+          "description": "A cross-project secretary role"
+        },
+        "models-magpie": {
+          "name": "Magpie",
+          "description": "Models from a local Magpie gateway"
+        },
+        "models-ccswitch": {
+          "name": "CC Switch",
+          "description": "Model services configured in CC Switch"
+        },
+        "memory-hindsight": {
+          "name": "Hindsight",
+          "description": "Long-term memory in a Hindsight service"
+        }
       },
       "manage": {
         "update": "Update",
@@ -3458,8 +3477,13 @@
         "removeTitle": "Remove {{name}}?",
         "removeDescription": "The plugin is uninstalled. Its settings and stored keys are kept.",
         "removeConfirm": "Remove plugin",
-        "updated": "Updated {{id}}",
-        "removed": "Removed {{id}}"
+        "updated": "Updated {{name}}",
+        "removed": "Removed {{name}}",
+        "reload": "Reload",
+        "reloaded": "Reloaded {{name}}",
+        "reloadHint": "After you change the code, reload to use the new version.",
+        "unmanagedHint": "This plugin was put into the plugins folder by hand. To remove it, delete its folder.",
+        "removeLocalDescription": "Mira stops using the plugin. Its folder, settings and stored keys are kept."
       },
       "builtinBadge": "Built-in",
       "recommendedBadge": "Recommended",
@@ -3477,7 +3501,6 @@
       "openInWorkspace": "Open in workspace",
       "backToList": "All plugins",
       "noReadme": "No README documentation provided for this plugin.",
-      "noSettings": "This plugin has no configurable settings.",
       "slotCrashed": "{{title}}: stopped working",
       "save": "Save",
       "githubAppPanel": {
@@ -3562,7 +3585,10 @@
         "all": "All",
         "enabled": "Enabled",
         "builtin": "Built-in",
-        "external": "External"
+        "external": "Downloaded",
+        "ariaLabel": "Filter plugins by status or source",
+        "failed": "Failed",
+        "local": "Private"
       },
       "categories": {
         "all": "All categories",
@@ -3574,161 +3600,36 @@
         "workflow": "Workflows & integrations"
       },
       "tabs": {
-        "readme": "README",
+        "readme": "Guide",
         "console": "Console",
         "settings": "Settings",
-        "manifest": "Manifest"
+        "manifest": "Details"
       },
       "manifest": {
         "id": "Plugin ID",
         "source": "Source",
-        "sourceBuiltin": "Built-in plugin (bundled with Mira)",
-        "sourceExternal": "External plugin",
+        "sourceBuiltin": "Built into Mira",
+        "sourceExternal": "Downloaded from a repository",
         "api": "Host API range",
         "extensionPoints": "Extension points",
         "requires": "Required services",
-        "provides": "Provided services"
-      },
-      "catalog": {
-        "models-pi": {
-          "name": "Runtime Model Bridge",
-          "description": "Read-only bridge for model providers and capability metadata already configured in the active Agent Runtime."
-        },
-        "models-custom": {
-          "name": "Custom Model Providers",
-          "description": "Manages and hot-reloads user-configured OpenAI, Anthropic, Gemini, OpenRouter, and local Ollama endpoints."
-        },
-        "ecosystem-discovery": {
-          "name": "Ecosystem discovery",
-          "description": "Read-only discovery of skills, MCP servers, and workspace AGENTS.md chains that other coding tools on this machine already have.",
-          "fields": {
-            "agentsMd": {
-              "label": "Load AGENTS.md",
-              "description": "Load AGENTS.md context files from the active workspace."
-            },
-            "agentsSkills": {
-              "label": "Discover .agents Skills",
-              "description": "Discover skills from ~/.agents/skills and <repo>/.agents/skills."
-            },
-            "claudeSkills": {
-              "label": "Discover .claude Skills",
-              "description": "Discover skills from ~/.claude/skills and <repo>/.claude/skills."
-            },
-            "runtimeSkills": {
-              "label": "Import Runtime Skills",
-              "description": "Import built-in skills from the active agent runtime."
-            }
-          }
-        },
-        "privacy-rules": {
-          "name": "Privacy Detection Rules",
-          "description": "Detects keys, passwords, email addresses, phone numbers and other sensitive content on this computer for privacy masking."
-        },
-        "memory-file": {
-          "name": "File Memory",
-          "description": "Default lightweight memory backend storing plain Markdown lists in ~/.mira/memory/MEMORY.md and <repo>/.mira/memory/MEMORY.md with zero model calls."
-        },
-        "github-issues": {
-          "name": "GitHub Issues",
-          "description": "Syncs GitHub repository issues to the task board with one-click isolated Git Worktree sessions and status notifications.",
-          "fields": {
-            "repo": {
-              "label": "Target Repository",
-              "description": "Target GitHub repository in owner/repo format (e.g. acme/demo)."
-            },
-            "token": {
-              "label": "Personal Access Token",
-              "description": "GitHub Personal Access Token (required for private repos; falls back to GITHUB_TOKEN when empty)."
-            },
-            "labels": {
-              "label": "Label Filter",
-              "description": "Optional comma-separated issue labels to filter by."
-            },
-            "state": {
-              "label": "Issue State",
-              "description": "Which issue states to sync from GitHub.",
-              "options": {
-                "open": "Open",
-                "closed": "Closed",
-                "all": "All"
-              }
-            },
-            "defaultWorkspace": {
-              "label": "Default Workspace Path",
-              "description": "Default workspace directory when starting an issue (uses the active workspace if empty)."
-            },
-            "defaultModel": {
-              "label": "Default Lead Model",
-              "description": "Fixed lead model when starting work; leave unset to auto-match from the dynamic lead candidate pool in Team Mode, or follow the Default Thread model."
-            },
-            "defaultTeamMode": {
-              "label": "Enable Team Mode by Default",
-              "description": "Start GitHub Issue sessions in Team Mode by default so the lead dynamically matches per task and coordinates subagents."
-            },
-            "useWorktree": {
-              "label": "Auto-create Worktree",
-              "description": "Automatically create an isolated Git Worktree branch when starting an issue."
-            },
-            "defaultPermissionMode": {
-              "label": "Default Permission Mode",
-              "description": "Default permission mode when starting work on an issue (defaults to Turbo / full auto while destructive commands remain guarded).",
-              "options": {
-                "review": "Review",
-                "default": "Default",
-                "auto": "Auto",
-                "turbo": "Turbo (Full Auto)"
-              }
-            },
-            "promptMode": {
-              "label": "Default Prompt Mode",
-              "description": "Initial prompt verbosity when starting work on an issue.",
-              "options": {
-                "minimal": "Issue # only",
-                "full": "Include body & comments"
-              }
-            },
-            "credentialPreflight": {
-              "label": "Credential Permission Check",
-              "description": "When the token or repository settings change, or a project is opened for the first time, check with read-only requests whether Mira's GitHub credential has the permissions it needs, and show how to fix anything missing. Run `mira github preflight` any time to check manually."
-            },
-            "syncIntervalMinutes": {
-              "label": "Auto-sync Interval (min)",
-              "description": "Background sync interval in minutes (default 3, 0 for manual sync only). Unchanged results do not consume GitHub quota; background sync pauses while less than 20% of the quota remains."
-            },
-            "apiBaseUrl": {
-              "label": "API Base URL",
-              "description": "GitHub REST API base URL (customize for GitHub Enterprise or proxy)."
-            }
-          }
-        },
-        "web-search": {
-          "name": "Web Search",
-          "description": "Multi-engine web search backend (Parallel, Exa, Tavily, Perplexity, Brave, SearXNG, DuckDuckGo, and Hacker News) with zero-key out-of-the-box support and automatic fallback."
-        },
-        "issue-board": {
-          "name": "Issue Board",
-          "description": "View, create, claim, and start work on project issues in one place without requiring GitHub."
-        },
-        "word-completion": {
-          "name": "Word Completion",
-          "description": "Suggests the rest of the word you are typing as gray text, learned from the messages you sent. Runs on this computer and does not call a model.",
-          "fields": {
-            "learnFromOtherTools": {
-              "label": "Learn from Claude Code and Codex",
-              "description": "Also learns from the prompts you wrote in Claude Code and Codex on this computer. They are not added to the Mira input history."
-            }
-          }
-        },
-        "issue-local": {
-          "name": "Local Issues",
-          "description": "Stores project issues as Markdown files in the repository so any project can use the issue board."
-        }
+        "provides": "Provided services",
+        "sourceLocal": "Folder on this computer",
+        "folder": "Folder"
       },
       "state": {
         "active": "Active",
         "failed": "Failed",
         "pending": "Starting",
         "disabled": "Disabled"
+      },
+      "localBadge": "Private",
+      "localTooltip": "Private plugin: runs from a folder on this computer",
+      "clearSecret": "Clear",
+      "secretConfigured": "Saved. Enter a new value to replace it",
+      "origin": {
+        "copyAddress": "Copy address",
+        "openRepository": "Open repository"
       }
     },
     "memory": {

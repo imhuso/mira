@@ -1,0 +1,4 @@
+{
+  "name": "Name and Address Detection",
+  "description": "Detects names and addresses with a model on this computer, for privacy masking. Turn it on in the privacy settings."
+}

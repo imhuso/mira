@@ -1,5 +1,7 @@
 import pluginReadme from "../README.md" with { type: "text" };
 import pluginReadmeZh from "../README.zh-CN.md" with { type: "text" };
+import en from "../locales/en.json";
+import zhCN from "../locales/zh-CN.json";
 import { definePlugin, type PluginManifest } from "@mira/kernel";
 import {
   COMPOSER_COMPLETION_CONTRIBUTION_POINT,
@@ -42,14 +44,15 @@ function createProvider(learnFromOtherTools: boolean): ComposerCompletionProvide
 
 export const wordCompletionPlugin: PluginManifest<typeof wordCompletionSettingsSchema> = definePlugin({
   id: "word-completion",
-  name: "输入补全",
-  description: "打字时用灰色文字提示当前词的剩余部分，从你发送过的消息学习，只在本机运行，不调用模型。",
+  name: en.name,
+  description: en.description,
   version: "0.3.0",
   author: "Mira",
   builtin: true,
   defaultEnabled: false,
   extensionPoints: [COMPOSER_COMPLETION_CONTRIBUTION_POINT],
-  readme: { en: pluginReadme, zh: pluginReadmeZh },
+  readme: pluginReadme,
+  locales: { en, "zh-CN": { ...zhCN, readme: pluginReadmeZh } },
   api: "^1",
   settings: wordCompletionSettingsSchema,
   apply(ctx) {

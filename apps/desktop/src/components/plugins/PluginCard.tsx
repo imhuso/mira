@@ -1,13 +1,17 @@
 import type { PluginPageSummary } from "@mira/ui-api";
-import { AlertCircle, AppWindow, ChevronRight, Sliders } from "lucide-react";
+import { AlertCircle, AppWindow, Folder, GitBranch, Sliders } from "lucide-react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { cn } from "../../lib/cn.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
+import { SettingsCard } from "../settings/settings-layout.tsx";
+import { Button } from "../ui/button.tsx";
 import { StatusDot } from "../ui/status-dot.tsx";
 import { Switch } from "../ui/switch.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
+import { formatPluginOrigin } from "./PluginOriginRow.tsx";
 import {
   isBuiltinPlugin,
+  isLocalPlugin,
   type PluginListItem,
   resolvePluginDescription,
   resolvePluginDisplayName,
@@ -15,6 +19,7 @@ import {
 import {
   BuiltInBadge,
   EssentialBadge,
+  LocalBadge,
   PluginIconTile,
   pluginStateTone,
   RecommendedBadge,
@@ -38,166 +43,145 @@ export function PluginCard({
   onToggle,
 }: PluginCardProps) {
   const { t } = useTranslation();
-  const builtin = isBuiltinPlugin(plugin);
+  const local = isLocalPlugin(plugin);
+  const { origin } = plugin;
+  const displayName = resolvePluginDisplayName(plugin);
+  const OriginIcon = local ? Folder : GitBranch;
+  const openPage = plugin.enabled ? contributedPage : undefined;
 
-  const displayName = resolvePluginDisplayName(t, plugin);
-  const description = resolvePluginDescription(t, plugin);
-
-  const stateKey =
-    plugin.state === "active" || plugin.state === "failed" || plugin.state === "pending"
-      ? plugin.state
-      : "disabled";
-
-  const tags = plugin.extensionPoints?.length ? plugin.extensionPoints : (plugin.provides ?? []);
-
-  const toggleControl = (
-    <div
-      onClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
-      className="shrink-0 pt-0.5"
-    >
-      <Switch
-        checked={plugin.enabled}
-        disabled={plugin.essential || busy}
-        onCheckedChange={onToggle}
-        aria-label={t("settings.plugins.toggle", { id: displayName })}
-      />
-    </div>
+  const toggle = (
+    <Switch
+      checked={plugin.enabled}
+      disabled={plugin.essential || busy}
+      onCheckedChange={onToggle}
+      aria-label={t("settings.plugins.toggle", { id: displayName })}
+    />
   );
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={() => onSelect("readme")}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onSelect("readme");
-        }
-      }}
-      className={cn(
-        "group relative flex cursor-pointer flex-col justify-between rounded-[12px] border border-[var(--border)] bg-[var(--surface-raised)] p-3.5 text-left shadow-[var(--shadow-card)] transition-[border-color,opacity] duration-[140ms] hover:border-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)]",
-        !plugin.enabled && "opacity-85 hover:opacity-100",
-      )}
-    >
+    <SettingsCard className="relative flex flex-col justify-between p-3.5 transition-[border-color] duration-[140ms] hover:border-[var(--border-strong)] has-[[data-card-open]:focus-visible]:ring-2 has-[[data-card-open]:focus-visible]:ring-[var(--accent-soft)]">
       <div>
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-2.5">
             <PluginIconTile pluginId={plugin.id} extensionPoints={plugin.extensionPoints} />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="truncate text-[13px] font-medium leading-4.5 tracking-[-0.008em] text-[var(--fg)]">
+                {/* The title button covers the whole card; the controls below sit above it. */}
+                <button
+                  type="button"
+                  data-card-open=""
+                  onClick={() => onSelect("readme")}
+                  className="max-w-full cursor-pointer truncate text-left text-[13px] font-medium leading-4.5 tracking-[-0.008em] text-[var(--fg)] after:absolute after:inset-0 focus-visible:outline-none"
+                >
                   {displayName}
+                </button>
+                <span className="relative z-10 flex flex-wrap items-center gap-1.5">
+                  {isBuiltinPlugin(plugin) && <BuiltInBadge />}
+                  {local && <LocalBadge />}
+                  {plugin.recommended && <RecommendedBadge />}
+                  {plugin.essential && <EssentialBadge />}
                 </span>
-                {builtin && <BuiltInBadge />}
-                {plugin.recommended && <RecommendedBadge />}
-                {plugin.essential && <EssentialBadge />}
               </div>
 
-              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--fg-subtle)]">
-                {displayName.toLowerCase() !== plugin.id.toLowerCase() && !builtin && (
-                  <span className="font-mono">{plugin.id}</span>
-                )}
+              <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-[var(--fg-subtle)]">
                 {plugin.version && (
-                  <span className="font-mono tabular-nums">v{plugin.version}</span>
+                  <span className="shrink-0 font-mono tabular-nums">v{plugin.version}</span>
                 )}
                 {(plugin.state === "failed" || plugin.state === "pending") && (
-                  <span className="inline-flex items-center gap-1 text-[var(--fg-muted)]">
+                  <span className="inline-flex shrink-0 items-center gap-1 text-[var(--fg-muted)]">
                     <StatusDot tone={pluginStateTone(plugin.state)} />
-                    <span>{t(`settings.plugins.state.${stateKey}`)}</span>
+                    <span>{t(`settings.plugins.state.${plugin.state}`)}</span>
                   </span>
+                )}
+                {origin && (
+                  <Tooltip
+                    content={local ? origin.dir : (origin.repository ?? origin.dir)}
+                    side="top"
+                  >
+                    <span className="relative z-10 inline-flex min-w-0 items-center gap-1">
+                      <OriginIcon className="size-3 shrink-0" strokeWidth={1.5} />
+                      <span className="truncate font-mono">{formatPluginOrigin(origin)}</span>
+                    </span>
+                  </Tooltip>
                 )}
               </div>
             </div>
           </div>
 
-          {plugin.essential ? (
-            <Tooltip content={t("settings.plugins.essentialTooltip")} side="top">
-              {toggleControl}
-            </Tooltip>
-          ) : (
-            toggleControl
-          )}
+          <div className="relative z-10 shrink-0 pt-0.5">
+            {plugin.essential ? (
+              <Tooltip content={t("settings.plugins.essentialTooltip")} side="top">
+                <span>{toggle}</span>
+              </Tooltip>
+            ) : (
+              toggle
+            )}
+          </div>
         </div>
 
         <p className="mt-2.5 line-clamp-2 text-[12px] leading-[18px] text-[var(--fg-muted)]">
-          {description}
+          {resolvePluginDescription(t, plugin)}
         </p>
 
         {plugin.error && (
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[var(--danger)]">
-            <AlertCircle className="size-3 shrink-0" strokeWidth={1.5} />
-            <span className="truncate">{formatUserError(plugin.error, t)}</span>
+          <div className="mt-2 flex items-start gap-1.5 text-[11px] leading-4 text-[var(--danger)]">
+            <AlertCircle className="mt-0.5 size-3 shrink-0" strokeWidth={1.5} />
+            <span className="line-clamp-2">{formatUserError(plugin.error, t)}</span>
           </div>
         )}
       </div>
 
-      <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-[10.5px] text-[var(--fg-subtle)]">
-          {tags.length > 0 ? (
-            tags.slice(0, 2).map((tag, idx) => (
-              <span key={tag} className="inline-flex items-center gap-1.5 truncate">
-                {idx > 0 && <span aria-hidden="true">·</span>}
-                <span>{tag}</span>
-              </span>
-            ))
-          ) : (
-            <span>api {plugin.api ?? "^1"}</span>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {plugin.enabled && contributedPage && (
-            <Tooltip
-              content={
-                contributedPage.scope === "project"
-                  ? t("settings.plugins.openProjectPanelTab")
-                  : t("settings.plugins.openConsoleTab")
-              }
-              side="top"
-            >
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (contributedPage.scope === "project" && onOpenProjectPage) {
-                    onOpenProjectPage(contributedPage.id);
-                    return;
-                  }
+      {(openPage || plugin.hasSettings) && (
+        <div className="relative z-10 mt-2 -mb-1 flex items-center justify-end gap-1 self-end">
+          {openPage && (
+            <CardAction
+              tooltip={t(
+                openPage.scope === "project"
+                  ? "settings.plugins.openProjectPanelTab"
+                  : "settings.plugins.openConsoleTab",
+              )}
+              icon={<AppWindow className="size-3" strokeWidth={1.5} />}
+              label={t("settings.plugins.openConsoleShort")}
+              onClick={() => {
+                if (openPage.scope === "project" && onOpenProjectPage) {
+                  onOpenProjectPage(openPage.id);
+                } else {
                   onSelect("console");
-                }}
-                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium text-[var(--fg-muted)] transition-colors duration-[120ms] hover:bg-[var(--hover)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)]"
-              >
-                <AppWindow className="size-3" strokeWidth={1.5} />
-                <span>{t("settings.plugins.openConsoleShort")}</span>
-              </button>
-            </Tooltip>
+                }
+              }}
+            />
           )}
           {plugin.hasSettings && (
-            <Tooltip content={t("settings.plugins.openSettingsTab")} side="top">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelect("settings");
-                }}
-                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium text-[var(--fg-muted)] transition-colors duration-[120ms] hover:bg-[var(--hover)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)]"
-              >
-                <Sliders className="size-3" strokeWidth={1.5} />
-                <span>{t("settings.plugins.configureShort")}</span>
-              </button>
-            </Tooltip>
-          )}
-          <span className="inline-flex h-7 items-center gap-0.5 rounded-[6px] px-1.5 text-[11px] font-medium text-[var(--fg-subtle)] transition-colors duration-[120ms] group-hover:text-[var(--fg)]">
-            <span>{t("settings.plugins.tabs.readme")}</span>
-            <ChevronRight
-              className="size-3 opacity-65 transition-transform duration-[140ms] group-hover:translate-x-0.5 group-hover:opacity-100"
-              strokeWidth={1.5}
+            <CardAction
+              tooltip={t("settings.plugins.openSettingsTab")}
+              icon={<Sliders className="size-3" strokeWidth={1.5} />}
+              label={t("settings.plugins.configureShort")}
+              onClick={() => onSelect("settings")}
             />
-          </span>
+          )}
         </div>
-      </div>
-    </div>
+      )}
+    </SettingsCard>
+  );
+}
+
+function CardAction({
+  tooltip,
+  icon,
+  label,
+  onClick,
+}: {
+  readonly tooltip: string;
+  readonly icon: ReactNode;
+  readonly label: string;
+  readonly onClick: () => void;
+}) {
+  return (
+    <Tooltip content={tooltip} side="top">
+      <Button variant="ghost" size="sm" className="gap-1 px-2 text-[11px]" onClick={onClick}>
+        {icon}
+        <span>{label}</span>
+      </Button>
+    </Tooltip>
   );
 }

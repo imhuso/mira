@@ -1,0 +1,7 @@
+{
+  "name": "Privacy Detection Rules",
+  "description": "Detects keys, passwords, email addresses, phone numbers and other sensitive content on this computer for privacy masking.",
+  "messages": {
+    "detectorLabel": "Built-in rules"
+  }
+}

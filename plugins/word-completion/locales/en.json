@@ -1,0 +1,10 @@
+{
+  "name": "Word Completion",
+  "description": "Suggests the rest of the word you are typing as gray text, learned from the messages you sent. Runs on this computer and does not call a model.",
+  "settings": {
+    "learnFromOtherTools": {
+      "label": "Learn from Claude Code and Codex",
+      "description": "Also learns from the prompts you wrote in Claude Code and Codex on this computer. They are not added to the Mira input history."
+    }
+  }
+}

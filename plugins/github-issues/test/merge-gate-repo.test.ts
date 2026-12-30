@@ -324,10 +324,10 @@ describe("merge-gate repo/cwd resolution and PR fetch error context", () => {
     } catch (err) {
       cwdErr = err instanceof Error ? err.message : String(err);
     }
-    expect(cwdErr).toContain("获取 PR #99 失败（HTTP 404）");
-    expect(cwdErr).toContain("仓库 real-org/real-app");
+    expect(cwdErr).toContain("Failed to fetch PR #99 (HTTP 404)");
+    expect(cwdErr).toContain("repo real-org/real-app");
     expect(cwdErr).toContain(`cwd ${worktreeDir}`);
-    expect(cwdErr).not.toContain("仓库来自插件默认设置");
+    expect(cwdErr).not.toContain("repo came from plugin default settings");
 
     // 2. Fallback to plugin default repo -> includes fallback note & --cwd hint
     const emptyDir = makeTempDir("mira-mg-empty-");
@@ -356,11 +356,11 @@ describe("merge-gate repo/cwd resolution and PR fetch error context", () => {
     } catch (err) {
       fallbackErr = err instanceof Error ? err.message : String(err);
     }
-    expect(fallbackErr).toContain("获取 PR #101 失败（HTTP 404）");
-    expect(fallbackErr).toContain("仓库 fallback-org/default-repo");
+    expect(fallbackErr).toContain("Failed to fetch PR #101 (HTTP 404)");
+    expect(fallbackErr).toContain("repo fallback-org/default-repo");
     expect(fallbackErr).toContain(`cwd ${emptyDir}`);
-    expect(fallbackErr).toContain("仓库来自插件默认设置，未从 cwd 识别");
-    expect(fallbackErr).toContain("--cwd <仓库路径>");
+    expect(fallbackErr).toContain("repo came from plugin default settings, not detected from cwd");
+    expect(fallbackErr).toContain("--cwd <repo-path>");
 
     // 3. Approval request path 404 also includes repo slug, cwd, and fallback hint
     let approveErr = "";
@@ -371,11 +371,11 @@ describe("merge-gate repo/cwd resolution and PR fetch error context", () => {
     } catch (err) {
       approveErr = err instanceof Error ? err.message : String(err);
     }
-    expect(approveErr).toContain("获取 PR #101 失败（HTTP 404）");
-    expect(approveErr).toContain("仓库 fallback-org/default-repo");
+    expect(approveErr).toContain("Failed to fetch PR #101 (HTTP 404)");
+    expect(approveErr).toContain("repo fallback-org/default-repo");
     expect(approveErr).toContain(`cwd ${emptyDir}`);
-    expect(approveErr).toContain("仓库来自插件默认设置，未从 cwd 识别");
-    expect(approveErr).toContain("--cwd <仓库路径>");
+    expect(approveErr).toContain("repo came from plugin default settings, not detected from cwd");
+    expect(approveErr).toContain("--cwd <repo-path>");
   });
 
   it("c) rejects explicit --cwd with .git but no origin without falling back to plugin default repo", async () => {
@@ -404,7 +404,7 @@ describe("merge-gate repo/cwd resolution and PR fetch error context", () => {
       noOriginErr = err instanceof Error ? err.message : String(err);
     }
     expect(noOriginErr).toContain(noOriginRepo);
-    expect(noOriginErr).toContain("未找到 origin 远端");
+    expect(noOriginErr).toContain("origin remote not found");
     expect(requestedUrls).toEqual([]);
 
     // Also verify non-existent explicit --cwd reports missing directory without fallback
@@ -419,7 +419,7 @@ describe("merge-gate repo/cwd resolution and PR fetch error context", () => {
       missingErr = err instanceof Error ? err.message : String(err);
     }
     expect(missingErr).toContain(missingDir);
-    expect(missingErr).toContain("目录不存在");
+    expect(missingErr).toContain("Directory does not exist");
     expect(requestedUrls).toEqual([]);
   });
 

@@ -407,7 +407,7 @@ describe("GitHub Issues native claim, overlap, policy, tools, and guard", () => 
       number: 42,
     })) as { ok: boolean; message: string };
     expect(blockedStart.ok).toBe(false);
-    expect(blockedStart.message).toContain("已被");
+    expect(blockedStart.message).toContain("already claimed");
     expect(env.startedSessions).toHaveLength(0);
 
     // Starting #42 with --force-claim atomically takes over the claim and preserves `since`
@@ -1548,31 +1548,31 @@ describe("start-time auto handover respects prior claim session liveness", () =>
     const base = { id: "s", cwd: "/r", status: "idle" as const };
     expect(isPriorClaimSessionActive(undefined, now)).toEqual({
       active: false,
-      reason: "会话已不存在",
+      reason: "Session no longer exists",
     });
     expect(isPriorClaimSessionActive({ ...base, status: "disposed" }, now).active).toBe(false);
     expect(
       isPriorClaimSessionActive({ ...base, status: "running", archived: true }, now),
-    ).toEqual({ active: false, reason: "已归档" });
+    ).toEqual({ active: false, reason: "Archived" });
     expect(isPriorClaimSessionActive({ ...base, status: "running" }, now)).toEqual({
       active: true,
-      reason: "仍在运行",
+      reason: "Still running",
     });
     expect(
       isPriorClaimSessionActive({ ...base, activity: { state: "waiting_agents" } }, now),
-    ).toEqual({ active: true, reason: "等待队员回报" });
+    ).toEqual({ active: true, reason: "Waiting for subagents" });
     expect(
       isPriorClaimSessionActive({ ...base, waitingAgentNames: ["qa"] }, now),
-    ).toEqual({ active: true, reason: "有在途队员" });
+    ).toEqual({ active: true, reason: "Has active subagents" });
     expect(
       isPriorClaimSessionActive({ ...base, outcome: { state: "needs_user" } }, now),
-    ).toEqual({ active: true, reason: "尚未收尾" });
+    ).toEqual({ active: true, reason: "Not wrapped up yet" });
     expect(
       isPriorClaimSessionActive(
         { ...base, outcome: { state: "can_close" }, lastActiveAt: now - 60_000 },
         now,
       ),
-    ).toEqual({ active: true, reason: "刚活跃过" });
+    ).toEqual({ active: true, reason: "Recently active" });
     expect(
       isPriorClaimSessionActive(
         {
@@ -1598,7 +1598,8 @@ describe("start-time auto handover respects prior claim session liveness", () =>
     expect(res.sessionId).toBeUndefined();
     expect(res.navigate).toBeUndefined();
     expect(res.data).toBeUndefined();
-    expect(String(res.message)).toContain("处理中（仍在运行）");
+    expect(String(res.message)).toContain("being worked on");
+    expect(String(res.message)).toContain("Still running");
     expect(String(res.message)).toContain("--force-claim");
     expect(env.startedSessions).toHaveLength(1);
     const status = (await env.getCmd("github.claim.status").handler({ number: 42 })) as {
@@ -1651,7 +1652,7 @@ describe("start-time auto handover respects prior claim session liveness", () =>
     >;
     expect(res.ok).toBe(false);
     expect(res.skipReason).toBe("claim_conflict");
-    expect(String(res.message)).toContain("尚未收尾");
+    expect(String(res.message)).toContain("Not wrapped up yet");
     expect(env.startedSessions).toHaveLength(1);
   });
 
@@ -1688,7 +1689,7 @@ describe("start-time auto handover respects prior claim session liveness", () =>
     expect(res.existingSessionIds).toEqual([priorId]);
     expect(res.navigate).toBeUndefined();
     expect(String(res.message)).toContain("#42");
-    expect(String(res.message)).toContain("等待队员回报");
+    expect(String(res.message)).toContain("Waiting for subagents");
     expect(env.startedSessions).toHaveLength(1);
   });
 
@@ -1752,8 +1753,8 @@ describe("start-time auto handover respects prior claim session liveness", () =>
       expect(res.existingSessionIds).toBeUndefined();
       expect(String(res.message)).toContain("#42");
       expect(String(res.message)).toContain("#43");
-      expect(String(res.message)).toContain("认领查询失败");
-      expect(String(res.message)).not.toContain("已跳过开工");
+      expect(String(res.message)).toContain("claim query failed");
+      expect(String(res.message)).not.toContain("Skipped starting");
       expect(env.startedSessions).toHaveLength(1);
     } finally {
       spy.mockRestore();
@@ -1983,7 +1984,7 @@ describe("shared claim leases, start gating, and collision pause", () => {
       expect(taken.claim?.sessionId).toBe("sess_beta");
       expect(taken.takenOverFrom?.sessionId).toBe("sess_alpha");
       expect(taken.claim?.takeoverFrom).toBe(`${first.claim!.ownerToken}@sess_alpha`);
-      expect(env.notices.some((n) => n.title === "认领租约已接管")).toBe(true);
+      expect(env.notices.some((n) => n.title === "Claim lease taken over")).toBe(true);
     } finally {
       clock.mockRestore();
     }
@@ -2204,7 +2205,7 @@ describe("shared claim leases, start gating, and collision pause", () => {
         outcome: expect.objectContaining({ state: "needs_user" }),
       }),
     );
-    expect(env.notices.find((n) => n.title === "Issue 撞车已暂停")).toMatchObject({
+    expect(env.notices.find((n) => n.title === "Issue collision paused")).toMatchObject({
       alertKey: `claim-collision:${loserId}:acme/platform#51`,
       resolveOnSessionDone: true,
     });
@@ -2235,7 +2236,7 @@ describe("shared claim leases, start gating, and collision pause", () => {
     lookup.mockRestore();
     expect(env.abortedSessions).toEqual([]);
     expect(env.outcomes).toEqual([]);
-    expect(env.notices.some((n) => n.title === "Issue 撞车已暂停")).toBe(false);
+    expect(env.notices.some((n) => n.title === "Issue collision paused")).toBe(false);
 
     // A third session seizing the claim is still a collision for the worker.
     await start({ forceClaim: true });
@@ -2372,7 +2373,7 @@ describe("shared claim leases, start gating, and collision pause", () => {
       expect(res.ok).toBe(false);
       expect(res.skipped).toBe(true);
       expect(res.skipReason).toBe("parent_issue");
-      expect(String(res.message)).toContain("#51 有 2 个未关闭子 Issue，属于总纲");
+      expect(String(res.message)).toContain("#51 has 2 open sub-issue(s); it is a tracking parent");
       expect(env.startedSessions).toHaveLength(0);
     });
 
