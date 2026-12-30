@@ -13,6 +13,7 @@ import { WordModel } from "./word-model.ts";
 /** A prompt sent very often must not outweigh all others. */
 const MAX_REPEATS = 5;
 const MAX_PENDING_LEARN_PROMPTS = 5_000;
+const LEARN_YIELD_BATCH = 500;
 
 export const wordCompletionSettingsSchema = z.object({
   learnFromOtherTools: z
@@ -34,8 +35,8 @@ export function createWordCompletionProvider(
     readonly readExternalPrompts?: () => Promise<string[]>;
   } = {},
 ): WordCompletionProviderHandle {
-  // Load word frequencies and external tool histories asynchronously so the first keystroke
-  // never blocks the event loop. `complete()` returns `null` until loading finishes.
+  // Load word frequencies and external tool histories asynchronously so the event loop
+  // is never blocked by synchronous zstd decompression or disk reads.
   let loaded: WordModel | undefined;
   let loading: Promise<void> | undefined;
   let disposed = false;
@@ -46,23 +47,35 @@ export function createWordCompletionProvider(
     if (!loading) {
       const priorLoader = deps.loadPrior ?? loadWebPrior;
       const externalLoader = deps.readExternalPrompts ?? (() => readOtherToolPromptsAsync());
-      loading = Promise.all([
-        priorLoader(),
-        learnFromOtherTools ? externalLoader() : Promise.resolve<string[]>([]),
-      ])
-        .then(([prior, externalPrompts]) => {
+      loading = (async () => {
+        try {
+          const [prior, externalPrompts] = await Promise.all([
+            priorLoader(),
+            learnFromOtherTools ? externalLoader() : Promise.resolve<string[]>([]),
+          ]);
           if (disposed) return;
           const next = new WordModel(prior);
-          for (const prompt of externalPrompts) next.learn(prompt);
-          for (const { text, count } of pendingLearns) {
-            for (let i = Math.min(MAX_REPEATS, count); i > 0; i--) next.learn(text);
+          for (let i = 0; i < externalPrompts.length; i++) {
+            next.learn(externalPrompts[i]!);
+            if ((i + 1) % LEARN_YIELD_BATCH === 0) {
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              if (disposed) return;
+            }
+          }
+          for (let i = 0; i < pendingLearns.length; i++) {
+            const { text, count } = pendingLearns[i]!;
+            for (let r = Math.min(MAX_REPEATS, count); r > 0; r--) next.learn(text);
+            if ((i + 1) % LEARN_YIELD_BATCH === 0) {
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              if (disposed) return;
+            }
           }
           pendingLearns.length = 0;
           loaded = next;
-        })
-        .catch(() => {
+        } catch {
           loading = undefined;
-        });
+        }
+      })();
     }
     return loading;
   };
@@ -83,11 +96,8 @@ export function createWordCompletionProvider(
       void ensureLoading();
     },
     complete: (before) => {
-      if (!loaded) {
-        void ensureLoading();
-        return null;
-      }
-      return loaded.complete(before);
+      if (loaded) return loaded.complete(before);
+      return ensureLoading().then(() => (disposed ? null : (loaded?.complete(before) ?? null)));
     },
   };
 
@@ -116,6 +126,7 @@ export const wordCompletionPlugin: PluginManifest<typeof wordCompletionSettingsS
   apply(ctx) {
     let learnFromOtherTools = ctx.config.learnFromOtherTools;
     let activeHandle = createWordCompletionProvider(learnFromOtherTools);
+    void activeHandle.ready();
     const contribute = () =>
       ctx.contribute<ComposerCompletionProvider>(
         COMPOSER_COMPLETION_CONTRIBUTION_POINT,
@@ -129,6 +140,7 @@ export const wordCompletionPlugin: PluginManifest<typeof wordCompletionSettingsS
       activeHandle.dispose();
       remove();
       activeHandle = createWordCompletionProvider(learnFromOtherTools);
+      void activeHandle.ready();
       remove = contribute();
     });
     ctx.onDispose(() => {

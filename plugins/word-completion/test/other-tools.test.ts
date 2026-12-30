@@ -43,7 +43,7 @@ describe("readOtherToolPrompts", () => {
 });
 
 describe("createWordCompletionProvider", () => {
-  it("returns null synchronously until async loading completes, then serves completions", async () => {
+  it("loads WebPrior asynchronously without blocking, then serves completions synchronously", async () => {
     let resolvePrior!: () => void;
     const gate = new Promise<void>((resolve) => {
       resolvePrior = resolve;
@@ -54,9 +54,11 @@ describe("createWordCompletionProvider", () => {
         return webPrior();
       },
     });
-    expect(handle.provider.complete("th")).toBeNull();
+    const pending = handle.provider.complete("th");
+    expect(pending).toBeInstanceOf(Promise);
     resolvePrior();
-    await handle.ready();
+    expect(await pending).toBe("e");
+    // Once loaded, subsequent completions return synchronously.
     expect(handle.provider.complete("th")).toBe("e");
     handle.dispose();
   });
