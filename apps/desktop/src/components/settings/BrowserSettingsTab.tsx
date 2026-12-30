@@ -33,6 +33,7 @@ import { Button } from "../ui/button.tsx";
 import { ConfirmDialog } from "../ui/confirm-dialog.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { Input } from "../ui/input.tsx";
+import { SettingsNotice } from "./settings-layout.tsx";
 import { SegmentedControl } from "../ui/segmented-control.tsx";
 import { Switch } from "../ui/switch.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
@@ -86,6 +87,8 @@ export function BrowserSettingsTab() {
   const [expandedSnapshotsFor, setExpandedSnapshotsFor] = useState<string | null>(null);
   const [engineOpen, setEngineOpen] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  // Sign-in failures stay on their card: a toast would cover the button to retry with.
+  const [loginErrors, setLoginErrors] = useState<Readonly<Record<string, string>>>({});
 
   useEffect(() => {
     void refreshAll(effectiveCwd);
@@ -131,11 +134,12 @@ export function BrowserSettingsTab() {
 
   const handleLoginProfile = async (name: string) => {
     setBusyKey(`login:${name}`);
+    setLoginErrors(({ [name]: _previous, ...rest }) => rest);
     try {
       await loginProfile(name, undefined, effectiveCwd);
       closeSettings();
     } catch (err) {
-      toast.error(formatUserError(err, t));
+      setLoginErrors((errors) => ({ ...errors, [name]: formatUserError(err, t) }));
     } finally {
       setBusyKey(null);
     }
@@ -262,6 +266,7 @@ export function BrowserSettingsTab() {
             profiles.map((prof) => {
               const snaps = snapshotsByProfile[prof.name];
               const isExpanded = expandedSnapshotsFor === prof.name;
+              const loginError = loginErrors[prof.name];
               return (
                 <div
                   key={prof.id}
@@ -380,6 +385,12 @@ export function BrowserSettingsTab() {
                       </div>
                     )}
                   </div>
+
+                  {loginError && (
+                    <div className="mt-2">
+                      <SettingsNotice message={loginError} />
+                    </div>
+                  )}
 
                   {isExpanded && snaps && (
                     <div className="mt-2.5 space-y-1.5 border-t border-[var(--border)] pt-2.5">

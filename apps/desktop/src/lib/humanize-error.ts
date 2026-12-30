@@ -31,6 +31,7 @@ export type ErrorCategory =
   | "storageRunActive"
   | "storageRunNotWaiting"
   | "worktreeInUse"
+  | "browserProfilesBusy"
   | "providerAuthNotInstalled"
   | "providerAuthOutdated"
   | "providerAuthTimeout"
@@ -280,6 +281,7 @@ const BUSINESS_CODE_CATEGORIES: Readonly<Record<string, ErrorCategory>> = {
   AUTOPILOT_DRIVER_SWITCH_FAILED: "autopilotSwitchFailed",
   AUTOPILOT_UNKNOWN_DRIVER: "autopilotUnknownDriver",
   WORKTREE_IN_USE: "worktreeInUse",
+  BROWSER_PROFILES_BUSY: "browserProfilesBusy",
   RUNTIME_DOWNLOAD_FAILED: "runtimeDownloadFailed",
   RUNTIME_INTEGRITY_MISMATCH: "runtimeIntegrityMismatch",
   RUNTIME_UNSUPPORTED_PLATFORM: "runtimeUnsupportedPlatform",
@@ -487,6 +489,15 @@ export function humanizeError(
     case "worktreeInUse":
       title = t(`humanError.${c.category}`);
       break;
+    case "browserProfilesBusy": {
+      const profiles = (input as { data?: { profiles?: unknown } }).data?.profiles;
+      title = t("humanError.browserProfilesBusy", {
+        list: new Intl.ListFormat(i18n.language).format(
+          Array.isArray(profiles) ? profiles.map(String) : [],
+        ),
+      });
+      break;
+    }
     case "pluginEntryNotFound": {
       title = t("humanError.pluginEntryNotFound");
       const available = (input as { data?: { available?: unknown } } | null)?.data?.available;

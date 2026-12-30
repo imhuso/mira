@@ -7511,6 +7511,7 @@
     "storageRunActiveHint": "请等待它完成，或先取消",
     "storageRunNotWaiting": "这项清理已不再等待确认",
     "storageRunNotWaitingHint": "它可能已取消、过期或已被确认",
+    "browserProfilesBusy": "浏览器档案名额已被 {{list}} 占满，请关掉其中一个档案的标签页后再试",
     "autopilotNotRunning": "这个项目已不在自动驾驶中",
     "autopilotSwitchFailed": "新的决策方未能接手，仍由原决策方负责",
     "autopilotUnknownDriver": "所选决策方不可用",

@@ -158,7 +158,8 @@ export type AppErrorCode =
   | "STORAGE_RUN_ACTIVE"
   | "STORAGE_CONFIRMATION_REQUIRED"
   | "STORAGE_RUN_NOT_AWAITING"
-  | "STORAGE_RUN_NOT_FOUND";
+  | "STORAGE_RUN_NOT_FOUND"
+  | "BROWSER_PROFILES_BUSY";
 
 export class AppError extends Error {
   readonly code: AppErrorCode;

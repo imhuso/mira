@@ -11,6 +11,7 @@ import type {
   BrowserProfileView,
 } from "@mira/ui-api";
 import { parse as parseYaml } from "yaml";
+import { AppError } from "../errors.ts";
 import { resolveCanonicalProjectRoot, resolveMiraHomeDir } from "../mira-config.ts";
 import {
   CdpPipeConnection,
@@ -30,7 +31,17 @@ const DEFAULT_LEASE_WAIT_MS = 60_000;
 /** Persistent profile created on demand for each project. */
 export const PROJECT_DEFAULT_PROFILE_NAME = "default";
 
-class ProfileCapacityError extends Error {}
+/** Every named-profile slot is held; `data.profiles` lets clients say which in their own language. */
+class ProfileCapacityError extends AppError {
+  constructor(limit: number, profiles: readonly string[]) {
+    super(
+      "BROWSER_PROFILES_BUSY",
+      -32000,
+      `Maximum concurrent named browser profiles (${limit}) are busy (${profiles.join(", ")}). Close an active tab in one of those profiles and try again.`,
+      { profiles },
+    );
+  }
+}
 
 export interface StoredProfileMeta {
   readonly id: string;
@@ -943,11 +954,8 @@ export class ProfileManager {
     if (idleCandidates.length === 0) {
       const busyNames = [...this.namedProcesses.values()]
         .map((p) => p.meta.name)
-        .sort((a, b) => a.localeCompare(b))
-        .join(", ");
-      throw new ProfileCapacityError(
-        `Maximum concurrent named browser profiles (${this.maxNamedProcesses}) are busy (${busyNames}). Close an active tab in one of those profiles and try again.`,
-      );
+        .sort((a, b) => a.localeCompare(b));
+      throw new ProfileCapacityError(this.maxNamedProcesses, busyNames);
     }
     await this.stopNamedProcess(idleCandidates[0]!.profileId);
   }

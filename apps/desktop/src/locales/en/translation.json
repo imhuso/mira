@@ -7511,6 +7511,7 @@
     "storageRunActiveHint": "Wait for it to finish or cancel it first",
     "storageRunNotWaiting": "This cleanup is no longer waiting for confirmation",
     "storageRunNotWaitingHint": "It was cancelled, expired or already confirmed",
+    "browserProfilesBusy": "{{list}} are using every browser profile slot, so close the tabs of one of them and try again",
     "autopilotNotRunning": "Autopilot is no longer running for this project",
     "autopilotSwitchFailed": "The new driver could not take over; the previous one is still in charge",
     "autopilotUnknownDriver": "The selected driver is not available",

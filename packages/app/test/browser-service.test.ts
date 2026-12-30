@@ -1169,7 +1169,10 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     const { tab } = await login("b");
     const socket = { readyState: 1, send: () => {}, close: () => {} };
     await svc.frameHub.attachViewer(socket, tab.id, { kind: "local" });
-    await expect(login("c")).rejects.toThrow(/are busy \(a, b, default\)/);
+    await expect(login("c")).rejects.toMatchObject({
+      code: "BROWSER_PROFILES_BUSY",
+      data: { profiles: ["a", "b", "default"] },
+    });
 
     await svc.closeTab(tab.id);
     expect((await login("c")).tab.controlState).toBe("manual");
