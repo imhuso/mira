@@ -381,6 +381,8 @@ export function BrowserInspectorView({
       stageGeo.width <= 0 ||
       stageGeo.height <= 0
     ) {
+      // Another viewer may size the page meanwhile, so send ours again on return.
+      lastViewportSyncKeyRef.current = null;
       return;
     }
     const width = Math.round(stageGeo.width);
@@ -1780,6 +1782,7 @@ export function BrowserInspectorView({
               : activeTab.profileName
           }
           profileKind={t(CONTEXT_KIND_LABEL_KEY[activeTab.contextKind])}
+          host={activeTab.host}
           busy={busyAction}
           keyboardHint={
             canInteract && activeTab.controlState !== "agent"

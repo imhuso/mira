@@ -12,6 +12,7 @@ export function BrowserControlBar({
   canHandBack,
   profile,
   profileKind,
+  host,
   isolatedFromProfile,
   busy,
   onTakeover,
@@ -26,6 +27,8 @@ export function BrowserControlBar({
   readonly profile: string;
   /** Already translated; only shown in the full description. */
   readonly profileKind: string;
+  /** Which browser the page runs in. */
+  readonly host: BrowserTabView["host"];
   /** Set when the tab was moved off this profile into a temporary environment. */
   readonly isolatedFromProfile?: string | undefined;
   readonly busy: string | null;
@@ -54,7 +57,8 @@ export function BrowserControlBar({
               canControl ? t("browser.userInControl") : t("browser.watchOnlyRemote"),
             ] as const);
   const buttonClass = "h-7 shrink-0 whitespace-nowrap rounded-full px-2.5 text-[11.5px]";
-  const profileDetail = `${t("browser.profileBadgeLabel")}: ${profile} (${profileKind})`;
+  const hostDetail = t(`browser.hostDetail.${host}`);
+  const profileDetail = `${t("browser.profileBadgeLabel")}: ${profile} (${profileKind}) · ${hostDetail}`;
   // "ephemeral" means the previous profile is unknown, so no sign-in is mentioned.
   const isolation =
     isolatedFromProfile === undefined
@@ -93,6 +97,11 @@ export function BrowserControlBar({
             {profile}
           </span>
           <span className="sr-only">{profileDetail}</span>
+        </span>
+      </Tooltip>
+      <Tooltip content={hostDetail} side="top">
+        <span aria-hidden="true" className="shrink-0 text-[11px] text-[var(--fg-subtle)]">
+          {t(`browser.host.${host}`)}
         </span>
       </Tooltip>
       {keyboardHint && (

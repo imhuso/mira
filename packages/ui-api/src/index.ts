@@ -3102,6 +3102,8 @@ export const BROWSER_PROFILES_UPDATED_TOPIC = "browser.profiles.updated";
 export const BROWSER_EVENT_TOPIC = "browser.event";
 
 export type BrowserProfileScope = "global" | "project";
+export type BrowserHostKind = "embedded" | "external";
+export type BrowserProfileHostPreference = "auto" | "external";
 export type BrowserContextKind = "ephemeral" | "fork" | "named";
 export type BrowserLeaseConflictPolicy = "wait" | "fork" | "fail";
 /** `idle`: the owning session finished its run; it may pick the tab up again later. */
@@ -3128,6 +3130,10 @@ export interface BrowserProfileView {
   readonly snapshotCount: number;
   readonly lease?: BrowserProfileLeaseView;
   readonly processRunning?: boolean;
+  /** `auto` uses the embedded browser when the connected host supports persistent contexts. */
+  readonly hostPreference: BrowserProfileHostPreference;
+  /** True when existing external sign-ins could not be carried over to the embedded browser. */
+  readonly signInRequired?: true;
   /** True when declared in `.mira/browser.yml` but not yet created locally. */
   readonly declaredOnly?: boolean;
 }
@@ -3227,6 +3233,8 @@ export interface BrowserTabView {
   readonly headed?: boolean;
   /** Set while a connected browser host manages the page and can show it natively. */
   readonly hostTargetId?: string;
+  /** Where this tab is currently running (`embedded` desktop browser vs `external` browser). */
+  readonly host: BrowserHostKind;
   /** Site icon as a `data:` URL. */
   readonly icon?: string;
   readonly createdAt: number;

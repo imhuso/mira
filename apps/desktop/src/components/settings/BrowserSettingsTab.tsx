@@ -1,5 +1,6 @@
 import type {
   BrowserActuationRule,
+  BrowserProfileHostPreference,
   BrowserProfileScope,
   BrowserRulePolicy,
 } from "@mira/ui-api";
@@ -43,6 +44,7 @@ const LOCAL_PROFILE_COMMANDS = [
   "browser.rules.set",
   "browser.engine.install",
   "browser.externalCdp.set",
+  "browser.profile.host.set",
 ] as const;
 
 export function BrowserSettingsTab() {
@@ -59,6 +61,7 @@ export function BrowserSettingsTab() {
   const refreshAll = useBrowserStore((s) => s.refreshAll);
   const createProfile = useBrowserStore((s) => s.createProfile);
   const loginProfile = useBrowserStore((s) => s.loginProfile);
+  const setProfileHost = useBrowserStore((s) => s.setProfileHost);
   const clearProfile = useBrowserStore((s) => s.clearProfile);
   const deleteProfile = useBrowserStore((s) => s.deleteProfile);
   const loadSnapshots = useBrowserStore((s) => s.loadSnapshots);
@@ -87,8 +90,8 @@ export function BrowserSettingsTab() {
   const [expandedSnapshotsFor, setExpandedSnapshotsFor] = useState<string | null>(null);
   const [engineOpen, setEngineOpen] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  // Sign-in failures stay on their card: a toast would cover the button to retry with.
-  const [loginErrors, setLoginErrors] = useState<Readonly<Record<string, string>>>({});
+  // Failures of a profile's own actions stay on its card: a toast would cover the button to retry with.
+  const [profileErrors, setProfileErrors] = useState<Readonly<Record<string, string>>>({});
 
   useEffect(() => {
     void refreshAll(effectiveCwd);
@@ -132,18 +135,26 @@ export function BrowserSettingsTab() {
     }
   };
 
-  const handleLoginProfile = async (name: string) => {
-    setBusyKey(`login:${name}`);
-    setLoginErrors(({ [name]: _previous, ...rest }) => rest);
+  const runOnProfile = async (name: string, busy: string, action: () => Promise<void>) => {
+    setBusyKey(`${busy}:${name}`);
+    setProfileErrors(({ [name]: _previous, ...rest }) => rest);
     try {
-      await loginProfile(name, undefined, effectiveCwd);
-      closeSettings();
+      await action();
     } catch (err) {
-      setLoginErrors((errors) => ({ ...errors, [name]: formatUserError(err, t) }));
+      setProfileErrors((errors) => ({ ...errors, [name]: formatUserError(err, t) }));
     } finally {
       setBusyKey(null);
     }
   };
+
+  const handleLoginProfile = (name: string) =>
+    runOnProfile(name, "login", async () => {
+      await loginProfile(name, undefined, effectiveCwd);
+      closeSettings();
+    });
+
+  const handleHostChange = (name: string, hostPreference: BrowserProfileHostPreference) =>
+    runOnProfile(name, "host", () => setProfileHost(name, hostPreference, effectiveCwd));
 
   const handleSnapshotProfile = async (name: string) => {
     setBusyKey(`snap:${name}`);
@@ -222,6 +233,9 @@ export function BrowserSettingsTab() {
           <p className="mt-0.5 text-[12px] text-[var(--fg-muted)]">
             {t("settings.browser.profilesDesc")}
           </p>
+          <p className="mt-0.5 text-[12px] text-[var(--fg-muted)]">
+            {t("settings.browser.hostHelp")}
+          </p>
         </div>
 
         {canManageLocal && (
@@ -266,7 +280,7 @@ export function BrowserSettingsTab() {
             profiles.map((prof) => {
               const snaps = snapshotsByProfile[prof.name];
               const isExpanded = expandedSnapshotsFor === prof.name;
-              const loginError = loginErrors[prof.name];
+              const profileError = profileErrors[prof.name];
               return (
                 <div
                   key={prof.id}
@@ -332,7 +346,9 @@ export function BrowserSettingsTab() {
                               ? t("settings.browser.loginOpening")
                               : prof.declaredOnly
                                 ? t("settings.browser.createAndLoginBtn")
-                                : t("settings.browser.loginBtn")}
+                                : prof.signInRequired
+                                  ? t("settings.browser.signInAgainBtn")
+                                  : t("settings.browser.loginBtn")}
                           </span>
                         </Button>
                         {!prof.declaredOnly && (
@@ -386,9 +402,48 @@ export function BrowserSettingsTab() {
                     )}
                   </div>
 
-                  {loginError && (
+                  {prof.signInRequired && (
+                    <p role="status" className="mt-2 text-[12px] text-[var(--warning)]">
+                      {t("settings.browser.signInRequired")}
+                    </p>
+                  )}
+
+                  {!prof.declaredOnly && (
+                    <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[var(--fg-muted)]">
+                      <span>{t("settings.browser.hostLabel")}</span>
+                      {canManageLocal ? (
+                        <>
+                          <SegmentedControl<BrowserProfileHostPreference>
+                            size="sm"
+                            value={prof.hostPreference}
+                            onValueChange={(next) => {
+                              if (next !== prof.hostPreference) void handleHostChange(prof.name, next);
+                            }}
+                            disabled={Boolean(prof.lease) || busyKey === `host:${prof.name}`}
+                            ariaLabel={`${t("settings.browser.hostLabel")}: ${prof.name}`}
+                            options={[
+                              { value: "auto", label: t("settings.browser.hostAuto") },
+                              { value: "external", label: t("settings.browser.hostExternal") },
+                            ]}
+                          />
+                          {prof.lease && <span>{t("settings.browser.hostInUse")}</span>}
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-[var(--fg)]">
+                            {prof.hostPreference === "external"
+                              ? t("settings.browser.hostExternal")
+                              : t("settings.browser.hostAuto")}
+                          </span>
+                          <span>{t("settings.browser.hostLocalOnly")}</span>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {profileError && (
                     <div className="mt-2">
-                      <SettingsNotice message={loginError} />
+                      <SettingsNotice message={profileError} />
                     </div>
                   )}
 

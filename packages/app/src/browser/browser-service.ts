@@ -15,6 +15,7 @@ import type {
   BrowserHostFacts,
   BrowserInputEvent,
   BrowserLeaseConflictPolicy,
+  BrowserProfileHostPreference,
   BrowserProfileScope,
   BrowserProfileSnapshotView,
   BrowserProfileView,
@@ -76,6 +77,7 @@ import { SiteApprovals, type SiteAnswer, type SiteRequest } from "./site-approva
 import { BrowserHostRegistry } from "./browser-host-bridge.ts";
 import {
   type AcquiredBrowserContext,
+  type ProfileClearResult,
   ProfileManager,
   readProjectBrowserYaml,
   WINDOW_IDLE_MS,
@@ -174,6 +176,9 @@ export interface BrowserActionResult {
   readonly resumedFromHuman?: boolean;
 }
 
+/** How long embedded profile tabs wait for a brief host reconnect before falling back to external. */
+export const BROWSER_HOST_RECONNECT_GRACE_MS = 5_000;
+
 /** How long agent mutations yield after the user's last active input in a co-browsed tab. */
 export const HUMAN_ACTIVITY_YIELD_MS = 1_200;
 
@@ -249,6 +254,10 @@ export interface BrowserServiceOptions {
   readonly humanYieldMs?: number;
   /** Override for {@link CHALLENGE_GRACE_MS} (tests). */
   readonly challengeGraceMs?: number;
+  /** Override for {@link BROWSER_HOST_RECONNECT_GRACE_MS} (tests). */
+  readonly hostReconnectGraceMs?: number;
+  /** Override for profile sign-in migration timeout (tests). */
+  readonly migrationTimeoutMs?: number;
 }
 
 export function formatPageSnapshotForAgent(
@@ -297,6 +306,17 @@ export class BrowserService {
   /** Running window-mode switches by profile id. */
   private readonly windowSwitches = new Map<string, Promise<void>>();
   private readonly windowIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly tabCloseUnsubs = new Map<string, () => void>();
+  private readonly hostReconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingReconnects = new Map<
+    string,
+    Array<{
+      readonly tab: ManagedTab;
+      readonly url: string;
+      readonly viewport: BrowserViewportSize;
+      readonly prevAcquired: AcquiredBrowserContext;
+    }>
+  >();
   private readonly contextToSession = new Map<string, string>();
   private readonly lastHolderByContext = new Map<string, "agent" | "human">();
   private readonly hostFactsBySession = new Map<string, AgentHostFactsAccumulator>();
@@ -307,6 +327,7 @@ export class BrowserService {
   private readonly unsubscribeActivity: () => void;
   private readonly unsubscribeSessions: () => void;
   private readonly unsubscribeUserApprovals: () => void;
+  private readonly unsubscribeHostStatus: () => void;
   /** Sessions whose last run ended or was interrupted. */
   private readonly endedRuns = new Set<string>();
   private readonly siteApprovals = new SiteApprovals((scope, sites) =>
@@ -398,9 +419,21 @@ export class BrowserService {
       egressProxy: this.egressProxy,
       getBinary: options.getBinary,
       getBrowserHost: () => this.browserHost.getActiveConnection(),
+      migrationTimeoutMs: options.migrationTimeoutMs,
       getViewerCountForProfile: (pid) => this.frameHub.getViewerCountForProfile(pid),
       hasHumanControlledTab: (pid) => this.hasHumanControlledTab(pid),
+      shouldHoldProfileOnDisconnect: (pid) => this.hasActiveTabsForProfile(pid),
       onProfilesChanged: () => this.publishProfilesUpdated(),
+    });
+
+    this.unsubscribeHostStatus = this.browserHost.onStatusChange((status) => {
+      if (!status.connected || status.capabilities?.persistentContexts !== true) {
+        return;
+      }
+      void this.profiles.flushPendingEmbeddedClears().catch(() => {});
+      for (const profileId of [...this.hostReconnectTimers.keys()]) {
+        void this.reconnectEmbeddedProfileTabs(profileId);
+      }
     });
 
     this.unsubscribeActivity = options.kernel.events.on(
@@ -932,6 +965,7 @@ export class BrowserService {
       ...(tab.externalCdp ? { externalCdp: true } : {}),
       ...(tab.acquired.canOpenWindow ? { headed: true } : {}),
       ...(tab.acquired.connection.supportsNativeView ? { hostTargetId: tab.targetId } : {}),
+      host: tab.acquired.host,
       ...(tab.controller.icon ? { icon: tab.controller.icon } : {}),
       createdAt: tab.createdAt,
       updatedAt: tab.updatedAt,
@@ -997,6 +1031,18 @@ export class BrowserService {
     void this.options.attention?.()?.notifyChanged();
   }
 
+  private contextHolderKind(
+    tabs: ReadonlyArray<{ readonly controlState: BrowserTabControlState }>,
+  ): "agent" | "human" {
+    const controlling =
+      tabs.find(
+        (t) => t.controlState === "agent" || t.controlState === "paused_auth",
+      ) ??
+      tabs.find((t) => t.controlState === "manual") ??
+      tabs[0];
+    return controlling?.controlState === "manual" ? "human" : "agent";
+  }
+
   /**
    * Synchronizes the EgressProxy context controller with the tabs sharing `contextKey`.
    * If any sibling tab is agent-controlled (`agent` or `paused_auth`), agent rules apply;
@@ -1013,8 +1059,7 @@ export class BrowserService {
       ) ??
       siblings.find((t) => t.controlState === "manual") ??
       siblings[0]!;
-    const holderKind: "agent" | "human" =
-      controlling.controlState === "manual" ? "human" : "agent";
+    const holderKind: "agent" | "human" = this.contextHolderKind(siblings);
     const prevHolder = this.lastHolderByContext.get(contextKey);
     this.lastHolderByContext.set(contextKey, holderKind);
     const revoked = this.egressProxy.updateContextOwner(
@@ -1263,6 +1308,44 @@ export class BrowserService {
   }
 
   /**
+   * Navigates a popup / new-window request in the same tab for http(s) URLs,
+   * applying rule checks and egress cache hygiene without resetting taint or
+   * isolating a page-initiated navigation into an untainted context.
+   */
+  private async navigatePopupInPlace(tab: ManagedTab, url: string): Promise<void> {
+    if (!/^https?:\/\//i.test(url)) return;
+    if (this.tabs.get(tab.id) !== tab || tab.moving || !tab.acquired.connection.isConnected()) {
+      return;
+    }
+    const ctxKey = tab.acquired.contextKey;
+    this.egressProxy.activateContextNavigation(ctxKey);
+    const revoked = this.egressProxy.enforceRules(ctxKey);
+    if (revoked > 0) {
+      this.markContextCacheDirty(ctxKey);
+    }
+    await this.ensureTabCacheFresh(tab);
+    if (this.tabs.get(tab.id) !== tab || tab.moving || !tab.acquired.connection.isConnected()) {
+      return;
+    }
+    if (this.isUrlDeniedByRule(url, tab.projectCwd)) {
+      const reason = "Blocked by browser rule";
+      tab.controller.recordEgressBlock({ url, reason, category: "rule_deny" });
+      this.publishWatchEvent({
+        kind: "blocked",
+        category: "rule_deny",
+        url: scrubSensitiveUrl(url),
+        reason,
+      });
+      return;
+    }
+    await tab.acquired.connection.send(
+      "Page.navigate",
+      { url },
+      { sessionId: tab.controller.cdpSessionId },
+    );
+  }
+
+  /**
    * A popup would open in front of the page inside the same window and freeze its
    * live view, so headed tabs follow the link in place instead.
    */
@@ -1275,20 +1358,21 @@ export class BrowserService {
         type: string;
         url: string;
         openerId?: string;
+        browserContextId?: string;
       }>;
     }>("Target.getTargets", {});
     const managed = new Set([...this.tabs.values()].map((t) => t.targetId));
+    const ctxId = tab.acquired.browserContextId;
     const popup = targetInfos.find(
       (t) =>
         t.type === "page" &&
         !managed.has(t.targetId) &&
+        (!ctxId || t.browserContextId === ctxId) &&
         (t.openerId === tab.targetId || (url !== "" && t.url === url)),
     );
     if (!popup) return;
     await conn.send("Target.closeTarget", { targetId: popup.targetId });
-    if (/^https?:\/\//i.test(url)) {
-      await conn.send("Page.navigate", { url }, { sessionId: tab.controller.cdpSessionId });
-    }
+    await this.navigatePopupInPlace(tab, url);
   }
 
   private resolveTargetTabForSession(
@@ -1566,6 +1650,7 @@ export class BrowserService {
         connection: conn,
         profileName: "external-cdp",
         contextKind: "named",
+        host: "external",
         release: async () => {},
       };
       externalCdp = true;
@@ -1682,6 +1767,21 @@ export class BrowserService {
       downloadsDir: this.profiles.downloadsDir(sessionId ?? tabId),
       screenshotDir: path.join(this.miraHome, "browser", "screenshots"),
       storageHydrationScript: acquired.storageHydrationScript,
+      pendingHydrationOrigins: acquired.pendingHydrationOrigins,
+      onOriginHydrated: (origin) => {
+        const profileId = this.tabs.get(tabId)?.acquired.profileId ?? acquired.profileId;
+        if (!profileId) return;
+        const updated = this.profiles.markMigrationOriginApplied(profileId, origin);
+        for (const sibling of this.tabs.values()) {
+          if (sibling.acquired.profileId !== profileId) continue;
+          sibling.acquired = {
+            ...sibling.acquired,
+            storageHydrationScript: updated.script,
+            pendingHydrationOrigins: updated.origins,
+          };
+          void sibling.controller.updateStorageHydration(updated.script, updated.origins);
+        }
+      },
       onDetached: () => {
         const m = this.tabs.get(tabId);
         if (!m || m.moving) return;
@@ -1689,7 +1789,15 @@ export class BrowserService {
       },
       onWindowOpen: (popupUrl) => {
         const m = this.tabs.get(tabId);
-        if (m?.acquired.canOpenWindow) void this.followPopupInPlace(m, popupUrl).catch(() => {});
+        if (!m || !/^https?:\/\//i.test(popupUrl)) return;
+        if (m.acquired.canOpenWindow) {
+          void this.followPopupInPlace(m, popupUrl).catch(() => {});
+        } else if (
+          m.acquired.connection.supportsNativeView ||
+          m.acquired.connection.supportsPersistentContexts
+        ) {
+          void this.navigatePopupInPlace(m, popupUrl).catch(() => {});
+        }
       },
       onChallengeStarted: () => void this.openWindowForViewer(tabId).catch(() => {}),
       onChallengeCleared: () => {
@@ -1737,17 +1845,228 @@ export class BrowserService {
         if (sessionId) this.ensureHostFacts(sessionId).failedRequests++;
       },
     });
-    connection.onClose(() => {
+    this.tabCloseUnsubs.get(tabId)?.();
+    const unsubClose = connection.onClose(() => {
       const m = this.tabs.get(tabId);
       if (!m || m.moving || m.acquired.connection !== connection) return;
+      if (
+        m.acquired.contextKind === "named" &&
+        m.acquired.profileId &&
+        m.acquired.host === "embedded" &&
+        !this.disposing
+      ) {
+        this.scheduleEmbeddedProfileDisconnect(m.acquired.profileId, connection);
+        return;
+      }
       if (connection.managedExternally && !this.disposing) {
         void this.fallbackBrowserHostTab(tabId, connection);
         return;
       }
       void this.closeTab(tabId);
     });
+    this.tabCloseUnsubs.set(tabId, unsubClose);
     await controller.initialize();
     return { targetId, controller };
+  }
+
+  private hasActiveTabsForProfile(profileId: string): boolean {
+    if (this.pendingReconnects.has(profileId)) return true;
+    for (const t of this.tabs.values()) {
+      if (t.acquired.profileId === profileId) return true;
+    }
+    return false;
+  }
+
+  private scheduleEmbeddedProfileDisconnect(
+    profileId: string,
+    deadConnection: CdpConnection,
+  ): void {
+    if (this.hostReconnectTimers.has(profileId) || this.disposing) return;
+    const affected = [...this.tabs.values()].filter(
+      (t) =>
+        t.acquired.profileId === profileId &&
+        !t.moving &&
+        t.acquired.connection === deadConnection,
+    );
+    if (affected.length === 0) return;
+
+    const snapshots = affected.map((tab) => {
+      const snap = {
+        tab,
+        url: tab.controller.url,
+        viewport: tab.controller.currentViewport,
+        prevAcquired: tab.acquired,
+      };
+      tab.moving = true;
+      tab.controller.dispose();
+      return snap;
+    });
+    this.pendingReconnects.set(profileId, snapshots);
+
+    const status = this.browserHost.getStatus();
+    if (status.connected && status.capabilities?.persistentContexts === true) {
+      void this.reconnectEmbeddedProfileTabs(profileId);
+      return;
+    }
+
+    const graceMs = this.options.hostReconnectGraceMs ?? BROWSER_HOST_RECONNECT_GRACE_MS;
+    const timer = setTimeout(() => {
+      this.hostReconnectTimers.delete(profileId);
+      void this.fallbackEmbeddedProfileTabsToExternal(profileId);
+    }, graceMs);
+    timer.unref?.();
+    this.hostReconnectTimers.set(profileId, timer);
+  }
+
+  private async reconnectEmbeddedProfileTabs(profileId: string): Promise<void> {
+    const timer = this.hostReconnectTimers.get(profileId);
+    if (timer) {
+      clearTimeout(timer);
+      this.hostReconnectTimers.delete(profileId);
+    }
+    const snapshots = this.pendingReconnects.get(profileId);
+    this.pendingReconnects.delete(profileId);
+    if (!snapshots || snapshots.length === 0 || this.disposing) return;
+
+    const alive = snapshots.filter((s) => this.tabs.get(s.tab.id) === s.tab);
+    if (alive.length === 0) {
+      await this.profiles.releaseDisconnectedProfile(profileId);
+      return;
+    }
+
+    const lead = alive[0]!.tab;
+    const holderKind = this.contextHolderKind(alive.map((s) => s.tab));
+    try {
+      const proc = await this.profiles.reattachEmbeddedProfile(
+        profileId,
+        lead.ownerSessionId,
+        lead.projectCwd,
+        holderKind,
+      );
+      await this.restoreProfileTabsOnProcess(alive, proc);
+      this.publishTabsUpdated();
+    } catch {
+      this.pendingReconnects.set(profileId, alive);
+      await this.fallbackEmbeddedProfileTabsToExternal(profileId);
+    }
+  }
+
+  private async fallbackEmbeddedProfileTabsToExternal(profileId: string): Promise<void> {
+    const timer = this.hostReconnectTimers.get(profileId);
+    if (timer) {
+      clearTimeout(timer);
+      this.hostReconnectTimers.delete(profileId);
+    }
+    const snapshots = this.pendingReconnects.get(profileId);
+    this.pendingReconnects.delete(profileId);
+    if (!snapshots || snapshots.length === 0 || this.disposing) return;
+
+    const alive = snapshots.filter((s) => this.tabs.get(s.tab.id) === s.tab);
+    if (alive.length === 0) {
+      await this.profiles.releaseDisconnectedProfile(profileId);
+      return;
+    }
+
+    const lead = alive[0]!.tab;
+    const holderKind = this.contextHolderKind(alive.map((s) => s.tab));
+    try {
+      const proc = await this.profiles.fallbackProfileToExternal(
+        profileId,
+        lead.ownerSessionId,
+        lead.projectCwd,
+        holderKind,
+      );
+      await this.restoreProfileTabsOnProcess(alive, proc);
+      this.publishTabsUpdated();
+    } catch {
+      for (const { tab } of alive) {
+        tab.moving = false;
+        await this.closeTab(tab.id).catch(() => {});
+      }
+      await this.profiles.releaseDisconnectedProfile(profileId).catch(() => {});
+    }
+  }
+
+  private async restoreProfileTabsOnProcess(
+    snapshots: ReadonlyArray<{
+      readonly tab: ManagedTab;
+      readonly url: string;
+      readonly viewport: BrowserViewportSize;
+      readonly prevAcquired: AcquiredBrowserContext;
+    }>,
+    proc: {
+      readonly profileId: string;
+      readonly connection: CdpConnection;
+      readonly contextId: string;
+      readonly browserContextId?: string;
+      readonly host: "embedded" | "external";
+      readonly embedded: boolean;
+      readonly headed: boolean;
+      readonly storageHydrationScript?: string;
+      readonly pendingHydrationOrigins?: readonly string[];
+    },
+  ): Promise<void> {
+    for (const { tab, url, viewport, prevAcquired } of snapshots) {
+      if (this.tabs.get(tab.id) !== tab) continue;
+      const nextAcquired: AcquiredBrowserContext = {
+        ...prevAcquired,
+        contextKey: proc.contextId,
+        connection: proc.connection,
+        browserContextId: proc.browserContextId,
+        host: proc.host,
+        headed: proc.headed,
+        canOpenWindow: !proc.embedded && prevAcquired.canOpenWindow,
+        storageHydrationScript: proc.storageHydrationScript,
+        pendingHydrationOrigins: proc.pendingHydrationOrigins,
+      };
+      const page = await this.attachPage(tab.id, nextAcquired, tab.ownerSessionId);
+      await page.controller.applyViewport(viewport);
+      tab.acquired = nextAcquired;
+      tab.targetId = page.targetId;
+      tab.controller = page.controller;
+      tab.moving = false;
+      this.syncLease(tab);
+      await this.frameHub.moveTab(tab.id, {
+        targetId: page.targetId,
+        connection: proc.connection,
+        headed: proc.headed,
+        cdpSessionId: page.controller.cdpSessionId,
+      });
+      if (url && url !== "about:blank") {
+        await this.navigateManagedTab(tab, url, {
+          allowLoadError: tab.controlState === "manual",
+        });
+      }
+      this.frameHub.nudgeTabFrame(tab.id);
+    }
+  }
+
+  private async maybeClearSignInRequired(tab: ManagedTab): Promise<void> {
+    const profileId = tab.acquired.profileId;
+    if (
+      !profileId ||
+      tab.acquired.host !== "embedded" ||
+      !tab.acquired.connection.isConnected()
+    ) {
+      return;
+    }
+    const view = this.profiles
+      .listProfiles({ projectCwd: tab.projectCwd })
+      .find((p) => p.id === profileId);
+    if (!view?.signInRequired) return;
+    try {
+      const { cookies } = await tab.acquired.connection.send<{
+        cookies?: ReadonlyArray<unknown>;
+      }>(
+        "Storage.getCookies",
+        tab.acquired.browserContextId ? { browserContextId: tab.acquired.browserContextId } : {},
+      );
+      if (Array.isArray(cookies) && cookies.length > 0) {
+        this.profiles.clearSignInRequired(profileId);
+      }
+    } catch {
+      // ignore cookie probe errors
+    }
   }
 
   /**
@@ -2033,6 +2352,7 @@ export class BrowserService {
 
     this.parkWindow(tab);
     this.syncLease(tab);
+    void this.maybeClearSignInRequired(tab);
     this.publishTabsUpdated();
     this.publishWatchEvent({ kind: "resume", tabId });
     void this.options.attention?.()?.notifyChanged();
@@ -2388,6 +2708,8 @@ export class BrowserService {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
     this.tabs.delete(tabId);
+    this.tabCloseUnsubs.get(tabId)?.();
+    this.tabCloseUnsubs.delete(tabId);
 
     if (tab.pauseWaiter) {
       const w = tab.pauseWaiter;
@@ -2400,6 +2722,7 @@ export class BrowserService {
       if (originStorage) {
         this.profiles.recordOriginStorageCache(tab.acquired.profileId, originStorage);
       }
+      await this.maybeClearSignInRequired(tab);
     }
 
     await this.frameHub.unregisterTab(tabId);
@@ -2409,6 +2732,26 @@ export class BrowserService {
       await tab.acquired.connection
         .send("Target.closeTarget", { targetId: tab.targetId }, { timeoutMs: 2_000 })
         .catch(() => {});
+    }
+
+    // Cancel any pending reconnect grace period if this was the last tab of the profile.
+    const profileId = tab.acquired.profileId;
+    if (profileId && this.pendingReconnects.has(profileId)) {
+      const stillOpen = [...this.tabs.values()].some((t) => t.acquired.profileId === profileId);
+      if (!stillOpen) {
+        const timer = this.hostReconnectTimers.get(profileId);
+        if (timer) {
+          clearTimeout(timer);
+          this.hostReconnectTimers.delete(profileId);
+        }
+        this.pendingReconnects.delete(profileId);
+        this.contextToSession.delete(tab.acquired.contextKey);
+        this.lastHolderByContext.delete(tab.acquired.contextKey);
+        await this.profiles.releaseDisconnectedProfile(profileId);
+        this.publishTabsUpdated();
+        void this.options.attention?.()?.notifyChanged();
+        return;
+      }
     }
 
     // Release context/profile lease when no remaining tabs share this contextKey
@@ -2468,11 +2811,11 @@ export class BrowserService {
     return this.profiles.renameProfile(currentName, newName, projectCwd);
   }
 
-  clearProfile(nameOrId: string, projectCwd?: string): Promise<void> {
+  clearProfile(nameOrId: string, projectCwd?: string): Promise<ProfileClearResult> {
     return this.profiles.clearProfile(nameOrId, projectCwd);
   }
 
-  deleteProfile(nameOrId: string, projectCwd?: string): Promise<void> {
+  deleteProfile(nameOrId: string, projectCwd?: string): Promise<ProfileClearResult> {
     return this.profiles.deleteProfile(nameOrId, projectCwd);
   }
 
@@ -2498,12 +2841,30 @@ export class BrowserService {
     return this.profiles.restoreSnapshot(profileName, snapshotIdOrName, options);
   }
 
+  setProfileHostPreference(
+    nameOrId: string,
+    hostPreference: BrowserProfileHostPreference,
+    projectCwd?: string,
+  ): Promise<BrowserProfileView> {
+    return this.profiles.setProfileHostPreference(nameOrId, hostPreference, projectCwd);
+  }
+
   async dispose(): Promise<void> {
     this.disposing = true;
+    for (const timer of this.hostReconnectTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.hostReconnectTimers.clear();
+    this.pendingReconnects.clear();
+    for (const unsub of this.tabCloseUnsubs.values()) {
+      unsub();
+    }
+    this.tabCloseUnsubs.clear();
     this.unregisterAttention?.();
     this.unsubscribeActivity();
     this.unsubscribeSessions();
     this.unsubscribeUserApprovals();
+    this.unsubscribeHostStatus();
     this.siteApprovals.dispose();
     this.unsubscribeConfig();
     await this.closeAllTabs();

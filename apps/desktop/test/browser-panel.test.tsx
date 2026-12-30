@@ -59,6 +59,7 @@ describe("browser panel", () => {
         canHandBack
         profile="default"
         profileKind="Saved"
+        host="embedded"
         busy={null}
         onTakeover={() => {}}
         onResume={() => {}}
@@ -75,6 +76,7 @@ describe("browser panel", () => {
         canHandBack
         profile="work"
         profileKind="Saved"
+        host="embedded"
         busy={null}
         onTakeover={() => {}}
         onResume={() => {}}
@@ -82,7 +84,7 @@ describe("browser panel", () => {
     );
     expect(screen.getByText("work").textContent).toBe("work");
     expect(container.querySelector(".sr-only")?.textContent).toBe(
-      "browser.profileBadgeLabel: work (Saved)",
+      "browser.profileBadgeLabel: work (Saved) · browser.hostDetail.embedded",
     );
   });
 
@@ -98,6 +100,7 @@ describe("browser panel", () => {
         canHandBack
         profile="browser.temporaryEnvironment"
         profileKind="Temporary"
+        host="embedded"
         isolatedFromProfile={isolatedFromProfile}
         busy={null}
         onTakeover={() => {}}
@@ -118,6 +121,7 @@ describe("browser panel", () => {
         canHandBack
         profile="temporary"
         profileKind="Temporary"
+        host="embedded"
         isolatedFromProfile={isolatedFromProfile}
         busy={null}
         onTakeover={() => {}}

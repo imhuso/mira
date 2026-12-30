@@ -15,15 +15,36 @@ export interface CdpBridgeEvent {
   readonly sessionId?: string;
 }
 
+const PERSISTENT_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
+export function validatePersistentKey(raw: unknown): string {
+  if (typeof raw !== "string" || !PERSISTENT_KEY_RE.test(raw)) {
+    throw new Error("Invalid persistentKey: must match /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.");
+  }
+  return raw;
+}
+
+function persistentPartitionForKey(persistentKey: string): string {
+  return `persist:mira-browser-profile-${persistentKey}`;
+}
+
 interface ContextRecord {
   readonly browserContextId: string;
   readonly partition: string;
   readonly ses: Session;
   readonly ephemeral: boolean;
+  readonly persistentKey?: string;
+  proxyApplied: boolean;
+  proxyServer?: string;
   downloadBehavior: "allow" | "deny" | "default";
   downloadDir: string | null;
   downloadEvents: boolean;
-  downloadHooked: boolean;
+}
+
+interface SessionDownloadHook {
+  ctx: ContextRecord;
+  disposed: boolean;
+  readonly handler: (event: Electron.Event, item: Electron.DownloadItem) => void;
 }
 
 interface TargetRecord {
@@ -115,6 +136,7 @@ const SAME_SITE_TO_ELECTRON: Readonly<Record<string, "strict" | "lax" | "no_rest
  */
 export class ElectronCdpBridge {
   private readonly contexts = new Map<string, ContextRecord>();
+  private readonly sessionDownloadHooks = new Map<string, SessionDownloadHook>();
   private readonly targets = new Map<string, TargetRecord>();
   private readonly sessionToTarget = new Map<string, string>();
   private readonly childSessionToTarget = new Map<string, string>();
@@ -351,62 +373,89 @@ export class ElectronCdpBridge {
       partition,
       ses,
       ephemeral: false,
+      proxyApplied: false,
       downloadBehavior: "default",
       downloadDir: null,
       downloadEvents: false,
-      downloadHooked: false,
     };
     this.contexts.set(this.defaultContextId, rec);
     return rec;
   }
 
   private resolveContext(browserContextId: unknown): ContextRecord {
-    if (typeof browserContextId === "string" && browserContextId.length > 0) {
-      const found = this.contexts.get(browserContextId);
-      if (found) return found;
+    if (browserContextId === undefined || browserContextId === null || browserContextId === "") {
+      return this.getDefaultContext();
     }
-    return this.getDefaultContext();
+    if (typeof browserContextId !== "string") {
+      throw new Error("Invalid browserContextId: expected string.");
+    }
+    const found = this.contexts.get(browserContextId);
+    if (!found) {
+      throw new Error(`Unknown browserContextId: ${browserContextId}`);
+    }
+    return found;
   }
 
   private hookDownloads(ctx: ContextRecord): void {
-    if (ctx.downloadHooked) return;
-    ctx.downloadHooked = true;
-    ctx.ses.on("will-download", (_event, item) => {
-      if (ctx.downloadBehavior === "deny") {
-        item.cancel();
-        return;
-      }
-      const guid = randomUUID();
-      const rawName = item.getFilename();
-      const safeName = path.basename(rawName || "download");
-      const savePath = ctx.downloadDir ? path.join(ctx.downloadDir, safeName) : undefined;
-      if (savePath) {
-        item.setSavePath(savePath);
-      }
-      if (ctx.downloadEvents) {
-        this.options.emitEvent({
-          method: "Browser.downloadWillBegin",
-          params: {
-            guid,
-            suggestedFilename: safeName,
-            url: item.getURL(),
-          },
+    const existing = this.sessionDownloadHooks.get(ctx.partition);
+    if (existing) {
+      existing.ctx = ctx;
+      return;
+    }
+    const hook: SessionDownloadHook = {
+      ctx,
+      disposed: false,
+      handler: (_event, item) => {
+        if (hook.disposed || this.sessionDownloadHooks.get(ctx.partition) !== hook) return;
+        const active = hook.ctx;
+        if (active.downloadBehavior === "deny") {
+          item.cancel();
+          return;
+        }
+        const guid = randomUUID();
+        const rawName = item.getFilename();
+        const safeName = path.basename(rawName || "download");
+        const savePath = active.downloadDir ? path.join(active.downloadDir, safeName) : undefined;
+        if (savePath) {
+          item.setSavePath(savePath);
+        }
+        if (active.downloadEvents) {
+          this.options.emitEvent({
+            method: "Browser.downloadWillBegin",
+            params: {
+              guid,
+              suggestedFilename: safeName,
+              url: item.getURL(),
+            },
+          });
+        }
+        item.on("done", (_ev, state) => {
+          if (hook.disposed || hook.ctx !== active || !active.downloadEvents) return;
+          this.options.emitEvent({
+            method: "Browser.downloadProgress",
+            params: {
+              guid,
+              state: state === "completed" ? "completed" : "canceled",
+              filePath: savePath ?? item.getSavePath(),
+              totalBytes: item.getTotalBytes(),
+              receivedBytes: item.getReceivedBytes(),
+            },
+          });
         });
-      }
-      item.on("done", (_ev, state) => {
-        if (!ctx.downloadEvents) return;
-        this.options.emitEvent({
-          method: "Browser.downloadProgress",
-          params: {
-            guid,
-            state: state === "completed" ? "completed" : "canceled",
-            filePath: savePath ?? item.getSavePath(),
-            totalBytes: item.getTotalBytes(),
-            receivedBytes: item.getReceivedBytes(),
-          },
-        });
-      });
-    });
+      },
+    };
+    this.sessionDownloadHooks.set(ctx.partition, hook);
+    ctx.ses.on("will-download", hook.handler);
+  }
+
+  private unhookDownloads(ctx: ContextRecord): void {
+    const hook = this.sessionDownloadHooks.get(ctx.partition);
+    if (!hook || hook.ctx !== ctx) return;
+    hook.disposed = true;
+    this.sessionDownloadHooks.delete(ctx.partition);
+    if (typeof ctx.ses.removeListener === "function") {
+      ctx.ses.removeListener("will-download", hook.handler);
+    }
   }
 
   private attachViewToWindow(
@@ -548,26 +597,79 @@ export class ElectronCdpBridge {
     // 1. Browser-level Target.* shims
     if (method === "Target.createBrowserContext") {
       const browserContextId = `ctx_${randomUUID().slice(0, 12)}`;
-      const partition = `mira-ephemeral-${browserContextId}`;
-      const ses = session.fromPartition(partition, { cache: false });
-      if (typeof params.proxyServer === "string" && params.proxyServer.trim()) {
-        await ses.setProxy({
-          proxyRules: params.proxyServer.trim(),
-          proxyBypassRules:
-            typeof params.proxyBypassList === "string" ? params.proxyBypassList : "<-loopback>",
-        });
+      const hasPersistentKey = params.persistentKey !== undefined;
+      const persistentKey = hasPersistentKey
+        ? validatePersistentKey(params.persistentKey)
+        : undefined;
+      const proxyServer =
+        typeof params.proxyServer === "string" ? params.proxyServer.trim() : "";
+      const proxyBypassRules =
+        typeof params.proxyBypassList === "string" ? params.proxyBypassList : "<-loopback>";
+
+      if (persistentKey !== undefined && !proxyServer) {
+        throw new Error(
+          "Target.createBrowserContext with persistentKey requires a non-empty proxyServer.",
+        );
       }
+
+      const partition =
+        persistentKey !== undefined
+          ? persistentPartitionForKey(persistentKey)
+          : `mira-ephemeral-${browserContextId}`;
+      const ses =
+        persistentKey !== undefined
+          ? session.fromPartition(partition)
+          : session.fromPartition(partition, { cache: false });
+
+      let proxyApplied = false;
+      if (proxyServer) {
+        await ses.setProxy({
+          proxyRules: proxyServer,
+          proxyBypassRules,
+        });
+        proxyApplied = true;
+      }
+
       this.contexts.set(browserContextId, {
         browserContextId,
         partition,
         ses,
-        ephemeral: true,
+        ephemeral: persistentKey === undefined,
+        ...(persistentKey !== undefined ? { persistentKey } : {}),
+        proxyApplied,
+        ...(proxyServer ? { proxyServer } : {}),
         downloadBehavior: "default",
         downloadDir: null,
         downloadEvents: false,
-        downloadHooked: false,
       });
       return { browserContextId };
+    }
+
+    if (method === "Mira.clearPersistentContext") {
+      const persistentKey = validatePersistentKey(params.persistentKey);
+      const partition = persistentPartitionForKey(persistentKey);
+      for (const [ctxId, ctx] of [...this.contexts.entries()]) {
+        if (ctx.partition !== partition) continue;
+        for (const [tid, rec] of [...this.targets.entries()]) {
+          if (rec.browserContextId === ctxId) {
+            await this.closeTarget(tid);
+          }
+        }
+        this.unhookDownloads(ctx);
+        this.contexts.delete(ctxId);
+      }
+      const ses = session.fromPartition(partition);
+      await ses.clearStorageData();
+      if (typeof ses.clearCache === "function") {
+        await ses.clearCache();
+      }
+      if (typeof ses.clearAuthCache === "function") {
+        await ses.clearAuthCache();
+      }
+      if (typeof ses.flushStorageData === "function") {
+        ses.flushStorageData();
+      }
+      return { cleared: true };
     }
 
     if (method === "Target.disposeBrowserContext") {
@@ -582,6 +684,7 @@ export class ElectronCdpBridge {
       if (ctx.ephemeral) {
         await ctx.ses.clearStorageData().catch(() => {});
       }
+      this.unhookDownloads(ctx);
       this.contexts.delete(ctxId);
       return {};
     }
@@ -687,53 +790,90 @@ export class ElectronCdpBridge {
       const ctx = this.resolveContext(params.browserContextId);
       const list = await ctx.ses.cookies.get({});
       return {
-        cookies: list.map((c) => ({
-          name: c.name,
-          value: c.value,
-          domain: c.domain ?? "",
-          path: c.path ?? "/",
-          expires: typeof c.expirationDate === "number" ? c.expirationDate : -1,
-          httpOnly: Boolean(c.httpOnly),
-          secure: Boolean(c.secure),
-          ...(c.sameSite && SAME_SITE_TO_CDP[c.sameSite]
-            ? { sameSite: SAME_SITE_TO_CDP[c.sameSite] }
-            : {}),
-        })),
+        cookies: list.map((c) => {
+          const isSession =
+            typeof c.session === "boolean"
+              ? c.session
+              : typeof c.expirationDate !== "number" || c.expirationDate <= 0;
+          return {
+            name: c.name,
+            value: c.value,
+            domain: c.domain ?? "",
+            path: c.path ?? "/",
+            session: isSession,
+            ...(typeof c.hostOnly === "boolean" ? { hostOnly: c.hostOnly } : {}),
+            expires: isSession
+              ? -1
+              : typeof c.expirationDate === "number"
+                ? c.expirationDate
+                : -1,
+            httpOnly: Boolean(c.httpOnly),
+            secure: Boolean(c.secure),
+            ...(c.sameSite && SAME_SITE_TO_CDP[c.sameSite]
+              ? { sameSite: SAME_SITE_TO_CDP[c.sameSite] }
+              : {}),
+          };
+        }),
       };
     }
 
     if (!sessionId && method === "Storage.setCookies") {
       const ctx = this.resolveContext(params.browserContextId);
       const cookies = Array.isArray(params.cookies) ? params.cookies : [];
+      let applied = 0;
+      let failed = 0;
       for (const raw of cookies) {
-        if (!raw || typeof raw !== "object") continue;
+        if (!raw || typeof raw !== "object") {
+          failed++;
+          continue;
+        }
         const c = raw as Record<string, unknown>;
         const name = typeof c.name === "string" ? c.name : "";
         const value = typeof c.value === "string" ? c.value : "";
-        if (!name) continue;
-        const domain = typeof c.domain === "string" ? c.domain : undefined;
-        const cleanDom = (domain ?? "").replace(/^\./, "");
+        if (!name) {
+          failed++;
+          continue;
+        }
+        const rawDomain = typeof c.domain === "string" ? c.domain.trim() : "";
+        const cleanDom = rawDomain.replace(/^\./, "");
         const cookiePath = typeof c.path === "string" && c.path ? c.path : "/";
         const secure = Boolean(c.secure);
         const url =
-          typeof c.url === "string" && c.url
-            ? c.url
-            : `${secure ? "https" : "http"}://${cleanDom}${cookiePath}`;
+          typeof c.url === "string" && c.url.trim()
+            ? c.url.trim()
+            : cleanDom
+              ? `${secure ? "https" : "http"}://${cleanDom}${cookiePath}`
+              : "";
+        if (!url) {
+          failed++;
+          continue;
+        }
+        const explicitHostOnly = c.hostOnly === true;
+        // In CDP, a leading dot denotes a domain cookie; without it (or with hostOnly: true)
+        // omit `domain` so Electron keeps the cookie host-only.
+        const isDomainCookie = !explicitHostOnly && rawDomain.startsWith(".");
         const sameSite =
           typeof c.sameSite === "string" ? SAME_SITE_TO_ELECTRON[c.sameSite] : undefined;
-        await ctx.ses.cookies.set({
-          url,
-          name,
-          value,
-          ...(domain ? { domain } : {}),
-          path: cookiePath,
-          httpOnly: Boolean(c.httpOnly),
-          secure,
-          ...(sameSite ? { sameSite } : {}),
-          ...(typeof c.expires === "number" && c.expires > 0 ? { expirationDate: c.expires } : {}),
-        });
+        const isSession = c.session === true || typeof c.expires !== "number" || c.expires <= 0;
+        try {
+          await ctx.ses.cookies.set({
+            url,
+            name,
+            value,
+            ...(isDomainCookie ? { domain: rawDomain } : {}),
+            path: cookiePath,
+            httpOnly: Boolean(c.httpOnly),
+            secure,
+            ...(sameSite ? { sameSite } : {}),
+            ...(!isSession ? { expirationDate: c.expires as number } : {}),
+          });
+          applied++;
+        } catch {
+          // Isolate per-cookie failures without logging cookie values.
+          failed++;
+        }
       }
-      return {};
+      return { applied, failed };
     }
 
     if (
@@ -811,6 +951,9 @@ export class ElectronCdpBridge {
 
   private async createTarget(params: Record<string, unknown>): Promise<Record<string, unknown>> {
     const ctx = this.resolveContext(params.browserContextId);
+    if (ctx.persistentKey !== undefined && !ctx.proxyApplied) {
+      throw new Error("Refusing to create target in persistent context without an applied proxy.");
+    }
     const view = new WebContentsView({
       webPreferences: {
         session: ctx.ses,
@@ -1004,8 +1147,9 @@ export class ElectronCdpBridge {
     for (const [ctxId, ctx] of [...this.contexts.entries()]) {
       if (ctx.ephemeral) {
         await ctx.ses.clearStorageData().catch(() => {});
-        this.contexts.delete(ctxId);
       }
+      this.unhookDownloads(ctx);
+      this.contexts.delete(ctxId);
     }
   }
 
@@ -1014,6 +1158,13 @@ export class ElectronCdpBridge {
       this.destroyOverlay(owner);
     }
     await this.closeAllTargets();
+    for (const [partition, hook] of [...this.sessionDownloadHooks.entries()]) {
+      hook.disposed = true;
+      this.sessionDownloadHooks.delete(partition);
+      if (typeof hook.ctx.ses.removeListener === "function") {
+        hook.ctx.ses.removeListener("will-download", hook.handler);
+      }
+    }
     if (this.parkedWindow && !this.parkedWindow.isDestroyed()) {
       this.parkedWindow.destroy();
     }

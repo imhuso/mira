@@ -24,6 +24,7 @@ const PROFILES = ["admin", "buyer"].map((name) => ({
   createdAt: 0,
   lastUsedAt: 0,
   snapshotCount: 0,
+  hostPreference: "auto" as const,
 }));
 
 beforeAll(async () => {
