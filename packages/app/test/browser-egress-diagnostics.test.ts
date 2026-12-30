@@ -304,6 +304,198 @@ describe("BrowserPageController egress block diagnostics", () => {
     expect(byUrl.size).toBe(0);
     expect(byOrigin.size).toBe(0);
   });
+
+  it("derives loadError from real egress block records, preserves requested URL, and ignores subresource/iframe failures", async () => {
+    const { controller, conn, emit } = createController();
+    const sendMock = conn.send as ReturnType<typeof vi.fn>;
+    sendMock.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "Page.navigate") {
+        const targetUrl = String(params?.url ?? "");
+        if (targetUrl.includes("denied.example")) {
+          controller.recordEgressBlock({
+            url: "https://denied.example:443",
+            reason: "Denied by rule",
+            category: "rule_deny",
+          });
+          emit({
+            method: "Page.frameNavigated",
+            sessionId: "session-1",
+            params: { frame: { url: "chrome-error://chromewebdata/" } },
+          });
+          return { errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" };
+        }
+        if (targetUrl.includes("unknown-tunnel.example")) {
+          return { errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" };
+        }
+        if (targetUrl.includes("nxdomain.example")) {
+          return { errorText: "net::ERR_NAME_NOT_RESOLVED" };
+        }
+        if (targetUrl.includes("dns-proxy.example")) {
+          controller.recordEgressBlock({
+            url: "https://dns-proxy.example:443",
+            reason: "DNS failed",
+            category: "dns_error",
+          });
+          return { errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" };
+        }
+        if (targetUrl.includes("private.example")) {
+          controller.recordEgressBlock({
+            url: "https://private.example:443",
+            reason: "DNS rebinding blocked",
+            category: "public_to_private",
+          });
+          return { errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" };
+        }
+        if (targetUrl.includes("declined.example")) {
+          controller.recordEgressBlock({
+            url: "https://declined.example:443",
+            reason: "User declined",
+            category: "user_declined",
+          });
+          return { errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" };
+        }
+        emit({
+          method: "Network.responseReceived",
+          sessionId: "session-1",
+          params: {
+            requestId: "req-doc-ok",
+            type: "Document",
+            frameId: "target-1",
+            response: { status: 200, url: targetUrl },
+          },
+        });
+        emit({
+          method: "Page.frameNavigated",
+          sessionId: "session-1",
+          params: { frame: { url: targetUrl } },
+        });
+        emit({
+          method: "Page.loadEventFired",
+          sessionId: "session-1",
+          params: {},
+        });
+        return { frameId: "target-1" };
+      }
+      if (method === "Runtime.evaluate") {
+        return {
+          result: {
+            value: { url: "https://ok.example/page", title: "OK", text: "ok", items: [], iframes: [] },
+          },
+        };
+      }
+      return {};
+    });
+
+    // 1. rule_deny -> blocked_rule, preserves requested URL (not chrome-error://)
+    const deniedSnap = await controller.navigate("https://denied.example/path", {
+      allowLoadError: true,
+    });
+    expect(deniedSnap.url).toBe("https://denied.example/path");
+    expect(controller.url).toBe("https://denied.example/path");
+    expect(controller.loadError).toEqual({
+      code: "ERR_TUNNEL_CONNECTION_FAILED",
+      reason: "blocked_rule",
+    });
+
+    // 2. Same error code WITHOUT an egress block record must NOT guess blocked_* / declined
+    await controller.navigate("https://unknown-tunnel.example/", { allowLoadError: true });
+    expect(controller.loadError).toEqual({
+      code: "ERR_TUNNEL_CONNECTION_FAILED",
+      reason: "network",
+    });
+
+    // 3. DNS failure via egress block record and via native ERR_NAME_NOT_RESOLVED
+    await controller.navigate("https://dns-proxy.example/", { allowLoadError: true });
+    expect(controller.loadError).toEqual({
+      code: "ERR_TUNNEL_CONNECTION_FAILED",
+      reason: "dns",
+    });
+    await controller.navigate("https://nxdomain.example/", { allowLoadError: true });
+    expect(controller.loadError).toEqual({
+      code: "ERR_NAME_NOT_RESOLVED",
+      reason: "dns",
+    });
+
+    // 4. private/rebinding & declined from real records
+    await controller.navigate("https://private.example/", { allowLoadError: true });
+    expect(controller.loadError).toEqual({
+      code: "ERR_TUNNEL_CONNECTION_FAILED",
+      reason: "blocked_private",
+    });
+    await controller.navigate("https://declined.example/", { allowLoadError: true });
+    expect(controller.loadError).toEqual({
+      code: "ERR_TUNNEL_CONNECTION_FAILED",
+      reason: "declined",
+    });
+
+    // 5. Agent mode (allowLoadError omitted/false) still throws
+    await expect(controller.navigate("https://denied.example/agent")).rejects.toThrow(
+      /Navigation to "https:\/\/denied\.example\/agent" failed: net::ERR_TUNNEL_CONNECTION_FAILED/,
+    );
+    expect(controller.url).toBe("https://denied.example/agent");
+    expect(controller.loadError).toEqual({
+      code: "ERR_TUNNEL_CONNECTION_FAILED",
+      reason: "blocked_rule",
+    });
+
+    // 6. Next successful navigation clears loadError
+    const okSnap = await controller.navigate("https://ok.example/page", { allowLoadError: true });
+    expect(okSnap.url).toBe("https://ok.example/page");
+    expect(controller.loadError).toBeUndefined();
+
+    // 7. Subresource & child-iframe failures do NOT set loadError
+    controller.recordEgressBlock({
+      url: "https://sub.example:443",
+      reason: "Blocked subresource",
+      category: "rule_deny",
+    });
+    emit({
+      method: "Network.requestWillBeSent",
+      sessionId: "session-1",
+      params: {
+        requestId: "req-img",
+        type: "Image",
+        frameId: "target-1",
+        request: { method: "GET", url: "https://sub.example/a.png" },
+      },
+    });
+    emit({
+      method: "Network.loadingFailed",
+      sessionId: "session-1",
+      params: { requestId: "req-img", type: "Image", errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" },
+    });
+    emit({
+      method: "Network.requestWillBeSent",
+      sessionId: "session-1",
+      params: {
+        requestId: "req-iframe",
+        type: "Document",
+        frameId: "child-frame-2",
+        request: { method: "GET", url: "https://sub.example/frame" },
+      },
+    });
+    emit({
+      method: "Network.loadingFailed",
+      sessionId: "session-1",
+      params: { requestId: "req-iframe", type: "Document", errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" },
+    });
+    expect(controller.loadError).toBeUndefined();
+
+    // 8. Real HTTP 403 from upstream (no egress block) does NOT set loadError
+    emit({
+      method: "Network.responseReceived",
+      sessionId: "session-1",
+      params: {
+        requestId: "req-upstream-403",
+        type: "Document",
+        frameId: "target-1",
+        response: { status: 403, url: "https://ok.example/protected" },
+      },
+    });
+    expect(controller.loadError).toBeUndefined();
+
+    controller.dispose();
+  });
 });
 
 describe("browser-tool diagnostics formatting", () => {

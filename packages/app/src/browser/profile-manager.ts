@@ -1184,6 +1184,7 @@ export class ProfileManager {
       if (conflictPolicy === "fork") {
         return this.acquireForkContext({
           sourceProfileName: meta.name,
+          holderKind: input.holderKind,
           sessionId: input.sessionId,
           projectCwd: input.projectCwd,
         });

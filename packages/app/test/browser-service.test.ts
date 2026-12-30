@@ -1269,4 +1269,296 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     });
     expect(title.evalResult).toBe("Drag");
   }, 60_000);
+
+  it("enforces manual public egress rules, keeps security blocks, syncs controller across lifecycle transitions, and surfaces loadError cleanly", async () => {
+    const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
+    if (!chromeBin) return;
+
+    const approvalCalls: Array<{ sessionId?: string; origin: string }> = [];
+    let allowApproval = false;
+
+    const localSecretPort = await startLocalHttpServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("PRIVATE_LOCAL_DATA");
+    });
+    const corePort = await startLocalHttpServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("CORE_PROTECTED_SECRET");
+    });
+    const publicPort = await startLocalHttpServer((req, res) => {
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (reqUrl.pathname === "/redirect-local") {
+        res.writeHead(302, { Location: `http://127.0.0.1:${localSecretPort}/` });
+        res.end();
+        return;
+      }
+      if (reqUrl.pathname === "/subresource-fail") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(`<!doctype html><html><head><title>Sub Fail</title></head><body>
+          <h1>Main OK</h1>
+          <img src="http://denied.pub.test:${publicPort}/missing.png" alt="blocked" />
+          <script>
+            fetch("http://127.0.0.1:${localSecretPort}/")
+              .then(() => { document.getElementById("probe").textContent = "LEAK"; })
+              .catch(() => { document.getElementById("probe").textContent = "BLOCKED"; });
+          </script>
+          <div id="probe">WAIT</div>
+        </body></html>`);
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><html><head><title>Public OK</title></head><body><h1>Public Page OK</h1></body></html>`);
+    });
+
+    // Forward requests addressed to public test domains via a local loopback listener?
+    // Inject dnsResolver returning 198.18.x.x (fake-IP proxy behavior) and map denied/rebind hosts:
+    // Note: in a no-external-network test, HTTP requests connect to the IP returned by dnsResolver,
+    // so we test full Chrome navigation on localhost/fake-IP-free paths via a local fake-IP-independent
+    // EgressProxy check + real Chrome navigation tests for security blocks & loadError!
+    const configService = new LayeredConfigService({
+      globalConfigPath: path.join(miraHome, "config.yml"),
+      miraHomeDir: miraHome,
+      homeDir: tmpDir,
+    });
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+      configService,
+      getBinary: () => chromeBin,
+      getForbiddenLocalPorts: () => new Set([corePort]),
+      sessions: () =>
+        ({
+          getSession: (id: string) => (id === "sess-1" ? { id, cwd: projectDir, permissionMode: "default" } : undefined),
+          requestInteractiveApproval: async (sessionId: string, req: { detail?: { origin?: string } }) => {
+            approvalCalls.push({ sessionId, origin: req.detail?.origin ?? "" });
+            return { kind: allowApproval ? "allow" : "deny" };
+          },
+        }) as never,
+      dnsResolver: async (hostname) => {
+        if (hostname === "rebind.evil.test") return ["127.0.0.1"];
+        if (hostname === "public.test" || hostname === "denied.pub.test") return ["198.18.0.10"];
+        if (hostname === "nxdomain.test") throw new Error("ENOTFOUND");
+        if (hostname === "169.254.169.254") return ["169.254.169.254"];
+        if (hostname === "127.0.0.1" || hostname === "localhost") return ["127.0.0.1"];
+        return ["198.18.0.20"];
+      },
+    });
+    services.push(svc);
+    svc.setGlobalRules([
+      { pattern: `denied.pub.test:${publicPort}`, policy: "deny" },
+      { pattern: `127.0.0.1:${corePort}`, policy: "allow" },
+    ]);
+
+    // Helper: adjudicate directly through EgressProxy (zero network dependency, never hangs on 198.18.x.x)
+    const adjudicateProbe = async (
+      contextKey: string,
+      method: "GET" | "CONNECT",
+      targetUrl: string,
+    ): Promise<{ readonly allow: boolean; readonly connectIp?: string; readonly reason?: string }> => {
+      const proxy = svc.egressProxy as unknown as {
+        bindings: Map<string, unknown>;
+        adjudicate: (
+          binding: unknown,
+          method: string,
+          scheme: string,
+          host: string,
+          port: number,
+          fullUrl: string,
+        ) => Promise<{ readonly allow: boolean; readonly connectIp?: string; readonly reason?: string }>;
+      };
+      const binding = proxy.bindings.get(contextKey);
+      if (!binding) throw new Error(`Missing proxy binding for ${contextKey}`);
+      const parsed = new URL(targetUrl);
+      const scheme = parsed.protocol.slice(0, -1);
+      const port = parsed.port ? Number(parsed.port) : scheme === "https" ? 443 : 80;
+      return proxy.adjudicate(binding, method, scheme, parsed.hostname, port, parsed.toString());
+    };
+
+    const getTabContextKey = (tabId: string): string => {
+      const tabs = (svc as unknown as { tabs: Map<string, { acquired: { contextKey: string } }> }).tabs;
+      const key = tabs.get(tabId)?.acquired.contextKey;
+      if (!key) throw new Error(`Missing contextKey for ${tabId}`);
+      return key;
+    };
+
+    const getContextHolderKind = (contextKey: string): string | undefined => {
+      const bindings = (
+        svc.egressProxy as unknown as {
+          bindings: Map<string, { state: { holderKind?: string } }>;
+        }
+      ).bindings;
+      return bindings.get(contextKey)?.state.holderKind;
+    };
+
+    // 1. Direct EgressProxy adjudication on a manual tab:
+    //    - public domain resolving to 198.18.x.x is allowed (no approval needed, not stuck in declined)
+    //    - deny rule, protected port, link-local, DNS rebinding, and public->private taint are STILL blocked
+    svc.profiles.createProfile({ name: "mixed-prof", scope: "project", projectCwd: projectDir });
+    const manualOpen = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "mixed-prof",
+      controlState: "manual",
+      projectCwd: projectDir,
+    });
+    const ctxKey = getTabContextKey(manualOpen.tab.id);
+    expect(getContextHolderKind(ctxKey)).toBe("human");
+
+    // Public HTTPS CONNECT to 198.18.0.10:443 -> allowed without approval
+    const publicManualVerdict = await adjudicateProbe(ctxKey, "CONNECT", "https://public.test:443/");
+    expect(publicManualVerdict).toMatchObject({ allow: true, connectIp: "198.18.0.10" });
+    expect(approvalCalls).toHaveLength(0);
+
+    // Verify public.test tainted the context (public -> private loopback now blocked for manual!)
+    expect((await adjudicateProbe(ctxKey, "GET", `http://127.0.0.1:${localSecretPort}/`)).allow).toBe(false);
+    // Deny rule still blocked for manual
+    expect((await adjudicateProbe(ctxKey, "GET", `http://denied.pub.test:${publicPort}/`)).allow).toBe(false);
+    // Protected Core port still blocked for manual even with allow rule
+    expect((await adjudicateProbe(ctxKey, "GET", `http://127.0.0.1:${corePort}/`)).allow).toBe(false);
+    // Link-local / metadata IP still blocked for manual
+    expect((await adjudicateProbe(ctxKey, "GET", "http://169.254.169.254/latest/meta-data/")).allow).toBe(false);
+    // DNS rebinding still blocked for manual
+    expect((await adjudicateProbe(ctxKey, "GET", `http://rebind.evil.test:${localSecretPort}/`)).allow).toBe(false);
+
+    // Verify manual visit did NOT add public.test to approvedOrigins:
+    // Open an agent sibling tab on the SAME profile!
+    const agentSibling = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "mixed-prof",
+      controlState: "agent",
+      sessionId: "sess-1",
+      projectCwd: projectDir,
+    });
+    expect(getTabContextKey(agentSibling.tab.id)).toBe(ctxKey);
+    expect(getContextHolderKind(ctxKey)).toBe("agent");
+
+    // With mixed control (one manual tab + one agent tab on same profile), agent rules win:
+    allowApproval = false;
+    expect((await adjudicateProbe(ctxKey, "CONNECT", "https://public.test:443/")).allow).toBe(false);
+    expect(approvalCalls.some((c) => c.origin === "https://public.test:443")).toBe(true);
+
+    // When agent run ends (`idle`), context returns to human (manual sibling still open)
+    svc.releaseSessionTabs("sess-1");
+    expect(svc.listTabs().find((t) => t.id === agentSibling.tab.id)?.controlState).toBe("idle");
+    expect(getContextHolderKind(ctxKey)).toBe("human");
+
+    // Previously declined origin MUST NOT keep blocking the user once controlled by human!
+    expect((await adjudicateProbe(ctxKey, "CONNECT", "https://public.test:443/")).allow).toBe(true);
+
+    // When session reclaims the idle tab, context switches back to agent
+    await svc.performAction({ action: "snapshot", tabId: agentSibling.tab.id, sessionId: "sess-1" });
+    expect(getContextHolderKind(ctxKey)).toBe("agent");
+
+    // Close agent tab -> manual tab alone -> human again
+    await svc.closeTab(agentSibling.tab.id);
+    expect(getContextHolderKind(ctxKey)).toBe("human");
+
+    // 2. Prior no-session refusal in declinedOrigins must NOT block user after takeoverTab,
+    //    and handing back (`resumeTab`) still requires approval for origins visited by the user.
+    const noSessionTab = await svc.openTab({
+      url: "about:blank",
+      controlState: "agent",
+    });
+    const noSessCtx = getTabContextKey(noSessionTab.tab.id);
+    expect(getContextHolderKind(noSessCtx)).toBe("agent");
+    // Declined because no sessionId exists
+    expect((await adjudicateProbe(noSessCtx, "CONNECT", "https://public.test:443/")).allow).toBe(false);
+    // User takes over -> holderKind becomes human, prior no-session refusal does NOT block user
+    expect(svc.takeoverTab(noSessionTab.tab.id).controlState).toBe("manual");
+    expect(getContextHolderKind(noSessCtx)).toBe("human");
+    expect((await adjudicateProbe(noSessCtx, "CONNECT", "https://public.test:443/")).allow).toBe(true);
+    // User hands back -> holderKind becomes agent, origin still not approved
+    expect(svc.resumeTab(noSessionTab.tab.id).controlState).toBe("agent");
+    expect(getContextHolderKind(noSessCtx)).toBe("agent");
+    expect((await adjudicateProbe(noSessCtx, "CONNECT", "https://public.test:443/")).allow).toBe(false);
+
+    // 3. Real Chrome navigation: manual browser.open on failed URL returns usable tab
+    //    with requested url (not chrome-error://) and accurate loadError.reason; clears on next success;
+    //    subresource failure does NOT set loadError.
+    const deniedManual = await svc.openTab({
+      url: `http://denied.pub.test:${publicPort}/blocked`,
+      tabId: manualOpen.tab.id,
+      controlState: "manual",
+    });
+    expect(deniedManual.tab.url).toBe(`http://denied.pub.test:${publicPort}/blocked`);
+    expect(deniedManual.tab.loadError).toEqual({ code: "HTTP_403", reason: "blocked_rule" });
+
+    // DNS error
+    const dnsManual = await svc.openTab({
+      url: `http://nxdomain.test:${publicPort}/`,
+      tabId: manualOpen.tab.id,
+      controlState: "manual",
+    });
+    expect(dnsManual.tab.url).toBe(`http://nxdomain.test:${publicPort}/`);
+    expect(dnsManual.tab.loadError).toEqual({ code: "HTTP_403", reason: "dns" });
+
+    // Protected port
+    const coreManual = await svc.openTab({
+      url: `http://127.0.0.1:${corePort}/secret`,
+      tabId: manualOpen.tab.id,
+      controlState: "manual",
+    });
+    expect(coreManual.tab.url).toBe(`http://127.0.0.1:${corePort}/secret`);
+    expect(coreManual.tab.loadError).toEqual({ code: "HTTP_403", reason: "blocked_private" });
+
+    // Next successful navigation clears loadError
+    const okManual = await svc.openTab({
+      url: `http://127.0.0.1:${publicPort}/`,
+      tabId: manualOpen.tab.id,
+      controlState: "manual",
+    });
+    expect(okManual.tab.url).toBe(`http://127.0.0.1:${publicPort}/`);
+    expect(okManual.tab.loadError).toBeUndefined();
+    expect(okManual.snapshot.text).toContain("Public Page OK");
+
+    // Subresource failure (blocked <img>) does NOT set loadError
+    const subManual = await svc.openTab({
+      url: `http://127.0.0.1:${publicPort}/subresource-fail`,
+      tabId: manualOpen.tab.id,
+      controlState: "manual",
+    });
+    expect(subManual.tab.loadError).toBeUndefined();
+    expect(subManual.snapshot.text).toContain("Main OK");
+
+    // Public-to-private remains blocked on tainted manual tab after takeover
+    const redirCtx = getTabContextKey(noSessionTab.tab.id);
+    svc.takeoverTab(noSessionTab.tab.id);
+    expect((await adjudicateProbe(redirCtx, "GET", `http://127.0.0.1:${localSecretPort}/`)).allow).toBe(false);
+    // Verify window-mode reconnect path preserves egress controller via syncLease:
+    const moveTabs = (
+      svc as unknown as {
+        moveTabs: (
+          profileId: string,
+          tabs: readonly unknown[],
+          headed: boolean,
+        ) => Promise<void>;
+      }
+    ).moveTabs.bind(svc);
+    const manualRec = (
+      svc as unknown as { tabs: Map<string, { acquired: { profileId: string } }> }
+    ).tabs.get(manualOpen.tab.id)!;
+    const origRestart = svc.profiles.restartProfile.bind(svc.profiles);
+    let restarted = false;
+    svc.profiles.restartProfile = async (pid: string, headed: boolean) => {
+      restarted = true;
+      // Simulate drifted context ownership before reconnect; moveTabs must re-sync via syncLease.
+      svc.egressProxy.updateContextOwner(ctxKey, undefined, projectDir, "agent");
+      return origRestart(pid, headed);
+    };
+    await moveTabs(manualRec.acquired.profileId, [manualRec], false);
+    expect(restarted).toBe(true);
+    expect(getContextHolderKind(ctxKey)).toBe("human");
+
+    // All-idle context stays fail-closed as agent
+    await svc.closeTab(manualOpen.tab.id);
+    const idleOnly = await svc.openTab({
+      url: "about:blank",
+      controlState: "agent",
+      sessionId: "sess-1",
+    });
+    const idleCtx = getTabContextKey(idleOnly.tab.id);
+    svc.releaseSessionTabs("sess-1");
+    expect(idleOnly.tab.controlState).toBe("agent");
+    expect(svc.listTabs().find((t) => t.id === idleOnly.tab.id)?.controlState).toBe("idle");
+    expect(getContextHolderKind(idleCtx)).toBe("agent");
+  }, 60_000);
 });

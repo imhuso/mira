@@ -731,6 +731,7 @@ export class BrowserService {
       viewport: tab.controller.currentViewport,
       viewportMode: tab.viewportMode ?? "auto",
       loading: tab.controller.isLoading,
+      ...(tab.controller.loadError ? { loadError: tab.controller.loadError } : {}),
       ...(tab.activeStep ? { activeStep: tab.activeStep } : {}),
       screencastActive: this.frameHub.isScreencastActive(tab.id),
       viewerCount: this.frameHub.getViewerCount(tab.id),
@@ -802,7 +803,39 @@ export class BrowserService {
     void this.options.attention?.()?.notifyChanged();
   }
 
+  /**
+   * Synchronizes the EgressProxy context controller with the tabs sharing `contextKey`.
+   * If any sibling tab is agent-controlled (`agent` or `paused_auth`), agent rules apply;
+   * otherwise `manual` tabs use `human`, and all-`idle` contexts stay fail-closed as `agent`.
+   */
+  private syncEgressContext(contextKey: string): void {
+    const siblings = [...this.tabs.values()].filter(
+      (t) => t.acquired.contextKey === contextKey,
+    );
+    if (siblings.length === 0) return;
+    const controlling =
+      siblings.find(
+        (t) => t.controlState === "agent" || t.controlState === "paused_auth",
+      ) ??
+      siblings.find((t) => t.controlState === "manual") ??
+      siblings[0]!;
+    const holderKind: "agent" | "human" =
+      controlling.controlState === "manual" ? "human" : "agent";
+    this.egressProxy.updateContextOwner(
+      contextKey,
+      controlling.ownerSessionId,
+      controlling.projectCwd,
+      holderKind,
+    );
+    if (controlling.ownerSessionId) {
+      this.contextToSession.set(contextKey, controlling.ownerSessionId);
+    } else {
+      this.contextToSession.delete(contextKey);
+    }
+  }
+
   private syncLease(tab: ManagedTab): void {
+    this.syncEgressContext(tab.acquired.contextKey);
     const profileId = tab.acquired.profileId;
     if (!profileId) return;
     const driven = [...this.tabs.values()].some(
@@ -873,13 +906,18 @@ export class BrowserService {
         tab.controller = page.controller;
         tab.revealed = false;
         tab.moving = false;
+        this.syncLease(tab);
         await this.frameHub.moveTab(tab.id, {
           targetId: page.targetId,
           connection,
           headed,
           cdpSessionId: page.controller.cdpSessionId,
         });
-        if (url !== "about:blank") await this.navigateManagedTab(tab, url);
+        if (url !== "about:blank") {
+          await this.navigateManagedTab(tab, url, {
+            allowLoadError: tab.controlState === "manual",
+          });
+        }
         this.frameHub.nudgeTabFrame(tab.id);
         if (tab.pauseWaiter?.untilChallengeCleared && !tab.controller.challengeActive) {
           this.resumeTab(tab.id);
@@ -915,8 +953,12 @@ export class BrowserService {
     if (profileId && !this.profiles.reacquireLease(profileId, sessionId, tab.projectCwd)) {
       return false;
     }
+    if (!tab.ownerSessionId) {
+      tab.ownerSessionId = sessionId;
+    }
     this.contextToSession.set(tab.acquired.contextKey, sessionId);
     tab.controlState = "agent";
+    this.syncLease(tab);
     this.publishTabsUpdated();
     return true;
   }
@@ -1104,7 +1146,11 @@ export class BrowserService {
     }
   }
 
-  private async navigateManagedTab(tab: ManagedTab, targetUrl: string): Promise<PageSnapshotOutput> {
+  private async navigateManagedTab(
+    tab: ManagedTab,
+    targetUrl: string,
+    options?: { readonly allowLoadError?: boolean },
+  ): Promise<PageSnapshotOutput> {
     const ctxKey = tab.acquired.contextKey;
     this.egressProxy.activateContextNavigation(ctxKey);
     if (this.isExplicitLocalTargetUrl(targetUrl)) {
@@ -1125,7 +1171,7 @@ export class BrowserService {
         this.egressProxy.resetContextTaint(ctxKey);
       }
     }
-    return tab.controller.navigate(targetUrl);
+    return tab.controller.navigate(targetUrl, options);
   }
 
   async openTab(input: {
@@ -1146,17 +1192,23 @@ export class BrowserService {
 
     const projectCwd = this.resolveProjectCwd(input.sessionId, input.projectCwd);
     const rootSessionId = this.resolveRootSessionId(input.sessionId);
+    const effectiveControlState: BrowserTabControlState =
+      input.controlState ?? (input.sessionId ? "agent" : "manual");
 
     // Reuse existing tab if explicitly specified or owned by the same subagent with matching profile
     if (input.tabId && this.tabs.has(input.tabId)) {
       const existing = this.resolveTargetTabForSession(
         input.tabId,
         input.sessionId,
-        input.controlState === "agent",
+        effectiveControlState === "agent",
       );
-      if (input.controlState === "agent") this.assertNotWaitingForUser(existing);
-      let snapshot = await this.navigateManagedTab(existing, url);
-      if (input.controlState === "agent" && existing.controller.challengeActive) {
+      if (effectiveControlState === "agent") this.assertNotWaitingForUser(existing);
+      this.syncLease(existing);
+      let snapshot = await this.navigateManagedTab(existing, url, {
+        allowLoadError:
+          existing.controlState === "manual" || effectiveControlState === "manual",
+      });
+      if (effectiveControlState === "agent" && existing.controller.challengeActive) {
         snapshot = (await this.passChallenge(existing)).snapshot;
       }
       existing.activeStep = undefined;
@@ -1230,7 +1282,7 @@ export class BrowserService {
     } else {
       acquired = await this.profiles.acquireContext({
         profileSpec: input.profileSpec,
-        holderKind: input.controlState === "manual" ? "human" : "agent",
+        holderKind: effectiveControlState === "manual" ? "human" : "agent",
         holderId: input.sessionId ?? "manual",
         sessionId: input.sessionId,
         projectCwd,
@@ -1256,7 +1308,7 @@ export class BrowserService {
         acquired,
         controller,
         externalCdp,
-        controlState: input.controlState ?? (input.sessionId ? "agent" : "manual"),
+        controlState: effectiveControlState,
         ...(input.sessionId ? { ownerSessionId: input.sessionId } : {}),
         ...(rootSessionId ? { rootSessionId } : {}),
         ...(projectCwd ? { projectCwd } : {}),
@@ -1284,7 +1336,9 @@ export class BrowserService {
 
       this.publishTabsUpdated();
       if (replacedTabId) await this.closeTab(replacedTabId);
-      let snapshot = await this.navigateManagedTab(managed, url);
+      let snapshot = await this.navigateManagedTab(managed, url, {
+        allowLoadError: managed.controlState === "manual",
+      });
       if (managed.controlState === "agent" && managed.controller.challengeActive) {
         snapshot = (await this.passChallenge(managed)).snapshot;
       }
@@ -1442,9 +1496,7 @@ export class BrowserService {
       tab.controller = page.controller;
       tab.moving = false;
       this.contextToSession.delete(prevAcquired.contextKey);
-      if (tab.ownerSessionId) {
-        this.contextToSession.set(nextAcquired.contextKey, tab.ownerSessionId);
-      }
+      this.syncLease(tab);
       await this.frameHub.moveTab(tabId, {
         targetId: page.targetId,
         connection: nextAcquired.connection,
@@ -1452,7 +1504,9 @@ export class BrowserService {
         cdpSessionId: page.controller.cdpSessionId,
       });
       if (prevUrl && prevUrl !== "about:blank") {
-        await this.navigateManagedTab(tab, prevUrl);
+        await this.navigateManagedTab(tab, prevUrl, {
+          allowLoadError: tab.controlState === "manual",
+        });
       }
       this.frameHub.nudgeTabFrame(tabId);
       await prevAcquired.release().catch(() => {});
@@ -1515,7 +1569,8 @@ export class BrowserService {
         throw new Error("Browser open requires an http:// or https:// URL.");
       }
       // An unreachable page still leaves a usable tab: the user can retry or go elsewhere.
-      await this.navigateManagedTab(tab, url).catch((err: unknown) => {
+      this.syncLease(tab);
+      await this.navigateManagedTab(tab, url, { allowLoadError: true }).catch((err: unknown) => {
         console.warn("[browser] sign-in page failed to load:", err);
       });
       tab.activeStep = undefined;

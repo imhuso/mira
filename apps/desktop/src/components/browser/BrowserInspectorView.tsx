@@ -1,6 +1,5 @@
 import { copyText } from "../../lib/clipboard.ts";
 import type {
-  BrowserDomHighlightBox,
   BrowserFrameHeader,
   BrowserInputEvent,
   BrowserSelectionResult,
@@ -15,7 +14,6 @@ import {
   Download,
   ExternalLink,
   Globe,
-  Hand,
   Loader2,
   Lock,
   Maximize2,
@@ -23,12 +21,10 @@ import {
   Minimize2,
   Monitor,
   MousePointer2,
-  Play,
   Plus,
   RefreshCw,
   ShieldAlert,
   Smartphone,
-  Square,
   Tablet,
   X,
 } from "lucide-react";
@@ -58,9 +54,12 @@ import { usePresence } from "../../lib/use-ui-motion.ts";
 import { useBrowserStore } from "../../store/browser-store.ts";
 import { useProjectsStore } from "../../store/projects-store.ts";
 import { getCoreClient, useSessionStore } from "../../store/session-store.ts";
+import { useSettingsStore } from "../../store/settings-store.ts";
 import { toast } from "../../store/toast-store.ts";
 import { Button } from "../ui/button.tsx";
-import { BrowserActivityOverlay } from "./BrowserActivityOverlay.tsx";
+import { BrowserAgentActivity } from "./BrowserAgentActivity.tsx";
+import { BrowserControlBar } from "./BrowserControlBar.tsx";
+import { BrowserLoadError } from "./BrowserLoadError.tsx";
 import { BrowserStartPage } from "./BrowserStartPage.tsx";
 import {
   ContextMenu,
@@ -91,7 +90,7 @@ const BROWSER_CONTROL_COMMANDS = [
 ] as const;
 
 const DESKTOP_SHELL_SHORTCUT_KEYS = new Set(["w", "q", ",", "h", "m"]);
-const CURSOR_EFFECT_HOLD_MS = 1900;
+const MAX_RECENT_SITES = 6;
 const FRAME_HEADER_DECODER = new TextDecoder();
 const CONTEXT_KIND_LABEL_KEY: Record<BrowserTabView["contextKind"], string> = {
   ephemeral: "browser.contextKind.ephemeral",
@@ -151,7 +150,6 @@ export function BrowserInspectorView({
 
   const tabs = useBrowserStore((s) => s.tabs);
   const selectedTabId = useBrowserStore((s) => s.selectedTabId);
-  const cursorsByTab = useBrowserStore((s) => s.cursorsByTab);
   const profiles = useBrowserStore((s) => s.profiles);
   const unreadActivityTabIds = useBrowserStore((s) => s.unreadActivityTabIds);
   const selectTab = useBrowserStore((s) => s.selectTab);
@@ -178,8 +176,6 @@ export function BrowserInspectorView({
     () => tabs.find((x) => x.id === selectedTabId) ?? tabs[tabs.length - 1],
     [tabs, selectedTabId],
   );
-  const activeCursor = activeTab ? cursorsByTab[activeTab.id] : undefined;
-
   const [poppedOut, setPoppedOut] = useState(false);
   const [nativePopoutOpen, setNativePopoutOpen] = useState(false);
   const { mounted: popMounted, closing: popClosing } = usePresence(poppedOut, 160);
@@ -193,10 +189,8 @@ export function BrowserInspectorView({
   const [deviceDpr, setDeviceDpr] = useState(() =>
     typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
   );
-  const [effectHeld, setEffectAlive] = useState(false);
-  const effectAlive = effectHeld && activeTab?.controlState !== "idle";
-  const [lastSpotlightBox, setLastSpotlightBox] = useState<BrowserDomHighlightBox | null>(null);
-  const [pointer, setPointer] = useState<{ readonly x: number; readonly y: number } | null>(null);
+  const [effectAlive, setEffectAlive] = useState(false);
+  const startInputRef = useRef<HTMLInputElement | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const frameCacheCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -273,11 +267,8 @@ export function BrowserInspectorView({
     }
   }, [activeTab, urlEditing]);
 
-  // Clear spotlight and stale frame state when switching tabs
+  // Clear stale frame state when switching tabs
   useEffect(() => {
-    setLastSpotlightBox(null);
-    setPointer(null);
-    setEffectAlive(false);
     setHasFrame(false);
     setFrameMeta(null);
     lastViewportSyncKeyRef.current = null;
@@ -285,22 +276,6 @@ export function BrowserInspectorView({
       canvasRef.current.style.cursor = "";
     }
   }, [activeTab?.id]);
-
-  // Track incoming agent steps and keep the target highlight alive for CURSOR_EFFECT_HOLD_MS
-  useEffect(() => {
-    if (!activeCursor) return;
-    setEffectAlive(true);
-    if (activeCursor.box) {
-      setLastSpotlightBox(activeCursor.box);
-    }
-    if (activeCursor.x !== undefined && activeCursor.y !== undefined) {
-      setPointer({ x: activeCursor.x, y: activeCursor.y });
-    }
-    const timer = setTimeout(() => {
-      setEffectAlive(false);
-    }, CURSOR_EFFECT_HOLD_MS);
-    return () => clearTimeout(timer);
-  }, [activeCursor]);
 
   // Repaint cached latest JPEG frame onto the mounted <canvas> when toggling sidebar <-> pop-out modal.
   // The cache belongs to one tab only: never paint another tab's pixels while the new stream connects.
@@ -599,27 +574,28 @@ export function BrowserInspectorView({
     return { left, top, width, height, scale, devW, devH };
   }, [stageGeo, frameMeta, activeTab?.viewport, native]);
 
-  const isAgentVisualActive =
-    activeTab?.controlState === "agent" || effectAlive;
-  const activeSpotlight = effectAlive ? (activeCursor?.box ?? lastSpotlightBox) : null;
+  const loadError = activeTab && !activeTab.loading ? activeTab.loadError : undefined;
 
   const { still, overlayContainer } = useNativeBrowserView({
     targetId:
-      streamActive && connectionState === "connected" && !showStartPage ? nativeTarget : null,
+      streamActive && connectionState === "connected" && !showStartPage && !loadError
+        ? nativeTarget
+        : null,
     stageRef,
     place: fittedViewport,
-    overlayActive: isAgentVisualActive,
+    overlayActive: activeTab?.controlState === "agent" || effectAlive,
     onUserInput: () => {
       noteUserInteraction();
       const ws = streamWsRef.current;
       if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "human-activity" }));
     },
   });
-  // The capsule cannot float over the native page, so the page makes room for it.
-  const hasCapsule = Boolean(
-    activeTab &&
-      !(activeTab.controlState === "manual" && canControl && !activeTab.ownerSessionId),
-  );
+  // Sites the tab's profile has signed in to; without a tab, those of every profile.
+  const recentSites = useMemo(() => {
+    const own = profiles.filter((p) => !activeTab || p.id === activeTab.profileId);
+    const sorted = [...own].sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0));
+    return [...new Set(sorted.flatMap((p) => p.boundOrigins))].slice(0, MAX_RECENT_SITES);
+  }, [profiles, activeTab?.profileId, activeTab === undefined]);
 
   /**
    * Maps a client `(clientX, clientY)` point inside `<canvas>` (`object-contain`)
@@ -677,7 +653,7 @@ export function BrowserInspectorView({
         ...(profileName ? { profile: profileName } : {}),
         cwd: effectiveCwd,
       });
-      requestAnimationFrame(() => urlInputRef.current?.focus());
+      requestAnimationFrame(() => (startInputRef.current ?? urlInputRef.current)?.focus());
     } catch (err) {
       toast.error(formatUserError(err, t));
     } finally {
@@ -898,46 +874,6 @@ export function BrowserInspectorView({
   };
 
   const security = browserConnectionSecurity(activeTab?.url ?? "");
-  // Localized step text derived from structured cursor fields (never show backend-built strings).
-  const cursorName = activeCursor?.box?.name?.trim();
-  let cursorStepLabel: string | null = null;
-  switch (activeCursor?.kind) {
-    case "click":
-    case "dblclick":
-    case "move":
-      cursorStepLabel = cursorName
-        ? t("browser.step.clickNamed", { name: cursorName })
-        : t("browser.step.click");
-      break;
-    case "hover":
-      cursorStepLabel = cursorName
-        ? t("browser.step.hoverNamed", { name: cursorName })
-        : t("browser.step.hover");
-      break;
-    case "fill":
-      cursorStepLabel = cursorName
-        ? t("browser.step.fillNamed", { name: cursorName })
-        : t("browser.step.fill");
-      break;
-    case "select":
-      cursorStepLabel = cursorName
-        ? t("browser.step.selectNamed", { name: cursorName })
-        : t("browser.step.select");
-      break;
-    case "scroll":
-      cursorStepLabel =
-        (activeCursor?.deltaY ?? 1) >= 0
-          ? t("browser.step.scrollDown")
-          : t("browser.step.scrollUp");
-      break;
-    case "scan":
-      cursorStepLabel = t("browser.scanningDom");
-      break;
-    case "thinking":
-      cursorStepLabel = t("browser.step.opening");
-      break;
-  }
-
   const renderWorkbenchSurface = (inModal: boolean) => (
     <div
       className={cn(
@@ -955,21 +891,33 @@ export function BrowserInspectorView({
 
       {/* Multi-Tab Strip (Fixed h-9, Zero Layout Shift) */}
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-[var(--border)] px-2">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto no-scrollbar">
-          {tabs.map((item) => {
+        <div
+          role="tablist"
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto no-scrollbar"
+        >
+          {tabs.map((item, index) => {
             const isSelected = item.id === activeTab?.id;
             return (
               <div
                 key={item.id}
                 role="tab"
-                tabIndex={0}
+                tabIndex={isSelected ? 0 : -1}
                 aria-selected={isSelected}
                 onClick={() => {
                   noteUserInteraction();
                   selectTab(item.id);
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
+                  // Keys pressed on the close button belong to it.
+                  if (e.target !== e.currentTarget) return;
+                  const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+                  if (step !== 0) {
+                    e.preventDefault();
+                    const next = (index + step + tabs.length) % tabs.length;
+                    noteUserInteraction();
+                    selectTab(tabs[next]!.id);
+                    (e.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+                  } else if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     noteUserInteraction();
                     selectTab(item.id);
@@ -983,10 +931,15 @@ export function BrowserInspectorView({
                     : "text-[var(--fg-muted)] hover:bg-[var(--hover)] hover:text-[var(--fg)]",
                 )}
               >
-                {item.loading ? (
-                  <Loader2 className="size-3 shrink-0 animate-spin text-[var(--accent)]" strokeWidth={1.5} />
-                ) : item.controlState === "agent" ? (
-                  <MousePointer2 className="size-3 shrink-0 text-[var(--accent)]" strokeWidth={1.5} />
+                {item.controlState === "agent" ? (
+                  <span className="relative inline-flex size-3 shrink-0">
+                    <MousePointer2 className="size-3 text-[var(--accent)]" strokeWidth={1.5} />
+                    {item.loading && (
+                      <span className="absolute -inset-[3px] animate-spin rounded-full border border-transparent border-t-[var(--accent)] border-r-[var(--accent)] motion-reduce:animate-none" />
+                    )}
+                  </span>
+                ) : item.loading ? (
+                  <Loader2 className="size-3 shrink-0 animate-spin text-[var(--accent)] motion-reduce:animate-none" strokeWidth={1.5} />
                 ) : item.controlState === "paused_auth" ? (
                   <Lock className="size-3 shrink-0 text-[var(--warning)]" strokeWidth={1.5} />
                 ) : item.icon ? (
@@ -1178,6 +1131,7 @@ export function BrowserInspectorView({
             value={urlDraft}
             readOnly={!canControl}
             placeholder={t("browser.urlPlaceholder")}
+            aria-label={t("browser.addressBar")}
             onFocus={() => {
               setUrlEditing(true);
               noteUserInteraction();
@@ -1272,13 +1226,40 @@ export function BrowserInspectorView({
       {/* Main Viewport Stage */}
       {!activeTab ? (
         <BrowserStartPage
+          inputRef={startInputRef}
+          recentSites={recentSites}
+          onNavigate={canControl ? (url) => void handleNavigateSubmit(url) : undefined}
           onNewTab={canControl ? () => void handleOpenNewManualTab() : undefined}
         />
       ) : (
         <div className="relative flex min-h-0 flex-1 flex-col">
         {showStartPage && (
           <div className="absolute inset-0 z-30 flex flex-col">
-            <BrowserStartPage tabId={activeTab.id} />
+            <BrowserStartPage
+              key={activeTab.id}
+              tabId={activeTab.id}
+              inputRef={startInputRef}
+              recentSites={recentSites}
+              onNavigate={canControl ? (url) => void handleNavigateSubmit(url) : undefined}
+            />
+          </div>
+        )}
+        {loadError && (
+          <div className="absolute inset-0 z-30 flex flex-col">
+            <BrowserLoadError
+              url={activeTab.url}
+              error={loadError}
+              retrying={busyAction === "nav"}
+              onRetry={canControl ? () => void handleNavigateSubmit(activeTab.url) : undefined}
+              onOpenRules={
+                standaloneWindow
+                  ? undefined
+                  : () => {
+                      setPoppedOut(false);
+                      useSettingsStore.getState().openSettingsItem("browser.rules");
+                    }
+              }
+            />
           </div>
         )}
         <ContextMenu>
@@ -1287,7 +1268,7 @@ export function BrowserInspectorView({
               ref={stageRef}
               className={cn(
                 "relative flex min-h-0 flex-1 touch-none items-center justify-center bg-[var(--bg)]",
-                native && hasCapsule ? "mb-12" : "overflow-hidden",
+                "overflow-hidden",
               )}
               onMouseDown={(e) => {
                 if (!canInteract || e.button === 2) return;
@@ -1583,134 +1564,15 @@ export function BrowserInspectorView({
             />
           )}
 
-          {/* Agent activity overlay, aligned with the page */}
-          {fittedViewport &&
-            (() => {
-              const overlay = (
-                <BrowserActivityOverlay
-                  width={fittedViewport.width}
-                  height={fittedViewport.height}
-                  scale={fittedViewport.scale}
-                  left={fittedViewport.left}
-                  top={fittedViewport.top}
-                  fill={native && overlayContainer !== null}
-                  isAgentVisualActive={isAgentVisualActive}
-                  activeSpotlight={activeSpotlight}
-                  effectAlive={effectAlive}
-                  activeCursor={activeCursor}
-                  pointer={pointer}
-                  label={(effectAlive && cursorStepLabel) || t("browser.thinking")}
-                />
-              );
-              if (native) {
-                return overlayContainer ? createPortal(overlay, overlayContainer) : null;
-              }
-              return overlay;
-            })()}
-
-          {/* Bottom Floating Status & Takeover / Sign-in Resume Capsule */}
-          {!(activeTab.controlState === "manual" && canControl && !activeTab.ownerSessionId) && (
-          <div
-            className={cn(
-              "pointer-events-auto absolute left-1/2 z-20 flex max-w-[92%] -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-sidebar)_92%,transparent)] px-3 py-1.5 shadow-[var(--shadow-pop)] backdrop-blur-md",
-              native ? "-bottom-10 whitespace-nowrap" : "bottom-3",
-            )}
-          >
-            {activeTab.controlState === "agent" && (
-              <>
-                <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--accent)]" strokeWidth={1.5} />
-                <span className="max-w-[260px] truncate text-[12px] text-[var(--fg)]">
-                  {t("browser.agentWorking")}
-                </span>
-                {canControl && (
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    disabled={busyAction === "takeover"}
-                    onClick={() => void handleTakeover()}
-                    className="h-6 rounded-full px-2.5 text-[11.5px]"
-                  >
-                    <Square className="size-3" strokeWidth={1.5} />
-                    <span>{t("browser.stopAndTakeover")}</span>
-                  </Button>
-                )}
-              </>
-            )}
-
-            {activeTab.controlState === "paused_auth" && (
-              <>
-                <Lock className="size-3.5 shrink-0 text-[var(--warning)]" strokeWidth={1.5} />
-                <span className="max-w-[260px] truncate text-[12px] text-[var(--fg)]">
-                  {t("browser.waitingForSignIn")}
-                </span>
-                {canControl && (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={busyAction === "resume"}
-                      onClick={() => void handleResume()}
-                      className="h-6 rounded-full px-2.5 text-[11.5px]"
-                    >
-                      <Play className="size-3" strokeWidth={1.5} />
-                      <span>{t("browser.signedInResume")}</span>
-                    </Button>
-                    {activeTab.headed && !remoteShell && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => void handleRevealWindow()}
-                        className="h-6 rounded-full px-2 text-[11.5px]"
-                      >
-                        <ExternalLink className="size-3" strokeWidth={1.5} />
-                        <span>{t("browser.revealWindow")}</span>
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busyAction === "takeover"}
-                      onClick={() => void handleTakeover()}
-                      className="h-6 rounded-full px-2 text-[11.5px]"
-                    >
-                      <span>{t("browser.stopAndTakeover")}</span>
-                    </Button>
-                  </>
-                )}
-              </>
-            )}
-
-            {activeTab.controlState === "idle" && (
-              <>
-                <Check className="size-3.5 shrink-0 text-[var(--success)]" strokeWidth={1.75} />
-                <span className="truncate text-[11.5px] text-[var(--fg-muted)]">
-                  {canControl ? t("browser.taskEnded") : t("browser.taskEndedReadOnly")}
-                </span>
-              </>
-            )}
-
-            {activeTab.controlState === "manual" && (
-              <>
-                <Hand className="size-3.5 shrink-0 text-[var(--fg-muted)]" strokeWidth={1.5} />
-                <span className="truncate text-[11.5px] text-[var(--fg-muted)]">
-                  {canControl ? t("browser.userInControl") : t("browser.watchOnlyRemote")}
-                </span>
-                {canControl && (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={busyAction === "resume"}
-                    onClick={() => void handleResume()}
-                    className="h-6 rounded-full px-2.5 text-[11.5px]"
-                  >
-                    <Play className="size-3" strokeWidth={1.5} />
-                    <span>{t("browser.handBack")}</span>
-                  </Button>
-                )}
-              </>
-            )}
-          </div>
-          )}
+          <BrowserAgentActivity
+            key={activeTab.id}
+            tabId={activeTab.id}
+            controlState={activeTab.controlState}
+            place={fittedViewport}
+            native={native}
+            overlayContainer={overlayContainer}
+            onEffectChange={setEffectAlive}
+          />
             </div>
           </ContextMenuTrigger>
           <ContextMenuContent className="w-48">
@@ -1743,6 +1605,21 @@ export function BrowserInspectorView({
           </ContextMenuContent>
         </ContextMenu>
         </div>
+      )}
+
+      {activeTab && (
+        <BrowserControlBar
+          controlState={activeTab.controlState}
+          canControl={canControl}
+          canHandBack={Boolean(activeTab.ownerSessionId)}
+          profile={`${activeTab.profileName} (${t(CONTEXT_KIND_LABEL_KEY[activeTab.contextKind])})`}
+          busy={busyAction}
+          onTakeover={() => void handleTakeover()}
+          onResume={() => void handleResume()}
+          onReveal={
+            activeTab.headed && !remoteShell ? () => void handleRevealWindow() : undefined
+          }
+        />
       )}
     </div>
   );

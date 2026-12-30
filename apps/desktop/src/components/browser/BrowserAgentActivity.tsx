@@ -1,0 +1,109 @@
+import type { BrowserCursorEvent, BrowserDomHighlightBox, BrowserTabView } from "@mira/ui-api";
+import type { TFunction } from "i18next";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
+import { useBrowserStore } from "../../store/browser-store.ts";
+import { BrowserActivityOverlay } from "./BrowserActivityOverlay.tsx";
+
+const CURSOR_EFFECT_HOLD_MS = 1900;
+
+/** Localized step text derived from structured cursor fields (never show backend-built strings). */
+function stepLabel(cursor: BrowserCursorEvent, t: TFunction): string | null {
+  const name = cursor.box?.name?.trim();
+  switch (cursor.kind) {
+    case "click":
+    case "dblclick":
+    case "move":
+      return name ? t("browser.step.clickNamed", { name }) : t("browser.step.click");
+    case "hover":
+      return name ? t("browser.step.hoverNamed", { name }) : t("browser.step.hover");
+    case "fill":
+      return name ? t("browser.step.fillNamed", { name }) : t("browser.step.fill");
+    case "select":
+      return name ? t("browser.step.selectNamed", { name }) : t("browser.step.select");
+    case "scroll":
+      return (cursor.deltaY ?? 1) >= 0
+        ? t("browser.step.scrollDown")
+        : t("browser.step.scrollUp");
+    case "scan":
+      return t("browser.scanningDom");
+    case "thinking":
+      return t("browser.step.opening");
+    default:
+      return null;
+  }
+}
+
+export interface BrowserAgentActivityProps {
+  readonly tabId: string;
+  readonly controlState: BrowserTabView["controlState"];
+  /** Fitted page rectangle inside the stage. */
+  readonly place: {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+    readonly scale: number;
+  } | null;
+  readonly native: boolean;
+  readonly overlayContainer: HTMLElement | null;
+  /** Told only when a step effect starts or ends. */
+  readonly onEffectChange: (alive: boolean) => void;
+}
+
+/**
+ * Owns the cursor stream of one tab, so cursor events re-render this layer and
+ * not the whole inspector. Mount it with `key={tabId}`.
+ */
+export function BrowserAgentActivity({
+  tabId,
+  controlState,
+  place,
+  native,
+  overlayContainer,
+  onEffectChange,
+}: BrowserAgentActivityProps) {
+  const { t } = useTranslation();
+  const cursor = useBrowserStore((s) => s.cursorsByTab[tabId]);
+  const [held, setHeld] = useState(false);
+  const [box, setBox] = useState<BrowserDomHighlightBox | null>(null);
+  const [pointer, setPointer] = useState<{ readonly x: number; readonly y: number } | null>(null);
+
+  useEffect(() => {
+    if (!cursor) return;
+    setHeld(true);
+    if (cursor.box) setBox(cursor.box);
+    if (cursor.x !== undefined && cursor.y !== undefined) {
+      setPointer({ x: cursor.x, y: cursor.y });
+    }
+    const timer = setTimeout(() => setHeld(false), CURSOR_EFFECT_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [cursor]);
+
+  const effectAlive = held && controlState !== "idle";
+  useEffect(() => {
+    onEffectChange(effectAlive);
+  }, [effectAlive, onEffectChange]);
+  useEffect(() => () => onEffectChange(false), [onEffectChange]);
+
+  if (!place) return null;
+  const overlay = (
+    <BrowserActivityOverlay
+      width={place.width}
+      height={place.height}
+      scale={place.scale}
+      left={place.left}
+      top={place.top}
+      fill={native && overlayContainer !== null}
+      isAgentVisualActive={controlState === "agent" || effectAlive}
+      activeSpotlight={effectAlive ? (cursor?.box ?? box) : null}
+      effectAlive={effectAlive}
+      activeCursor={cursor}
+      pointer={pointer}
+      label={(effectAlive && cursor && stepLabel(cursor, t)) || t("browser.thinking")}
+    />
+  );
+  if (native) return overlayContainer ? createPortal(overlay, overlayContainer) : null;
+  return overlay;
+}

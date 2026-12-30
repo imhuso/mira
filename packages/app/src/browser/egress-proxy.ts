@@ -527,7 +527,7 @@ export class EgressProxy {
 
     let allowed = rulePolicy === "allow" || binding.approvedOrigins.has(origin);
 
-    // Rule 4: Loopback auto-trust for ports owned by the active session's bash child tree,
+    // Rule 4a: Loopback auto-trust for ports owned by the active session's bash child tree,
     // or explicit human manual browsing (e.g. `profile login` / manual address-bar navigation).
     if (!allowed && anyLoopback && isExplicitLocalOrLiteralHost && rulePolicy !== "ask") {
       if (binding.state.holderKind === "human") {
@@ -542,6 +542,16 @@ export class EgressProxy {
           allowed = true;
         }
       }
+    }
+
+    // Rule 4b: Human-controlled tabs may access public origins without approval.
+    // Security denials (deny rules, reserved ports, link-local, DNS rebinding,
+    // public-to-private taint) were already returned above. Do not record into
+    // `approvedOrigins` so handing the tab back to an agent still requires approval,
+    // and evaluate before `declinedOrigins` so a prior no-session refusal does not
+    // keep blocking the user after takeover.
+    if (!allowed && !anyPrivate && binding.state.holderKind === "human") {
+      allowed = true;
     }
 
     // Ask user approval when required

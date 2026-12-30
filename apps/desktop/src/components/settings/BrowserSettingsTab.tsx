@@ -291,6 +291,11 @@ export function BrowserSettingsTab() {
                           </span>
                         )}
                       </div>
+                      {prof.name === "default" && (
+                        <p className="mt-1 text-[11.5px] text-[var(--fg-muted)]">
+                          {t("settings.browser.defaultProfileHint")}
+                        </p>
+                      )}
                       {(prof.description || prof.boundOrigins.length > 0) && (
                         <p className="mt-1 truncate text-[11.5px] text-[var(--fg-muted)]">
                           {prof.description
@@ -309,11 +314,17 @@ export function BrowserSettingsTab() {
                           disabled={busyKey === `login:${prof.name}`}
                           onClick={() => void handleLoginProfile(prof.name)}
                         >
-                          <KeyRound className="size-3.5" strokeWidth={1.5} />
+                          {busyKey === `login:${prof.name}` ? (
+                            <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" strokeWidth={1.5} />
+                          ) : (
+                            <KeyRound className="size-3.5" strokeWidth={1.5} />
+                          )}
                           <span>
-                            {prof.declaredOnly
-                              ? t("settings.browser.createAndLoginBtn")
-                              : t("settings.browser.loginBtn")}
+                            {busyKey === `login:${prof.name}`
+                              ? t("settings.browser.loginOpening")
+                              : prof.declaredOnly
+                                ? t("settings.browser.createAndLoginBtn")
+                                : t("settings.browser.loginBtn")}
                           </span>
                         </Button>
                         {!prof.declaredOnly && (
@@ -382,7 +393,8 @@ export function BrowserSettingsTab() {
                             <div className="min-w-0 flex-1">
                               <span className="font-mono text-[var(--fg)]">{snap.name}</span>
                               <span className="ml-2 text-[11px] text-[var(--fg-muted)]">
-                                {snap.origins.join(", ") || `${snap.cookieCount} cookies`}
+                                {snap.origins.join(", ") ||
+                                  t("settings.browser.snapshotCookies", { count: snap.cookieCount })}
                               </span>
                               {snap.possiblyExpired && (
                                 <span className="ml-2 text-[10.5px] text-[var(--warning)]">
@@ -469,7 +481,7 @@ export function BrowserSettingsTab() {
                   </span>
                   {rule.scope === "project" && (
                     <span className="text-[10.5px] text-[var(--fg-subtle)]">
-                      (.mira/browser.yml)
+                      {t("settings.browser.scopeProject")}
                     </span>
                   )}
                 </div>

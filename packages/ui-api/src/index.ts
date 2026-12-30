@@ -2824,6 +2824,18 @@ export interface BrowserInputResult {
   readonly cursor?: string;
 }
 
+export type BrowserTabLoadErrorReason =
+  | "blocked_rule"
+  | "blocked_private"
+  | "declined"
+  | "dns"
+  | "network";
+
+export interface BrowserTabLoadError {
+  readonly code: string;
+  readonly reason: BrowserTabLoadErrorReason;
+}
+
 export interface BrowserTabView {
   readonly id: string;
   readonly title: string;
@@ -2838,6 +2850,7 @@ export interface BrowserTabView {
   readonly viewport: BrowserViewportSize;
   readonly viewportMode?: BrowserViewportMode;
   readonly loading: boolean;
+  readonly loadError?: BrowserTabLoadError;
   readonly canGoBack?: boolean;
   readonly canGoForward?: boolean;
   readonly activeStep?: string;
