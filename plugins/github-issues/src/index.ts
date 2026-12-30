@@ -92,6 +92,7 @@ import {
   type ReleaseClaimInput,
   type RenewClaimInput,
   type StatusLabelSyncResult,
+  trimTrailingChars,
 } from "./claims.ts";
 import {
   createGithubClaimGuardHook,
@@ -572,13 +573,13 @@ export function parseIssueBodyCandidatePaths(
   }
   if (topLevel.size === 0) return [];
   const selected: string[] = [];
-  const tokenPattern = /(?:\.\/)?[A-Za-z0-9_.@-]+(?:\/[A-Za-z0-9_.@*-]+)+/g;
+  // File names are at most 255 characters, which also keeps the scan linear.
+  const tokenPattern = /(?:\.\/)?[A-Za-z0-9_.@-]{1,255}(?:\/[A-Za-z0-9_.@*-]{1,255})+/g;
   for (const match of body.matchAll(tokenPattern)) {
     let token = match[0].trim();
     token = token.replace(/^\.\//, "");
     token = token.replace(/\/\*\*?$/, "");
-    token = token.replace(/[.,;:]+$/, "");
-    token = token.replace(/\/+$/, "");
+    token = trimTrailingChars(trimTrailingChars(token, ".,;:"), "/");
     if (!token) continue;
     const segments = token.split("/");
     if (segments.length < 2) continue;
@@ -1125,7 +1126,7 @@ export function extractGithubPrUrlsFromText(
   text: string,
   expectedRepoSlug?: string,
 ): readonly ParsedGithubPrUrl[] {
-  if (!text || !text.includes("github.com")) return [];
+  if (!text) return [];
   const expectedLower = expectedRepoSlug?.trim().toLowerCase();
   const seen = new Set<string>();
   const matches: ParsedGithubPrUrl[] = [];
@@ -1163,7 +1164,7 @@ export function extractIssueNumberFromSessionTitle(title?: string): {
   readonly cleanTitle: string;
 } | null {
   if (!title) return null;
-  const match = /^#(\d+)\s+(.+)$/.exec(title.trim());
+  const match = /^#(\d+)\s+(\S.*)$/.exec(title.trim());
   if (!match) return null;
   const num = Number.parseInt(match[1]!, 10);
   if (!Number.isInteger(num) || num <= 0) return null;
@@ -6836,7 +6837,7 @@ export function createGithubIssuesPlugin(
               if (!textToScan) return;
             }
 
-            if (!textToScan || !textToScan.includes("github.com")) return;
+            if (!textToScan) return;
             const matches = extractGithubPrUrlsFromText(
               textToScan,
               bindings[0]?.repoSlug,

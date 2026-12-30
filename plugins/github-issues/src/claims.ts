@@ -128,6 +128,13 @@ export function openSubIssueCount(summary: SubIssuesSummary | null): number {
   return summary ? Math.max(0, summary.total - summary.completed) : 0;
 }
 
+/** Linear alternative to `/[chars]+$/`, which backtracks on long runs. */
+export function trimTrailingChars(value: string, chars: string): string {
+  let end = value.length;
+  while (end > 0 && chars.includes(value[end - 1]!)) end--;
+  return value.slice(0, end);
+}
+
 /** Run-record / rejection wording shared by every parent-issue skip. */
 export function formatParentIssueReason(
   issueNumber: number,
@@ -378,10 +385,7 @@ export function parsePathsInput(raw: unknown): string[] {
   const normalized: string[] = [];
   const seen = new Set<string>();
   for (const entry of items) {
-    const cleaned = entry
-      .trim()
-      .replace(/^\.\//, "")
-      .replace(/\/+$/, "");
+    const cleaned = trimTrailingChars(entry.trim().replace(/^\.\//, ""), "/");
     if (!cleaned || seen.has(cleaned)) continue;
     seen.add(cleaned);
     normalized.push(cleaned);

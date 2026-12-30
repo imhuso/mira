@@ -47,7 +47,7 @@ function findingTable(items: ChangeVerdict["findings"], t: PluginTranslator): st
     "|:-:|---|---|",
     ...items.map(
       (f) =>
-        `| ${f.passed ? "✅" : "❌"} | ${findingLabel(f.source, t)} | ${f.reason.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>")} |`,
+        `| ${f.passed ? "✅" : "❌"} | ${findingLabel(f.source, t)} | ${f.reason.replace(/[\\|]/g, "\\$&").replace(/\r?\n/g, "<br>")} |`,
     ),
   ];
 }
