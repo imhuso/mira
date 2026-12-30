@@ -107,6 +107,27 @@ describe("browser panel", () => {
     expect(screen.getByRole("status").textContent).toBe(`${status}${detail ?? ""}`);
   });
 
+  it.each([
+    ["r7", 0],
+    [undefined, null],
+  ])("lets the keyboard reach the status only when isolated from %s", (isolatedFromProfile, tabIndex) => {
+    render(
+      <BrowserControlBar
+        controlState="manual"
+        canControl
+        canHandBack
+        profile="temporary"
+        profileKind="Temporary"
+        isolatedFromProfile={isolatedFromProfile}
+        busy={null}
+        onTakeover={() => {}}
+        onResume={() => {}}
+      />,
+    );
+    const status = screen.getByRole("status");
+    expect(status.getAttribute("tabindex")).toBe(tabIndex === null ? null : String(tabIndex));
+  });
+
   it("animates nothing when reduced motion is requested", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
     const { container } = render(

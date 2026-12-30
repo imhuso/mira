@@ -50,6 +50,9 @@ export interface BrowserAgentActivityProps {
     readonly width: number;
     readonly height: number;
     readonly scale: number;
+    /** Page size in CSS pixels, the space cursor coordinates are in. */
+    readonly devW: number;
+    readonly devH: number;
   } | null;
   readonly native: boolean;
   readonly overlayContainer: HTMLElement | null;
@@ -73,6 +76,23 @@ export function BrowserAgentActivity({
   const [phase, setPhase] = useState<"step" | "thinking" | "resting">("resting");
   const [box, setBox] = useState<BrowserDomHighlightBox | null>(null);
   const [pointer, setPointer] = useState<{ readonly x: number; readonly y: number } | null>(null);
+  // A resized page reflows, so positions measured before it point nowhere: drop them
+  // and wait for the next step rather than rescale.
+  const size = place ? `${place.devW}x${place.devH}` : "";
+  const [seen, setSeen] = useState<{
+    readonly size: string;
+    readonly cursor: BrowserCursorEvent | undefined;
+    readonly stale: BrowserCursorEvent | undefined;
+  }>({ size, cursor, stale: undefined });
+  if (size && (seen.size !== size || seen.cursor !== cursor)) {
+    const resized = seen.size !== "" && seen.size !== size;
+    setSeen({ size, cursor, stale: resized && seen.cursor === cursor ? cursor : seen.stale });
+    if (resized) {
+      setBox(null);
+      setPointer(null);
+    }
+  }
+  const placed = cursor === seen.stale ? undefined : cursor;
 
   useEffect(() => {
     if (!cursor) return;
@@ -105,9 +125,9 @@ export function BrowserAgentActivity({
       left={place.left}
       top={place.top}
       fill={native && overlayContainer !== null}
-      activeSpotlight={held ? (cursor?.box ?? box) : null}
+      activeSpotlight={held ? (placed?.box ?? box) : null}
       effectAlive={held}
-      activeCursor={cursor}
+      activeCursor={placed}
       pointer={pointer}
       thinking={phase === "thinking"}
       label={held ? (cursor && stepLabel(cursor, t)) || "" : t("browser.thinking")}

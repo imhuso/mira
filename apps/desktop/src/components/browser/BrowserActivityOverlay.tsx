@@ -136,8 +136,8 @@ export function BrowserActivityOverlay({
       {pointer && (
         <div className="absolute inset-0">
           <BrowserAgentPointer
-            x={Math.round(pointer.x * scale)}
-            y={Math.round(pointer.y * scale)}
+            x={Math.min(width, Math.max(0, Math.round(pointer.x * scale)))}
+            y={Math.min(height, Math.max(0, Math.round(pointer.y * scale)))}
             stageWidth={width}
             stageHeight={height}
             kind={kind}

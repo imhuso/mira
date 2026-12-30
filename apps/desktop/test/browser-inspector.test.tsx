@@ -179,7 +179,7 @@ describe("agent activity", () => {
       tabId="t"
       controlState={controlState}
       live={live}
-      place={{ left: 0, top: 0, width: 400, height: 300, scale: 1 }}
+      place={{ left: 0, top: 0, width: 400, height: 300, scale: 1, devW: 400, devH: 300 }}
       native={false}
       overlayContainer={null}
     />
@@ -215,6 +215,36 @@ describe("agent activity", () => {
     expect(container.textContent).toBe("browser.thinking");
     act(() => step());
     expect(container.textContent).toBe("browser.step.fill");
+  });
+
+  it("forgets positions measured before the page was resized, until the next step", () => {
+    const sized = (devW: number, devH: number) => (
+      <BrowserAgentActivity
+        tabId="t"
+        controlState="agent"
+        live
+        place={{ left: 0, top: 0, width: 400, height: 300, scale: 400 / devW, devW, devH }}
+        native={false}
+        overlayContainer={null}
+      />
+    );
+    const click = (x: number, y: number) =>
+      useBrowserStore.getState().applyCursorEvent({
+        tabId: "t",
+        kind: "click",
+        x,
+        y,
+        box: { x: x - 10, y: y - 10, width: 20, height: 20 },
+        timestamp: Date.now(),
+      });
+    const marks = ".mira-browser-halo, .mira-browser-spotlight, .mira-browser-ripple";
+    click(1260, 780);
+    const view = render(sized(1280, 960));
+    expect(view.container.querySelector(marks)).not.toBeNull();
+    view.rerender(sized(400, 300));
+    expect(view.container.querySelector(marks)).toBeNull();
+    act(() => click(380, 280));
+    expect(view.container.querySelector(marks)).not.toBeNull();
   });
 
   it("goes still when no next step arrives, without replaying on remount", () => {

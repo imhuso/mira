@@ -13,12 +13,15 @@ import {
   type BrowserHostSocketLike,
   BrowserService,
   CdpBrowserHostConnection,
+  decodeBrowserFramePacket,
   EgressProxy,
+  FrameHub,
   isBrowserHostUrlTokenForbidden,
   ProfileManager,
   type StreamSocketLike,
   verifyBrowserHostToken,
 } from "../src/browser/index.ts";
+import type { CdpConnection } from "../src/browser/cdp-pipe.ts";
 
 class FakeSocket implements BrowserHostSocketLike {
   readyState = 1;
@@ -59,6 +62,37 @@ class FakeStreamSocket implements StreamSocketLike {
     this.closed = { code, reason };
   }
 }
+
+describe("screenshot frames", () => {
+  it("report the page's real size, not the one Core asked for", async () => {
+    const connection = {
+      isConnected: () => true,
+      onEvent: () => () => {},
+      send: async (method: string) => {
+        if (method === "Page.captureScreenshot") return { data: "anBlZw==" };
+        if (method === "Runtime.evaluate") return { result: { value: [1280, 800] } };
+        return {};
+      },
+    } as unknown as CdpConnection;
+    const hub = new FrameHub();
+    hub.registerTab({
+      tabId: "t",
+      getProfileName: () => "default",
+      getViewport: () => ({ width: 419, height: 439 }),
+      connection,
+      cdpSessionId: "s",
+    });
+    const socket = new FakeStreamSocket();
+    await hub.attachViewer(socket, "t", { kind: "local" });
+    await sleep(100);
+    const frame = socket.messages.find((m): m is Uint8Array => typeof m !== "string");
+    expect(frame && decodeBrowserFramePacket(frame).header).toMatchObject({
+      deviceWidth: 1280,
+      deviceHeight: 800,
+    });
+    await hub.disposeAll();
+  });
+});
 
 /**
  * Installs a tiny executable Node script implementing `--remote-debugging-pipe`

@@ -559,6 +559,17 @@ describe("ElectronCdpBridge", () => {
     expect(popout.children).toEqual([]);
     expect(scales().at(-1)).toBe(1);
     expect(bridge.setMountedView("gone", half)).toBe(false);
+
+    // Remounting rescales from the stored metrics; a newer viewport must still be the last write.
+    bridge.setMountedView(first.targetId, half);
+    const resize = bridge.handleCommand(
+      "Emulation.setDeviceMetricsOverride",
+      { width: 419, height: 439, deviceScaleFactor: 2, mobile: false },
+      sessionId,
+    );
+    bridge.setMountedView(first.targetId, { x: 0, y: 0, width: 200, height: 200 });
+    await resize;
+    expect(view.debuggerCalls.at(-1)?.params).toMatchObject({ width: 419, height: 439 });
   });
 
   it("rejects unknown session commands cleanly", async () => {

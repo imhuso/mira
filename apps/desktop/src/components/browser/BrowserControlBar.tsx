@@ -73,13 +73,17 @@ export function BrowserControlBar({
     >
       <Icon className={`size-3.5 shrink-0 @max-[340px]:hidden ${tone}`} strokeWidth={1.5} />
       <Tooltip content={isolation?.detail ?? `${status} · ${profileDetail}`} side="top">
-        <span role="status" className="min-w-0 truncate text-[12px] text-[var(--fg)]">
+        <span
+          role="status"
+          tabIndex={isolation ? 0 : undefined}
+          className="min-w-0 truncate rounded-[4px] text-[12px] text-[var(--fg)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+        >
           {isolation && controlState === "manual" ? isolation.status : status}
           {isolation && <span className="sr-only">{isolation.detail}</span>}
         </span>
       </Tooltip>
       {/* The name truncates first; once under 3rem it wraps onto the clipped second line. */}
-      <Tooltip content={profileDetail} side="top">
+      <Tooltip content={isolation ? `${profileDetail} · ${isolation.detail}` : profileDetail} side="top">
         <span className="flex h-4 min-w-0 flex-1 flex-wrap overflow-hidden">
           <span aria-hidden="true" className="h-4 w-0" />
           <span
