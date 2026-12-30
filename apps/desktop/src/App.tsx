@@ -252,6 +252,7 @@ import {
 } from "./lib/sidebar-reveal.ts";
 import { usePowerStore } from "./store/power-store.ts";
 import { useBrowserStore } from "./store/browser-store.ts";
+import { useBrowserPanelAutoOpen } from "./lib/use-browser-panel-auto-open.ts";
 import { useOpenInStore } from "./store/open-in-store.ts";
 import { usePerfStore } from "./store/perf-store.ts";
 import { toggleSessionDetailed } from "./store/stream-detail-store.ts";
@@ -691,27 +692,7 @@ export function App() {
   const requestOpenItem = usePluginAppsStore((s) => s.requestOpenItem);
   const keybindings = useKeybindingsStore((s) => s.bindings);
   const fetchShortcuts = useKeybindingsStore((s) => s.fetchShortcuts);
-  const browserTabs = useBrowserStore((s) => s.tabs);
-  const browserUnreadIds = useBrowserStore((s) => s.unreadActivityTabIds);
-  const browserExplicitOpenNonce = useBrowserStore((s) => s.explicitOpenRequestNonce);
-  const browserAutoFocusNonce = useBrowserStore((s) => s.autoFocusRequestNonce);
   const refreshBrowserTabs = useBrowserStore((s) => s.refreshTabs);
-  const hasBrowserAttentionDot =
-    !inspectorOpen &&
-    (browserUnreadIds.length > 0 ||
-      browserTabs.some(
-        (bt) => bt.controlState === "agent" || bt.controlState === "paused_auth",
-      ));
-  const browserAttentionPaused = browserTabs.some(
-    (bt) => bt.controlState === "paused_auth",
-  );
-
-  useEffect(() => {
-    if (browserExplicitOpenNonce > 0) {
-      setInspectorOpen(true);
-    }
-  }, [browserExplicitOpenNonce]);
-
   // If a project-scoped plugin page is triggered (e.g. from Command Palette or legacy deep link),
   // route issue pages to the native Issues tab and other project pages to InspectorPanel.
   useEffect(() => {
@@ -1445,30 +1426,13 @@ export function App() {
   // Composer and bottom sheets both sit on top of the soft keyboard.
   useVisualViewportInset(layoutMode === "compact" || coarsePointer);
   useAppShellSync();
-  // When the foreground session's agent opens (or pauses) a browser tab, reveal the
-  // right panel on the Browser tab so the user can watch live. Phones keep the badge only.
-  const lastBrowserAutoNonceRef = useRef(browserAutoFocusNonce);
-  useEffect(() => {
-    if (browserAutoFocusNonce === lastBrowserAutoNonceRef.current) return;
-    lastBrowserAutoNonceRef.current = browserAutoFocusNonce;
-    if (layoutMode === "compact") return;
-    const store = useBrowserStore.getState();
-    // The panel is already on screen; the store picks the tab to show.
-    if (store.inspectorVisible && store.tabs.some((bt) => bt.id === store.selectedTabId)) return;
-    const foregroundTab = [
-      ...store.tabs.filter((bt) => bt.id === store.selectedTabId),
-      ...store.tabs.toReversed(),
-    ].find(
-      (bt) =>
-        (bt.controlState === "agent" || bt.controlState === "paused_auth") &&
-        (!bt.rootSessionId ||
-          bt.rootSessionId === activeSessionId ||
-          bt.ownerSessionId === activeSessionId),
-    );
-    if (foregroundTab) {
-      store.requestOpenBrowserInspector(foregroundTab.id);
-    }
-  }, [browserAutoFocusNonce, layoutMode, activeSessionId]);
+  const openInspector = useCallback(() => setInspectorOpen(true), []);
+  const { hasBrowserAttentionDot, browserAttentionPaused } = useBrowserPanelAutoOpen({
+    layoutMode,
+    activeSessionId,
+    inspectorOpen,
+    openInspector,
+  });
 
 
   const currentSecretaryId = secretaryBoard?.activeSecretarySessionId ?? null;
