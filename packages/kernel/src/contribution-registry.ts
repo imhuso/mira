@@ -42,8 +42,12 @@ export class ContributionRegistry {
   }
 
   private notify(point: string): void {
-    for (const listener of this.listeners) {
-      listener(point);
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(point);
+      } catch {
+        // Isolate listener failures so remaining listeners still run and callers still receive disposers.
+      }
     }
   }
 

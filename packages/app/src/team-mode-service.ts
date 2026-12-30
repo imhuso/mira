@@ -4732,15 +4732,15 @@ export class TeamModeService {
     const explicitShape = this.getSessionShape(rootId);
     if (explicitShape && validated.shape && validated.shape !== explicitShape) {
       throw new Error(
-        `用户已通过 --shape 指定形态「${explicitShape}」，主控不得改为「${validated.shape}」。`,
+        `The user locked the team shape to "${explicitShape}" via --shape; the lead cannot change it to "${validated.shape}".`,
       );
     }
     const suggestedHint = this.sizingHints.get(rootId);
     const shape = validated.shape ?? explicitShape;
     if (!shape) {
-      const suggested = suggestedHint ? `（建议形态：${suggestedHint.shape}）` : "";
+      const suggested = suggestedHint ? ` (suggested: ${suggestedHint.shape})` : "";
       throw new Error(
-        `team://plan 必须填写 "shape"${suggested}，可选值：${VALID_TEAM_SHAPES.join("、")}。`,
+        `team://plan must specify "shape"${suggested}. Allowed values: ${VALID_TEAM_SHAPES.join(", ")}.`,
       );
     }
     const rawManifest: TeamPlanManifest = { ...validated, shape };
@@ -4751,7 +4751,7 @@ export class TeamModeService {
       !rawManifest.deviationReason?.trim()
     ) {
       throw new Error(
-        `偏离编制建议（建议形态：${suggestedHint.shape}，当前：${rawManifest.shape}）时，必须在 team://plan 中填写 "deviationReason" 说明理由。`,
+        `Deviating from the sizing suggestion (suggested: ${suggestedHint.shape}, current: ${rawManifest.shape}) requires a non-empty "deviationReason" in team://plan.`,
       );
     }
 

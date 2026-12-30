@@ -1646,7 +1646,10 @@ export class GitService {
     return set;
   }
 
-  private walkWorkspaceFilesSync(cwd: string, maxFiles: number): readonly string[] {
+  private async walkWorkspaceFiles(
+    cwd: string,
+    maxFiles: number,
+  ): Promise<readonly string[]> {
     const skipDirs = new Set([
       ".git",
       "node_modules",
@@ -1663,12 +1666,13 @@ export class GitService {
     const out: string[] = [];
     const queue: string[] = [""];
     let head = 0;
+    let dirsVisited = 0;
     while (head < queue.length && out.length < maxFiles) {
       const relDir = queue[head++]!;
       const absDir = relDir ? path.join(cwd, relDir) : cwd;
       let entries: fs.Dirent[];
       try {
-        entries = fs.readdirSync(absDir, { withFileTypes: true });
+        entries = await fs.promises.readdir(absDir, { withFileTypes: true });
       } catch {
         continue;
       }
@@ -1684,6 +1688,10 @@ export class GitService {
           out.push(relPath);
           if (out.length >= maxFiles) break;
         }
+      }
+      dirsVisited++;
+      if (dirsVisited % 32 === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
       }
     }
     return out;
@@ -1722,7 +1730,7 @@ export class GitService {
             .split("\0")
             .map((s) => s.trim())
             .filter((s) => s.length > 0)
-        : this.walkWorkspaceFilesSync(cwd, 60_000);
+        : await this.walkWorkspaceFiles(cwd, 60_000);
       const index = buildWorkspaceFileIndex(files, lsRes.ok);
       this.rememberIndex(this.fileIndexCache, cwd, index);
       return index;
@@ -1742,16 +1750,14 @@ export class GitService {
     if (inflight) {
       return inflight;
     }
-    const task = Promise.resolve()
-      .then(() => {
-        const files = this.walkWorkspaceFilesSync(cwd, 60_000);
-        const index = buildWorkspaceFileIndex(files, false);
-        this.rememberIndex(this.walkIndexCache, cwd, index);
-        return index;
-      })
-      .finally(() => {
-        this.walkIndexInflight.delete(cwd);
-      });
+    const task = (async () => {
+      const files = await this.walkWorkspaceFiles(cwd, 60_000);
+      const index = buildWorkspaceFileIndex(files, false);
+      this.rememberIndex(this.walkIndexCache, cwd, index);
+      return index;
+    })().finally(() => {
+      this.walkIndexInflight.delete(cwd);
+    });
     this.walkIndexInflight.set(cwd, task);
     return task;
   }
@@ -1806,11 +1812,17 @@ export class GitService {
       return { exists: false, totalLines: 0, content: "" };
     }
     const cwd = resolveConfiguredBaseDir(rawCwd, os.homedir());
-    if (!fs.existsSync(cwd)) {
+    let realRoot: string;
+    try {
+      realRoot = await fs.promises.realpath(cwd);
+    } catch {
       return { exists: false, totalLines: 0, content: "" };
     }
-
-    const realRoot = fs.realpathSync(cwd);
+    const pathExists = (p: string): Promise<boolean> =>
+      fs.promises.access(p).then(
+        () => true,
+        () => false,
+      );
     const validateWithinRoot = (targetRel: string): string => {
       const cand = path.resolve(realRoot, targetRel);
       const rel = path.relative(realRoot, cand);
@@ -1833,7 +1845,7 @@ export class GitService {
     let effectiveRel = relFilePath;
     let candidate = validateWithinRoot(effectiveRel);
 
-    if (!fs.existsSync(candidate) && options?.resolve) {
+    if (!(await pathExists(candidate)) && options?.resolve) {
       const { files } = await this.listWorkspaceFiles(cwd, 5, relFilePath);
       const matched = files[0];
       if (matched) {
@@ -1842,11 +1854,12 @@ export class GitService {
       }
     }
 
-    if (!fs.existsSync(candidate)) {
+    let realTarget: string;
+    try {
+      realTarget = await fs.promises.realpath(candidate);
+    } catch {
       return { exists: false, totalLines: 0, content: "" };
     }
-
-    const realTarget = fs.realpathSync(candidate);
     const realRel = path.relative(realRoot, realTarget);
     if (!realRel || realRel.startsWith("..") || path.isAbsolute(realRel)) {
       throw new AppError(
@@ -1857,7 +1870,12 @@ export class GitService {
       );
     }
 
-    const stat = fs.statSync(realTarget);
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.stat(realTarget);
+    } catch {
+      return { exists: false, totalLines: 0, content: "" };
+    }
     if (!stat.isFile()) {
       return { exists: false, totalLines: 0, content: "" };
     }
@@ -1866,16 +1884,16 @@ export class GitService {
     const truncated = stat.size > maxBytes;
     let buf: Buffer;
     if (truncated) {
-      const fd = fs.openSync(realTarget, "r");
+      const fh = await fs.promises.open(realTarget, "r");
       try {
         buf = Buffer.alloc(maxBytes);
-        const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
+        const { bytesRead } = await fh.read(buf, 0, maxBytes, 0);
         buf = buf.subarray(0, bytesRead);
       } finally {
-        fs.closeSync(fd);
+        await fh.close();
       }
     } else {
-      buf = fs.readFileSync(realTarget);
+      buf = await fs.promises.readFile(realTarget);
     }
 
     const normalizedResolvedPath = realRel.split(path.sep).join("/");

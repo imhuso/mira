@@ -4,11 +4,30 @@
  * inside a WKWebView. Assets are plain JS/CSS and require no token; all data
  * access still goes through the token-guarded `/ws` endpoint.
  */
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { existsSync, statSync } from "node:fs";
+import { readFile, realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import * as path from "node:path";
 import { coreEntryPath } from "@mira/app";
+
+const MAX_REAL_ROOT_CACHE_ENTRIES = 32;
+const realRootCache = new Map<string, string>();
+
+async function resolveCachedRealRoot(root: string): Promise<string | null> {
+  const cached = realRootCache.get(root);
+  if (cached !== undefined) return cached;
+  try {
+    const resolved = await realpath(root);
+    if (realRootCache.size >= MAX_REAL_ROOT_CACHE_ENTRIES) {
+      const oldest = realRootCache.keys().next().value;
+      if (oldest !== undefined) realRootCache.delete(oldest);
+    }
+    realRootCache.set(root, resolved);
+    return resolved;
+  } catch {
+    return null;
+  }
+}
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -105,10 +124,8 @@ export async function serveDesktopStatic(
     return true;
   }
   const root = path.resolve(distDir);
-  let realRoot: string;
-  try {
-    realRoot = realpathSync(root);
-  } catch {
+  const realRoot = await resolveCachedRealRoot(root);
+  if (!realRoot) {
     res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
     res.end("Front-end bundle not available");
     return true;
@@ -123,7 +140,7 @@ export async function serveDesktopStatic(
 
   let isFile = false;
   try {
-    isFile = statSync(target).isFile();
+    isFile = (await stat(target)).isFile();
   } catch {
     isFile = false;
   }
@@ -139,7 +156,7 @@ export async function serveDesktopStatic(
 
   let realTarget: string;
   try {
-    realTarget = realpathSync(target);
+    realTarget = await realpath(target);
   } catch {
     res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
     res.end("Not found");

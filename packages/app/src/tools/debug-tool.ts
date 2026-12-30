@@ -11,6 +11,7 @@ import {
 
 export const CORE_DEBUG_TOOL_PROVIDER_ID = "mira.core.debug";
 const DEFAULT_DAP_TIMEOUT_MS = 10_000;
+const MAX_DAP_BUFFER_BYTES = 8 * 1024 * 1024;
 
 interface DapMessage {
   readonly seq: number;
@@ -39,43 +40,61 @@ class DapSession {
   >();
   readonly events: DapMessage[] = [];
   closed = false;
+  private readonly onClose?: () => void;
 
-  constructor(id: string, adapter: string, proc: ChildProcess) {
+  constructor(id: string, adapter: string, proc: ChildProcess, onClose?: () => void) {
     this.id = id;
     this.adapter = adapter;
     this.proc = proc;
+    this.onClose = onClose;
+
+    // Drain stderr so the DAP adapter never deadlocks on a full OS pipe buffer.
+    proc.stderr?.on("error", () => {});
+    proc.stderr?.resume();
 
     proc.stdout?.on("data", (chunk: Buffer) => {
+      if (this.closed) return;
+      if (this.buffer.length + chunk.length > MAX_DAP_BUFFER_BYTES) {
+        this.buffer = Buffer.alloc(0);
+        this.failAndClose(
+          new Error(`DAP adapter stdout buffer exceeded ${MAX_DAP_BUFFER_BYTES} bytes`),
+        );
+        try {
+          this.proc.kill();
+        } catch {
+          // ignore
+        }
+        return;
+      }
       this.buffer = Buffer.concat([this.buffer, chunk]);
       this.drainBuffer();
     });
 
     proc.once("error", (err: Error) => {
-      this.closed = true;
-      for (const [seq, req] of this.pending) {
-        clearTimeout(req.timer);
-        req.reject(new Error(`DAP adapter process error: ${err.message}`));
-        this.pending.delete(seq);
-      }
+      this.failAndClose(new Error(`DAP adapter process error: ${err.message}`));
     });
 
     proc.stdin?.on("error", (err: Error) => {
-      this.closed = true;
-      for (const [seq, req] of this.pending) {
-        clearTimeout(req.timer);
-        req.reject(new Error(`DAP adapter stdin error: ${err.message}`));
-        this.pending.delete(seq);
-      }
+      this.failAndClose(new Error(`DAP adapter stdin error: ${err.message}`));
     });
 
     proc.once("close", () => {
-      this.closed = true;
-      for (const [seq, req] of this.pending) {
-        clearTimeout(req.timer);
-        req.reject(new Error("DAP adapter process closed"));
-        this.pending.delete(seq);
-      }
+      this.failAndClose(new Error("DAP adapter process closed"));
     });
+  }
+
+  private failAndClose(err: Error): void {
+    const wasClosed = this.closed;
+    this.closed = true;
+    this.buffer = Buffer.alloc(0);
+    for (const [seq, req] of this.pending) {
+      clearTimeout(req.timer);
+      req.reject(err);
+      this.pending.delete(seq);
+    }
+    if (!wasClosed) {
+      this.onClose?.();
+    }
   }
 
   private drainBuffer(): void {
@@ -89,6 +108,15 @@ class DapSession {
         continue;
       }
       const len = Number.parseInt(m[1]!, 10);
+      if (!Number.isFinite(len) || len < 0 || len > MAX_DAP_BUFFER_BYTES) {
+        this.failAndClose(new Error(`DAP adapter sent invalid Content-Length (${m[1]})`));
+        try {
+          this.proc.kill();
+        } catch {
+          // ignore
+        }
+        return;
+      }
       const bodyStart = sepIdx + 4;
       if (this.buffer.length < bodyStart + len) return;
       const rawBody = this.buffer.subarray(bodyStart, bodyStart + len).toString("utf8");
@@ -159,7 +187,7 @@ class DapSession {
         () => {},
       );
       this.proc.kill();
-      this.closed = true;
+      this.failAndClose(new Error("DAP session stopped"));
     }
   }
 }
@@ -234,7 +262,11 @@ export class DebugSessionManager {
         cwd: ctx?.cwd ?? process.cwd(),
         stdio: ["pipe", "pipe", "pipe"],
       });
-      const session = new DapSession(debugId, adapter, proc);
+      const session = new DapSession(debugId, adapter, proc, () => {
+        if (this.sessions.get(debugId) === session) {
+          this.sessions.delete(debugId);
+        }
+      });
       this.sessions.set(debugId, session);
       try {
         const initRes = await session.sendRequest("initialize", {

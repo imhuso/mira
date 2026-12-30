@@ -106,12 +106,16 @@ import {
   isNoOpGitCommitOutput,
   isSameCommitSha,
   isSettledNonAuthoredReflogForPending,
+  listAuthoredCommitsSinceBaseline,
   listAuthoredCommitsSinceBaselineSync,
   matchReflogEntryToPending,
   parseGitCommitCommand,
+  readGitHeadSha,
   readGitHeadShaSync,
+  readGitReflogSnapshot,
   readGitReflogSnapshotSync,
   resolveGitCommandTargetDir,
+  resolveGitDirCanonical,
   resolveGitDirCanonicalSync,
   sliceNewReflogEntries,
   type PendingGitCommitObservation,
@@ -5510,7 +5514,7 @@ export class AgentService {
 
     if (st.checkoutBaseline) {
       const baselineDir = st.checkoutBaseline.cwd;
-      this.flushPendingGitCommits(baselineDir);
+      await this.flushPendingGitCommitsAsync(baselineDir);
       const childMeta = childSession?.metadata as Record<string, unknown> | undefined;
       const roleLower = cur.role.trim().toLowerCase();
       let isReadOnlyOrVerifier =
@@ -5532,20 +5536,21 @@ export class AgentService {
       }
 
       if (!isReadOnlyOrVerifier) {
-        const afterHead = readGitHeadShaSync(baselineDir);
+        const afterHead = await readGitHeadSha(baselineDir);
         const beforeHead = st.checkoutBaseline.headCommit || undefined;
         if (afterHead && afterHead !== beforeHead) {
           const rootId = this.resolveRootSessionId(cur.parentSessionId);
           const modelForCommit = resolvedServedModel ?? cur.model;
-          const gitDir = resolveGitDirCanonicalSync(baselineDir);
+          const gitDir = await resolveGitDirCanonical(baselineDir);
           const hasOtherPending = this.hasOtherPendingGitCommit(gitDir, cur.name);
           if (!hasOtherPending) {
-            for (const commit of listAuthoredCommitsSinceBaselineSync(
+            const commits = await listAuthoredCommitsSinceBaseline(
               baselineDir,
               beforeHead,
               afterHead,
-            )) {
-              if (this.hasAnyCommitAttribution(rootId, commit, baselineDir)) {
+            );
+            for (const commit of commits) {
+              if (await this.hasAnyCommitAttributionAsync(rootId, commit, baselineDir)) {
                 continue;
               }
               this.recordAuthoredCommit(rootId, {
@@ -10017,6 +10022,38 @@ export class AgentService {
     return this.hasExplicitCommitAttributionInRepo(commitSha, cwd);
   }
 
+  private async hasAnyCommitAttributionAsync(
+    rootSessionId: string,
+    commitSha: string,
+    cwd?: string,
+  ): Promise<boolean> {
+    const entries = this.authoredCommitsByRootSession.get(rootSessionId);
+    if (entries?.some((e) => isSameCommitSha(e.commit, commitSha))) {
+      return true;
+    }
+    return this.hasExplicitCommitAttributionInRepoAsync(commitSha, cwd);
+  }
+
+  private async hasExplicitCommitAttributionInRepoAsync(
+    commitSha: string,
+    cwdOrGitDir?: string,
+  ): Promise<boolean> {
+    const targetGitDir = cwdOrGitDir
+      ? await resolveGitDirCanonical(cwdOrGitDir)
+      : undefined;
+    for (const entries of this.authoredCommitsByRootSession.values()) {
+      for (const entry of entries) {
+        if ((entry.source ?? "explicit") !== "explicit") continue;
+        if (!isSameCommitSha(entry.commit, commitSha)) continue;
+        if (targetGitDir && entry.cwd) {
+          if ((await resolveGitDirCanonical(entry.cwd)) !== targetGitDir) continue;
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
   private hasExplicitCommitAttributionInRepo(
     commitSha: string,
     cwdOrGitDir?: string,
@@ -10046,6 +10083,147 @@ export class AgentService {
       }
     }
     return false;
+  }
+
+  private async flushPendingGitCommitsAsync(
+    cwd?: string,
+    rootSessionId?: string,
+    forceRemoveIds?: ReadonlySet<string>,
+  ): Promise<void> {
+    if (this.pendingGitCommitTools.size === 0) return;
+    const now = Date.now();
+    const targetGitDir = cwd ? await resolveGitDirCanonical(cwd) : undefined;
+    const groups = new Map<string, PendingGitCommitObservation[]>();
+
+    for (const [key, pending] of this.pendingGitCommitTools.entries()) {
+      const expiredByAge = now - pending.startedAt > MAX_PENDING_GIT_COMMIT_AGE_MS;
+      const expiredAfterEnd =
+        pending.toolEndedAt !== undefined &&
+        (now - pending.toolEndedAt > MAX_PENDING_GIT_COMMIT_POST_END_TTL_MS ||
+          pending.pollCount >= MAX_PENDING_GIT_COMMIT_POLLS);
+      if (expiredByAge || expiredAfterEnd) {
+        this.pendingGitCommitTools.delete(key);
+        continue;
+      }
+      if (targetGitDir && rootSessionId) {
+        if (pending.gitDir !== targetGitDir && pending.rootSessionId !== rootSessionId) {
+          continue;
+        }
+      } else if (targetGitDir) {
+        if (pending.gitDir !== targetGitDir) continue;
+      } else if (rootSessionId) {
+        if (pending.rootSessionId !== rootSessionId) continue;
+      }
+      const list = groups.get(pending.gitDir) ?? [];
+      list.push(pending);
+      groups.set(pending.gitDir, list);
+    }
+
+    for (const [gitDir, pendingList] of groups.entries()) {
+      const sampleDir = pendingList[0]?.dir;
+      if (!sampleDir) continue;
+      const snapshot = await readGitReflogSnapshot(sampleDir, 120);
+      const matchedBefore = new Map<string, number>();
+      const settledNonAuthored = new Set<string>();
+      for (const p of pendingList) {
+        matchedBefore.set(p.key, p.matchedCommitCount);
+      }
+
+      if (snapshot && snapshot.entries.length > 0) {
+        const entryCandidates = new Map<
+          number,
+          { entry: (typeof snapshot.entries)[number]; candidates: PendingGitCommitObservation[] }
+        >();
+        for (const p of pendingList) {
+          const newEntries = sliceNewReflogEntries(snapshot, {
+            beforeReflogLength: p.beforeReflogLength,
+            ...(p.beforeReflogHead ? { beforeReflogHead: p.beforeReflogHead } : {}),
+          });
+          if (isSettledNonAuthoredReflogForPending(newEntries, p)) {
+            settledNonAuthored.add(p.key);
+            continue;
+          }
+          for (const entry of newEntries) {
+            if (!entry.isAuthored) continue;
+            const slot = entryCandidates.get(entry.index);
+            if (slot) {
+              slot.candidates.push(p);
+            } else {
+              entryCandidates.set(entry.index, { entry, candidates: [p] });
+            }
+          }
+        }
+
+        const ordered = Array.from(entryCandidates.values()).sort(
+          (a, b) => b.entry.index - a.entry.index,
+        );
+        for (const { entry, candidates } of ordered) {
+          if (await this.hasExplicitCommitAttributionInRepoAsync(entry.sha, gitDir)) {
+            continue;
+          }
+          const result = matchReflogEntryToPending(entry, candidates);
+          if (result.status === "matched") {
+            const owner = result.candidate;
+            this.recordAuthoredCommit(owner.rootSessionId, {
+              commit: entry.sha,
+              actor: owner.actor,
+              role: owner.role,
+              ...(owner.servedModel ? { servedModel: owner.servedModel } : {}),
+              cwd: owner.dir,
+              source: "explicit",
+            });
+            owner.matchedCommitCount += 1;
+          }
+        }
+      } else {
+        for (const p of pendingList) {
+          const afterHead = await readGitHeadSha(p.dir);
+          if (!afterHead || afterHead === p.beforeHead) continue;
+          const commits = await listAuthoredCommitsSinceBaseline(
+            p.dir,
+            p.beforeHead,
+            afterHead,
+          );
+          if (commits.length === 0) continue;
+          if (pendingList.length > 1) continue;
+          for (const commit of commits) {
+            if (await this.hasExplicitCommitAttributionInRepoAsync(commit, gitDir)) {
+              continue;
+            }
+            this.recordAuthoredCommit(p.rootSessionId, {
+              commit,
+              actor: p.actor,
+              role: p.role,
+              ...(p.servedModel ? { servedModel: p.servedModel } : {}),
+              cwd: p.dir,
+              source: "explicit",
+            });
+            p.matchedCommitCount += 1;
+          }
+        }
+      }
+
+      for (const p of pendingList) {
+        const gainedMatch = p.matchedCommitCount > (matchedBefore.get(p.key) ?? 0);
+        if (forceRemoveIds?.has(p.key) || settledNonAuthored.has(p.key)) {
+          this.pendingGitCommitTools.delete(p.key);
+          continue;
+        }
+        if (p.toolEndedAt !== undefined) {
+          if (p.matchedCommitCount > 0 && !p.sawBackgroundHint) {
+            this.pendingGitCommitTools.delete(p.key);
+            continue;
+          }
+          if (!gainedMatch && now - p.lastPolledAt >= PENDING_GIT_COMMIT_MIN_POLL_INTERVAL_MS) {
+            p.pollCount += 1;
+            p.lastPolledAt = now;
+            if (p.pollCount >= MAX_PENDING_GIT_COMMIT_POLLS) {
+              this.pendingGitCommitTools.delete(p.key);
+            }
+          }
+        }
+      }
+    }
   }
 
   private flushPendingGitCommits(
@@ -10105,6 +10283,7 @@ export class AgentService {
           });
           if (isSettledNonAuthoredReflogForPending(newEntries, p)) {
             settledNonAuthored.add(p.key);
+            continue;
           }
           for (const entry of newEntries) {
             if (!entry.isAuthored) continue;
@@ -10268,7 +10447,7 @@ export class AgentService {
 
     if (ev.type === "tool.start") {
       // Opportunistically sweep any previously backgrounded commits for this session.
-      this.flushPendingGitCommits(undefined, rootId);
+      void this.flushPendingGitCommitsAsync(undefined, rootId).catch(() => {});
       const extracted = extractShellCommandInput(ev.name, ev.input);
       if (!extracted) return;
       const parsed = parseGitCommitCommand(ev.name, extracted.cmdText);
@@ -10351,12 +10530,12 @@ export class AgentService {
       const key = `${payload.sessionId}:${ev.id}`;
       const pending = this.pendingGitCommitTools.get(key);
       if (!pending) {
-        this.flushPendingGitCommits(undefined, rootId);
+        void this.flushPendingGitCommitsAsync(undefined, rootId).catch(() => {});
         return;
       }
       if (ev.error) {
         this.pendingGitCommitTools.delete(key);
-        this.flushPendingGitCommits(pending.dir, rootId);
+        void this.flushPendingGitCommitsAsync(pending.dir, rootId).catch(() => {});
         return;
       }
       const now = Date.now();
@@ -10368,12 +10547,12 @@ export class AgentService {
       }
       const isNoOp = isNoOpGitCommitOutput(ev.output);
       const forceRemove = isNoOp ? new Set([key]) : undefined;
-      this.flushPendingGitCommits(pending.dir, rootId, forceRemove);
+      void this.flushPendingGitCommitsAsync(pending.dir, rootId, forceRemove).catch(() => {});
       return;
     }
 
     if (ev.type === "turn.end") {
-      this.flushPendingGitCommits(undefined, rootId);
+      void this.flushPendingGitCommitsAsync(undefined, rootId).catch(() => {});
     }
   }
 

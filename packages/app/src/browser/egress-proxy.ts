@@ -1,9 +1,15 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import * as dns from "node:dns/promises";
 import * as http from "node:http";
 import * as net from "node:net";
 import type { Duplex } from "node:stream";
+import { promisify } from "node:util";
 import type { BrowserActuationRule, BrowserRulePolicy } from "@mira/ui-api";
+
+const execFileAsync = promisify(execFile);
+const PORT_OWNERSHIP_CACHE_TTL_MS = 1_500;
+const MAX_PORT_OWNERSHIP_CACHE_ENTRIES = 256;
+const portOwnershipCache = new Map<string, { readonly owned: boolean; readonly expiresAt: number }>();
 
 export type DnsResolverFn = (hostname: string) => Promise<readonly string[]>;
 
@@ -39,7 +45,7 @@ export interface EgressProxyOptions {
   readonly isSessionOwnedListeningPort?: (
     sessionId: string | undefined,
     port: number,
-  ) => boolean;
+  ) => boolean | Promise<boolean>;
   readonly onApprovalRequired?: (req: {
     readonly contextId: string;
     readonly sessionId?: string;
@@ -178,18 +184,27 @@ export function evaluateBrowserRules(
 
 /**
  * Checks via `lsof` whether a loopback TCP port is currently listened on by any
- * descendant process of `rootPids`.
+ * descendant process of `rootPids`. Results are cached briefly to avoid repeated
+ * subprocess spawns on bursts of loopback requests.
  */
-export function isPortOwnedByPidSet(
+export async function isPortOwnedByPidSet(
   port: number,
   rootPids: ReadonlySet<number>,
-): boolean {
+): Promise<boolean> {
   if (rootPids.size === 0 || process.platform === "win32") return false;
+  const now = Date.now();
+  const cacheKey = `${port}:${[...rootPids].sort((a, b) => a - b).join(",")}`;
+  const cached = portOwnershipCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.owned;
+  }
+
+  let owned = false;
   try {
-    const out = execFileSync(
+    const { stdout: out } = await execFileAsync(
       "lsof",
       ["-Pan", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"],
-      { encoding: "utf8", timeout: 1_500, stdio: ["ignore", "pipe", "ignore"] },
+      { encoding: "utf8", timeout: 1_500 },
     );
     const listenPids: number[] = [];
     for (const line of out.split(/\r?\n/)) {
@@ -198,32 +213,44 @@ export function isPortOwnedByPidSet(
         if (Number.isInteger(pid) && pid > 0) listenPids.push(pid);
       }
     }
-    if (listenPids.length === 0) return false;
+    if (listenPids.length > 0) {
+      const { stdout: psOut } = await execFileAsync("ps", ["-axo", "pid=,ppid="], {
+        encoding: "utf8",
+        timeout: 1_500,
+      });
+      const parentOf = new Map<number, number>();
+      for (const line of psOut.split(/\r?\n/)) {
+        const m = /^\s*(\d+)\s+(\d+)/.exec(line);
+        if (m) parentOf.set(Number(m[1]), Number(m[2]));
+      }
 
-    const psOut = execFileSync("ps", ["-axo", "pid=,ppid="], {
-      encoding: "utf8",
-      timeout: 1_500,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const parentOf = new Map<number, number>();
-    for (const line of psOut.split(/\r?\n/)) {
-      const m = /^\s*(\d+)\s+(\d+)/.exec(line);
-      if (m) parentOf.set(Number(m[1]), Number(m[2]));
-    }
-
-    for (const lpid of listenPids) {
-      let cur: number | undefined = lpid;
-      let hops = 0;
-      while (cur !== undefined && cur > 1 && hops < 32) {
-        if (rootPids.has(cur)) return true;
-        cur = parentOf.get(cur);
-        hops++;
+      for (const lpid of listenPids) {
+        let cur: number | undefined = lpid;
+        let hops = 0;
+        while (cur !== undefined && cur > 1 && hops < 32) {
+          if (rootPids.has(cur)) {
+            owned = true;
+            break;
+          }
+          cur = parentOf.get(cur);
+          hops++;
+        }
+        if (owned) break;
       }
     }
   } catch {
-    return false;
+    owned = false;
   }
-  return false;
+
+  if (portOwnershipCache.size >= MAX_PORT_OWNERSHIP_CACHE_ENTRIES) {
+    const oldest = portOwnershipCache.keys().next().value;
+    if (oldest !== undefined) portOwnershipCache.delete(oldest);
+  }
+  portOwnershipCache.set(cacheKey, {
+    owned,
+    expiresAt: Date.now() + PORT_OWNERSHIP_CACHE_TTL_MS,
+  });
+  return owned;
 }
 
 const DEFAULT_CORE_RESERVED_PORTS = new Set<number>([43190, 43191, 43192]);
@@ -272,6 +299,10 @@ interface ContextProxyBinding {
 export class EgressProxy {
   private readonly dnsResolver: DnsResolverFn;
   private readonly bindings = new Map<string, ContextProxyBinding>();
+  private readonly pendingBindings = new Map<
+    string,
+    Promise<{ readonly proxyUrl: string; readonly port: number }>
+  >();
   private readonly ownPorts = new Set<number>();
 
   constructor(private readonly options: EgressProxyOptions = {}) {
@@ -288,45 +319,80 @@ export class EgressProxy {
     if (existing) {
       return { proxyUrl: `http://127.0.0.1:${existing.port}`, port: existing.port };
     }
+    const inflight = this.pendingBindings.get(input.contextId);
+    if (inflight) {
+      return inflight;
+    }
 
-    const state: EgressContextState = {
-      contextId: input.contextId,
-      ...(input.holderKind ? { holderKind: input.holderKind } : {}),
-      ...(input.ownerSessionId ? { ownerSessionId: input.ownerSessionId } : {}),
-      ...(input.projectCwd ? { projectCwd: input.projectCwd } : {}),
-      navigationActive: false,
-      taintedByPublicOrigin: false,
-      visitedOrigins: new Set<string>(),
-    };
-    const approvedOrigins = new Set<string>();
-    const declinedOrigins = new Set<string>();
+    const createPromise = (async () => {
+      const state: EgressContextState = {
+        contextId: input.contextId,
+        ...(input.holderKind ? { holderKind: input.holderKind } : {}),
+        ...(input.ownerSessionId ? { ownerSessionId: input.ownerSessionId } : {}),
+        ...(input.projectCwd ? { projectCwd: input.projectCwd } : {}),
+        navigationActive: false,
+        taintedByPublicOrigin: false,
+        visitedOrigins: new Set<string>(),
+      };
+      const approvedOrigins = new Set<string>();
+      const declinedOrigins = new Set<string>();
 
-    const server = http.createServer((req, res) => {
-      void this.handleHttp(binding, req, res);
-    });
-    server.on("connect", (req, clientSocket, head) => {
-      void this.handleConnect(binding, req, clientSocket, head);
-    });
-
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve();
+      let binding!: ContextProxyBinding;
+      const server = http.createServer((req, res) => {
+        void this.handleHttp(binding, req, res).catch(() => {
+          if (!res.writableEnded && !res.destroyed) {
+            try {
+              if (!res.headersSent) {
+                res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+              }
+              res.end("Proxy internal error");
+            } catch {
+              // ignore
+            }
+          }
+        });
       });
-    });
-    const port = (server.address() as net.AddressInfo).port;
-    this.ownPorts.add(port);
+      server.on("connect", (req, clientSocket, head) => {
+        void this.handleConnect(binding, req, clientSocket, head).catch(() => {
+          try {
+            if (!clientSocket.destroyed) {
+              clientSocket.destroy();
+            }
+          } catch {
+            // ignore
+          }
+        });
+      });
 
-    const binding: ContextProxyBinding = {
-      state,
-      server,
-      port,
-      approvedOrigins,
-      declinedOrigins,
-    };
-    this.bindings.set(input.contextId, binding);
-    return { proxyUrl: `http://127.0.0.1:${port}`, port };
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => {
+          server.off("error", reject);
+          resolve();
+        });
+      });
+      const port = (server.address() as net.AddressInfo).port;
+      this.ownPorts.add(port);
+
+      binding = {
+        state,
+        server,
+        port,
+        approvedOrigins,
+        declinedOrigins,
+      };
+      this.bindings.set(input.contextId, binding);
+      return { proxyUrl: `http://127.0.0.1:${port}`, port };
+    })();
+
+    this.pendingBindings.set(input.contextId, createPromise);
+    try {
+      return await createPromise;
+    } finally {
+      if (this.pendingBindings.get(input.contextId) === createPromise) {
+        this.pendingBindings.delete(input.contextId);
+      }
+    }
   }
 
   updateContextOwner(
@@ -366,6 +432,10 @@ export class EgressProxy {
   }
 
   async releaseContextProxy(contextId: string): Promise<void> {
+    const inflight = this.pendingBindings.get(contextId);
+    if (inflight) {
+      await inflight.catch(() => {});
+    }
     const b = this.bindings.get(contextId);
     if (!b) return;
     this.bindings.delete(contextId);
@@ -534,10 +604,10 @@ export class EgressProxy {
         allowed = true;
       } else {
         const sessionOwned =
-          this.options.isSessionOwnedListeningPort?.(
+          (await this.options.isSessionOwnedListeningPort?.(
             binding.state.ownerSessionId,
             port,
-          ) ?? false;
+          )) ?? false;
         if (sessionOwned) {
           allowed = true;
         }
@@ -645,6 +715,10 @@ export class EgressProxy {
       parsed.toString(),
     );
 
+    if (req.destroyed || res.destroyed || res.writableEnded) {
+      return;
+    }
+
     if (!verdict.allow || !verdict.connectIp || !verdict.connectPort) {
       res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
       res.end(`Blocked by Mira EgressProxy: ${verdict.reason ?? "Forbidden"}`);
@@ -664,15 +738,31 @@ export class EgressProxy {
         headers: fwdHeaders,
       },
       (upstreamRes) => {
+        if (res.destroyed || res.writableEnded) {
+          upstreamRes.destroy();
+          return;
+        }
         res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
         upstreamRes.pipe(res);
       },
     );
     upstreamReq.on("error", (err) => {
+      if (res.destroyed || res.writableEnded) return;
       if (!res.headersSent) {
         res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
       }
       res.end(`Upstream connection failed: ${err.message}`);
+    });
+    req.on("close", () => {
+      if (!req.complete) {
+        upstreamReq.destroy();
+      }
+    });
+    req.on("error", () => upstreamReq.destroy());
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        upstreamReq.destroy();
+      }
     });
     req.pipe(upstreamReq);
   }
@@ -713,6 +803,10 @@ export class EgressProxy {
       `${scheme}://${host}:${port}`,
     );
 
+    if (clientSocket.destroyed) {
+      return;
+    }
+
     if (!verdict.allow || !verdict.connectIp || !verdict.connectPort) {
       clientSocket.write(
         "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nBlocked by Mira EgressProxy\r\n",
@@ -722,6 +816,10 @@ export class EgressProxy {
     }
 
     const upstream = net.connect(verdict.connectPort, verdict.connectIp, () => {
+      if (clientSocket.destroyed) {
+        upstream.destroy();
+        return;
+      }
       clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head.length > 0) upstream.write(head);
       upstream.pipe(clientSocket);
@@ -729,12 +827,15 @@ export class EgressProxy {
     });
     upstream.on("error", () => {
       try {
-        clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+        if (!clientSocket.destroyed) {
+          clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+        }
       } catch {
         // ignore
       }
       clientSocket.destroy();
     });
     clientSocket.on("error", () => upstream.destroy());
+    clientSocket.on("close", () => upstream.destroy());
   }
 }

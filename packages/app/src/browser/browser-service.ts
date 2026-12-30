@@ -482,10 +482,10 @@ export class BrowserService {
     return items;
   }
 
-  private isSessionOwnedListeningPort(
+  private async isSessionOwnedListeningPort(
     sessionId: string | undefined,
     port: number,
-  ): boolean {
+  ): Promise<boolean> {
     const sessions = this.options.sessions?.();
     // In standalone headless unit tests where SessionService is not mounted,
     // allow non-Core loopback test servers (Core ports & public->private taint remain hard-blocked).
