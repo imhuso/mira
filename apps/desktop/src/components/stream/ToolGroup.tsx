@@ -27,6 +27,7 @@ import {
   extractToolSessionTarget,
   formatCompactWorkDuration,
   formatDuration,
+  type ReadImageInfo,
 } from "../../lib/tool-display.ts";
 import { resolveToolPresentation } from "../../lib/tool-presentation.ts";
 import { useDisclosurePresence } from "../../lib/use-ui-motion.ts";
@@ -49,6 +50,7 @@ import { extractWebSearchData } from "../../lib/web-search-display.ts";
 import { LazyToolDetail } from "./LazyToolDetail.tsx";
 import { DispatchRejectionNote } from "./DispatchRejectionNote.tsx";
 import { resolveDispatchRejection } from "./dispatch-rejection.ts";
+import { ReadImageStrip } from "./ReadImageStrip.tsx";
 import { ToolKindIcon } from "./ToolKindIcon.tsx";
 import { useStreamDisclosureItem } from "./stream-disclosure-context.tsx";
 
@@ -74,6 +76,7 @@ export type WorkTraceEntry =
 import {
   compactSingleLine,
   formatLineRangeTag,
+  resolveReadImage,
   shortenDisambiguatingDir,
   summarizeWork,
 } from "./tool-group-helpers.ts";
@@ -713,7 +716,16 @@ export const ToolGroup = memo(function ToolGroup({
     const rejection = resolveDispatchRejection(tool, t);
     return rejection ? [{ id: tool.id, rejection }] : [];
   });
-  const collapsedReasons = useDisclosurePresence(!open);
+  // Images follow the same rule: thumbnails while collapsed, the full card once open.
+  const images = useMemo(() => {
+    const byVersion = new Map<string, ReadImageInfo>();
+    for (const tool of tools) {
+      const image = resolveReadImage(tool);
+      if (image) byVersion.set(`${image.path}\0${image.size}`, image);
+    }
+    return [...byVersion.values()];
+  }, [tools]);
+  const collapsedExtras = useDisclosurePresence(!open);
 
   return (
     <div>
@@ -873,9 +885,13 @@ export const ToolGroup = memo(function ToolGroup({
                     tool={entry.tool}
                     cwd={cwd}
                     duplicateBasenames={duplicateBasenames}
-                    // Failures and single-step runs need no second click.
+                    // Failures, single-step runs and images need no second click.
                     defaultExpanded={
-                      entry.tool.status === "error" || tools.length === 1 ? true : undefined
+                      entry.tool.status === "error" ||
+                      tools.length === 1 ||
+                      resolveReadImage(entry.tool)
+                        ? true
+                        : undefined
                     }
                   />
                 ),
@@ -885,15 +901,16 @@ export const ToolGroup = memo(function ToolGroup({
         </div>
       </div>
 
-      {rejections.length > 0 && (
+      {(rejections.length > 0 || images.length > 0) && (
         <div
           className="ui-disclosure"
           data-open={open ? "false" : "true"}
           inert={open || undefined}
         >
           <div className="ui-disclosure-inner">
-            {collapsedReasons.mounted && (
+            {collapsedExtras.mounted && (
               <div className="space-y-1.5 pt-1">
+                {images.length > 0 && <ReadImageStrip images={images} cwd={cwd} />}
                 {rejections.map(({ id, rejection }) => (
                   <DispatchRejectionNote key={id} disclosureId={id} rejection={rejection} />
                 ))}
