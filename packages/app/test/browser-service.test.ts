@@ -1149,6 +1149,38 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     ).rejects.toThrow(/in use by another session/);
   }, 60_000);
 
+  it("reclaims a profile's slot as soon as its last user tab is closed, even while it was being watched", async () => {
+    const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
+    if (!chromeBin) return;
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+      getBinary: () => chromeBin,
+    });
+    services.push(svc);
+    for (const name of ["default", "a", "b", "c"]) {
+      await svc.profiles.createProfile({ name, scope: "project", projectCwd: projectDir });
+    }
+    const login = (profileName: string) =>
+      svc.openProfileForHumanLogin({ profileName, projectCwd: projectDir });
+
+    await login("default");
+    await login("a");
+    const { tab } = await login("b");
+    const socket = { readyState: 1, send: () => {}, close: () => {} };
+    await svc.frameHub.attachViewer(socket, tab.id, { kind: "local" });
+    await expect(login("c")).rejects.toThrow(/are busy \(a, b, default\)/);
+
+    await svc.closeTab(tab.id);
+    expect((await login("c")).tab.controlState).toBe("manual");
+    const running = svc.profiles
+      .listProfiles({ projectCwd: projectDir })
+      .filter((p) => p.processRunning)
+      .map((p) => p.name)
+      .sort();
+    expect(running).toEqual(["a", "c", "default"]);
+  }, 60_000);
+
   it("opens a profile for sign-in even when its page is unreachable, and returns to the open tab next time", async () => {
     const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
     if (!chromeBin) return;
