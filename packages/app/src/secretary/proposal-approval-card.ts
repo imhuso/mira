@@ -50,6 +50,7 @@ export function buildProposalApprovalCard(
         ? text(p.instructions)
         : "",
     ...(isSession && origin ? { original: origin.originalText.trim() } : {}),
+    ...(isSession && text(p.issueContent) ? { issue: text(p.issueContent) } : {}),
     ...(view.projectName ? { project: view.projectName } : {}),
     ...(prOnly
       ? { repo: { slug: text(p.repoSlug), branch: text(p.targetBranch) || "main" } }
@@ -63,6 +64,7 @@ export function buildProposalApprovalCard(
   const complete =
     p.originalTruncated !== true &&
     p.descriptionTruncated !== true &&
+    p.issueTruncated !== true &&
     full.length <= MAX_CARD_CHARS;
   return {
     complete,

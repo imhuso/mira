@@ -4260,7 +4260,20 @@ export class SecretaryService {
                 });
                 if (!res.ok) {
                   if (res.status === "duplicate") intake.onAlreadySubmitted?.();
-                  return jsonToolResult(res, true);
+                  const pending = this.submitterAsks.get(ctx.sessionId);
+                  if (res.status === "issue_unreadable" && res.issues && pending) {
+                    pending.asked = true;
+                    const asked = await pending.ask(
+                      this.dispatch.issueUnreadableQuestion(res.issues),
+                    );
+                    if (asked.ok) {
+                      return jsonToolResult({ ok: false, error: QUESTION_ALREADY_ASKED }, true);
+                    }
+                    pending.asked = false;
+                  }
+                  // The stored proposal may hold a private issue, which this model could repeat.
+                  const { proposal: _proposal, ...refusal } = res;
+                  return jsonToolResult(refusal, true);
                 }
                 this.intakeTurnOutcomes.set(ctx.sessionId, "proposal");
                 return jsonToolResult({

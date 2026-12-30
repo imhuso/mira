@@ -51,6 +51,7 @@ import {
   parseIntakeCommand,
 } from "../src/remote-control/intake-experience.ts";
 import { workspaceIdForPath } from "../src/rpc/params.ts";
+import type { ExternalIssueReader } from "../src/secretary/external-issue-reader.ts";
 import { InMemorySecretaryStore } from "../src/secretary/memory-store-fallback.ts";
 import type { SecretaryService } from "../src/secretary/secretary-service.ts";
 import { ADDED_LINE_DIFF, fakePrGitRunner } from "./external-pr-fakes.ts";
@@ -2861,5 +2862,144 @@ describe("limits and the verified owner", () => {
     await waitFor(() => stopped);
     await quiet();
     expect(app.groupHas("wrong constant")).toBe(false);
+  });
+});
+
+describe("linked issues", () => {
+  const link = "https://github.com/acme/demo/issues/7";
+  const request = { addressed: true, messageId: "m1", text: `${link} do this` };
+
+  async function setupIntake(reader: ExternalIssueReader, provider?: SetupOptions["provider"]) {
+    let projectId = "";
+    const results: string[] = [];
+    const app = await setup({
+      action: "intake",
+      ...(provider ? { provider } : {}),
+      onTurn: async (turn) => {
+        if (!turn.spec.opts.tools?.some((t) => t.name === "intake_submit")) return "done";
+        const args = { projectId, title: "Do issue 7", description: `See ${link}` };
+        results.push(JSON.stringify(await turn.tool("intake_submit", args)));
+        return "done";
+      },
+    });
+    projectId = app.projectId;
+    app.secretary.dispatch.setExternalIssueReader(reader);
+    const stored = () => app.store.secretary!.listProposals();
+    return { app, results, stored };
+  }
+
+  const unreadable: ExternalIssueReader = async () => {
+    throw new Error("offline");
+  };
+
+  it("shows a public issue for approval and hands it to the approved session", async () => {
+    const { app, stored } = await setupIntake(async () => ({
+      title: "Broken export",
+      body: "EXPORT_DETAILS\nsecond line",
+      isPublic: true,
+    }));
+    await app.says("alice", request);
+    const card = await app.proposalMessage();
+    expect(card.text).toContain("EXPORT_DETAILS");
+    expect(card.text).toContain("执行");
+    const [proposal] = await stored();
+    await app.router.dispatch("secretary.proposal.accept", { id: proposal!.id });
+    await waitFor(() => app.prompts().some((p) => p.text.includes("owner-approved proposal")));
+    const prompt = app.prompts().find((p) => p.text.includes("owner-approved proposal"))!.text;
+    expect(prompt).toContain("second line");
+    expect(prompt).toContain('source="external-intake-issue"');
+  });
+
+  it("refuses a proposal whose issue text changed after submission", async () => {
+    const { app, stored } = await setupIntake(async () => ({
+      title: "Broken export",
+      body: "EXPORT_DETAILS",
+      isPublic: true,
+    }));
+    await app.says("alice", request);
+    await app.proposalMessage();
+    const [proposal] = await stored();
+    const store = app.store.secretary!;
+    const getProposal = store.getProposal.bind(store);
+    store.getProposal = async (id) => {
+      const rec = await getProposal(id);
+      return rec && { ...rec, payload: { ...rec.payload, issueContent: "tampered" } };
+    };
+    await expect(
+      app.router.dispatch("secretary.proposal.accept", { id: proposal!.id }),
+    ).rejects.toThrow("changed after submission");
+  });
+
+  it("keeps an issue that is not public out of the group and its approval there", async () => {
+    const { app, stored, results } = await setupIntake(async () => ({
+      title: "Internal",
+      body: "PRIVATE_DETAILS",
+      isPublic: false,
+    }));
+    await app.says("alice", request);
+    const card = await app.proposalMessage();
+    expect(card.text).toContain("这里不能批准");
+    expect(app.groupHas("PRIVATE_DETAILS")).toBe(false);
+    expect(results.join()).not.toContain("PRIVATE_DETAILS");
+    await app.says("owner1", { messageId: "m2", text: "执行", replyToMessageId: card.messageId });
+    await quiet();
+    const [proposal] = await stored();
+    expect(proposal!.status).toBe("pending");
+    const view = app.secretary.dispatch.toProposalView(proposal!);
+    expect(view.summary).toContain("PRIVATE_DETAILS");
+  });
+
+  it("asks for the text of an unreadable issue and submits it once given", async () => {
+    const { app, stored } = await setupIntake(unreadable, { clarification: { enabled: true } });
+    await app.says("alice", request);
+    await waitFor(() => app.groupHas("读不到 Issue #7"));
+    expect(await stored()).toEqual([]);
+    const answer = async (messageId: string, text: string) => {
+      const asked = [...app.group.sent].reverse().find((m) => m.text.includes("读不到 Issue #7"))!;
+      await app.says("alice", {
+        addressed: true,
+        messageId,
+        text,
+        replyToMessageId: asked.messageId,
+        replyToSenderIsSelf: true,
+        replyToText: asked.text,
+      });
+    };
+    const asks = () => app.group.sent.filter((m) => m.text.includes("读不到 Issue #7")).length;
+    await answer("m2", link);
+    await waitFor(() => asks() === 2);
+    expect(await stored()).toEqual([]);
+    await answer("m3", "Export fails\nPASTED_DETAILS");
+    await app.proposalMessage();
+    const [proposal] = await stored();
+    expect(proposal!.payload.issueContent).toContain("PASTED_DETAILS");
+  });
+
+  it("creates no proposal when the issue is unreadable and questions are off", async () => {
+    const { app, stored, results } = await setupIntake(unreadable);
+    await app.says("alice", request);
+    await waitFor(() => results.length === 1);
+    expect(results[0]).toContain("title and text instead of the link");
+    expect(await stored()).toEqual([]);
+  });
+
+  it("tells the chat when an investigation cannot submit because of the issue", async () => {
+    const app = await setup({ onTurn: concludes(true) });
+    app.secretary.dispatch.setExternalIssueReader(unreadable);
+    await app.says("alice", request);
+    await waitFor(() => app.groupHas("没有提交提案"));
+    expect(await app.store.secretary!.listProposals()).toEqual([]);
+  });
+
+  it("does not read issues of other repositories", async () => {
+    let reads = 0;
+    const app = await setup({ onTurn: concludes(true) });
+    app.secretary.dispatch.setExternalIssueReader(async () => {
+      reads++;
+      return { title: "x", body: "", isPublic: true };
+    });
+    await app.says("alice", { ...request, text: "https://github.com/acme/other/issues/7 fix" });
+    await app.proposalMessage();
+    expect(reads).toBe(0);
   });
 });
