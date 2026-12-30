@@ -294,7 +294,9 @@ export function AutopilotPanelTabs({
           label={t("autopilot.state.running")}
           // Free slots are not refilled while finishing up, so the limit would only mislead.
           count={
-            isRolling && !status.draining ? `${runningCount}/${status.batchSize}` : runningCount
+            isRolling && status.enabled && !status.draining
+              ? `${runningCount}/${status.batchSize}`
+              : runningCount
           }
         >
           {waitingCount > 0 && (

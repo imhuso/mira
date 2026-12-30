@@ -6137,6 +6137,9 @@
       "intakeOffHint": "不再接新任务，做完当前的就结束",
       "pauseFailed": "无法停止接新任务",
       "resumeFailed": "无法继续接单",
+      "continueHint": "已停止，不会再接新 Issue。继续后会接手看板上所有可开工的 Issue，同时最多 {{size}} 个，之后有新的也会自动接。",
+      "continueIntake": "继续接新 Issue",
+      "continueAdjust": "调整后开启",
       "queueHoldTitle": "因队员排队暂缓开工",
       "queueHoldDetail": "排队 {{queued}} 人（占用 {{occupancy}}），降到 {{resumeAt}} 人后自动继续"
     },
