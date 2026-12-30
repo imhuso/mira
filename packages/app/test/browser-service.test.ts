@@ -1365,8 +1365,9 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
       sessions: () =>
         ({
           getSession: (id: string) => (id === "sess-1" ? { id, cwd: projectDir, permissionMode: "default" } : undefined),
-          requestInteractiveApproval: async (sessionId: string, req: { detail?: { origin?: string } }) => {
-            approvalCalls.push({ sessionId, origin: req.detail?.origin ?? "" });
+          requestInteractiveApproval: async (sessionId: string, req: { detail: { origins: string[] } }) => {
+            // Chrome's own requests can share the card, so record every origin on it.
+            for (const origin of req.detail.origins) approvalCalls.push({ sessionId, origin });
             return { kind: allowApproval ? "allow" : "deny" };
           },
         }) as never,
@@ -1455,7 +1456,7 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     // DNS rebinding still blocked for manual
     expect((await adjudicateProbe(ctxKey, "GET", `http://rebind.evil.test:${localSecretPort}/`)).allow).toBe(false);
 
-    // Verify manual visit did NOT add public.test to approvedOrigins:
+    // Verify manual visit did NOT record public.test as approved:
     // Open an agent sibling tab on the SAME profile!
     const agentSibling = await svc.openTab({
       url: "about:blank",
@@ -1488,7 +1489,7 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     await svc.closeTab(agentSibling.tab.id);
     expect(getContextHolderKind(ctxKey)).toBe("human");
 
-    // 2. Prior no-session refusal in declinedOrigins must NOT block user after takeoverTab,
+    // 2. Prior no-session refusal must NOT block user after takeoverTab,
     //    and handing back (`resumeTab`) still requires approval for origins visited by the user.
     const noSessionTab = await svc.openTab({
       url: "about:blank",
@@ -1676,8 +1677,8 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
         ({
           getSession: (id: string) =>
             id === "agent-sess" ? { id, cwd: projectDir, permissionMode: "default" } : undefined,
-          requestInteractiveApproval: async (_sid: string, req: { detail?: { origin?: string } }) => {
-            approvalOrigins.push(req.detail?.origin ?? "");
+          requestInteractiveApproval: async (_sid: string, req: { detail: { origins: string[] } }) => {
+            approvalOrigins.push(...req.detail.origins);
             return { kind: allowApproval ? "allow" : "deny" };
           },
         }) as never,

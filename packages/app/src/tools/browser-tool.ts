@@ -79,7 +79,7 @@ export const WEB_FETCH_TOOL_DEFINITION: ToolDefinition = {
 export const BROWSER_TOOL_DEFINITION: ToolDefinition = {
   name: "browser",
   description:
-    "Drive a real, visible Chromium tab via native CDP (`open`, `snapshot` -> `@e1` refs, `click`, `dblclick`, `hover`, `fill`, `type`, `press`, `select`, `scroll`, `scroll_until`, `wait`, `resize`, `upload`, `screenshot`, `diagnostics`, `dialog`, `pause_for_human`). Only for real page interaction: front-end UI verification, click/form flows, signed-in pages, screenshot evidence, console/network debugging, or when the user asks to use the browser. Do NOT use it for research or reading articles/docs — use `web_search` + `web_fetch` instead. For E2E or acceptance tests, run the project's own E2E setup when it has one (scripts, fixtures, test accounts) instead of clicking through the flow here.",
+    "Drive a real, visible Chromium tab via native CDP (`open`, `snapshot` -> `@e1` refs, `click`, `dblclick`, `hover`, `fill`, `type`, `press`, `select`, `scroll`, `scroll_until`, `wait`, `resize`, `upload`, `screenshot`, `diagnostics`, `dialog`, `pause_for_human`). Only for real page interaction: front-end UI verification, click/form flows, signed-in pages, screenshot evidence, console/network debugging, or when the user asks to use the browser. Do NOT use it for research or reading articles/docs — use `web_search` + `web_fetch` instead. External sites use the project's saved profile and sign-in state by default. For E2E or acceptance tests, run the project's own E2E setup when it has one (scripts, fixtures, test accounts) instead of clicking through the flow here.",
   inputSchema: {
     type: "object",
     properties: {
@@ -115,7 +115,7 @@ export const BROWSER_TOOL_DEFINITION: ToolDefinition = {
       tabId: { type: "string" },
       profile: {
         description:
-          'Profile name (e.g. `"admin"`, `"ephemeral"`) or `{ "fork": "admin" }` object.',
+          'Profile name (e.g. `"admin"`) or `{ "fork": "admin" }`. Omit for external sites to use the project\'s saved profile and sign-in state; pass `"ephemeral"` only when the user wants no traces or a test needs a clean environment.',
       },
       fork: {
         type: "string",

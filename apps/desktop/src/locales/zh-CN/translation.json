@@ -4444,12 +4444,13 @@
     "allowSession": "本会话允许 {{name}}",
     "allowSessionShort": "本会话允许",
     "allowAlways": "始终允许此网站",
-    "allowSiteForNow": "暂时允许此网站",
+    "allowSiteForNow": "本会话允许",
+    "allowAlwaysSites": "总是允许这些网站",
     "effect": {
       "once": {
         "tool": "仅这一次调用",
         "request": "仅这一次请求",
-        "site": "允许此网站，直到 Agent 的浏览器关闭"
+        "site": "本会话内允许列出的网站"
       },
       "session": "本会话不再询问 {{name}}（最迟到应用重启）；高风险调用仍会询问",
       "agentSession": "此子代理不再询问 {{name}}（最迟到应用重启）；高风险调用仍会询问",
@@ -4457,7 +4458,7 @@
       "deny": {
         "tool": "仅拦下这一次调用",
         "request": "仅拒绝这一次请求",
-        "site": "拦截此网站，直到 Agent 的浏览器关闭"
+        "site": "本会话内拦截列出的网站"
       },
       "instruct": "拦下这次调用，并告诉 Agent 怎么改"
     },
@@ -7565,6 +7566,7 @@
   },
   "browser": {
     "thinking": "思考中…",
+    "awaitingSiteApproval": "等待你批准打开",
     "leavePageHint": "按 Shift+Esc 离开页面",
     "agentHoldsAddress": "代理正在操作，接管后才能打开网页。",
     "takeoverAndOpen": "接管并打开",

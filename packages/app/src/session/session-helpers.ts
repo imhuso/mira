@@ -1,6 +1,8 @@
 export const SESSION_EVENT_TOPIC = "session.event";
 export const SESSION_UPDATED_TOPIC = "session.updated";
 export const SESSION_APPROVAL_RESOLVED_TOPIC = "session.approval.resolved";
+/** The user themselves allowed a pending request from an app or chat surface. */
+export const SESSION_APPROVAL_USER_ALLOWED_TOPIC = "session.approval.userAllowed";
 export const SESSION_MOVED_TOPIC = "session.moved";
 export const SESSION_RECAP_UPDATED_TOPIC = "session.recap.updated";
 export const SESSION_PROMPT_SUGGESTION_UPDATED_TOPIC =

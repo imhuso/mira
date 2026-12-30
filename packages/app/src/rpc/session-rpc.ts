@@ -42,6 +42,7 @@ import {
   parseSessionLaunchOptions,
   SESSION_LAUNCH_SCHEMA_PROPERTIES,
 } from "../session-launch-options.ts";
+import { SESSION_APPROVAL_USER_ALLOWED_TOPIC } from "../session/session-helpers.ts";
 import { isCliSurfaceCaller } from "../autopilot/autopilot-service.ts";
 import { normalizeInterruptNote } from "../session-interrupt.ts";
 import { attributeDecision } from "../unattended-attribution.ts";
@@ -2077,6 +2078,18 @@ export function registerSessionRpcCommands(ctx: RpcContext): void {
         caller,
       );
       const respondResult = await ctx.sessions.respond(sessionId, reqId, decision);
+      // Agent shells, the CLI and automations answer cards too; only the user's own answer counts.
+      const byUser =
+        !(typeof p.invokerSessionId === "string" && p.invokerSessionId.trim()) &&
+        (caller?.surface === "desktop-ui" ||
+          (caller?.surface === "mobile-ui" && caller.platform !== "cli") ||
+          caller?.kind === "remote-chat");
+      if (byUser && decision.kind === "allow" && respondResult?.settled === true && pending) {
+        ctx.kernel.events.emit(SESSION_APPROVAL_USER_ALLOWED_TOPIC, {
+          sessionId: pending.sessionId,
+          detail: pending.detail,
+        });
+      }
       if (respondResult?.settled === true && ctx.unattended?.recordApprovalDecision) {
         try {
           const invoker =

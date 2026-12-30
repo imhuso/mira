@@ -26,6 +26,7 @@
   },
   "browser": {
     "allowAccessAction": "Allow browser access to {{origin}}",
+    "allowSitesAction": "Allow browser access to {{count}} sites",
     "waitingSignInTitle": "Browser waiting for sign-in ({{profile}})",
     "waitingSignInSummary": "Complete sign-in or verification in the right-side browser panel, then resume.",
     "resumeLabel": "Signed in, Resume",
