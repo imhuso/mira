@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import type {
   BrowserActuationRule,
   BrowserContextKind,
+  BrowserHostKind,
   BrowserLeaseConflictPolicy,
+  BrowserProfileHostPreference,
   BrowserProfileLeaseView,
   BrowserProfileScope,
   BrowserProfileSnapshotView,
@@ -27,6 +30,24 @@ const IDLE_REAP_MS = 5 * 60_000;
 /** How long an unused real window stays open; it shows a Dock icon. */
 export const WINDOW_IDLE_MS = 60_000;
 const DEFAULT_LEASE_WAIT_MS = 60_000;
+const DEFAULT_MIGRATION_TIMEOUT_MS = 20_000;
+
+const MIGRATION_SKIP_ENTRIES = new Set([
+  "SingletonLock",
+  "SingletonCookie",
+  "SingletonSocket",
+  "Cache",
+  "Code Cache",
+  "GPUCache",
+  "GrShaderCache",
+  "ShaderCache",
+  "DawnCache",
+  "DawnWebGPUCache",
+  "GraphiteDawnCache",
+  "Service Worker",
+  "BrowserMetrics",
+  "Crashpad",
+]);
 
 /** Persistent profile created on demand for each project. */
 export const PROJECT_DEFAULT_PROFILE_NAME = "default";
@@ -58,6 +79,14 @@ export interface StoredProfileMeta {
    * the bundled engine: the two encrypt cookies with different keychain entries.
    */
   readonly engine?: "chrome";
+  /** Absent defaults to `"auto"` (embedded when the connected host supports persistent contexts). */
+  hostPreference?: BrowserProfileHostPreference;
+  /** Timestamp when external sign-ins were carried over to the embedded browser. */
+  embeddedMigratedAt?: number;
+  /** True when one-time migration from external data failed or was unavailable. */
+  embeddedMigrationFailed?: boolean;
+  /** True when the user needs to sign in again in the embedded browser. */
+  signInRequired?: boolean;
 }
 
 export interface StoredCookieEntry {
@@ -66,6 +95,8 @@ export interface StoredCookieEntry {
   readonly domain: string;
   readonly path: string;
   readonly expires: number;
+  readonly session?: boolean;
+  readonly hostOnly?: boolean;
   readonly httpOnly: boolean;
   readonly secure: boolean;
   readonly sameSite?: string;
@@ -164,16 +195,21 @@ interface ActiveLease {
   transferable: boolean;
 }
 
-interface RunningProfileProcess {
+export interface RunningProfileProcess {
   readonly profileId: string;
   readonly connection: CdpConnection;
   readonly contextId: string; // EgressProxy context key
+  readonly browserContextId?: string;
+  readonly embedded: boolean;
+  readonly host: BrowserHostKind;
   readonly meta: StoredProfileMeta;
   readonly proxyUrl: string;
   /** Runs in a real window, which shows a Dock icon. */
   readonly headed: boolean;
   /** Set while a process in the other window mode takes over; keeps the lease and proxy. */
   replacing?: Promise<unknown>;
+  unsubClose?: () => void;
+  storageHydrationScript?: string;
   lastActiveAt: number;
   idleTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -185,6 +221,8 @@ export interface AcquiredBrowserContext {
   readonly profileName: string;
   readonly profileId?: string;
   readonly contextKind: BrowserContextKind;
+  /** Where this context runs right now (`embedded` desktop host vs `external` browser). */
+  readonly host: BrowserHostKind;
   /** Currently runs in a real window. */
   readonly headed?: boolean;
   /** Can be switched to a real window. */
@@ -255,6 +293,68 @@ function tryAcquireCrossProcessFileLock(
   return false;
 }
 
+function copyUserDataForMigration(srcDir: string, dstDir: string): void {
+  fs.mkdirSync(dstDir, { recursive: true, mode: 0o700 });
+  if (!fs.existsSync(srcDir)) return;
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (MIGRATION_SKIP_ENTRIES.has(entry.name)) continue;
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(srcPath);
+    } catch {
+      continue;
+    }
+    if (stat.isSymbolicLink()) continue;
+    if (stat.isDirectory()) {
+      copyUserDataForMigration(srcPath, dstPath);
+    } else if (stat.isFile()) {
+      try {
+        fs.copyFileSync(srcPath, dstPath);
+      } catch {
+        // Skip unreadable or transient files.
+      }
+    }
+  }
+}
+
+function buildMigrationHydrationScript(
+  origins: readonly StoredOriginStorage[],
+): string | undefined {
+  if (origins.length === 0) return undefined;
+  const map: Record<
+    string,
+    { localStorage: Record<string, string>; sessionStorage?: Record<string, string> }
+  > = {};
+  for (const item of origins) {
+    map[item.origin] = {
+      localStorage: item.localStorage,
+      ...(item.sessionStorage ? { sessionStorage: item.sessionStorage } : {}),
+    };
+  }
+  return `(() => {
+    try {
+      const data = ${JSON.stringify(map)}[location.origin];
+      if (!data) return;
+      if (data.localStorage) {
+        for (const [k, v] of Object.entries(data.localStorage)) {
+          if (localStorage.getItem(k) === null) {
+            localStorage.setItem(k, String(v));
+          }
+        }
+      }
+      if (data.sessionStorage) {
+        for (const [k, v] of Object.entries(data.sessionStorage)) {
+          if (sessionStorage.getItem(k) === null) {
+            sessionStorage.setItem(k, String(v));
+          }
+        }
+      }
+    } catch {}
+  })();`;
+}
+
 function buildStorageHydrationScript(origins: readonly StoredOriginStorage[]): string | undefined {
   if (origins.length === 0) return undefined;
   const map: Record<
@@ -295,9 +395,12 @@ export interface ProfileManagerOptions {
   readonly getBrowserHost?: () => CdpConnection | null;
   readonly maxNamedProcesses?: number;
   readonly idleReapMs?: number;
+  readonly migrationTimeoutMs?: number;
   readonly getViewerCountForProfile?: (profileId: string) => number;
   /** True when the profile still has an open tab under human control. */
   readonly hasHumanControlledTab?: (profileId: string) => boolean;
+  /** True when BrowserService keeps an embedded profile lease during host disconnect grace period. */
+  readonly shouldHoldProfileOnDisconnect?: (profileId: string) => boolean;
   readonly onProfilesChanged?: () => void;
 }
 
@@ -305,9 +408,11 @@ export class ProfileManager {
   private readonly miraHome: string;
   private readonly maxNamedProcesses: number;
   private readonly idleReapMs: number;
+  private readonly migrationTimeoutMs: number;
   private readonly leases = new Map<string, ActiveLease>();
   private readonly leaseWaiters = new Map<string, Array<() => void>>();
   private readonly namedProcesses = new Map<string, RunningProfileProcess>();
+  private readonly clearingEmbeddedInFlight = new Map<string, Promise<void>>();
   private ephemeralHost: {
     connection: CdpConnection;
     userDataDir: string;
@@ -320,10 +425,98 @@ export class ProfileManager {
     this.miraHome = options.miraHome ?? resolveMiraHomeDir();
     this.maxNamedProcesses = options.maxNamedProcesses ?? MAX_NAMED_PROFILE_PROCESSES;
     this.idleReapMs = options.idleReapMs ?? IDLE_REAP_MS;
+    this.migrationTimeoutMs = options.migrationTimeoutMs ?? DEFAULT_MIGRATION_TIMEOUT_MS;
   }
 
   private profilesRoot(): string {
     return path.join(this.miraHome, "browser", "profiles");
+  }
+
+  private pendingEmbeddedClearsPath(): string {
+    return path.join(this.miraHome, "browser", "pending-embedded-clears.json");
+  }
+
+  readPendingEmbeddedClears(): Set<string> {
+    const file = this.pendingEmbeddedClearsPath();
+    if (!fs.existsSync(file)) return new Set();
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+      if (!Array.isArray(parsed)) return new Set();
+      return new Set(parsed.filter((v): v is string => typeof v === "string" && v.length > 0));
+    } catch {
+      return new Set();
+    }
+  }
+
+  private writePendingEmbeddedClears(ids: ReadonlySet<string>): void {
+    const file = this.pendingEmbeddedClearsPath();
+    if (ids.size === 0) {
+      fs.rmSync(file, { force: true });
+      return;
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const sorted = [...ids].sort((a, b) => a.localeCompare(b));
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(sorted, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, file);
+  }
+
+  private enqueuePendingEmbeddedClear(profileId: string): void {
+    const ids = this.readPendingEmbeddedClears();
+    if (ids.has(profileId)) return;
+    ids.add(profileId);
+    this.writePendingEmbeddedClears(ids);
+  }
+
+  private removePendingEmbeddedClear(profileId: string): void {
+    const ids = this.readPendingEmbeddedClears();
+    if (!ids.delete(profileId)) return;
+    this.writePendingEmbeddedClears(ids);
+  }
+
+  /**
+   * Resolves the connected browser host ONLY if it explicitly declares the
+   * `persistentContexts` capability.
+   */
+  resolveEmbeddedHost(): CdpConnection | null {
+    const host = this.options.getBrowserHost?.() ?? null;
+    if (!host?.isConnected()) return null;
+    return host.supportsPersistentContexts === true ? host : null;
+  }
+
+  private shouldUseEmbedded(meta: StoredProfileMeta): CdpConnection | null {
+    if ((meta.hostPreference ?? "auto") === "external") return null;
+    return this.resolveEmbeddedHost();
+  }
+
+  async flushPendingEmbeddedClears(targetProfileId?: string): Promise<void> {
+    const host = this.resolveEmbeddedHost();
+    if (!host) return;
+    const pending = this.readPendingEmbeddedClears();
+    const ids = targetProfileId
+      ? pending.has(targetProfileId)
+        ? [targetProfileId]
+        : []
+      : [...pending];
+    for (const id of ids) {
+      let inFlight = this.clearingEmbeddedInFlight.get(id);
+      if (!inFlight) {
+        inFlight = (async () => {
+          const activeHost = this.resolveEmbeddedHost();
+          if (!activeHost) {
+            throw new Error("Embedded browser host is not connected.");
+          }
+          await activeHost.send("Mira.clearPersistentContext", { persistentKey: id });
+          this.removePendingEmbeddedClear(id);
+        })().finally(() => {
+          if (this.clearingEmbeddedInFlight.get(id) === inFlight) {
+            this.clearingEmbeddedInFlight.delete(id);
+          }
+        });
+        this.clearingEmbeddedInFlight.set(id, inFlight);
+      }
+      await inFlight;
+    }
   }
 
   /** True when the profile currently has an active lease or running Chromium process. */
@@ -407,6 +600,11 @@ export class ProfileManager {
   async restartProfile(profileId: string, headed: boolean): Promise<CdpConnection> {
     const current = this.namedProcesses.get(profileId);
     if (!current) throw new Error(`Browser profile "${profileId}" is not running.`);
+    if (current.embedded) {
+      throw new Error(
+        "Embedded browser profiles already run in the desktop app window and cannot be restarted into a separate window.",
+      );
+    }
     clearTimeout(current.idleTimer ?? undefined);
     const restart = async () => {
       const { cookies } = await current.connection.send<{
@@ -578,6 +776,7 @@ export class ProfileManager {
       const snapshotCount = fs.existsSync(snapDir)
         ? fs.readdirSync(snapDir).filter((f) => f.endsWith(".json")).length
         : 0;
+      const hostPreference: BrowserProfileHostPreference = p.hostPreference ?? "auto";
       return {
         id: p.id,
         name: p.name,
@@ -591,6 +790,8 @@ export class ProfileManager {
         snapshotCount,
         ...(leaseView ? { lease: leaseView } : {}),
         processRunning: this.namedProcesses.has(p.id),
+        hostPreference,
+        ...(p.signInRequired && hostPreference !== "external" ? { signInRequired: true as const } : {}),
       };
     });
 
@@ -612,6 +813,7 @@ export class ProfileManager {
             lastUsedAt: 0,
             boundOrigins: [],
             snapshotCount: 0,
+            hostPreference: "auto",
             declaredOnly: true,
           });
         }
@@ -722,6 +924,38 @@ export class ProfileManager {
     return this.listProfiles({ projectCwd }).find((v) => v.id === meta.id)!;
   }
 
+  async setProfileHostPreference(
+    nameOrId: string,
+    hostPreference: BrowserProfileHostPreference,
+    projectCwd?: string,
+  ): Promise<BrowserProfileView> {
+    if (hostPreference !== "auto" && hostPreference !== "external") {
+      throw new Error(`Invalid hostPreference "${String(hostPreference)}". Expected "auto" or "external".`);
+    }
+    const meta = this.findStoredProfile(nameOrId, projectCwd);
+    if (!meta) {
+      throw new Error(`Browser profile "${nameOrId}" not found.`);
+    }
+    if (this.leases.has(meta.id)) {
+      throw new Error(
+        `Profile "${meta.name}" is currently in use; close its tabs before changing its browser host.`,
+      );
+    }
+    await this.stopNamedProcess(meta.id);
+    meta.hostPreference = hostPreference;
+    this.writeMeta(meta);
+    this.options.onProfilesChanged?.();
+    return this.listProfiles({ projectCwd }).find((v) => v.id === meta.id)!;
+  }
+
+  clearSignInRequired(profileId: string): void {
+    const meta = this.readAllStoredMetas().find((p) => p.id === profileId);
+    if (!meta || !meta.signInRequired) return;
+    delete meta.signInRequired;
+    this.writeMeta(meta);
+    this.options.onProfilesChanged?.();
+  }
+
   async clearProfile(nameOrId: string, projectCwd?: string): Promise<void> {
     const meta = this.findStoredProfile(nameOrId, projectCwd);
     if (!meta) {
@@ -737,7 +971,14 @@ export class ProfileManager {
     fs.rmSync(path.join(this.profilesRoot(), meta.id, "storage-cache.json"), { force: true });
     meta.boundOrigins = [];
     meta.lastUsedAt = Date.now();
+    delete meta.embeddedMigratedAt;
+    delete meta.embeddedMigrationFailed;
+    delete meta.signInRequired;
     this.writeMeta(meta);
+    this.enqueuePendingEmbeddedClear(meta.id);
+    if (this.resolveEmbeddedHost()) {
+      await this.flushPendingEmbeddedClears(meta.id);
+    }
     this.options.onProfilesChanged?.();
   }
 
@@ -752,6 +993,10 @@ export class ProfileManager {
     await this.stopNamedProcess(meta.id);
     fs.rmSync(path.join(this.profilesRoot(), meta.id), { recursive: true, force: true });
     fs.rmSync(this.snapshotsRoot(meta.id), { recursive: true, force: true });
+    this.enqueuePendingEmbeddedClear(meta.id);
+    if (this.resolveEmbeddedHost()) {
+      await this.flushPendingEmbeddedClears(meta.id);
+    }
     this.options.onProfilesChanged?.();
   }
 
@@ -933,10 +1178,13 @@ export class ProfileManager {
   }
 
   private async evictLruIdleNamedProcessIfNeeded(): Promise<void> {
-    if (this.namedProcesses.size < this.maxNamedProcesses) return;
+    // Only external browser processes spawn separate Chromium instances;
+    // embedded persistent contexts share the already-running desktop app process.
+    const externalProcesses = [...this.namedProcesses.values()].filter((p) => !p.embedded);
+    if (externalProcesses.length < this.maxNamedProcesses) return;
     const isDisconnected = (p: RunningProfileProcess) =>
       !p.connection.isConnected() && !p.replacing;
-    const idleCandidates = [...this.namedProcesses.values()]
+    const idleCandidates = externalProcesses
       .filter((p) => {
         if (isDisconnected(p)) return true;
         const viewers = this.options.getViewerCountForProfile?.(p.profileId) ?? 0;
@@ -952,12 +1200,372 @@ export class ProfileManager {
       );
 
     if (idleCandidates.length === 0) {
-      const busyNames = [...this.namedProcesses.values()]
+      const busyNames = externalProcesses
         .map((p) => p.meta.name)
         .sort((a, b) => a.localeCompare(b));
       throw new ProfileCapacityError(this.maxNamedProcesses, busyNames);
     }
     await this.stopNamedProcess(idleCandidates[0]!.profileId);
+  }
+
+  private findExternalCookiesDb(userDataDir: string): string | undefined {
+    const candidates = [
+      path.join(userDataDir, "Default", "Network", "Cookies"),
+      path.join(userDataDir, "Default", "Cookies"),
+    ];
+    for (const candidate of candidates) {
+      try {
+        const st = fs.statSync(candidate);
+        if (st.isFile() && st.size > 0) return candidate;
+      } catch {
+        // ignore missing
+      }
+    }
+    return undefined;
+  }
+
+  private hasExternalProfileData(meta: StoredProfileMeta): boolean {
+    const userDataDir = path.join(this.profilesRoot(), meta.id, "user-data");
+    if (this.findExternalCookiesDb(userDataDir)) return true;
+    const cachedOrigins = this.readOriginStorageCache(meta.id);
+    if (cachedOrigins.size > 0) return true;
+    return (meta.boundOrigins?.length ?? 0) > 0;
+  }
+
+  private async extractExternalStateFromCopy(
+    meta: StoredProfileMeta,
+    userDataDir: string,
+  ): Promise<{ cookies: StoredCookieEntry[]; origins: StoredOriginStorage[] }> {
+    const installed = meta.engine === "chrome" ? this.resolveHeadedBinary() : undefined;
+    const binary =
+      installed ?? this.options.getBinary?.() ?? resolvePreferredBrowserBinary(this.miraHome).binary;
+    if (!binary) {
+      throw new Error("No external browser binary available for sign-in migration.");
+    }
+
+    const tmpCopyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mira-profile-migrate-"));
+    const tmpUserDataDir = path.join(tmpCopyRoot, "user-data");
+    let conn: CdpPipeConnection | null = null;
+    try {
+      copyUserDataForMigration(userDataDir, tmpUserDataDir);
+      conn = new CdpPipeConnection({
+        binary,
+        userDataDir: tmpUserDataDir,
+        proxyUrl: "http://127.0.0.1:1",
+        proxyBypassList: "<-loopback>",
+        headless: true,
+      });
+
+      const cookieRes = await conn.send<{ cookies?: StoredCookieEntry[] }>("Storage.getCookies", {});
+      const cookies: StoredCookieEntry[] = (cookieRes.cookies ?? []).map((c) => {
+        const isSession =
+          typeof c.session === "boolean"
+            ? c.session
+            : typeof c.expires !== "number" || c.expires <= 0;
+        return {
+          name: c.name,
+          value: c.value,
+          domain: c.domain,
+          path: c.path || "/",
+          session: isSession,
+          ...(typeof c.hostOnly === "boolean" ? { hostOnly: c.hostOnly } : {}),
+          expires: isSession ? -1 : typeof c.expires === "number" ? c.expires : -1,
+          httpOnly: Boolean(c.httpOnly),
+          secure: Boolean(c.secure),
+          ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+        };
+      });
+
+      const originsMap = new Map<string, StoredOriginStorage>(this.readOriginStorageCache(meta.id));
+      const missingBoundOrigins = (meta.boundOrigins ?? []).filter(
+        (o) => /^https?:\/\//i.test(o) && !originsMap.has(o),
+      );
+      if (missingBoundOrigins.length > 0) {
+        let tempTargetId: string | undefined;
+        try {
+          tempTargetId = await createPageTarget(conn, { headed: false });
+          const att = await conn.send<{ sessionId: string }>("Target.attachToTarget", {
+            targetId: tempTargetId,
+            flatten: true,
+          });
+          await conn
+            .send("DOMStorage.enable", {}, { sessionId: att.sessionId, timeoutMs: 2_500 })
+            .catch(() => {});
+          for (const secOrigin of missingBoundOrigins) {
+            try {
+              const domRes = await conn.send<{ entries?: Array<[string, string]> }>(
+                "DOMStorage.getDOMStorageItems",
+                {
+                  storageId: {
+                    securityOrigin: secOrigin,
+                    isLocalStorage: true,
+                  },
+                },
+                { sessionId: att.sessionId, timeoutMs: 2_500 },
+              );
+              const ls: Record<string, string> = {};
+              for (const pair of domRes.entries ?? []) {
+                if (Array.isArray(pair) && typeof pair[0] === "string") {
+                  ls[pair[0]] = String(pair[1] ?? "");
+                }
+              }
+              if (Object.keys(ls).length > 0) {
+                originsMap.set(secOrigin, { origin: secOrigin, localStorage: ls });
+              }
+            } catch {
+              // ignore origin without persisted DOMStorage
+            }
+          }
+          await conn
+            .send("Target.detachFromTarget", { sessionId: att.sessionId })
+            .catch(() => {});
+        } catch {
+          // DOMStorage extraction is best-effort
+        } finally {
+          if (tempTargetId) {
+            await conn.send("Target.closeTarget", { targetId: tempTargetId }).catch(() => {});
+          }
+        }
+      }
+
+      return { cookies, origins: [...originsMap.values()] };
+    } finally {
+      if (conn) {
+        await conn.close().catch(() => {});
+      }
+      fs.rmSync(tmpCopyRoot, { recursive: true, force: true });
+    }
+  }
+
+  private async migrateExternalDataToEmbedded(
+    meta: StoredProfileMeta,
+    conn: CdpConnection,
+    browserContextId: string,
+  ): Promise<string | undefined> {
+    if (meta.embeddedMigratedAt !== undefined || meta.embeddedMigrationFailed) {
+      return undefined;
+    }
+    if (!this.hasExternalProfileData(meta)) {
+      return undefined;
+    }
+
+    const userDataDir = path.join(this.profilesRoot(), meta.id, "user-data");
+    const hasCookiesDb = Boolean(this.findExternalCookiesDb(userDataDir));
+
+    const runMigration = async (): Promise<string | undefined> => {
+      let cookies: StoredCookieEntry[] = [];
+      let origins: StoredOriginStorage[] = [...this.readOriginStorageCache(meta.id).values()];
+
+      if (hasCookiesDb) {
+        const extracted = await this.extractExternalStateFromCopy(meta, userDataDir);
+        cookies = extracted.cookies;
+        origins = extracted.origins;
+      }
+
+      if (cookies.length > 0) {
+        const payload = cookies.map((c) => {
+          const isSession =
+            typeof c.session === "boolean"
+              ? c.session
+              : typeof c.expires !== "number" || c.expires <= 0;
+          return {
+            name: c.name,
+            value: c.value,
+            domain: c.domain,
+            path: c.path || "/",
+            session: isSession,
+            ...(typeof c.hostOnly === "boolean" ? { hostOnly: c.hostOnly } : {}),
+            ...(!isSession ? { expires: c.expires } : {}),
+            httpOnly: c.httpOnly,
+            secure: c.secure,
+            ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+          };
+        });
+        const applyRes = await conn.send<{ applied?: number; failed?: number }>(
+          "Storage.setCookies",
+          {
+            browserContextId,
+            cookies: payload,
+          },
+        );
+        if (
+          typeof applyRes.applied === "number" &&
+          applyRes.applied === 0 &&
+          (applyRes.failed ?? 0) > 0
+        ) {
+          throw new Error("All cookies failed to apply during migration.");
+        }
+        if (typeof applyRes.failed === "number" && applyRes.failed > 0) {
+          console.warn(
+            `[browser] migrated profile ${meta.id} with partial cookie skips (applied=${applyRes.applied ?? "?"}, failed=${applyRes.failed})`,
+          );
+        }
+      }
+
+      meta.embeddedMigratedAt = Date.now();
+      delete meta.embeddedMigrationFailed;
+      delete meta.signInRequired;
+      this.writeMeta(meta);
+      this.options.onProfilesChanged?.();
+      return buildMigrationHydrationScript(origins);
+    };
+
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        runMigration(),
+        new Promise<never>((_resolve, reject) => {
+          timeoutTimer = setTimeout(
+            () => reject(new Error(`Migration timed out after ${this.migrationTimeoutMs}ms`)),
+            this.migrationTimeoutMs,
+          );
+          timeoutTimer.unref?.();
+        }),
+      ]);
+    } catch {
+      // Never log raw errors that could potentially contain cookie details.
+      console.warn(`[browser] external sign-in migration failed for profile ${meta.id}`);
+      meta.embeddedMigrationFailed = true;
+      meta.signInRequired = true;
+      this.writeMeta(meta);
+      this.options.onProfilesChanged?.();
+      return undefined;
+    } finally {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+    }
+  }
+
+  private async launchEmbeddedProfileContext(
+    meta: StoredProfileMeta,
+    host: CdpConnection,
+    contextId: string,
+    proxyUrl: string,
+  ): Promise<RunningProfileProcess> {
+    if (this.readPendingEmbeddedClears().has(meta.id)) {
+      await this.flushPendingEmbeddedClears(meta.id);
+    }
+
+    const { browserContextId } = await host.send<{ browserContextId: string }>(
+      "Target.createBrowserContext",
+      {
+        persistentKey: meta.id,
+        proxyServer: proxyUrl,
+        proxyBypassList: "<-loopback>",
+      },
+    );
+
+    const storageHydrationScript = await this.migrateExternalDataToEmbedded(
+      meta,
+      host,
+      browserContextId,
+    );
+
+    const procRec: RunningProfileProcess = {
+      profileId: meta.id,
+      connection: host,
+      contextId,
+      browserContextId,
+      embedded: true,
+      host: "embedded",
+      meta,
+      proxyUrl,
+      headed: false,
+      ...(storageHydrationScript ? { storageHydrationScript } : {}),
+      lastActiveAt: Date.now(),
+      idleTimer: null,
+    };
+    this.namedProcesses.set(meta.id, procRec);
+
+    procRec.unsubClose = host.onClose(() => {
+      if (procRec.replacing) return;
+      if (this.namedProcesses.get(meta.id) === procRec) {
+        if (procRec.idleTimer) clearTimeout(procRec.idleTimer);
+        this.namedProcesses.delete(meta.id);
+      }
+      if (this.options.shouldHoldProfileOnDisconnect?.(meta.id)) {
+        this.options.onProfilesChanged?.();
+        return;
+      }
+      void this.options.egressProxy.releaseContextProxy(contextId);
+      this.releaseLeaseByProfileId(meta.id);
+      this.options.onProfilesChanged?.();
+    });
+
+    this.options.onProfilesChanged?.();
+    return procRec;
+  }
+
+  /**
+   * Re-attaches an active embedded profile to a newly connected host after a
+   * brief disconnect, preserving its lease and re-applying its egress proxy
+   * before any page can load.
+   */
+  async reattachEmbeddedProfile(
+    profileId: string,
+    ownerSessionId?: string,
+    projectCwd?: string,
+    holderKind?: "agent" | "human",
+  ): Promise<RunningProfileProcess> {
+    const meta = this.findStoredProfile(profileId, projectCwd);
+    if (!meta) throw new Error(`Browser profile "${profileId}" not found.`);
+    const host = this.resolveEmbeddedHost();
+    if (!host) throw new Error("Embedded browser host is not available for reconnect.");
+    const contextId = `named:${meta.id}`;
+    const proxy = await this.options.egressProxy.ensureContextProxy({
+      contextId,
+      holderKind,
+      ownerSessionId,
+      projectCwd: projectCwd ?? meta.projectPath,
+    });
+    const prev = this.namedProcesses.get(meta.id);
+    if (prev) {
+      prev.unsubClose?.();
+      if (prev.idleTimer) clearTimeout(prev.idleTimer);
+      this.namedProcesses.delete(meta.id);
+    }
+    return this.launchEmbeddedProfileContext(meta, host, contextId, proxy.proxyUrl);
+  }
+
+  /**
+   * Switches a disconnected embedded profile onto an external browser process
+   * while keeping its existing lease and egress proxy intact.
+   */
+  async fallbackProfileToExternal(
+    profileId: string,
+    ownerSessionId?: string,
+    projectCwd?: string,
+    holderKind?: "agent" | "human",
+  ): Promise<RunningProfileProcess> {
+    const meta = this.findStoredProfile(profileId, projectCwd);
+    if (!meta) throw new Error(`Browser profile "${profileId}" not found.`);
+    const prev = this.namedProcesses.get(meta.id);
+    if (prev) {
+      prev.unsubClose?.();
+      if (prev.idleTimer) clearTimeout(prev.idleTimer);
+      this.namedProcesses.delete(meta.id);
+    }
+    await this.evictLruIdleNamedProcessIfNeeded();
+    const contextId = `named:${meta.id}`;
+    const proxy = await this.options.egressProxy.ensureContextProxy({
+      contextId,
+      holderKind,
+      ownerSessionId,
+      projectCwd: projectCwd ?? meta.projectPath,
+    });
+    this.options.egressProxy.updateContextOwner(contextId, ownerSessionId, projectCwd, holderKind);
+    return this.launchNamedProcess(meta, contextId, false, proxy.proxyUrl);
+  }
+
+  /** Releases lease and egress proxy for a profile whose embedded host disconnected. */
+  async releaseDisconnectedProfile(profileId: string): Promise<void> {
+    const prev = this.namedProcesses.get(profileId);
+    if (prev) {
+      prev.unsubClose?.();
+      if (prev.idleTimer) clearTimeout(prev.idleTimer);
+      this.namedProcesses.delete(profileId);
+    }
+    await this.options.egressProxy.releaseContextProxy(`named:${profileId}`);
+    this.releaseLeaseByProfileId(profileId);
   }
 
   private async ensureNamedProcess(
@@ -968,26 +1576,54 @@ export class ProfileManager {
   ): Promise<RunningProfileProcess> {
     await this.namedProcesses.get(meta.id)?.replacing?.catch(() => {});
     const existing = this.namedProcesses.get(meta.id);
+    const preferredHost = this.shouldUseEmbedded(meta);
     if (existing?.connection.isConnected()) {
-      if (existing.idleTimer) {
-        clearTimeout(existing.idleTimer);
-        existing.idleTimer = null;
+      const sameMode =
+        (existing.embedded && preferredHost !== null && existing.connection === preferredHost) ||
+        (!existing.embedded && preferredHost === null);
+      if (sameMode) {
+        if (existing.idleTimer) {
+          clearTimeout(existing.idleTimer);
+          existing.idleTimer = null;
+        }
+        existing.lastActiveAt = Date.now();
+        this.options.egressProxy.updateContextOwner(
+          existing.contextId,
+          ownerSessionId,
+          projectCwd,
+          holderKind,
+        );
+        return existing;
       }
-      existing.lastActiveAt = Date.now();
-      this.options.egressProxy.updateContextOwner(
-        existing.contextId,
-        ownerSessionId,
-        projectCwd,
-        holderKind,
-      );
-      return existing;
-    }
-    if (existing) {
+      await this.stopNamedProcess(meta.id);
+    } else if (existing) {
+      existing.unsubClose?.();
       this.namedProcesses.delete(meta.id);
     }
 
-    await this.evictLruIdleNamedProcessIfNeeded();
     const contextId = `named:${meta.id}`;
+    if (preferredHost) {
+      const proxy = await this.options.egressProxy.ensureContextProxy({
+        contextId,
+        holderKind,
+        ownerSessionId,
+        projectCwd: projectCwd ?? meta.projectPath,
+      });
+      this.options.egressProxy.resetContextTaint(contextId);
+      try {
+        return await this.launchEmbeddedProfileContext(
+          meta,
+          preferredHost,
+          contextId,
+          proxy.proxyUrl,
+        );
+      } catch (err) {
+        await this.options.egressProxy.releaseContextProxy(contextId);
+        throw err;
+      }
+    }
+
+    await this.evictLruIdleNamedProcessIfNeeded();
     const proxy = await this.options.egressProxy.ensureContextProxy({
       contextId,
       holderKind,
@@ -1020,6 +1656,8 @@ export class ProfileManager {
       profileId: meta.id,
       connection: conn,
       contextId,
+      embedded: false,
+      host: "external",
       meta,
       proxyUrl,
       headed,
@@ -1028,7 +1666,7 @@ export class ProfileManager {
     };
     this.namedProcesses.set(meta.id, procRec);
 
-    conn.onClose(() => {
+    procRec.unsubClose = conn.onClose(() => {
       if (procRec.replacing) return;
       if (this.namedProcesses.get(meta.id) === procRec) {
         if (procRec.idleTimer) clearTimeout(procRec.idleTimer);
@@ -1068,8 +1706,19 @@ export class ProfileManager {
     const rec = this.namedProcesses.get(profileId);
     if (!rec) return;
     if (rec.idleTimer) clearTimeout(rec.idleTimer);
+    rec.unsubClose?.();
     this.namedProcesses.delete(profileId);
-    await rec.connection.close();
+    if (rec.embedded) {
+      // Never call Browser.close on the shared host connection; dispose only this profile's context
+      // (which closes its targets and preserves its persistent data).
+      if (rec.connection.isConnected() && rec.browserContextId) {
+        await rec.connection
+          .send("Target.disposeBrowserContext", { browserContextId: rec.browserContextId })
+          .catch(() => {});
+      }
+    } else {
+      await rec.connection.close();
+    }
     await this.options.egressProxy.releaseContextProxy(rec.contextId);
   }
 
@@ -1270,11 +1919,18 @@ export class ProfileManager {
       return {
         contextKey: procRec.contextId,
         connection: procRec.connection,
+        ...(procRec.browserContextId ? { browserContextId: procRec.browserContextId } : {}),
         profileName: meta.name,
         profileId: meta.id,
         contextKind: "named",
+        host: procRec.host,
         ...(procRec.headed ? { headed: true } : {}),
-        ...(meta.engine === "chrome" && this.resolveHeadedBinary() ? { canOpenWindow: true } : {}),
+        ...(procRec.storageHydrationScript
+          ? { storageHydrationScript: procRec.storageHydrationScript }
+          : {}),
+        ...(!procRec.embedded && meta.engine === "chrome" && this.resolveHeadedBinary()
+          ? { canOpenWindow: true }
+          : {}),
         release: async () => {
           if (released) return;
           released = true;
@@ -1325,16 +1981,24 @@ export class ProfileManager {
       if (input.seedSnapshot.cookies.length > 0) {
         await conn.send("Storage.setCookies", {
           browserContextId,
-          cookies: input.seedSnapshot.cookies.map((c) => ({
-            name: c.name,
-            value: c.value,
-            domain: c.domain,
-            path: c.path,
-            ...(c.expires > 0 ? { expires: c.expires } : {}),
-            httpOnly: c.httpOnly,
-            secure: c.secure,
-            ...(c.sameSite ? { sameSite: c.sameSite } : {}),
-          })),
+          cookies: input.seedSnapshot.cookies.map((c) => {
+            const isSession =
+              typeof c.session === "boolean"
+                ? c.session
+                : typeof c.expires !== "number" || c.expires <= 0;
+            return {
+              name: c.name,
+              value: c.value,
+              domain: c.domain,
+              path: c.path,
+              session: isSession,
+              ...(typeof c.hostOnly === "boolean" ? { hostOnly: c.hostOnly } : {}),
+              ...(!isSession ? { expires: c.expires } : {}),
+              httpOnly: c.httpOnly,
+              secure: c.secure,
+              ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+            };
+          }),
         });
       }
       storageHydrationScript = buildStorageHydrationScript(input.seedSnapshot.origins);
@@ -1347,6 +2011,7 @@ export class ProfileManager {
       browserContextId,
       profileName: input.labelProfileName ?? "ephemeral",
       contextKind: input.contextKind ?? "ephemeral",
+      host: conn.managedExternally ? "embedded" : "external",
       ...(storageHydrationScript ? { storageHydrationScript } : {}),
       release: async () => {
         if (released) return;
@@ -1400,6 +2065,7 @@ export class ProfileManager {
             liveProc.connection,
             "live-fork",
             false,
+            liveProc.browserContextId,
           );
         }
       }
@@ -1493,18 +2159,30 @@ export class ProfileManager {
     conn: CdpConnection,
     snapshotName: string,
     persistToDisk: boolean,
+    browserContextId?: string,
   ): Promise<StoredProfileSnapshot> {
-    const cookieRes = await conn.send<{ cookies?: StoredCookieEntry[] }>("Storage.getCookies", {});
-    const cookies = (cookieRes.cookies ?? []).map((c) => ({
-      name: c.name,
-      value: c.value,
-      domain: c.domain,
-      path: c.path || "/",
-      expires: typeof c.expires === "number" ? c.expires : -1,
-      httpOnly: Boolean(c.httpOnly),
-      secure: Boolean(c.secure),
-      ...(c.sameSite ? { sameSite: c.sameSite } : {}),
-    }));
+    const cookieRes = await conn.send<{ cookies?: StoredCookieEntry[] }>(
+      "Storage.getCookies",
+      browserContextId ? { browserContextId } : {},
+    );
+    const cookies = (cookieRes.cookies ?? []).map((c) => {
+      const isSession =
+        typeof c.session === "boolean"
+          ? c.session
+          : typeof c.expires !== "number" || c.expires <= 0;
+      return {
+        name: c.name,
+        value: c.value,
+        domain: c.domain,
+        path: c.path || "/",
+        ...(typeof c.session === "boolean" ? { session: c.session } : {}),
+        ...(typeof c.hostOnly === "boolean" ? { hostOnly: c.hostOnly } : {}),
+        expires: isSession ? -1 : typeof c.expires === "number" ? c.expires : -1,
+        httpOnly: Boolean(c.httpOnly),
+        secure: Boolean(c.secure),
+        ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+      };
+    });
 
     // Seed with cached origin localStorage captured before tab closure, then overlay any live open page targets
     const originsMap = new Map<string, StoredOriginStorage>(
@@ -1580,6 +2258,7 @@ export class ProfileManager {
         if (!anyPageTargetId) {
           anyPageTargetId = await createPageTarget(conn, {
             headed: this.namedProcesses.get(meta.id)?.headed,
+            ...(browserContextId ? { browserContextId } : {}),
           });
           createdTempTarget = true;
         }
@@ -1680,7 +2359,11 @@ export class ProfileManager {
         running.connection,
         options?.snapshotName ?? `snap-${new Date().toISOString().slice(0, 19)}`,
         true,
+        running.browserContextId,
       );
+      if (running.embedded && snap.cookies.length > 0) {
+        this.clearSignInRequired(meta.id);
+      }
     } else {
       const ctx = await this.acquireContext({
         profileSpec: meta.name,
@@ -1695,7 +2378,11 @@ export class ProfileManager {
           ctx.connection,
           options?.snapshotName ?? `snap-${new Date().toISOString().slice(0, 19)}`,
           true,
+          ctx.browserContextId,
         );
+        if (ctx.host === "embedded" && snap.cookies.length > 0) {
+          this.clearSignInRequired(meta.id);
+        }
       } finally {
         await ctx.release();
       }
@@ -1736,22 +2423,32 @@ export class ProfileManager {
     });
 
     try {
-      await ctx.connection.send("Network.clearBrowserCookies", {}).catch(() => {
+      const ctxParams = ctx.browserContextId ? { browserContextId: ctx.browserContextId } : {};
+      await ctx.connection.send("Network.clearBrowserCookies", ctxParams).catch(() => {
         // Fallback via temporary page target if browser-level Network domain isn't enabled
       });
-      await ctx.connection.send("Storage.clearCookies", {});
+      await ctx.connection.send("Storage.clearCookies", ctxParams);
       if (snap.cookies.length > 0) {
         await ctx.connection.send("Storage.setCookies", {
-          cookies: snap.cookies.map((c) => ({
-            name: c.name,
-            value: c.value,
-            domain: c.domain,
-            path: c.path || "/",
-            ...(c.expires > 0 ? { expires: c.expires } : {}),
-            httpOnly: c.httpOnly,
-            secure: c.secure,
-            ...(c.sameSite ? { sameSite: c.sameSite } : {}),
-          })),
+          ...ctxParams,
+          cookies: snap.cookies.map((c) => {
+            const isSession =
+              typeof c.session === "boolean"
+                ? c.session
+                : typeof c.expires !== "number" || c.expires <= 0;
+            return {
+              name: c.name,
+              value: c.value,
+              domain: c.domain,
+              path: c.path || "/",
+              session: isSession,
+              ...(typeof c.hostOnly === "boolean" ? { hostOnly: c.hostOnly } : {}),
+              ...(!isSession ? { expires: c.expires } : {}),
+              httpOnly: c.httpOnly,
+              secure: c.secure,
+              ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+            };
+          }),
         });
       }
 
@@ -1761,12 +2458,16 @@ export class ProfileManager {
         this.recordOriginStorageCache(meta.id, orig);
         try {
           await ctx.connection.send("Storage.clearDataForOrigin", {
+            ...ctxParams,
             origin: orig.origin,
             storageTypes: "local_storage",
           });
         } catch {
           // ignore
         }
+      }
+      if (ctx.host === "embedded") {
+        this.clearSignInRequired(meta.id);
       }
     } finally {
       await ctx.release();
@@ -1794,7 +2495,9 @@ export class ProfileManager {
       const host = this.ephemeralHost;
       if (host.idleTimer) clearTimeout(host.idleTimer);
       this.ephemeralHost = null;
-      await host.connection.close();
+      if (!host.connection.managedExternally) {
+        await host.connection.close();
+      }
     }
   }
 }

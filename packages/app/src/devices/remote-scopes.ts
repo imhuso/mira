@@ -234,6 +234,7 @@ const LOCAL_ONLY_BROWSER_COMMANDS: ReadonlySet<string> = new Set([
   "browser.profile.snapshots",
   "browser.profile.snapshot",
   "browser.profile.restore",
+  "browser.profile.host.set",
   "browser.rules.set",
   "browser.engine.install",
   "browser.externalCdp.set",

@@ -42,6 +42,7 @@ export {
   BROWSER_HOST_BAD_REQUEST_CLOSE_CODE,
   BROWSER_HOST_PROTOCOL_VERSION,
   BROWSER_HOST_WS_PATH,
+  type BrowserHostCapabilities,
   BrowserHostRegistry,
   type BrowserHostRegistryOptions,
   type BrowserHostSocketLike,
@@ -49,6 +50,7 @@ export {
   type BrowserHostStatus,
   CdpBrowserHostConnection,
   DEFAULT_BROWSER_HOST_CDP_TIMEOUT_MS,
+  DEFAULT_LEGACY_BROWSER_HOST_CAPABILITIES,
   isBrowserHostUrlTokenForbidden,
   verifyBrowserHostToken,
 } from "./browser-host-bridge.ts";

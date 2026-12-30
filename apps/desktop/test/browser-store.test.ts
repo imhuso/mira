@@ -14,6 +14,7 @@ const PROJECT_DEFAULT: BrowserProfileView = {
   lastUsedAt: 1,
   boundOrigins: [],
   snapshotCount: 0,
+  hostPreference: "auto",
 };
 
 const GLOBAL_PROFILE: BrowserProfileView = {
@@ -24,6 +25,7 @@ const GLOBAL_PROFILE: BrowserProfileView = {
   lastUsedAt: 1,
   boundOrigins: [],
   snapshotCount: 0,
+  hostPreference: "auto",
 };
 
 function createFakeClient(

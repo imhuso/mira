@@ -36,6 +36,8 @@ export interface CdpConnection {
   readonly managedExternally?: boolean;
   /** The connected host can display its page targets natively in the UI. */
   readonly supportsNativeView?: boolean;
+  /** The connected host supports isolated persistent browser contexts keyed by profile id. */
+  readonly supportsPersistentContexts?: boolean;
   isConnected(): boolean;
   send<T = Record<string, unknown>>(
     method: string,

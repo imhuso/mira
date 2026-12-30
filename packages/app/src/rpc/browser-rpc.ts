@@ -747,6 +747,37 @@ export function registerBrowserRpcCommands(
     },
   });
 
+  commands.register({
+    id: "browser.profile.host.set",
+    domain: "browser",
+    action: "profile.host.set",
+    positionalArgs: ["name", "hostPreference"],
+    cwdFromShell: true,
+    description:
+      "Set where a saved browser profile runs (`auto` uses the embedded desktop browser when supported; `external` always uses the external browser)",
+    inputSchema: {
+      type: "object",
+      required: ["name", "hostPreference"],
+      properties: {
+        name: { type: "string" },
+        hostPreference: { type: "string", enum: ["auto", "external"] },
+        cwd: { type: "string", format: "local-path" },
+      },
+    },
+    handler: async (
+      input: { name: string; hostPreference: "auto" | "external"; cwd?: string },
+      caller,
+    ) => {
+      assertLocalOnly("browser.profile.host.set", caller);
+      const profile = await browser.setProfileHostPreference(
+        input.name,
+        input.hostPreference,
+        input.cwd,
+      );
+      return { profile };
+    },
+  });
+
   // -------------------------------------------------------------------------
   // Engine, Rules & External CDP Configuration
   // -------------------------------------------------------------------------

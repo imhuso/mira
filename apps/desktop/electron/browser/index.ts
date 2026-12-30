@@ -7,6 +7,7 @@ export {
   type CdpBridgeEvent,
   ElectronCdpBridge,
   isTransparentOverlaySupported,
+  validatePersistentKey,
 } from "./cdp-bridge.ts";
 export {
   BROWSER_HOST_PROTOCOL_VERSION,

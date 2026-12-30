@@ -8,6 +8,10 @@ interface FakeSessionRecord {
   readonly proxyCalls: Array<Record<string, unknown>>;
   readonly cookiesStore: Array<Record<string, unknown>>;
   readonly clearStorageCalls: Array<Record<string, unknown>>;
+  clearCacheCount: number;
+  clearAuthCacheCount: number;
+  flushCount: number;
+  failNextProxy?: boolean;
   readonly listeners: Map<string, Handler[]>;
 }
 
@@ -240,6 +244,9 @@ function getOrCreateFakeSession(partition: string): FakeSessionRecord {
       proxyCalls: [],
       cookiesStore: [],
       clearStorageCalls: [],
+      clearCacheCount: 0,
+      clearAuthCacheCount: 0,
+      flushCount: 0,
       listeners: new Map(),
     };
     fakeSessions.set(partition, rec);
@@ -271,11 +278,18 @@ vi.mock("electron", () => ({
       const rec = getOrCreateFakeSession(partition);
       return {
         setProxy: async (cfg: Record<string, unknown>) => {
+          if (rec.failNextProxy) {
+            rec.failNextProxy = false;
+            throw new Error("proxy apply failed");
+          }
           rec.proxyCalls.push(cfg);
         },
         cookies: {
           get: async () => [...rec.cookiesStore],
           set: async (cookie: Record<string, unknown>) => {
+            if (cookie.name === "__bad_cookie__") {
+              throw new Error(`Rejected bad cookie value=${String(cookie.value)}`);
+            }
             rec.cookiesStore.push(cookie);
           },
         },
@@ -284,6 +298,15 @@ vi.mock("electron", () => ({
           if (!opts.storages || (opts.storages as string[]).includes("cookies")) {
             rec.cookiesStore.length = 0;
           }
+        },
+        clearCache: async () => {
+          rec.clearCacheCount++;
+        },
+        clearAuthCache: async () => {
+          rec.clearAuthCacheCount++;
+        },
+        flushStorageData: () => {
+          rec.flushCount++;
         },
         on: (event: string, fn: Handler) => {
           const list = rec.listeners.get(event) ?? [];
@@ -578,6 +601,160 @@ describe("ElectronCdpBridge", () => {
     );
   });
 
+  it("isolates persistent contexts per profile, validates keys, rejects unknown context ids, and fails closed on proxy", async () => {
+    // Strict persistentKey validation
+    for (const bad of ["", "../escape", "a/b", "a:b", "-bad", ".bad", "a".repeat(65)]) {
+      await expect(
+        bridge.handleCommand("Target.createBrowserContext", {
+          persistentKey: bad,
+          proxyServer: "http://127.0.0.1:9001",
+        }),
+      ).rejects.toThrow(/Invalid persistentKey/);
+    }
+
+    // Persistent context requires proxyServer and fails closed when setProxy rejects
+    await expect(
+      bridge.handleCommand("Target.createBrowserContext", {
+        persistentKey: "prof_noproxy",
+      }),
+    ).rejects.toThrow(/requires a non-empty proxyServer/);
+
+    const failSes = getOrCreateFakeSession("persist:mira-browser-profile-prof_failproxy");
+    failSes.failNextProxy = true;
+    await expect(
+      bridge.handleCommand("Target.createBrowserContext", {
+        persistentKey: "prof_failproxy",
+        proxyServer: "http://127.0.0.1:9002",
+      }),
+    ).rejects.toThrow(/proxy apply failed/);
+
+    // Two profiles get distinct persist: partitions and do not share cookies or targets
+    const { browserContextId: ctxA } = (await bridge.handleCommand("Target.createBrowserContext", {
+      persistentKey: "prof_alpha",
+      proxyServer: "http://127.0.0.1:9101",
+    })) as { browserContextId: string };
+    const { browserContextId: ctxB } = (await bridge.handleCommand("Target.createBrowserContext", {
+      persistentKey: "prof_beta",
+      proxyServer: "http://127.0.0.1:9102",
+    })) as { browserContextId: string };
+
+    const sesA = fakeSessions.get("persist:mira-browser-profile-prof_alpha")!;
+    const sesB = fakeSessions.get("persist:mira-browser-profile-prof_beta")!;
+    expect(sesA.proxyCalls).toEqual([
+      { proxyRules: "http://127.0.0.1:9101", proxyBypassRules: "<-loopback>" },
+    ]);
+    expect(sesB.proxyCalls).toEqual([
+      { proxyRules: "http://127.0.0.1:9102", proxyBypassRules: "<-loopback>" },
+    ]);
+
+    // Explicit unknown browserContextId MUST error and never hit default context
+    await expect(
+      bridge.handleCommand("Target.createTarget", {
+        url: "about:blank",
+        browserContextId: "ctx_unknown_999",
+      }),
+    ).rejects.toThrow(/Unknown browserContextId/);
+    await expect(
+      bridge.handleCommand("Storage.getCookies", { browserContextId: "ctx_unknown_999" }),
+    ).rejects.toThrow(/Unknown browserContextId/);
+    await expect(
+      bridge.handleCommand("Storage.setCookies", {
+        browserContextId: "ctx_unknown_999",
+        cookies: [],
+      }),
+    ).rejects.toThrow(/Unknown browserContextId/);
+    await expect(
+      bridge.handleCommand("Storage.clearCookies", { browserContextId: "ctx_unknown_999" }),
+    ).rejects.toThrow(/Unknown browserContextId/);
+    expect(fakeSessions.has("persist:mira-browser-default")).toBe(false);
+
+    // Cookie fidelity: host-only (no leading dot), domain (leading dot), session, expiry, SameSite,
+    // and one bad cookie must not abort the batch.
+    const setRes = (await bridge.handleCommand("Storage.setCookies", {
+      browserContextId: ctxA,
+      cookies: [
+        {
+          name: "host_only",
+          value: "hv",
+          domain: "app.example.com",
+          path: "/",
+          session: true,
+          httpOnly: true,
+          secure: true,
+          sameSite: "Strict",
+        },
+        {
+          name: "__bad_cookie__",
+          value: "SECRET_VALUE_MUST_NOT_LEAK",
+          domain: ".example.com",
+          path: "/",
+        },
+        {
+          name: "domain_persistent",
+          value: "dv",
+          domain: ".example.com",
+          path: "/sub",
+          expires: 1900000000,
+          sameSite: "Lax",
+        },
+      ],
+    })) as { applied: number; failed: number };
+    expect(setRes).toEqual({ applied: 2, failed: 1 });
+    expect(sesA.cookiesStore).toHaveLength(2);
+    expect(sesA.cookiesStore[0]).not.toHaveProperty("domain");
+    expect(sesA.cookiesStore[0]).not.toHaveProperty("expirationDate");
+    expect(sesA.cookiesStore[1]).toMatchObject({
+      name: "domain_persistent",
+      domain: ".example.com",
+      expirationDate: 1900000000,
+      sameSite: "lax",
+    });
+    expect(sesB.cookiesStore).toHaveLength(0);
+
+    // Storage.getCookies reports session cookies accurately
+    const gotA = (await bridge.handleCommand("Storage.getCookies", {
+      browserContextId: ctxA,
+    })) as { cookies: Array<Record<string, unknown>> };
+    expect(gotA.cookies.find((c) => c.name === "host_only")).toMatchObject({
+      session: true,
+      expires: -1,
+      sameSite: "Strict",
+    });
+    expect(gotA.cookies.find((c) => c.name === "domain_persistent")).toMatchObject({
+      session: false,
+      expires: 1900000000,
+      sameSite: "Lax",
+    });
+
+    // Disposing a persistent context closes its targets but keeps its data and leaves others alone
+    const tgtA = (await bridge.handleCommand("Target.createTarget", {
+      url: "about:blank",
+      browserContextId: ctxA,
+    })) as { targetId: string };
+    const tgtB = (await bridge.handleCommand("Target.createTarget", {
+      url: "about:blank",
+      browserContextId: ctxB,
+    })) as { targetId: string };
+    await bridge.handleCommand("Target.disposeBrowserContext", { browserContextId: ctxA });
+    expect(sesA.clearStorageCalls).toHaveLength(0);
+    expect(sesA.cookiesStore).toHaveLength(2);
+    const remainingTargets = (await bridge.handleCommand("Target.getTargets")) as {
+      targetInfos: Array<{ targetId: string }>;
+    };
+    expect(remainingTargets.targetInfos.map((t) => t.targetId)).toEqual([tgtB.targetId]);
+    expect(tgtA.targetId).not.toBe(tgtB.targetId);
+
+    // Explicit clearPersistentContext wipes ONLY that profile's partition (data, cache, auth, targets)
+    await bridge.handleCommand("Mira.clearPersistentContext", { persistentKey: "prof_alpha" });
+    expect(sesA.clearStorageCalls).toEqual([{}]);
+    expect(sesA.clearCacheCount).toBe(1);
+    expect(sesA.clearAuthCacheCount).toBe(1);
+    expect(sesA.flushCount).toBe(1);
+    expect(sesA.cookiesStore).toHaveLength(0);
+    expect(sesB.clearStorageCalls).toHaveLength(0);
+    expect(((await bridge.handleCommand("Target.getTargets")) as { targetInfos: unknown[] }).targetInfos).toHaveLength(1);
+  });
+
   it("shows, tracks, hides, and destroys transparent overlay windows for main and popout", async () => {
     // Linux supports the overlay only on Wayland, which CI does not run.
     vi.stubEnv("WAYLAND_DISPLAY", "wayland-0");
@@ -775,6 +952,10 @@ describe("ElectronBrowserHostClient", () => {
       type: "auth",
       token: "bad-tok",
       protocolVersion: BROWSER_HOST_PROTOCOL_VERSION,
+      capabilities: {
+        nativeView: true,
+        persistentContexts: true,
+      },
     });
 
     // Simulate `error` firing right before `close(4401)`
