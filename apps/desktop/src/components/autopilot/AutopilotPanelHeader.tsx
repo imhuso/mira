@@ -1,9 +1,10 @@
 import { copyText } from "../../lib/clipboard.ts";
-import { Bot, ChevronDown, ChevronRight, Copy, Minus, MoreHorizontal, Plus } from "lucide-react";
-import { useState } from "react";
+import { Bot, ChevronDown, Copy, Minus, MoreHorizontal, Plus, SlidersHorizontal } from "lucide-react";
+import { type ReactNode, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
+import { useCommandAllowed, useCommandAvailable } from "../../lib/use-command-allowed.ts";
 import { useDisclosurePresence } from "../../lib/use-ui-motion.ts";
 import {
   AUTOPILOT_BATCH_SIZE_WARN_ABOVE,
@@ -32,6 +33,7 @@ import {
   formatAutopilotDriverLabel,
   formatAutopilotProgress,
 } from "./autopilot-helpers.ts";
+import { useHostingEntryStore } from "../hosting/entry/hosting-entry-store.ts";
 import { HostingDeliveryCounts } from "../hosting/panel/HostingDeliveryCounts.tsx";
 import {
   AutopilotBatchSizeInput,
@@ -45,8 +47,16 @@ import {
 } from "./AutopilotDriverField.tsx";
 import { AutopilotStopControl } from "./AutopilotStopControl.tsx";
 import { AutopilotWheelIcon } from "./AutopilotWheelIcon.tsx";
+import { formatRelativeTimestamp } from "../unattended/unattended-helpers.ts";
 
-function AutopilotProgressBar({ status }: { readonly status: AutopilotStatusView }) {
+function AutopilotProgressBar({
+  status,
+  action,
+}: {
+  readonly status: AutopilotStatusView;
+  /** Control at the end of the summary line. */
+  readonly action?: ReactNode;
+}) {
   const { t } = useTranslation();
   const progress = resolveAutopilotProgress(status);
   const pool = status.mode === "rolling" || progress.target !== undefined;
@@ -60,7 +70,12 @@ function AutopilotProgressBar({ status }: { readonly status: AutopilotStatusView
   const total = pool ? progress.total : status.items.length;
   const done = pool ? progress.done : total - failed - running - waiting - count("skipped");
   if (total === 0 || (!status.enabled && progress.target === undefined)) {
-    return <HostingDeliveryCounts status={status} className="mt-1.5" />;
+    return (
+      <div className="mt-1.5 flex items-center gap-3">
+        <HostingDeliveryCounts status={status} />
+        {action}
+      </div>
+    );
   }
 
   const segments = [
@@ -82,8 +97,8 @@ function AutopilotProgressBar({ status }: { readonly status: AutopilotStatusView
   const text = appendAwaitingUser(summary, status.enabled ? waiting : 0, t);
 
   return (
-    <div className="mt-3">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+    <div className="mt-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
         <span
           data-testid="autopilot-progress"
           className="min-w-0 text-[12px] font-medium leading-4 tabular-nums text-[var(--fg)]"
@@ -92,8 +107,9 @@ function AutopilotProgressBar({ status }: { readonly status: AutopilotStatusView
         </span>
         {/* Otherwise the summary already gives the same number. */}
         {(status.draining || !!progress.takenOver) && <HostingDeliveryCounts status={status} />}
+        {action}
       </div>
-      <div aria-hidden className="mt-1.5 flex h-1.5 gap-0.5 overflow-hidden rounded-full">
+      <div aria-hidden className="mt-1 flex h-1 gap-0.5 overflow-hidden rounded-full">
         {segments.map((segment) => (
           <span
             key={segment.key}
@@ -137,7 +153,7 @@ function AutopilotTargetControl({
   return (
     <div
       data-testid="autopilot-target-bar"
-      className="mt-2.5 flex items-center justify-between gap-3"
+      className="flex items-center justify-between gap-3"
     >
       <span className="min-w-0 truncate text-[12px] text-[var(--fg)]">
         {t("autopilot.start.target")}
@@ -235,7 +251,7 @@ function AutopilotBatchSizeControl({
   return (
     <div
       data-testid="autopilot-batch-size-bar"
-      className="mt-2.5 flex items-center justify-between gap-3"
+      className="flex items-center justify-between gap-3"
     >
       <span className="min-w-0">
         <span className="block truncate text-[12px] text-[var(--fg)]">
@@ -332,7 +348,7 @@ function AutopilotIntakeRow({
   return (
     <label
       data-testid="autopilot-intake-bar"
-      className="mt-3 flex cursor-pointer items-center justify-between gap-3 [@media(pointer:coarse)]:min-h-11"
+      className="flex cursor-pointer items-center justify-between gap-3 [@media(pointer:coarse)]:min-h-11"
     >
       <span className="min-w-0">
         <span className="block truncate text-[12px] text-[var(--fg)]">
@@ -380,7 +396,7 @@ function AutopilotScopeRow({
   return (
     <div
       data-testid="autopilot-scope-bar"
-      className="mt-2.5 flex items-center justify-between gap-3"
+      className="flex items-center justify-between gap-3"
     >
       <span className="min-w-0">
         <span className="block text-[12px] text-[var(--fg)]">
@@ -407,62 +423,175 @@ function AutopilotScopeRow({
   );
 }
 
-/** Rarely changed settings, folded to a one-line summary so the issue list keeps the space. */
-function AutopilotRunSettings({
+/** Starts a stopped run again over the whole board, as it was set up or after adjusting. */
+function AutopilotContinueBar({
   status,
   projectPath,
   busy,
+  onAdjust,
 }: {
   readonly status: AutopilotStatusView;
   readonly projectPath: string;
   readonly busy: boolean;
+  readonly onAdjust: () => void;
 }) {
   const { t } = useTranslation();
+  const start = useAutopilotStore((s) => s.start);
+  const openStart = useHostingEntryStore((s) => s.open);
   const connected = useSessionStore((s) => s.connectionState === "connected");
-  const [open, setOpen] = useState(false);
-  const { mounted } = useDisclosurePresence(open);
-  const { target } = resolveAutopilotProgress(status);
-  // Neither setting has any effect while finishing up.
-  if (status.draining) return null;
+  const allowed = useCommandAllowed("autopilot.start");
+  const canStartIssue = useCommandAvailable("issue.start");
+  const driverUnavailable = useAutopilotDriverUnavailable(status.driver?.id);
+  if (!allowed) return null;
+  const { batchSize, mode, driver } = status;
+
+  const resume = async () => {
+    try {
+      await start(projectPath, {
+        batchSize,
+        mode,
+        async: true,
+        ...(driver ? { driver: driver.id, driverLabel: driver.label } : {}),
+        ...(status.confirmBatches ? { confirmBatches: true } : {}),
+      });
+    } catch (err) {
+      toast.error(`${t("hosting.entry.startFailed")}: ${formatUserError(err, t)}`);
+    }
+  };
 
   return (
-    <div data-testid="autopilot-run-settings" className="mt-1.5">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-        className="-mx-1.5 flex min-h-7 w-[calc(100%+12px)] cursor-pointer items-center justify-between gap-3 rounded-[6px] px-1.5 text-left text-[12px] transition-colors duration-[120ms] hover:bg-[var(--hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)] [@media(pointer:coarse)]:min-h-11"
-      >
-        <span className="shrink-0 text-[var(--fg)]">{t("autopilot.panel.settings")}</span>
-        <span className="flex min-w-0 items-center gap-1 text-[11px] tabular-nums text-[var(--fg-muted)]">
-          <span className="truncate">
-            {target === undefined
-              ? t("autopilot.panel.settingsSummaryAll", { size: status.batchSize })
-              : t("autopilot.panel.settingsSummaryTarget", { size: status.batchSize, target })}
-          </span>
-          <ChevronRight
-            aria-hidden
-            strokeWidth={1.5}
-            className={cn(
-              "size-3.5 shrink-0 transition-transform duration-[160ms] ease-[var(--ease)]",
-              open && "rotate-90",
+    <div
+      data-testid="autopilot-continue-bar"
+      className="mt-2.5 rounded-[8px] bg-[var(--surface)] px-3 py-2.5"
+    >
+      <p className="text-[11px] leading-4 text-[var(--fg-muted)]">
+        {t(canStartIssue ? "autopilot.panel.continueHint" : "autopilot.start.unavailable", {
+          size: batchSize,
+        })}
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          variant="primary"
+          className="touch-target"
+          disabled={busy || !connected || !canStartIssue}
+          onClick={() => void resume()}
+        >
+          {t("autopilot.panel.continueIntake")}
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          className="touch-target"
+          disabled={busy || !connected || !canStartIssue}
+          onClick={() => {
+            openStart({
+              mode: "full",
+              projectPath,
+              initial: {
+                batchSize,
+                mode,
+                confirmBatches: status.confirmBatches,
+                driver: driverUnavailable ? undefined : driver?.id,
+              },
+            });
+            onAdjust();
+          }}
+        >
+          {t("autopilot.panel.continueAdjust")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Current run settings in one line; opens {@link AutopilotRunSettings}. */
+function AutopilotRunSettingsToggle({
+  status,
+  open,
+  controls,
+  onToggle,
+}: {
+  readonly status: AutopilotStatusView;
+  readonly open: boolean;
+  readonly controls: string;
+  readonly onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  const { target } = resolveAutopilotProgress(status);
+  const label = t("autopilot.panel.settings");
+  // Concurrency, goal and scope have no effect while finishing up.
+  const summary = status.draining
+    ? undefined
+    : target !== undefined
+      ? t("autopilot.panel.settingsSummaryTarget", { size: status.batchSize, target })
+      : t(
+          status.issueScope
+            ? "autopilot.panel.settingsSummaryScoped"
+            : "autopilot.panel.settingsSummaryAll",
+          { size: status.batchSize },
+        );
+
+  return (
+    <button
+      type="button"
+      data-testid="autopilot-run-settings"
+      aria-label={summary ? `${label} · ${summary}` : label}
+      aria-expanded={open}
+      aria-controls={controls}
+      onClick={onToggle}
+      className="touch-target -mr-1.5 ml-auto inline-flex h-6 min-w-0 cursor-pointer items-center gap-1 rounded-[6px] px-1.5 text-[11px] tabular-nums text-[var(--fg-muted)] transition-colors duration-[120ms] hover:bg-[var(--hover)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)]"
+    >
+      <SlidersHorizontal aria-hidden strokeWidth={1.5} className="size-3.5 shrink-0" />
+      <span className="truncate">{summary ?? label}</span>
+      <ChevronDown
+        aria-hidden
+        strokeWidth={1.5}
+        className={cn(
+          "size-3 shrink-0 transition-transform duration-[160ms] ease-[var(--ease)]",
+          open && "rotate-180",
+        )}
+      />
+    </button>
+  );
+}
+
+/** Rarely changed settings, folded so the issue list keeps the space. */
+function AutopilotRunSettings({
+  id,
+  open,
+  status,
+  projectPath,
+  busy,
+}: {
+  readonly id: string;
+  readonly open: boolean;
+  readonly status: AutopilotStatusView;
+  readonly projectPath: string;
+  readonly busy: boolean;
+}) {
+  const connected = useSessionStore((s) => s.connectionState === "connected");
+  const { mounted } = useDisclosurePresence(open);
+
+  return (
+    <div id={id} className="ui-disclosure" data-open={open ? "true" : "false"}>
+      <div className="ui-disclosure-inner" inert={!open || undefined}>
+        {mounted && (
+          <div className="mt-2 space-y-2.5 rounded-[8px] bg-[var(--surface)] px-3 py-2.5">
+            <AutopilotIntakeRow status={status} projectPath={projectPath} busy={busy} />
+            <AutopilotScopeRow status={status} projectPath={projectPath} busy={busy} />
+            {!status.draining && (
+              <>
+                <AutopilotBatchSizeControl
+                  status={status}
+                  projectPath={projectPath}
+                  busy={busy || !connected}
+                />
+                <AutopilotTargetControl status={status} projectPath={projectPath} busy={busy} />
+              </>
             )}
-          />
-        </span>
-      </button>
-      <div className="ui-disclosure" data-open={open ? "true" : "false"}>
-        <div className="ui-disclosure-inner" inert={!open || undefined}>
-          {mounted && (
-            <div className="pb-1">
-              <AutopilotBatchSizeControl
-                status={status}
-                projectPath={projectPath}
-                busy={busy || !connected}
-              />
-              <AutopilotTargetControl status={status} projectPath={projectPath} busy={busy} />
-            </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -481,8 +610,12 @@ export function AutopilotPanelHeader({
   readonly onStopped: () => void;
   readonly onChangeDriver: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const connected = useSessionStore((s) => s.connectionState === "connected");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsId = useId();
+  const driverActivityAt =
+    status.driver?.id === "external" ? status.driverLastActivityAt : undefined;
   const driverUnavailable = useAutopilotDriverUnavailable(
     status.enabled ? status.driver?.id : undefined,
   );
@@ -537,6 +670,14 @@ export function AutopilotPanelHeader({
                   <ChevronDown aria-hidden className="size-3 shrink-0" strokeWidth={1.5} />
                 </button>
                 <span className="shrink-0">· {mode}</span>
+                {driverActivityAt !== undefined && (
+                  <span data-testid="autopilot-driver-activity" className="min-w-0 flex-1 basis-0 truncate">
+                    ·{" "}
+                    {t("autopilot.driverStatus.lastActivity", {
+                      time: formatRelativeTimestamp(driverActivityAt, i18n.language),
+                    })}
+                  </span>
+                )}
               </>
             ) : (
               <span className="truncate">
@@ -574,17 +715,39 @@ export function AutopilotPanelHeader({
           </div>
         )}
       </div>
-      <AutopilotProgressBar status={status} />
+      <AutopilotProgressBar
+        status={status}
+        action={
+          status.enabled && (
+            <AutopilotRunSettingsToggle
+              status={status}
+              open={settingsOpen}
+              controls={settingsId}
+              onToggle={() => setSettingsOpen((value) => !value)}
+            />
+          )
+        }
+      />
+      {status.enabled && (
+        <AutopilotRunSettings
+          id={settingsId}
+          open={settingsOpen}
+          status={status}
+          projectPath={projectPath}
+          busy={busy}
+        />
+      )}
+      {stopped && (
+        <AutopilotContinueBar
+          status={status}
+          projectPath={projectPath}
+          busy={busy}
+          onAdjust={onStopped}
+        />
+      )}
       {driverUnavailable && <AutopilotDriverUnavailableNotice className="mt-2.5" />}
       {status.enabled && <AutopilotDriverStatus status={status} />}
       <AutopilotQueueHoldNotice status={status} />
-      {status.enabled && (
-        <>
-          <AutopilotIntakeRow status={status} projectPath={projectPath} busy={busy} />
-          <AutopilotScopeRow status={status} projectPath={projectPath} busy={busy} />
-          <AutopilotRunSettings status={status} projectPath={projectPath} busy={busy} />
-        </>
-      )}
     </div>
   );
 }

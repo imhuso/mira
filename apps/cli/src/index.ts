@@ -369,6 +369,7 @@ export async function startCore(
     router.daemon.startLifecycleChecks();
     router.update.start();
     sessions.triggerAutoResume();
+    void router.usage.startBackfillInBackground();
     if (store?.pruneStaleData) {
       pruneStartupTimer = setTimeout(() => {
         pruneStartupTimer = undefined;
@@ -512,7 +513,8 @@ export async function executeCli(
             }),
       });
       return {
-        dispatch: (method, params) => core.router.dispatch(method, params),
+        dispatch: (method, params) =>
+          core.router.dispatch(method, params, { kind: "local", surface: "cli" }),
         dispose: () => core.dispose(),
       };
     },

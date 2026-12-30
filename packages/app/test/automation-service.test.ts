@@ -825,13 +825,80 @@ describe("P1 AutomationService & AutomationStore", () => {
       expect(reenabled.state.pausedReason).toBeUndefined();
 
       // Project hosting pauses with its own reason, which must reach the store.
-      await service.setEnabled(auto.id, false, "autopilot");
-      expect((await store.automations.get(auto.id))?.state.pausedReason).toBe("autopilot");
+      await service.setEnabled(auto.id, false, { source: "autopilot" });
+      const stored = (await store.automations.get(auto.id))?.state;
+      expect(stored?.pausedReason).toBe("autopilot");
+      expect(stored?.enabledChanges?.map((c) => [c.enabled, c.source])).toEqual([
+        [false, "autopilot"],
+        [true, "system"],
+        [false, "failures"],
+      ]);
+      expect(stored?.enabledChanges?.[2]?.reason).toBeTruthy();
 
       service.dispose();
       await sessions.disposeAll();
       await kernel.dispose();
     } finally {
+      await store.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("records who switched an automation on or off, newest first and capped", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-auto-audit-"));
+    const store = createMemoryStore();
+    const kernel = createKernel();
+    kernel.services.register("store", store);
+    const configStore = new MiraConfigStore(path.join(tmpDir, "config.yml"));
+    const sessions = new SessionService(kernel);
+    const router = new CoreRpcRouter(kernel, sessions, new ModelService(kernel, { configStore }));
+    try {
+      const { id } = (await router.dispatch("automation.create", {
+        name: "Audited",
+        every: "10m",
+        prompt: "ok",
+        cwd: tmpDir,
+      })) as { id: string };
+      const changes = async () => {
+        const auto = (await router.dispatch("automation.get", { id })) as AutomationRecord;
+        return auto.state.enabledChanges;
+      };
+      expect(await changes()).toBeUndefined();
+
+      const desktop = { kind: "local", surface: "desktop-ui" } as const;
+      const cli = { kind: "local", surface: "cli" } as const;
+      const phone = { kind: "remote", surface: "mobile-ui", deviceName: "Phone" } as const;
+      await router.dispatch("automation.disable", { id }, desktop);
+      await router.dispatch("automation.disable", { id }, desktop);
+      await router.dispatch("automation.update", { id, name: "Renamed", enabled: false }, desktop);
+      await router.dispatch("automation.enable", { id, origin: "attention" }, desktop);
+      await router.dispatch("automation.disable", { id }, phone);
+      await router.dispatch("automation.update", { id, enabled: true }, desktop);
+      await router.dispatch("schedule.disable", { id }, cli);
+      await router.dispatch("schedule.enable", { id }, cli);
+      await router.dispatch("automation.disable", { id, invokerSessionId: "s1" }, cli);
+      expect((await changes())?.map(({ at: _at, ...rest }) => rest)).toEqual([
+        { enabled: false, source: "agent", sessionId: "s1" },
+        { enabled: true, source: "cli" },
+        { enabled: false, source: "cli" },
+        { enabled: true, source: "desktop" },
+        { enabled: false, source: "mobile", actor: "Phone" },
+        { enabled: true, source: "attention" },
+        { enabled: false, source: "desktop" },
+      ]);
+
+      for (let i = 0; i < 15; i++) {
+        await router.dispatch("automation.enable", { id }, cli);
+        await router.dispatch("automation.disable", { id }, desktop);
+      }
+      const capped = await changes();
+      expect(capped).toHaveLength(20);
+      expect(capped?.[0]).toMatchObject({ enabled: false, source: "desktop" });
+      expect((await store.automations.get(id))?.state.enabledChanges).toEqual(capped);
+    } finally {
+      router.automations.dispose();
+      await sessions.disposeAll();
+      await kernel.dispose();
       await store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

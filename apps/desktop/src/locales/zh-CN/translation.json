@@ -340,6 +340,9 @@
     "wait": {
       "approval": "等你批准",
       "answer": "等你回答",
+      "stalled": "已停滞",
+      "stalledFor": "{{minutes}} 分钟",
+      "stalledForTool": "{{minutes}} 分钟 · {{tool}}",
       "subagent": "子代理需要你处理",
       "failed": "运行失败",
       "automationFailed": "自动化失败",
@@ -578,6 +581,8 @@
       "tooltipOff": "开启团队模式，由主控自动分工并协调并行队员"
     },
     "removeSessionRef": "移除会话引用 {{title}}",
+    "removeQuote": "移除引用",
+    "quoteTruncated": "引用内容过长，已截断",
     "openSkillInInspector": "点击在右侧边栏查看此 Skill",
     "slashTokenKind": {
       "skill": "技能",
@@ -794,6 +799,7 @@
     "openFolder": "打开文件夹…"
   },
   "stream": {
+    "quote": "引用",
     "startPrompt": {
       "showIssueDetails": "展开正文与评论",
       "hideIssueDetails": "收起正文与评论",
@@ -1635,9 +1641,69 @@
       "changeGate": "改动闸门",
       "privacy": "隐私",
       "remote": "远程访问与设备",
+      "usage": "用量",
       "storage": "存储",
       "plugins": "插件",
       "about": "关于"
+    },
+    "usage": {
+      "overview": {
+        "title": "用量",
+        "hint": "汇总所有会话的 token 和已知费用，仅保存在本机。"
+      },
+      "offline": "未连接到 Mira 后台服务，恢复连接后可查看用量。",
+      "rangeLabel": "时间范围",
+      "range": {
+        "today": "今天",
+        "7d": "7 天",
+        "30d": "30 天"
+      },
+      "refresh": "刷新",
+      "tokensUnit": "token",
+      "noPrice": "无价格",
+      "figures": {
+        "totalTokens": "总 token",
+        "cacheRead": "缓存读取",
+        "hitRate": "命中率 {{percent}}%",
+        "cost": "已知费用",
+        "alsoUnpriced": "另有 {{note}}",
+        "calls": "调用次数",
+        "background": "含后台 {{count}} 次"
+      },
+      "ranking": {
+        "label": "排行",
+        "models": "模型",
+        "projects": "项目",
+        "sessions": "会话",
+        "threadCount_one": "{{count}} 个会话",
+        "threadCount_other": "{{count}} 个会话"
+      },
+      "unpricedTokens": "{{count}} token 无价格",
+      "unpricedEvents": "{{count}} 次调用无价格",
+      "empty": "该时间段内没有用量记录。",
+      "completeSince": "自 {{completeDay}} 起完整",
+      "completeSinceWithHistory": "自 {{completeDay}} 起完整（含自 {{earliestDay}} 起保留的历史）",
+      "timezoneNote": "时区：{{timezone}}",
+      "localOnly": "仅本机统计",
+      "backfillRunning": "正在整理历史用量（{{percent}}%），完成后会自动更新。",
+      "showingTop": "前 {{shown}} / 共 {{total}}",
+      "deletedThread": "已删除的会话",
+      "deletedBadge": "已删除",
+      "breakdown": {
+        "input": "输入 {{count}}",
+        "output": "输出 {{count}}",
+        "cacheRead": "缓存读取 {{count}}",
+        "cacheWrite": "缓存写入 {{count}}",
+        "reasoning": "输出中含推理 {{count}}"
+      },
+      "daily": {
+        "title": "按天统计",
+        "noActivity": "无用量",
+        "peak": "最高 {{count}}"
+      },
+      "projects": {
+        "none": "未绑定项目"
+      }
     },
     "storage": {
       "showAll": "显示全部",
@@ -2135,6 +2201,7 @@
       "recording": "请按键…",
       "resetOne": "恢复默认快捷键",
       "resetAll": "恢复默认",
+      "unbound": "未设置",
       "groups": {
         "workspace": "会话与模型",
         "navigation": "面板与导航",
@@ -2172,6 +2239,14 @@
         "sessionSwitcher": {
           "label": "快速切换会话",
           "desc": "搜索并瞬间跳转到任意活跃或已归档会话"
+        },
+        "recentSession": {
+          "label": "切回最近会话",
+          "desc": "按一下回到上一个会话；按住修饰键继续按可在最近会话中选择"
+        },
+        "quoteSelection": {
+          "label": "引用选中内容",
+          "desc": "把消息里选中的文字引用到输入框"
         },
         "historySearch": {
           "label": "搜索输入历史",
@@ -4458,7 +4533,24 @@
     "allowOnce": "仅批准本次",
     "allowSession": "本会话允许 {{name}}",
     "allowSessionShort": "本会话允许",
-    "allowAlways": "始终允许 {{name}}",
+    "allowAlways": "始终允许此网站",
+    "allowSiteForNow": "暂时允许此网站",
+    "effect": {
+      "once": {
+        "tool": "仅这一次调用",
+        "request": "仅这一次请求",
+        "site": "允许此网站，直到 Agent 的浏览器关闭"
+      },
+      "session": "本会话不再询问 {{name}}（最迟到应用重启）；高风险调用仍会询问",
+      "agentSession": "此子代理不再询问 {{name}}（最迟到应用重启）；高风险调用仍会询问",
+      "always": "对所有项目长期生效，直到手动删除",
+      "deny": {
+        "tool": "仅拦下这一次调用",
+        "request": "仅拒绝这一次请求",
+        "site": "拦截此网站，直到 Agent 的浏览器关闭"
+      },
+      "instruct": "拦下这次调用，并告诉 Agent 怎么改"
+    },
     "instructInstead": "补充指示",
     "reasonPlaceholder": "告诉 Agent 怎么改（回车发送并继续本轮）…",
     "sendInstruction": "发送指示",
@@ -4486,8 +4578,7 @@
       "subagent": "调用子代理",
       "mcp": "调用 {{name}}",
       "other": "执行 {{name}}"
-    },
-    "rememberForRepo": "本仓库以后不再询问此规则"
+    }
   },
   "errorBoundary": {
     "title": "界面出错了",
@@ -5795,6 +5886,10 @@
     "emergencyStopAllTooltip": "紧急停止主控与全部 {{count}} 个运行/排队中的队员",
     "inFlightSummary": "{{count}} 运行中"
   },
+  "recentSessions": {
+    "title": "最近会话",
+    "hint": "松开 {{key}} 切换 · Esc 取消"
+  },
   "sessionSwitcher": {
     "title": "快速切换会话",
     "placeholder": "跨项目搜索会话标题、会话 ID、回顾或对话内容…",
@@ -5823,7 +5918,7 @@
   },
   "autopilot": {
     "driverStatus": {
-      "lastActivity": "外部驾驶员上次活动：{{time}}",
+      "lastActivity": "上次活动 {{time}}",
       "takeover": "秘书已自动接手（{{time}}）：{{driver}} 超过 {{minutes}} 分钟无响应，待处理 {{count}} 项。",
       "needsSecretary": "超时自动接手需要启用秘书插件。"
     },
@@ -6045,11 +6140,15 @@
       "intake": "接新任务",
       "settings": "运行设置",
       "settingsSummaryAll": "同时 {{size}} 个 · 全部做完",
+      "settingsSummaryScoped": "同时 {{size}} 个 · 仅指定任务",
       "settingsSummaryTarget": "同时 {{size}} 个 · 目标 {{target}} 个",
       "intakeOnHint": "关闭后，做完当前任务就结束",
       "intakeOffHint": "不再接新任务，做完当前的就结束",
       "pauseFailed": "无法停止接新任务",
       "resumeFailed": "无法继续接单",
+      "continueHint": "已停止，不会再接新 Issue。继续后会接手看板上所有可开工的 Issue，同时最多 {{size}} 个，之后有新的也会自动接。",
+      "continueIntake": "继续接新 Issue",
+      "continueAdjust": "调整后开启",
       "queueHoldTitle": "因队员排队暂缓开工",
       "queueHoldDetail": "排队 {{queued}} 人（占用 {{occupancy}}），降到 {{resumeAt}} 人后自动继续"
     },
@@ -6788,7 +6887,23 @@
       "resetAllConfirmDesc": "「{{name}}」的全部去重记录都会清除。来源中仍然匹配的条目会从下一轮起重新处理，每轮最多 {{max}} 个，可能再次创建会话并消耗额度。此操作无法撤销。",
       "resetAllConfirmDescItems": "「{{name}}」的全部去重记录都会清除，不限于最近运行中显示的 {{items}} 个条目。来源中仍然匹配的条目会从下一轮起重新处理，每轮最多 {{max}} 个，可能再次创建会话并消耗额度。此操作无法撤销。",
       "runTokens": "{{tokens}} tokens",
-      "runCacheRead": "（缓存读取 {{tokens}}）"
+      "runCacheRead": "（缓存读取 {{tokens}}）",
+      "changesTitle": "启停记录",
+      "changeEnabled": "已启用",
+      "changeDisabled": "已停用"
+    },
+    "changeSource": {
+      "desktop": "桌面端",
+      "mobile": "移动端",
+      "attention": "待处理卡片",
+      "cli": "命令行",
+      "chat": "聊天渠道",
+      "agent": "智能体",
+      "autopilot": "自动驾驶",
+      "failures": "连续失败",
+      "budget": "每日 token 预算",
+      "once": "一次性任务",
+      "system": "Mira"
     },
     "templates": {
       "githubAutoStart": {

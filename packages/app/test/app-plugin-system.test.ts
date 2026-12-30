@@ -371,6 +371,36 @@ describe("Application-Layer Plugin System (GitHub Issues + Telegram Channel)", (
     await kernel.dispose();
   });
 
+  it("refuses issue starts from outside Mira before any session exists while intake is off", async () => {
+    const kernel = createKernel();
+    kernel.services.register("runtime", createStubRuntime().runtime, "test");
+    const router = new CoreRpcRouter(kernel);
+    const start = vi.fn(async () => ({ ok: true }));
+    router.commands.register({
+      id: "issue.start",
+      domain: "issue",
+      action: "start",
+      description: "Start an issue",
+      inputSchema: { type: "object", properties: {} },
+      handler: start,
+    });
+    vi.spyOn(router.autopilot, "assertExternalStartAllowed").mockImplementation(() => {
+      throw new Error("intake paused");
+    });
+
+    const params = { ids: ["local:1"], cwd: os.tmpdir() };
+    await expect(
+      router.dispatch("issue.start", { ...params, externalCaller: true }),
+    ).rejects.toThrow("intake paused");
+    expect(start).not.toHaveBeenCalled();
+    // Starts from the app are the user's own choice.
+    await router.dispatch("issue.start", params);
+    expect(start).toHaveBeenCalledTimes(1);
+
+    router.appHost.disposeAll();
+    await kernel.dispose();
+  });
+
   it("scaffolds and hot-reloads external app and channel plugins via plugin.scaffold + plugin.reload", async () => {
     const kernel = createKernel();
     const { runtime } = createStubRuntime();

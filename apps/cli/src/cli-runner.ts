@@ -7,6 +7,7 @@ import type {
   JsonSchema,
   StorageCompressionStatus,
 } from "@mira/ui-api";
+import { formatTokenCount, formatUsageUsd } from "@mira/ui-api";
 import { WebSocket } from "ws";
 import {
   defaultRunFilePath,
@@ -1586,6 +1587,152 @@ function storageLabelText(label: unknown): string {
   return "";
 }
 
+function isUsageOverviewLike(rec: Record<string, unknown>): boolean {
+  return (
+    (rec.range === "today" || rec.range === "7d" || rec.range === "30d") &&
+    typeof rec.fromDay === "string" &&
+    typeof rec.toDay === "string" &&
+    typeof rec.completeSinceDay === "string" &&
+    rec.totals !== null &&
+    typeof rec.totals === "object" &&
+    Array.isArray(rec.days) &&
+    Array.isArray(rec.projects) &&
+    Array.isArray(rec.models) &&
+    Array.isArray(rec.sessions)
+  );
+}
+
+function formatUsageCostText(
+  knownCostUsd: number,
+  unpricedTokens: number,
+  unpricedEvents: number,
+): string {
+  const hasUnpriced = unpricedTokens > 0 || unpricedEvents > 0;
+  if (!hasUnpriced) {
+    return formatUsageUsd(knownCostUsd);
+  }
+  const unpricedLabel =
+    unpricedTokens > 0
+      ? `${formatTokenCount(unpricedTokens, "en")} unpriced`
+      : `${unpricedEvents} unpriced`;
+  if (knownCostUsd > 0) {
+    return `${formatUsageUsd(knownCostUsd)} + ${unpricedLabel}`;
+  }
+  return unpricedLabel;
+}
+
+function formatUsageOverview(rec: Record<string, unknown>): string {
+  const range = String(rec.range ?? "7d");
+  const fromDay = String(rec.fromDay ?? "");
+  const toDay = String(rec.toDay ?? "");
+  const timezone = typeof rec.timezone === "string" ? rec.timezone : "local";
+  const completeSinceDay = String(rec.completeSinceDay ?? "");
+  const earliestDataDay =
+    typeof rec.earliestDataDay === "string" ? rec.earliestDataDay : undefined;
+  const backfill =
+    rec.backfill && typeof rec.backfill === "object"
+      ? (rec.backfill as Record<string, unknown>)
+      : undefined;
+  const totals = rec.totals as Record<string, unknown>;
+  const days = rec.days as Array<Record<string, unknown>>;
+  const projects = rec.projects as Array<Record<string, unknown>>;
+  const models = rec.models as Array<Record<string, unknown>>;
+  const sessions = rec.sessions as Array<Record<string, unknown>>;
+
+  const num = (obj: Record<string, unknown>, key: string): number =>
+    typeof obj[key] === "number" && Number.isFinite(obj[key] as number)
+      ? (obj[key] as number)
+      : 0;
+  const tok = (n: number): string => formatTokenCount(n, "en");
+
+  const lines: string[] = [];
+  lines.push(
+    `Usage overview (${range}: ${fromDay} to ${toDay}, timezone: ${timezone})`,
+  );
+  if (earliestDataDay && earliestDataDay < completeSinceDay) {
+    lines.push(
+      `Complete since: ${completeSinceDay} (includes retained history from ${earliestDataDay})`,
+    );
+  } else {
+    lines.push(`Complete since: ${completeSinceDay}`);
+  }
+  if (backfill && backfill.done === false) {
+    const pct = Math.floor(num(backfill, "progress") * 100);
+    lines.push(`History indexing: ${pct}% (numbers will update as it finishes)`);
+  }
+
+  const totalTokens = num(totals, "totalTokens");
+  const knownCost = num(totals, "knownCostUsd");
+  const unpricedTokens = num(totals, "unpricedTokens");
+  const unpricedEvents = num(totals, "unpricedEvents");
+  lines.push(
+    `Total: ${tok(totalTokens)} tokens · ${formatUsageCostText(knownCost, unpricedTokens, unpricedEvents)}`,
+  );
+  const parts: string[] = [];
+  const inTok = num(totals, "inputTokens");
+  const outTok = num(totals, "outputTokens");
+  const cacheRead = num(totals, "cacheReadTokens");
+  const cacheWrite = num(totals, "cacheWriteTokens");
+  const reasoning = num(totals, "reasoningTokens");
+  if (inTok > 0) parts.push(`input ${tok(inTok)}`);
+  if (outTok > 0) parts.push(`output ${tok(outTok)}`);
+  if (cacheRead > 0) parts.push(`cache read ${tok(cacheRead)}`);
+  if (cacheWrite > 0) parts.push(`cache write ${tok(cacheWrite)}`);
+  if (reasoning > 0) parts.push(`reasoning ${tok(reasoning)}`);
+  if (parts.length > 0) {
+    lines.push(`  ${parts.join(" · ")}`);
+  }
+
+  const activeDays = days.filter((d) => num(d, "eventsCount") > 0);
+  if (activeDays.length > 0) {
+    lines.push("By day:");
+    for (const d of activeDays) {
+      lines.push(
+        `  ${String(d.day ?? "")}: ${tok(num(d, "totalTokens"))} · ${formatUsageCostText(num(d, "knownCostUsd"), num(d, "unpricedTokens"), num(d, "unpricedEvents"))}`,
+      );
+    }
+  }
+  if (projects.length > 0) {
+    lines.push("Top projects:");
+    for (const p of projects) {
+      const label =
+        typeof p.projectCwd === "string" && p.projectCwd.length > 0
+          ? p.projectCwd
+          : "(no project)";
+      lines.push(
+        `  • ${label}: ${tok(num(p, "totalTokens"))} · ${formatUsageCostText(num(p, "knownCostUsd"), num(p, "unpricedTokens"), num(p, "unpricedEvents"))} (${num(p, "sessionCount")} thread(s))`,
+      );
+    }
+  }
+  if (models.length > 0) {
+    lines.push("Top models:");
+    for (const m of models) {
+      const source = String(m.modelSource ?? "unknown");
+      const model = String(m.model ?? "unknown");
+      lines.push(
+        `  • ${source}/${model}: ${tok(num(m, "totalTokens"))} · ${formatUsageCostText(num(m, "knownCostUsd"), num(m, "unpricedTokens"), num(m, "unpricedEvents"))}`,
+      );
+    }
+  }
+  if (sessions.length > 0) {
+    lines.push("Top threads:");
+    for (const s of sessions) {
+      const deleted = s.deleted === true;
+      const baseTitle =
+        typeof s.title === "string" && s.title.trim().length > 0
+          ? s.title.trim()
+          : deleted
+            ? "Deleted thread"
+            : String(s.sessionId ?? "");
+      const suffix = deleted ? " [deleted]" : "";
+      lines.push(
+        `  • ${baseTitle}${suffix}: ${tok(num(s, "totalTokens"))} · ${formatUsageCostText(num(s, "knownCostUsd"), num(s, "unpricedTokens"), num(s, "unpricedEvents"))}`,
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
 function formatStorageOverview(rec: Record<string, unknown>): string {
   const scanning = rec.scanning === true;
   const scannedAt = typeof rec.scannedAt === "number" ? rec.scannedAt : null;
@@ -2271,6 +2418,9 @@ export function formatHumanOutput(result: unknown): string {
     // storage.* readable outputs
     if (isStorageOverviewLike(rec)) {
       return formatStorageOverview(rec);
+    }
+    if (isUsageOverviewLike(rec)) {
+      return formatUsageOverview(rec);
     }
     if (isStoragePreviewLike(rec)) {
       return formatStoragePreview(rec);
@@ -3324,6 +3474,11 @@ export async function runCli(
       cmd.id === "github.merge-gate" ||
       cmd.id === "github.merge-gate.request" ||
       cmd.id === "automation.confirmCommandApproval" ||
+      cmd.id === "automation.update" ||
+      cmd.id === "automation.enable" ||
+      cmd.id === "automation.disable" ||
+      cmd.id === "schedule.enable" ||
+      cmd.id === "schedule.disable" ||
       cmd.id === "storage.clean" ||
       cmd.id === "storage.confirm" ||
       cmd.id === "storage.policy.set" ||
@@ -3332,7 +3487,8 @@ export async function runCli(
     ) {
       // Calls from an agent's shell carry its session id: `request` raises the approval card in
       // that session; Core refuses user-only approvals (`session.respond` on user-only cards,
-      // command-source approvals, delegated decision reversal/seen) from agents.
+      // command-source approvals, delegated decision reversal/seen) from agents. Automation
+      // changes only record it in their history.
       const invokerSessionId =
         process.env.MIRA_SESSION_ID?.trim() || process.env.MIRA_AGENT_SESSION_ID?.trim();
       if (invokerSessionId) finalParams.invokerSessionId = invokerSessionId;

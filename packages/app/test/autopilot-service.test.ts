@@ -1226,7 +1226,7 @@ describe("AutopilotService", () => {
     await harness.flush();
 
     expect(harness.automationsSetEnabled).toHaveBeenCalledTimes(1);
-    expect(harness.automationsSetEnabled).toHaveBeenCalledWith("gh-start", false, "autopilot");
+    expect(harness.automationsSetEnabled).toHaveBeenCalledWith("gh-start", false, { source: "autopilot" });
     expect(harness.pollConfigs[0]).toEqual({ labels: ["bug"], assignee: "@me" });
     let status = (await service.status({ cwd })) as AutopilotStatus;
     expect(status.pausedAutomationIds).toEqual(["gh-start"]);
@@ -1234,7 +1234,7 @@ describe("AutopilotService", () => {
     await service.stop({ cwd });
     await harness.flush();
 
-    expect(harness.automationsSetEnabled).toHaveBeenCalledWith("gh-start", true);
+    expect(harness.automationsSetEnabled).toHaveBeenCalledWith("gh-start", true, { source: "autopilot" });
     status = (await service.status({ cwd })) as AutopilotStatus;
     expect(status.enabled).toBe(false);
     expect(status.stoppedReason).toBe("user");
@@ -1709,7 +1709,7 @@ describe("AutopilotService finish current work then stop", () => {
       await harness.service.start({ cwd, batchSize: 2, mode, target: 5 });
       const draining = await harness.service.stop({ cwd, afterCurrent: true });
       expect(draining).toMatchObject({ enabled: true, draining: { remaining: 2 } });
-      expect(harness.automationsSetEnabled).not.toHaveBeenCalledWith("auto-1", true);
+      expect(harness.automationsSetEnabled).not.toHaveBeenCalledWith("auto-1", true, expect.anything());
 
       await fail(harness, 1);
       expect(await read(harness)).toMatchObject({ enabled: true, draining: { remaining: 1 } });
@@ -1719,7 +1719,7 @@ describe("AutopilotService finish current work then stop", () => {
       expect(status.draining).toBeUndefined();
       expect(status.progress).toMatchObject({ done: 1, failed: 1 });
       expect(startedIds(harness)).toEqual(["local:1", "local:2"]);
-      expect(harness.automationsSetEnabled).toHaveBeenCalledWith("auto-1", true);
+      expect(harness.automationsSetEnabled).toHaveBeenCalledWith("auto-1", true, { source: "autopilot" });
       harness.service.dispose();
     },
   );
@@ -1803,6 +1803,74 @@ describe("AutopilotService finish current work then stop", () => {
       "intake_paused",
       "intake_resumed",
     ]);
+    service.dispose();
+  });
+
+  it("tells every waiting driver about intake changes, whatever kinds it asked for", async () => {
+    const harness = createHarness({ pollItems: six });
+    const { cwd, service } = harness;
+    await service.start({ cwd, batchSize: 2 });
+    const before = (await read(harness)).cursor ?? 0;
+    const filter = { kinds: ["ask_pending"] as const, timeoutMs: 1000 };
+
+    const live = service.nextEvent({ cwd, after: before, ...filter });
+    const liveMulti = service.nextEventsMulti({ cwds: [cwd], cursors: { [cwd]: before }, ...filter });
+    await harness.flush();
+    await service.stop({ cwd, afterCurrent: true });
+    const paused = await live;
+    expect(paused.events.map((e) => e.kind)).toEqual(["intake_paused"]);
+    expect((await liveMulti).projects[0]?.events.map((e) => e.kind)).toEqual(["intake_paused"]);
+
+    // A driver that was busy meanwhile catches up on its next wait, and only once.
+    await service.resume({ cwd });
+    const late = await service.nextEvent({ cwd, after: before, actionableOnly: true, timeoutMs: 1000 });
+    expect(late.events.map((e) => e.kind)).toEqual(["intake_paused", "intake_resumed"]);
+    const again = await service.nextEvent({ cwd, after: late.cursor, ...filter, timeoutMs: 50 });
+    expect(again).toMatchObject({ events: [], timedOut: true });
+    service.dispose();
+  });
+
+  it("keeps outside callers from adding issues while intake is off", async () => {
+    const harness = createHarness({ pollItems: six });
+    const { cwd, service } = harness;
+    const addSession = (number: number): void => {
+      harness.sessions.set(`own-${number}`, {
+        id: `own-${number}`,
+        cwd,
+        status: "idle",
+        metadata: { issueId: `local:${number}` },
+      });
+    };
+    await service.start({ cwd, batchSize: 2 });
+    expect(() => service.assertExternalStartAllowed(cwd)).not.toThrow();
+    await service.stop({ cwd, afterCurrent: true });
+
+    const refused = { code: "AUTOPILOT_INTAKE_PAUSED" };
+    expect(() => service.assertExternalStartAllowed(cwd)).toThrow(
+      expect.objectContaining(refused),
+    );
+    expect(await service.plan({ cwd })).toMatchObject({
+      draining: true,
+      available: 0,
+      candidates: [],
+    });
+    addSession(20);
+    await expect(
+      service.adoptSession({ sessionId: "own-20", enforceDriverEpoch: true }),
+    ).rejects.toMatchObject(refused);
+    expect((await read(harness)).draining).toEqual({ remaining: 2 });
+
+    // This run's own work may come back, and the user may still add a session in the app.
+    await service.takeoverSession({ sessionId: "sess-1" });
+    await service.adoptSession({ sessionId: "sess-1", enforceDriverEpoch: true });
+    expect((await read(harness)).draining).toEqual({ remaining: 2 });
+    await service.adoptSession({ sessionId: "own-20" });
+    expect((await read(harness)).draining).toEqual({ remaining: 3 });
+
+    await service.resume({ cwd });
+    expect(() => service.assertExternalStartAllowed(cwd)).not.toThrow();
+    addSession(21);
+    await service.adoptSession({ sessionId: "own-21", enforceDriverEpoch: true });
     service.dispose();
   });
 

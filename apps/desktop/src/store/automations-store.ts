@@ -125,6 +125,15 @@ export interface AutomationBudgetView {
   })[];
 }
 
+export interface AutomationEnabledChangeView {
+  readonly at: number;
+  readonly enabled: boolean;
+  readonly source: string;
+  readonly actor?: string;
+  readonly sessionId?: string;
+  readonly reason?: string;
+}
+
 export interface AutomationView {
   readonly id: string;
   readonly name: string;
@@ -147,6 +156,7 @@ export interface AutomationView {
     readonly lastRunId?: string;
     readonly consecutiveFailures: number;
     readonly pausedReason?: "failures" | "budget" | "manual" | "autopilot";
+    readonly enabledChanges?: readonly AutomationEnabledChangeView[];
     readonly sourceCursor?: unknown;
     readonly baselineDone: boolean;
     readonly completedAt?: number;

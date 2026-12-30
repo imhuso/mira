@@ -997,11 +997,42 @@ export interface AutomationPolicy {
 
 export type AutomationPausedReason = "failures" | "budget" | "manual" | "autopilot";
 
+/** What switched an automation on or off. `system` is an in-process caller with no better label. */
+export type AutomationEnabledChangeSource =
+  | "desktop"
+  | "mobile"
+  | "attention"
+  | "cli"
+  | "chat"
+  | "agent"
+  | "autopilot"
+  | "failures"
+  | "budget"
+  | "once"
+  | "system";
+
+export interface AutomationEnabledChangeOrigin {
+  readonly source: AutomationEnabledChangeSource;
+  /** Device or chat channel the change came from. */
+  readonly actor?: string;
+  /** Agent session that made the change. */
+  readonly sessionId?: string;
+  readonly reason?: string;
+}
+
+export interface AutomationEnabledChange extends AutomationEnabledChangeOrigin {
+  readonly at: number;
+  /** Whether the automation could run after the change; a budget pause counts as disabled. */
+  readonly enabled: boolean;
+}
+
 export interface AutomationState {
   readonly nextRunAt?: number;
   readonly lastRunId?: string;
   readonly consecutiveFailures: number;
   readonly pausedReason?: AutomationPausedReason;
+  /** Most recent enable/disable changes, newest first. Absent until the first recorded change. */
+  readonly enabledChanges?: readonly AutomationEnabledChange[];
   readonly sourceCursor?: unknown;
   readonly baselineDone: boolean;
   /** Timestamp (ms) when a one-shot automation completed successfully; drives collapse & TTL cleanup. */
@@ -1424,6 +1455,104 @@ export interface EventCompressionProgress {
   readonly looseBytes: number;
 }
 
+export type UsageRange = "today" | "7d" | "30d";
+
+export interface UsageTotals {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly reasoningTokens: number;
+  /** Sum of input, output, cacheRead, and cacheWrite tokens (`reasoningTokens` is already inside `outputTokens`). */
+  readonly totalTokens: number;
+  /** Sum of known costs in USD only. Never includes events without a known price. */
+  readonly knownCostUsd: number;
+  /** Sum of input, output, cacheRead, and cacheWrite tokens from events without a known price. */
+  readonly unpricedTokens: number;
+  /** Number of events without a known price. */
+  readonly unpricedEvents: number;
+  readonly eventsCount: number;
+  readonly backgroundEvents: number;
+}
+
+export interface UsageDayBucket extends UsageTotals {
+  /** Local calendar date (`YYYY-MM-DD`). */
+  readonly day: string;
+}
+
+export interface UsageProjectRow extends UsageTotals {
+  readonly projectCwd: string;
+  readonly sessionCount: number;
+}
+
+export interface UsageModelRow extends UsageTotals {
+  readonly modelSource: string;
+  readonly model: string;
+  readonly sessionCount: number;
+}
+
+export interface UsageSessionRow extends UsageTotals {
+  readonly sessionId: string;
+  readonly title?: string;
+  readonly projectCwd: string;
+  readonly deleted: boolean;
+  readonly lastEventAt?: number;
+}
+
+export interface UsageBackfillStatus {
+  readonly done: boolean;
+  readonly cursorSeq: number;
+  readonly highWatermarkSeq: number;
+  /** Progress ratio in `[0, 1]` based on sequence range while running, `1` when done. */
+  readonly progress: number;
+  readonly processedEvents: number;
+}
+
+export interface UsageBackfillStepResult extends UsageBackfillStatus {
+  readonly ingestedEvents: number;
+  readonly completeSinceDay: string;
+  readonly earliestDataDay?: string;
+  readonly timezone: string;
+}
+
+export interface UsageQueryOptions {
+  readonly range?: UsageRange;
+  readonly limit?: number;
+  readonly nowMs?: number;
+}
+
+export interface UsageOverview {
+  readonly range: UsageRange;
+  /** Inclusive local `YYYY-MM-DD` start date. */
+  readonly fromDay: string;
+  /** Inclusive local `YYYY-MM-DD` end date. */
+  readonly toDay: string;
+  /** Current local IANA timezone used when bucketing new events. */
+  readonly timezone: string;
+  /** Local `YYYY-MM-DD` date from which daily aggregates are complete. */
+  readonly completeSinceDay: string;
+  /** Earliest local `YYYY-MM-DD` present in stored daily usage, if any. */
+  readonly earliestDataDay?: string;
+  readonly backfill: UsageBackfillStatus;
+  readonly totals: UsageTotals;
+  /** One entry per calendar day in `[fromDay, toDay]`, ascending, zero-filled for quiet days. */
+  readonly days: readonly UsageDayBucket[];
+  readonly projects: readonly UsageProjectRow[];
+  readonly models: readonly UsageModelRow[];
+  readonly sessions: readonly UsageSessionRow[];
+  readonly limit: number;
+  readonly totalProjectCount: number;
+  readonly totalModelCount: number;
+  readonly totalSessionCount: number;
+}
+
+export interface UsageStore {
+  /** Processes up to `maxRows` historical `usage` events up to the upgrade watermark. */
+  backfillStep(maxRows: number): UsageBackfillStepResult;
+  getBackfillStatus(): UsageBackfillStatus;
+  getOverview(options?: UsageQueryOptions): UsageOverview;
+}
+
 export interface Store {
   readonly kv: KvStore;
   readonly events: EventLog;
@@ -1437,6 +1566,7 @@ export interface Store {
   readonly autopilot?: AutopilotStore;
   readonly devices?: DeviceStore;
   readonly secretary?: SecretaryStore;
+  readonly usage?: UsageStore;
   /** Optional background storage hygiene hook for reclaiming expired inbox, terminal agent, and orphan event rows. */
   pruneStaleData?(
     nowMs?: number,

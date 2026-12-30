@@ -264,6 +264,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
       }
 
       const op = String(call.arguments.action ?? "");
+      const origin = { source: "agent" as const, ...(sessionId ? { sessionId } : {}) };
 
       if (op === "list") {
         const items = automations.list();
@@ -278,7 +279,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
             content: [{ type: "text", text: '"id" is required for disable' }],
           };
         }
-        const updated = await automations.setEnabled(id, false);
+        const updated = await automations.setEnabled(id, false, origin);
         return { content: [{ type: "json", data: updated }] };
       }
 
@@ -349,7 +350,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
               ],
             };
           }
-          const updated = await automations.setEnabled(id, true);
+          const updated = await automations.setEnabled(id, true, origin);
           return { content: [{ type: "json", data: updated }] };
         }
 
@@ -580,7 +581,7 @@ export function createCoreAutomationToolProvider(kernel: Kernel): ToolProvider {
             !Array.isArray(call.arguments.policy)
               ? { policy: call.arguments.policy as Partial<AutomationPolicy> }
               : {}),
-          });
+          }, origin);
           return { content: [{ type: "json", data: updated }] };
         }
       }

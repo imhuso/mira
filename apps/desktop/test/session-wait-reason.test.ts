@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { AttentionItem, AttentionKind } from "@mira/ui-api";
 import type { TFunction } from "i18next";
 import { createElement } from "react";
@@ -55,6 +56,36 @@ describe("describeWaitReason", () => {
     expect(describeWaitReason([], t)).toBeUndefined();
     expect(groupAttentionBySession([item("alert", { sessionId: undefined })]).size).toBe(0);
   });
+
+  it("describes stalled sessions from structured duration and tool without raw text", async () => {
+    const prevLang = i18n.language;
+    try {
+      await i18n.changeLanguage("en");
+      const withTool = item("stalled", {
+        subject: "bash",
+        detail: JSON.stringify({ minutes: 12, toolName: "bash" }),
+      });
+      const quietOnly = item("stalled", {
+        detail: JSON.stringify({ minutes: 10 }),
+      });
+      const enWithTool = describeWaitReason([withTool], t)!;
+      expect(enWithTool).toBe("Stalled · 12 min · bash");
+      expect(enWithTool).not.toMatch(/secret|SERVER-TITLE/);
+      expect(describeWaitReason([quietOnly], t)).toBe("Stalled · 10 min");
+
+      // Urgency: stalled outranks failed/agent-attention, yields to approval.
+      expect(describeWaitReason([item("failed"), withTool], t)).toContain("Stalled");
+      expect(describeWaitReason([withTool, bashApproval], t)).toContain(
+        t("sidebar.wait.approval"),
+      );
+
+      await i18n.changeLanguage("zh-CN");
+      expect(describeWaitReason([withTool], t)).toBe("已停滞 · 12 分钟 · bash");
+      expect(describeWaitReason([quietOnly], t)).toBe("已停滞 · 10 分钟");
+    } finally {
+      await i18n.changeLanguage(prevLang);
+    }
+  });
 });
 
 describe("collapsed subagents", () => {
@@ -98,5 +129,20 @@ describe("collapsed subagents", () => {
   it("counts a collapsed subagent's items on the parent row only", () => {
     expect(render(false, items)).toContain(merged);
     expect(render(true, items)).not.toContain(merged);
+  });
+
+  it("keeps rows with a reason on one line, naming it for screen readers only", () => {
+    const html = render(true, items);
+    const root = document.createElement("div");
+    root.innerHTML = html;
+    for (const [id, own] of [["parent", items[0]!], ["child", items[1]!]] as const) {
+      const row = root.querySelector(`[data-sidebar-session-id="${id}"]`)!;
+      const reason = describeWaitReason([own], t)!;
+      const hidden = [...row.querySelectorAll(".sr-only")].find((el) => el.textContent === reason);
+      expect(hidden).toBeDefined();
+      hidden!.remove();
+      expect(row.textContent).not.toContain(reason);
+    }
+    expect(html).not.toMatch(/min-h-\[4\dpx\]/);
   });
 });

@@ -64,7 +64,10 @@ export function AutopilotItemRow({
   const reason = skipped ? undefined : item.modelReason;
   const style = STATE_STYLE[item.state];
   const running = item.state === "running";
-  const hasDetails = Boolean(reason) || (item.timeline?.length ?? 0) > 0;
+  const hasDetails =
+    Boolean(reason) ||
+    (item.timeline?.length ?? 0) > 0 ||
+    (running && !wait && item.startedAt !== undefined);
 
   return (
     <li
@@ -73,14 +76,14 @@ export function AutopilotItemRow({
       style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}
       data-waiting={wait ? wait.reason : undefined}
       className={cn(
-        "mira-ap-row-enter relative flex items-start gap-2.5 rounded-[8px] px-2 py-2 transition-colors duration-[120ms]",
+        "mira-ap-row-enter relative flex items-start gap-2.5 rounded-[8px] px-2 py-1.5 transition-colors duration-[120ms]",
         jump && "hover:bg-[var(--hover)]",
       )}
     >
       <span className="flex h-[18px] shrink-0 items-center">
         <StatusDot tone={wait ? "waiting" : style.dot} size="sm" />
       </span>
-      <div className="min-w-0 flex-1 space-y-1">
+      <div className="min-w-0 flex-1 space-y-0.5">
         {jump ? (
           // The stretched pseudo-element makes the whole row the hit area without nesting controls.
           <button

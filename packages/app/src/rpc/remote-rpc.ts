@@ -18,6 +18,7 @@ const VALID_ATTENTION_KINDS: ReadonlySet<string> = new Set([
   "ask",
   "unattended-blocker",
   "failed",
+  "stalled",
   "automation-error",
   "agent-attention",
   "secretary-report",
@@ -372,7 +373,7 @@ export function registerRemoteRpcCommands(ctx: RpcContext): void {
     action: "list",
     kind: "query",
     description:
-      "List unified pending attention items (approvals, asks, unattended blockers, failed sessions, automation errors, subagent attention) with executable command actions",
+      "List unified pending attention items (approvals, asks, unattended blockers, failed or stalled sessions, automation errors, subagent attention) with executable command actions",
     inputSchema: {
       type: "object",
       properties: {
@@ -383,6 +384,7 @@ export function registerRemoteRpcCommands(ctx: RpcContext): void {
             "ask",
             "unattended-blocker",
             "failed",
+            "stalled",
             "automation-error",
             "agent-attention",
             "secretary-report",
@@ -423,7 +425,7 @@ export function registerRemoteRpcCommands(ctx: RpcContext): void {
     action: "dismiss",
     kind: "command",
     description:
-      "Dismiss a non-blocking pending attention item (failed session, automation error, subagent failure, or secretary report)",
+      "Dismiss a non-blocking pending attention item (failed or stalled session, automation error, subagent failure, or secretary report)",
     positionalArgs: ["id"],
     inputSchema: {
       type: "object",

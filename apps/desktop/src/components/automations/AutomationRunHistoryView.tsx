@@ -61,6 +61,7 @@ export function AutomationRunHistoryView({
   onJumpToSession,
 }: AutomationRunHistoryViewProps) {
   const { t } = useTranslation();
+  const enabledChanges = automation.state.enabledChanges ?? [];
   const [expandedErrorRunIds, setExpandedErrorRunIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -309,6 +310,56 @@ export function AutomationRunHistoryView({
           </ul>
         )}
       </div>
+
+      {enabledChanges.length > 0 && (
+        <section className="space-y-2">
+          <h3 className="px-0.5 text-[12px] text-[var(--fg-muted)]">
+            {t("automations.history.changesTitle")}
+          </h3>
+          <ul className="divide-y divide-[var(--border)] overflow-hidden rounded-[12px] border border-[var(--border)] bg-[var(--surface-raised)] shadow-[var(--shadow-card)]">
+            {enabledChanges.map((change, index) => (
+              <li
+                key={`${change.at}-${enabledChanges.length - index}`}
+                className="flex flex-col gap-1 px-4 py-2.5 text-[12px]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <StatusDot tone={change.enabled ? "ok" : "idle"} />
+                    <span className="font-medium text-[var(--fg)]">
+                      {change.enabled
+                        ? t("automations.history.changeEnabled")
+                        : t("automations.history.changeDisabled")}
+                    </span>
+                    <span className="truncate text-[var(--fg-muted)]">
+                      {t(`automations.changeSource.${change.source}`, {
+                        defaultValue: change.source,
+                      })}
+                      {change.actor ? ` · ${change.actor}` : ""}
+                    </span>
+                    {change.sessionId && (
+                      <IconButton
+                        small
+                        label={t("automations.history.openSession")}
+                        onClick={() => onJumpToSession(change.sessionId!)}
+                      >
+                        <ExternalLink className="size-3.5" strokeWidth={1.5} />
+                      </IconButton>
+                    )}
+                  </div>
+                  <span className="shrink-0 text-[11.5px] tabular-nums text-[var(--fg-subtle)]">
+                    {new Date(change.at).toLocaleString()}
+                  </span>
+                </div>
+                {change.reason && (
+                  <p className="break-words text-[11.5px] leading-snug text-[var(--fg-subtle)]">
+                    {change.reason}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <ConfirmDialog
         open={confirmResetAll}

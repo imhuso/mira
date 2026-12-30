@@ -226,6 +226,7 @@ import { installPluginContentFenceBridge } from "./components/PluginFenceBridge.
 import { useAgentSummary } from "./components/agent-hub/AgentQueueDetails.tsx";
 import { useAgentHubStore } from "./store/agent-hub-store.ts";
 import { useContentRenderStore } from "./store/content-render-store.ts";
+import { RecentSessionSwitcher } from "./components/RecentSessionSwitcher.tsx";
 import { useKeybindingsStore } from "./store/keybindings-store.ts";
 import {
   pluginPageCacheKey,
@@ -2630,6 +2631,7 @@ export function App() {
             />
           </Suspense>
         )}
+        <RecentSessionSwitcher />
         {(sessionSwitcherEverOpened || sessionSwitcherOpen) && (
           <Suspense fallback={null}>
             <SessionSwitcher

@@ -57,6 +57,7 @@ export type SettingsTab =
   | "changeGate"
   | "privacy"
   | "remote"
+  | "usage"
   | "storage"
   | "plugins"
   | "about";
@@ -82,6 +83,7 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   "changeGate",
   "privacy",
   "remote",
+  "usage",
   "storage",
   "plugins",
   "about",

@@ -253,6 +253,8 @@ describe("autopilot UI", () => {
     fireEvent.click(screen.getByTestId("topbar-hosting-control"));
     await screen.findByTestId("hosting-panel");
 
+    expect(screen.getByTestId("autopilot-run-settings").textContent).toContain("仅指定任务");
+    openRunSettings();
     expect(screen.getByTestId("autopilot-scope-bar").textContent).toContain(
       "范围外还有 12 个可开工",
     );
@@ -279,8 +281,9 @@ describe("autopilot UI", () => {
     fireEvent.click(chip);
     await screen.findByTestId("hosting-panel");
 
+    openRunSettings();
     const intake = screen.getByRole("switch", { name: "接新任务" });
-    const settings = () => screen.queryByTestId("autopilot-run-settings");
+    const settings = () => screen.queryByTestId("autopilot-batch-size-bar");
     expect(settings()).not.toBeNull();
     expect(intake.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(intake);
@@ -328,6 +331,62 @@ describe("autopilot UI", () => {
       expect(screen.getByText(text)).toBeTruthy();
       unmount();
     }
+  });
+
+  it("continues a stopped run over the whole board, directly or after adjusting", async () => {
+    const stopped = status({
+      enabled: false,
+      mode: "rolling",
+      batchSize: 5,
+      driver: { id: "secretary", label: "Mira 秘书" },
+      stoppedReason: "target_reached",
+      items: [item(1, "merged")],
+    });
+    const live = status({ mode: "rolling", batchSize: 5, items: [] });
+    vi.spyOn(getCoreClient(), "query").mockImplementation((async (q: { name: string }) =>
+      q.name === "autopilot.status" ? [stopped] : []) as never);
+    const dispatch = vi.spyOn(getCoreClient(), "dispatch").mockResolvedValue(live as never);
+    useAutopilotStore.setState({ byCwd: { [CWD]: stopped } });
+    render(<HostingControl />);
+    fireEvent.click(screen.getByTestId("topbar-hosting-control"));
+    await screen.findByTestId("hosting-panel");
+    expect(screen.getByRole("tab", { name: /进行中/ }).textContent).not.toContain("/5");
+
+    fireEvent.click(screen.getByRole("button", { name: "继续接新 Issue" }));
+    await waitFor(() => expect(screen.queryByTestId("autopilot-continue-bar")).toBeNull());
+    // No target or issue ids, so the run keeps picking up new issues.
+    expect(dispatch).toHaveBeenLastCalledWith({
+      name: "autopilot.start",
+      payload: {
+        cwd: CWD,
+        batchSize: 5,
+        mode: "rolling",
+        driver: "secretary",
+        driverLabel: "Mira 秘书",
+        async: true,
+      },
+    });
+
+    act(() => useAutopilotStore.getState().apply(stopped));
+    fireEvent.click(screen.getByRole("button", { name: "调整后开启" }));
+    expect(screen.queryByTestId("hosting-panel")).toBeNull();
+    render(<HostingStartDialog />);
+    const size = screen.getByRole("spinbutton", { name: "同时进行" }) as HTMLInputElement;
+    expect(size.value).toBe("5");
+  });
+
+  it("keeps a stopped run stopped and reports why it could not continue", async () => {
+    const stopped = status({ enabled: false, stoppedReason: "target_reached" });
+    vi.spyOn(getCoreClient(), "query").mockImplementation((async (q: { name: string }) =>
+      q.name === "autopilot.status" ? [stopped] : []) as never);
+    vi.spyOn(getCoreClient(), "dispatch").mockRejectedValue(new Error("boom"));
+    const error = vi.spyOn(toast, "error");
+    useAutopilotStore.setState({ byCwd: { [CWD]: stopped } });
+    render(<HostingControl />);
+    fireEvent.click(screen.getByTestId("topbar-hosting-control"));
+    fireEvent.click(await screen.findByRole("button", { name: "继续接新 Issue" }));
+    await waitFor(() => expect(error).toHaveBeenCalled());
+    expect(screen.getByTestId("autopilot-continue-bar")).toBeTruthy();
   });
 
   it("renders session AP banner only while driven by Autopilot and hides on takeover", async () => {
@@ -1517,6 +1576,8 @@ describe("autopilot UI", () => {
       render(<HostingControl />);
       fireEvent.click(screen.getByTestId("topbar-hosting-control"));
       await screen.findByTestId("hosting-panel");
+      // Only the item with a known start has something to expand.
+      fireEvent.click(screen.getByRole("button", { name: "详情" }));
       const started = screen.getAllByTestId("autopilot-item-started");
       expect(started).toHaveLength(1);
       expect(started[0]?.textContent).toMatch(/1\/2.*09:05 开始/);

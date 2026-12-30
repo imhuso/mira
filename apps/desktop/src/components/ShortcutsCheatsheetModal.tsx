@@ -24,6 +24,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  TextQuote,
   Users,
   XCircle,
   type LucideIcon,
@@ -101,7 +102,8 @@ export function ShortcutsCheatsheetModal({
     fn();
   };
 
-  const fmt = (chord: string) => formatKeybindingDisplay(chord, mac);
+  const fmt = (chord: string) =>
+    chord ? formatKeybindingDisplay(chord, mac) : t("settings.shortcuts.unbound");
 
   const leftSections: readonly CheatsheetSection[] = [
     {
@@ -122,11 +124,23 @@ export function ShortcutsCheatsheetModal({
           keys: [fmt("Mod+F")],
         },
         {
+          id: "quoteSelection",
+          icon: TextQuote,
+          label: t("settings.shortcuts.actions.quoteSelection.label"),
+          keys: [fmt(keybindings.quoteSelection)],
+        },
+        {
           id: "sessionSwitcher",
           icon: ListFilter,
           label: t("settings.shortcuts.actions.sessionSwitcher.label"),
           keys: [fmt(keybindings.sessionSwitcher)],
           onRun: () => runAndClose(onOpenSessionSwitcher),
+        },
+        {
+          id: "recentSession",
+          icon: History,
+          label: t("settings.shortcuts.actions.recentSession.label"),
+          keys: [fmt(keybindings.recentSession)],
         },
         {
           id: "historySearch",

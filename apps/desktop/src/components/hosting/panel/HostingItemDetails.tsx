@@ -27,21 +27,22 @@ export function HostingRunningMeta({ item }: { readonly item: AutopilotItemView 
   return (
     <div
       data-testid="hosting-running"
-      className="space-y-0.5 text-[11px] leading-4 text-[var(--fg-muted)]"
+      className="flex min-w-0 items-center gap-3 text-[11px] leading-4 text-[var(--fg-muted)]"
     >
       {currentActivity && (
-        <HostingTruncatedText
-          text={currentActivity}
-          className="text-[11.5px] text-[var(--fg)]"
-        />
+        <div className="min-w-0 flex-1">
+          <HostingTruncatedText
+            text={currentActivity}
+            className="text-[11.5px] text-[var(--fg)]"
+          />
+        </div>
       )}
-      <div className="flex flex-wrap gap-x-3 tabular-nums">
+      <div className="flex shrink-0 gap-x-2 tabular-nums">
         <span>
           {startedAt === undefined
             ? t("hosting.panel.startUnknown")
             : t("hosting.panel.runningFor", { duration: formatSpan(now - startedAt, t) })}
         </span>
-        {startedAt !== undefined && <HostingStartedAt startedAt={startedAt} />}
         {lastActivityAt !== undefined && (
           <span>
             {t("hosting.panel.lastActivity", {
@@ -87,11 +88,15 @@ export function HostingItemDetails({
   readonly reason?: string;
 }) {
   const { t, i18n } = useTranslation();
+  const startListed = item.timeline?.some((event) => event.kind === "started");
   return (
     <div
       data-testid="hosting-item-details"
       className="space-y-1 border-l border-[var(--border)] pl-2 text-[11px] leading-4 text-[var(--fg-muted)]"
     >
+      {item.state === "running" && item.startedAt !== undefined && !startListed && (
+        <HostingStartedAt startedAt={item.startedAt} />
+      )}
       {item.timeline && item.timeline.length > 0 && (
         <ol>
           {item.timeline.map((event) => (

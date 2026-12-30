@@ -1,3 +1,4 @@
+import type { ApprovalEffects } from "@mira/ui-api";
 import {
   classifyTool,
   extractCompactArgs,
@@ -130,11 +131,43 @@ export function intentKeyForKind(kind: ToolKind): string {
   }
 }
 
+export interface ApprovalOptions {
+  readonly grant: "tool" | "request" | "site";
+  /** A session grant covers more than allowing once. */
+  readonly session: boolean;
+  /** Allowing always saves something a session grant does not. */
+  readonly always: boolean;
+  /** Denying with a note differs from a plain deny. */
+  readonly instruct: boolean;
+}
+
+/** Which approval choices have distinct effects for this request. */
+export function approvalOptions(detail: unknown): ApprovalOptions {
+  const effects: ApprovalEffects = isRecord(detail) ? detail : {};
+  const grant = effects.approvalGrant ?? "tool";
+  return {
+    grant,
+    session: grant === "tool",
+    always: grant === "site",
+    instruct: !effects.approvalNoteDropped,
+  };
+}
+
+/** `detail` without the Core markers, for showing the request itself. */
+export function stripApprovalEffects(detail: unknown): unknown {
+  if (!isRecord(detail) || !("approvalGrant" in detail || "approvalNoteDropped" in detail)) {
+    return detail;
+  }
+  const { approvalGrant: _grant, approvalNoteDropped: _note, ...rest } = detail;
+  return rest;
+}
+
 export function parseApprovalInfo(
   action: string,
-  detail: unknown,
+  requestDetail: unknown,
   cwd?: string,
 ): ParsedApprovalInfo {
+  const detail = stripApprovalEffects(requestDetail);
   let rawToolName = action.trim() || "tool";
   let rawInput: unknown = detail;
   let mode: ParsedApprovalInfo["mode"];

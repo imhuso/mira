@@ -103,7 +103,15 @@ import {
   type UnattendedReverseAtomicResult,
   type UnattendedStateRecord,
   type UnattendedStore,
+  type UsageStore,
 } from "@mira/store-api";
+import {
+  SqliteUsageStore,
+  USAGE_EXPECTED_TABLE_COLUMNS,
+  USAGE_MIGRATION_INDEXES,
+  USAGE_TABLES_DDL,
+  initUsageMeta,
+} from "./usage-store.ts";
 
 /**
  * Newest data format this build can read. A build that writes data older builds cannot
@@ -309,6 +317,10 @@ class SqliteKvStore implements KvStore {
   private readonly listPrefixStmt: LowLevelStatement;
   private readonly listAllEntriesStmt: LowLevelStatement;
   private readonly listPrefixEntriesStmt: LowLevelStatement;
+  private readonly hooks: {
+    readonly onSet?: (key: string, serialized: string) => void;
+    readonly onDelete?: (key: string) => void;
+  };
   private cacheBytes = 0;
   private readonly cache = new Map<
     string,
@@ -327,7 +339,14 @@ class SqliteKvStore implements KvStore {
       }
   >();
 
-  constructor(db: LowLevelDatabase) {
+  constructor(
+    db: LowLevelDatabase,
+    hooks: {
+      readonly onSet?: (key: string, serialized: string) => void;
+      readonly onDelete?: (key: string) => void;
+    } = {},
+  ) {
+    this.hooks = hooks;
     this.getStmt = db.prepare("SELECT value_json FROM kv_entries WHERE key = ?");
     this.setStmt = db.prepare(
       `INSERT INTO kv_entries (key, value_json, updated_at)
@@ -450,6 +469,9 @@ class SqliteKvStore implements KvStore {
   async set<T = unknown>(key: string, value: T): Promise<void> {
     const serialized = JSON.stringify(value) ?? "null";
     this.setStmt.run(key, serialized, Date.now());
+    if (key.startsWith("session:")) {
+      this.hooks.onSet?.(key, serialized);
+    }
     this.putCache(key, {
       present: true,
       parsed: false,
@@ -461,6 +483,9 @@ class SqliteKvStore implements KvStore {
   async delete(key: string): Promise<boolean> {
     this.invalidateCacheKey(key);
     const res = this.deleteStmt.run(key);
+    if (res.changes > 0 && key.startsWith("session:")) {
+      this.hooks.onDelete?.(key);
+    }
     return res.changes > 0;
   }
 
@@ -534,9 +559,30 @@ class SqliteEventLog implements EventLog {
   private readonly deleteFromSeqStmt: LowLevelStatement;
   private readonly nonEmptyStreamsStmt: LowLevelStatement;
   private readonly readStmtCache = new Map<string, LowLevelStatement>();
+  private readonly onUsageEventInserted?: (row: {
+    readonly seq: number;
+    readonly id: string;
+    readonly type: string;
+    readonly timestamp: number;
+    readonly streamId: string | null;
+    readonly payload: unknown;
+    readonly eventKind: string | null;
+  }) => void;
 
-  constructor(db: LowLevelDatabase) {
+  constructor(
+    db: LowLevelDatabase,
+    onUsageEventInserted?: (row: {
+      readonly seq: number;
+      readonly id: string;
+      readonly type: string;
+      readonly timestamp: number;
+      readonly streamId: string | null;
+      readonly payload: unknown;
+      readonly eventKind: string | null;
+    }) => void,
+  ) {
     this.db = db;
+    this.onUsageEventInserted = onUsageEventInserted;
     this.insertStmt = db.prepare(
       `INSERT INTO event_log (id, type, timestamp, stream_id, payload_json, event_kind)
        VALUES (?, ?, ?, ?, ?, ?)`,
@@ -561,16 +607,54 @@ class SqliteEventLog implements EventLog {
     const streamId = event.streamId ?? null;
     const payloadJson = JSON.stringify(event.payload) ?? "null";
     const eventKind = extractEventKind(event.payload);
+    const isUsageEvent =
+      event.type === "session.event" &&
+      eventKind === "usage" &&
+      streamId !== null &&
+      this.onUsageEventInserted !== undefined;
 
-    const res = this.insertStmt.run(
-      id,
-      event.type,
-      timestamp,
-      streamId,
-      this.encodePayload(payloadJson),
-      eventKind,
-    );
-    const seq = Number(res.lastInsertRowid);
+    let seq: number;
+    if (isUsageEvent) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        const res = this.insertStmt.run(
+          id,
+          event.type,
+          timestamp,
+          streamId,
+          this.encodePayload(payloadJson),
+          eventKind,
+        );
+        seq = Number(res.lastInsertRowid);
+        this.onUsageEventInserted?.({
+          seq,
+          id,
+          type: event.type,
+          timestamp,
+          streamId,
+          payload: event.payload,
+          eventKind,
+        });
+        this.db.exec("COMMIT");
+      } catch (err) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback failure
+        }
+        throw err;
+      }
+    } else {
+      const res = this.insertStmt.run(
+        id,
+        event.type,
+        timestamp,
+        streamId,
+        this.encodePayload(payloadJson),
+        eventKind,
+      );
+      seq = Number(res.lastInsertRowid);
+    }
     return {
       seq,
       id,
@@ -606,6 +690,22 @@ class SqliteEventLog implements EventLog {
           eventKind,
         );
         const seq = Number(res.lastInsertRowid);
+        if (
+          event.type === "session.event" &&
+          eventKind === "usage" &&
+          streamId !== null &&
+          this.onUsageEventInserted !== undefined
+        ) {
+          this.onUsageEventInserted({
+            seq,
+            id,
+            type: event.type,
+            timestamp,
+            streamId,
+            payload: event.payload,
+            eventKind,
+          });
+        }
         out.push({
           seq,
           id,
@@ -4602,9 +4702,11 @@ export class SqliteStore implements Store {
   readonly autopilot: AutopilotStore;
   readonly devices: DeviceStore;
   readonly secretary: SecretaryStore;
+  readonly usage: UsageStore;
   readonly filename: string;
   private readonly db: LowLevelDatabase;
   private readonly eventLog: SqliteEventLog;
+  private readonly usageStore: SqliteUsageStore;
   private closed = false;
 
   constructor(options: SqliteStoreOptions = {}) {
@@ -5028,6 +5130,7 @@ export class SqliteStore implements Store {
 
       CREATE INDEX IF NOT EXISTS idx_autopilot_events_cwd_actionable
         ON autopilot_events (cwd, actionable, seq);
+      ${USAGE_TABLES_DDL}
     `);
 
       runSqliteSchemaMigrations(this.db, this.filename);
@@ -5070,8 +5173,15 @@ export class SqliteStore implements Store {
         `,
       });
 
-      this.kv = new SqliteKvStore(this.db);
-      this.eventLog = new SqliteEventLog(this.db);
+      this.usageStore = new SqliteUsageStore(this.db, decodeEventPayloadJson);
+      this.usage = this.usageStore;
+      this.kv = new SqliteKvStore(this.db, {
+        onSet: (key, serialized) => this.usageStore.onSessionKvSet(key, serialized),
+        onDelete: (key) => this.usageStore.markSessionDeleted(key.slice(8)),
+      });
+      this.eventLog = new SqliteEventLog(this.db, (row) => {
+        this.usageStore.recordInsertedEvent(row);
+      });
       this.events = this.eventLog;
       this.inbox = new SqliteInboxStore(this.db);
       this.agents = new SqliteAgentStore(this.db);
@@ -5167,6 +5277,7 @@ export class SqliteStore implements Store {
     let subagentSessionsDeleted = 0;
     let subagentTranscriptEventsDeleted = 0;
     let kvMutated = false;
+    const usageBackfillPending = !this.usageStore.getBackfillStatus().done;
     try {
       const r1 = this.db
         .prepare(
@@ -5186,7 +5297,7 @@ export class SqliteStore implements Store {
         }
       };
 
-      if (subagentSessionsRule.enabled) {
+      if (subagentSessionsRule.enabled && !usageBackfillPending) {
         // Collect child_session_id values of expired terminal agents before deleting them
         // so their `session:<childId>` KV summary, usage snapshot, and FTS docs are
         // cascade-cleaned (allowing their `event_log` stream to be reclaimed below).
@@ -5236,6 +5347,7 @@ export class SqliteStore implements Store {
             if (delKvStmt.run(`session:${cid}`).changes > 0) {
               kvMutated = true;
               subagentSessionsDeleted += 1;
+              this.usageStore.markSessionDeleted(cid, nowMs);
             }
             deleteSessionAuxKv(cid);
             void this.sessionSearch.remove(cid).catch(() => false);
@@ -5295,6 +5407,7 @@ export class SqliteStore implements Store {
             if (delKvStmt.run(`session:${cid}`).changes > 0) {
               kvMutated = true;
               subagentSessionsDeleted += 1;
+              this.usageStore.markSessionDeleted(cid, nowMs);
             }
             deleteSessionAuxKv(cid);
             void this.sessionSearch.remove(cid).catch(() => false);
@@ -5302,7 +5415,7 @@ export class SqliteStore implements Store {
         }
       }
 
-      if (subagentTranscriptsRule.enabled) {
+      if (subagentTranscriptsRule.enabled && !usageBackfillPending) {
         // Reclaim heavy subagent `event_log` transcripts for archived child sessions
         // whose archive age exceeds the configured retention period (default 48 hours).
         const archivedOldChildRows = this.db
@@ -5354,12 +5467,19 @@ export class SqliteStore implements Store {
 
         if (archivedOldRootIds.length > 0) {
           const delTelemetryStmt = this.db.prepare(
-            `DELETE FROM event_log
-             WHERE stream_id = ?
-               AND type = 'session.event'
-               AND event_kind IN (
-                 'thinking.delta', 'usage', 'model.resolved', 'status.update'
-               )`,
+            usageBackfillPending
+              ? `DELETE FROM event_log
+                 WHERE stream_id = ?
+                   AND type = 'session.event'
+                   AND event_kind IN (
+                     'thinking.delta', 'status.update'
+                   )`
+              : `DELETE FROM event_log
+                 WHERE stream_id = ?
+                   AND type = 'session.event'
+                   AND event_kind IN (
+                     'thinking.delta', 'usage', 'model.resolved', 'status.update'
+                   )`,
           );
           const selectHeavyToolStmt = this.db.prepare(
             `SELECT seq, payload_json
@@ -5539,7 +5659,7 @@ export class SqliteStore implements Store {
       }
 
       // Orphan `event_log` cleanup via DISTINCT stream_id diff (O(sessions) instead of full scan).
-      if (existingSessionIds.size > 0) {
+      if (existingSessionIds.size > 0 && !usageBackfillPending) {
         const distinctStreams = this.db
           .prepare(
             "SELECT DISTINCT stream_id FROM event_log WHERE stream_id IS NOT NULL",
@@ -5645,6 +5765,7 @@ export class SqliteStore implements Store {
           .prepare("DELETE FROM automation_seen WHERE first_seen_at < ?")
           .run(seen90dCutoff).changes ?? 0,
       );
+      staleLogsDeleted += this.usageStore.pruneCountedEvents(seen90dCutoff);
       staleLogsDeleted += Number(
         this.db
           .prepare(
@@ -5931,7 +6052,7 @@ export class SqliteStore implements Store {
 }
 
 // Bump whenever a migration below changes; v16 drops redundant indexes and migrates FTS5 to external-content.
-const SCHEMA_USER_VERSION = 25;
+const SCHEMA_USER_VERSION = 26;
 
 const EXPECTED_TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   kv_entries: ["key", "value_json", "updated_at"],
@@ -6223,6 +6344,7 @@ const EXPECTED_TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
     "payload_json",
     "created_at",
   ],
+  ...USAGE_EXPECTED_TABLE_COLUMNS,
 };
 
 const ADDITIVE_COLUMN_MIGRATIONS: Readonly<
@@ -6363,6 +6485,7 @@ const MIGRATION_INDEXES: readonly MigrationIndexSpec[] = [
     requiredColumns: ["external_submitter_key", "status", "created_at"],
     sql: "CREATE INDEX IF NOT EXISTS idx_secretary_proposals_external_submitter ON secretary_proposals (external_submitter_key, status, created_at DESC) WHERE external_submitter_key IS NOT NULL",
   },
+  ...USAGE_MIGRATION_INDEXES,
 ];
 
 interface MigrationStepFailure {
@@ -6810,6 +6933,16 @@ function runSqliteSchemaMigrations(db: LowLevelDatabase, filename: string): void
           DROP INDEX IF EXISTS idx_devices_token_hash;
           DROP INDEX IF EXISTS idx_autopilot_items_cwd_batch;
         `);
+      });
+    }
+
+    if (
+      txnActive &&
+      !lockedIssues.missingTables.includes("usage_meta") &&
+      !failedSteps.some((f) => f.step === "usage_meta")
+    ) {
+      runStep("usage_meta_init", () => {
+        initUsageMeta(db);
       });
     }
 

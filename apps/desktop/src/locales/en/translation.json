@@ -340,6 +340,9 @@
     "wait": {
       "approval": "Needs approval",
       "answer": "Needs your answer",
+      "stalled": "Stalled",
+      "stalledFor": "{{minutes}} min",
+      "stalledForTool": "{{minutes}} min · {{tool}}",
       "subagent": "Subagent needs you",
       "failed": "Failed",
       "automationFailed": "Automation failed",
@@ -578,6 +581,8 @@
       "tooltipOff": "Enable team mode so Lead delegates work across parallel teammates"
     },
     "removeSessionRef": "Remove reference to {{title}}",
+    "removeQuote": "Remove quote",
+    "quoteTruncated": "The quote was too long and has been shortened",
     "openSkillInInspector": "Click to open this skill in the right sidebar",
     "slashTokenKind": {
       "skill": "Skill",
@@ -794,6 +799,7 @@
     "openFolder": "Open folder…"
   },
   "stream": {
+    "quote": "Quote",
     "startPrompt": {
       "showIssueDetails": "Show description and comments",
       "hideIssueDetails": "Hide description and comments",
@@ -1635,9 +1641,69 @@
       "changeGate": "Change Gate",
       "privacy": "Privacy",
       "remote": "Remote Access & Devices",
+      "usage": "Usage",
       "storage": "Storage",
       "plugins": "Plugins",
       "about": "About"
+    },
+    "usage": {
+      "overview": {
+        "title": "Usage",
+        "hint": "Tokens and known cost across threads, stored locally on this computer."
+      },
+      "offline": "Not connected to the Mira background service. Usage can be viewed once it is back.",
+      "rangeLabel": "Time range",
+      "range": {
+        "today": "Today",
+        "7d": "7 days",
+        "30d": "30 days"
+      },
+      "refresh": "Refresh",
+      "tokensUnit": "tokens",
+      "noPrice": "No price",
+      "figures": {
+        "totalTokens": "Total tokens",
+        "cacheRead": "Cache read",
+        "hitRate": "{{percent}}% hit rate",
+        "cost": "Known cost",
+        "alsoUnpriced": "Plus {{note}}",
+        "calls": "Calls",
+        "background": "{{count}} in background"
+      },
+      "ranking": {
+        "label": "Ranking",
+        "models": "Models",
+        "projects": "Projects",
+        "sessions": "Threads",
+        "threadCount_one": "{{count}} thread",
+        "threadCount_other": "{{count}} threads"
+      },
+      "unpricedTokens": "{{count}} tokens without price",
+      "unpricedEvents": "{{count}} events without price",
+      "empty": "No usage recorded in this period.",
+      "completeSince": "Complete since {{completeDay}}",
+      "completeSinceWithHistory": "Complete since {{completeDay}} (includes retained history from {{earliestDay}})",
+      "timezoneNote": "Time zone: {{timezone}}",
+      "localOnly": "Stored locally only",
+      "backfillRunning": "Indexing earlier history ({{percent}}%). Totals update as it finishes.",
+      "showingTop": "Top {{shown}} of {{total}}",
+      "deletedThread": "Deleted thread",
+      "deletedBadge": "Deleted",
+      "breakdown": {
+        "input": "Input {{count}}",
+        "output": "Output {{count}}",
+        "cacheRead": "Cache read {{count}}",
+        "cacheWrite": "Cache write {{count}}",
+        "reasoning": "Output includes {{count}} reasoning"
+      },
+      "daily": {
+        "title": "By day",
+        "noActivity": "No usage",
+        "peak": "Peak {{count}}"
+      },
+      "projects": {
+        "none": "No project"
+      }
     },
     "storage": {
       "showAll": "Show all",
@@ -2135,6 +2201,7 @@
       "recording": "Press keys…",
       "resetOne": "Reset to default",
       "resetAll": "Reset all",
+      "unbound": "Not set",
       "groups": {
         "workspace": "Sessions & Models",
         "navigation": "Panels & Navigation",
@@ -2172,6 +2239,14 @@
         "sessionSwitcher": {
           "label": "Quick session switcher",
           "desc": "Search and jump to any active or archived thread"
+        },
+        "recentSession": {
+          "label": "Switch to recent thread",
+          "desc": "Press once for the previous thread; hold the modifier and press again to pick from recent ones"
+        },
+        "quoteSelection": {
+          "label": "Quote selected text",
+          "desc": "Quote the text selected in a message into the composer"
         },
         "historySearch": {
           "label": "Search prompt history",
@@ -4458,7 +4533,24 @@
     "allowOnce": "Allow once",
     "allowSession": "Allow {{name}} for this session",
     "allowSessionShort": "Allow session",
-    "allowAlways": "Always allow {{name}}",
+    "allowAlways": "Always allow this site",
+    "allowSiteForNow": "Allow this site for now",
+    "effect": {
+      "once": {
+        "tool": "This call only",
+        "request": "This request only",
+        "site": "This site, until the agent's browser closes"
+      },
+      "session": "Stops asking about {{name}} in this session, at most until restart; risky calls still ask",
+      "agentSession": "Stops asking this sub-agent about {{name}}, at most until restart; risky calls still ask",
+      "always": "Saved for every project until you remove it",
+      "deny": {
+        "tool": "Blocks this call only",
+        "request": "Rejects this request only",
+        "site": "Blocks this site until the agent's browser closes"
+      },
+      "instruct": "Blocks this call and tells the agent what to do instead"
+    },
     "instructInstead": "Instruct",
     "reasonPlaceholder": "Tell the agent what to do instead (Enter to send)…",
     "sendInstruction": "Send",
@@ -4486,8 +4578,7 @@
       "subagent": "Run subagent",
       "mcp": "Call {{name}}",
       "other": "Run {{name}}"
-    },
-    "rememberForRepo": "Don't ask again for this rule in this repo"
+    }
   },
   "errorBoundary": {
     "title": "Something went wrong",
@@ -5795,6 +5886,10 @@
     "emergencyStopAllTooltip": "Stop lead & all {{count}} active/queued agents",
     "inFlightSummary": "{{count}} running"
   },
+  "recentSessions": {
+    "title": "Recent threads",
+    "hint": "Release {{key}} to switch · Esc to cancel"
+  },
   "sessionSwitcher": {
     "title": "Quick Session Switcher",
     "placeholder": "Search titles, session IDs, recaps, or content across projects…",
@@ -5823,7 +5918,7 @@
   },
   "autopilot": {
     "driverStatus": {
-      "lastActivity": "External driver last active {{time}}",
+      "lastActivity": "last active {{time}}",
       "takeover": "The secretary took over {{time}}: {{driver}} did not respond for over {{minutes}} min, {{count}} waiting.",
       "needsSecretary": "Automatic takeover needs the secretary plugin."
     },
@@ -6045,11 +6140,15 @@
       "intake": "Take new issues",
       "settings": "Run settings",
       "settingsSummaryAll": "{{size}} at a time · everything",
+      "settingsSummaryScoped": "{{size}} at a time · chosen issues",
       "settingsSummaryTarget": "{{size}} at a time · goal {{target}}",
       "intakeOnHint": "Turn off to stop once current work is done",
       "intakeOffHint": "No new issues; stops when current work is done",
       "pauseFailed": "Could not stop taking new issues",
       "resumeFailed": "Could not resume",
+      "continueHint": "Stopped; new issues are not picked up. Continue to work on every ready issue on the board, up to {{size}} at a time, and pick up new ones automatically.",
+      "continueIntake": "Keep taking issues",
+      "continueAdjust": "Adjust and start",
       "queueHoldTitle": "Paused starting new issues — teammate queue is long",
       "queueHoldDetail": "{{queued}} queued ({{occupancy}} in use); resumes automatically at {{resumeAt}} or fewer"
     },
@@ -6788,7 +6887,23 @@
       "resetAllConfirmDesc": "This clears every deduplication entry of \"{{name}}\". Items that still match are processed again from the next run, up to {{max}} per run, which may create new threads and use tokens. This cannot be undone.",
       "resetAllConfirmDescItems": "This clears every deduplication entry of \"{{name}}\", not only the items shown in recent runs ({{items}}). Items that still match are processed again from the next run, up to {{max}} per run, which may create new threads and use tokens. This cannot be undone.",
       "runTokens": "{{tokens}} tokens",
-      "runCacheRead": "(cache read {{tokens}})"
+      "runCacheRead": "(cache read {{tokens}})",
+      "changesTitle": "On/off changes",
+      "changeEnabled": "Turned on",
+      "changeDisabled": "Turned off"
+    },
+    "changeSource": {
+      "desktop": "Desktop app",
+      "mobile": "Mobile app",
+      "attention": "Attention card",
+      "cli": "Command line",
+      "chat": "Chat channel",
+      "agent": "Agent",
+      "autopilot": "Autopilot",
+      "failures": "Repeated failures",
+      "budget": "Daily token budget",
+      "once": "One-time run",
+      "system": "Mira"
     },
     "templates": {
       "githubAutoStart": {

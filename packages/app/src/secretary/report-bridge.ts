@@ -62,7 +62,6 @@ export interface ReportBridgeDeps {
   readonly clock?: () => number;
 }
 
-const DEFAULT_STALL_THRESHOLD_MS = 10 * 60 * 1000;
 const DEFAULT_STALL_POLL_INTERVAL_MS = 30_000;
 
 export class ReportBridge {
@@ -238,8 +237,7 @@ export class ReportBridge {
 
   async checkStalledDispatches(): Promise<void> {
     if (this.disposed || !this.isEnabled()) return;
-    const threshold =
-      this.deps.getStallThresholdMs?.() ?? DEFAULT_STALL_THRESHOLD_MS;
+    const customThreshold = this.deps.getStallThresholdMs?.();
     const now = this.now();
     const running = await this.deps.dispatch.getStore().listDispatches({
       secretaryId: DEFAULT_SECRETARY_ID,
@@ -259,16 +257,25 @@ export class ReportBridge {
         session.activity?.lastEventAt ??
         session.lastActiveAt ??
         session.createdAt;
-      if (now - lastBeat >= threshold) {
+      const coreStalled =
+        !session.parentSessionId && session.activity?.state === "stalled";
+      const isStalled =
+        customThreshold !== undefined
+          ? now - lastBeat >= customThreshold
+          : coreStalled;
+      if (isStalled) {
         await this.deliverDispatchReport({
           dispatch,
           session,
           reportKind: "stalled",
           nextStatus: "stalled",
-          stampKey: String(lastBeat),
+          stampKey: coreStalled ? String(session.activity!.since) : String(lastBeat),
           summary: `会话已持续 ${Math.max(1, Math.round((now - lastBeat) / 60_000))} 分钟无新进展`,
           notifyTone: "warning",
           notifyEvent: "stalled",
+          attentionKind: "stalled",
+          // Top-level stalls already notify once externally (SessionService) and once on desktop (session.activity.changed).
+          skipNotify: coreStalled,
         });
       }
     }
@@ -558,6 +565,7 @@ export class ReportBridge {
     readonly notifyTone: "default" | "success" | "warning" | "danger";
     readonly notifyEvent: "needsInput" | "done" | "error" | "stalled";
     readonly attentionKind?: AttentionKind;
+    readonly skipNotify?: boolean;
   }): Promise<void> {
     if (this.disposed || !this.isEnabled()) return;
     const dedupeKey = `${params.session.id}:${params.reportKind}:${params.stampKey}`;
@@ -593,23 +601,25 @@ export class ReportBridge {
             ? "error"
             : "info";
 
-    // Notify user immediately on needs-user and terminal outcomes
-    await this.deps.notifications
-      .notify({
-        source: "secretary",
-        title: `${projectLabel} · ${secretaryReportKindLabel(params.reportKind)}`,
-        message: `${sessionLabel}：${params.summary}`,
-        tone: params.notifyTone,
-        level,
-        systemEvent: params.notifyEvent,
-        ...(params.attentionKind ? { attentionKind: params.attentionKind } : {}),
-        navigate: {
-          kind: "session",
-          sessionId: params.session.id,
-          cwd: params.session.projectCwd ?? params.session.cwd,
-        },
-      })
-      .catch(() => {});
+    // Notify user immediately on needs-user and terminal outcomes (unless Core already notified once per channel).
+    if (!params.skipNotify) {
+      await this.deps.notifications
+        .notify({
+          source: "secretary",
+          title: `${projectLabel} · ${secretaryReportKindLabel(params.reportKind)}`,
+          message: `${sessionLabel}：${params.summary}`,
+          tone: params.notifyTone,
+          level,
+          systemEvent: params.notifyEvent,
+          ...(params.attentionKind ? { attentionKind: params.attentionKind } : {}),
+          navigate: {
+            kind: "session",
+            sessionId: params.session.id,
+            cwd: params.session.projectCwd ?? params.session.cwd,
+          },
+        })
+        .catch(() => {});
+    }
 
     this.deps.kernel.events.emit(SECRETARY_DISPATCH_REPORTED_TOPIC, {
       sessionId: params.session.id,

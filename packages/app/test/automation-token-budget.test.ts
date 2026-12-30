@@ -881,6 +881,12 @@ describe("Automation Token Budget", () => {
 
       // Budget pause is cleared; manual and failures remain untouched
       expect(automations.get(budgetAuto.id)?.state.pausedReason).toBeUndefined();
+      expect(
+        automations.get(budgetAuto.id)?.state.enabledChanges?.map((c) => [c.enabled, c.source]),
+      ).toEqual([
+        [true, "budget"],
+        [false, "budget"],
+      ]);
       expect(automations.get(manualAuto.id)?.state.pausedReason).toBe("manual");
       expect(automations.get(manualAuto.id)?.enabled).toBe(false);
       expect(automations.get(failureAuto.id)?.state.pausedReason).toBe("failures");

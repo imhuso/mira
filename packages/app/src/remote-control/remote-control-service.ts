@@ -441,6 +441,7 @@ export function laneForAttentionKind(kind: AttentionKind): ChannelLane {
     case "secretary-report":
       return "secretary";
     case "failed":
+    case "stalled":
     case "automation-error":
     case "agent-attention":
     case "alert":

@@ -85,7 +85,7 @@ describe("SQLite autopilot_items skip_blockers_json persistence and v21 migratio
     await store1.close();
 
     const meta = readSchemaMeta(dbFile);
-    expect(meta.userVersion).toBe(25);
+    expect(meta.userVersion).toBe(26);
     expect(meta.columns).toContain("skip_blockers_json");
     expect(meta.columns).toContain("user_wait_json");
 
@@ -189,7 +189,7 @@ describe("SQLite autopilot_items skip_blockers_json persistence and v21 migratio
     await store1.close();
 
     const meta = readSchemaMeta(dbFile);
-    expect(meta.userVersion).toBe(25);
+    expect(meta.userVersion).toBe(26);
     expect(meta.columns).toContain("user_wait_json");
     expect(meta.columns).toContain("skip_blockers_json");
 
@@ -271,7 +271,7 @@ describe("SQLite autopilot_items skip_blockers_json persistence and v21 migratio
     await store1.close();
 
     const meta = readSchemaMeta(dbFile);
-    expect(meta.userVersion).toBe(25);
+    expect(meta.userVersion).toBe(26);
     expect(meta.columns).toContain("user_wait_json");
     expect(meta.columns).toContain("skip_blockers_json");
 
@@ -322,7 +322,7 @@ describe("SQLite autopilot_items skip_blockers_json persistence and v21 migratio
     await store1.close();
 
     const meta = readSchemaMeta(dbFile);
-    expect(meta.userVersion).toBe(25);
+    expect(meta.userVersion).toBe(26);
     expect(meta.columns).toContain("user_wait_json");
     expect(meta.columns).toContain("skip_blockers_json");
 
@@ -336,6 +336,6 @@ describe("SQLite autopilot_items skip_blockers_json persistence and v21 migratio
     expect(itemsAfterRerun).toHaveLength(1);
     expect(itemsAfterRerun[0]?.issueId).toBe("github:301");
     await store2.close();
-    expect(readSchemaMeta(dbFile).userVersion).toBe(25);
+    expect(readSchemaMeta(dbFile).userVersion).toBe(26);
   });
 });

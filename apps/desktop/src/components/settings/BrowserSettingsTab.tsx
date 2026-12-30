@@ -128,10 +128,10 @@ export function BrowserSettingsTab() {
     }
   };
 
-  const handleLoginProfile = async (name: string, startUrl?: string) => {
+  const handleLoginProfile = async (name: string) => {
     setBusyKey(`login:${name}`);
     try {
-      await loginProfile(name, startUrl, effectiveCwd);
+      await loginProfile(name, undefined, effectiveCwd);
       closeSettings();
     } catch (err) {
       toast.error(formatUserError(err, t));
@@ -307,7 +307,7 @@ export function BrowserSettingsTab() {
                           size="sm"
                           variant="secondary"
                           disabled={busyKey === `login:${prof.name}`}
-                          onClick={() => void handleLoginProfile(prof.name, prof.startUrl)}
+                          onClick={() => void handleLoginProfile(prof.name)}
                         >
                           <KeyRound className="size-3.5" strokeWidth={1.5} />
                           <span>

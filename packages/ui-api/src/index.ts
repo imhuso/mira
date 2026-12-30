@@ -612,6 +612,7 @@ export type KeybindingActionId =
   | "commandPalette"
   | "shortcutsHelp"
   | "sessionSwitcher"
+  | "recentSession"
   | "historySearch"
   | "toggleSidebar"
   | "toggleInspector"
@@ -625,7 +626,8 @@ export type KeybindingActionId =
   | "quickStartWork"
   | "archiveSession"
   | "pinSession"
-  | "toggleStreamDetail";
+  | "toggleStreamDetail"
+  | "quoteSelection";
 
 export type KeybindingsMap = Readonly<Partial<Record<KeybindingActionId, string>>>;
 
@@ -2505,6 +2507,7 @@ export type AttentionKind =
   | "ask"
   | "unattended-blocker"
   | "failed"
+  | "stalled"
   | "automation-error"
   | "agent-attention"
   | "secretary-report"
@@ -3294,6 +3297,21 @@ export interface BrowserCursorEvent {
   readonly timestamp: number;
 }
 
+/**
+ * What deciding a pending approval will do, set by Core on the approval `detail`.
+ * Absent fields mean an ordinary tool call: a session grant covers later calls of
+ * the same tool, and a deny note reaches the agent.
+ */
+export interface ApprovalEffects {
+  /**
+   * `request`: nothing is remembered beyond this request. `site`: a browser origin,
+   * remembered while that browser stays open, or saved when allowed always.
+   */
+  readonly approvalGrant?: "request" | "site";
+  /** A note sent with a deny is discarded. */
+  readonly approvalNoteDropped?: true;
+}
+
 export interface BrowserActuationRule {
   readonly pattern: string;
   readonly policy: BrowserRulePolicy;
@@ -3648,6 +3666,22 @@ export {
   type ResolveLeadPhaseInput,
 } from "./agent-attention.ts";
 export { formatTokenCount, type FormatTokenCountOptions } from "./token-format.ts";
+export {
+  DEFAULT_USAGE_LIMIT,
+  DEFAULT_USAGE_RANGE,
+  MAX_USAGE_LIMIT,
+  USAGE_RANGES,
+  formatUsageUsd,
+  isUsageRange,
+  type UsageBackfillStatus,
+  type UsageDayBucket,
+  type UsageModelRow,
+  type UsageOverview,
+  type UsageProjectRow,
+  type UsageRange,
+  type UsageSessionRow,
+  type UsageTotals,
+} from "./usage.ts";
 export {
   MIRA_REPOSITORY,
   compareReleaseVersions,

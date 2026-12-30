@@ -8,6 +8,7 @@ const VALID_CARD_KINDS: ReadonlySet<string> = new Set([
   "ask",
   "unattended-blocker",
   "failed",
+  "stalled",
   "automation-error",
   "agent-attention",
   "secretary-report",

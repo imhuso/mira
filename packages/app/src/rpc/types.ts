@@ -47,6 +47,7 @@ import type { SessionService } from "../session-service.ts";
 import type { SlashCommandRegistry } from "../slash-command-registry.ts";
 import type { StatusService } from "../status-service.ts";
 import type { StorageService } from "../storage/index.ts";
+import type { UsageService } from "../usage/index.ts";
 import type { TeamModeService } from "../team-mode-service.ts";
 import type { PlanModeService } from "../plan-mode-service.ts";
 import type { TeamService } from "../team-service.ts";
@@ -171,6 +172,7 @@ export interface RpcContext {
   readonly configService: LayeredConfigService;
   readonly privacy: PrivacyService;
   readonly storage: StorageService;
+  readonly usage: UsageService;
   readonly prompts: PromptTemplateRegistry;
   readonly keybindings: KeybindingRegistry;
   readonly promptHistory: PromptHistoryService;

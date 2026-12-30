@@ -1,5 +1,44 @@
 import { describe, expect, it } from "vitest";
-import { approvalRequiresClick, resolveApprovalShortcut } from "../src/lib/approval-display.ts";
+import {
+  approvalOptions,
+  approvalRequiresClick,
+  parseApprovalInfo,
+  resolveApprovalShortcut,
+} from "../src/lib/approval-display.ts";
+
+describe("approvalOptions", () => {
+  it("never offers two choices with the same effect", () => {
+    // Ordinary tools: "always" is the same in-memory grant as "session".
+    expect(approvalOptions({ toolName: "bash" })).toEqual({
+      grant: "tool",
+      session: true,
+      always: false,
+      instruct: true,
+    });
+    // Core actions and review mode remember nothing.
+    expect(approvalOptions({ approvalGrant: "request", approvalNoteDropped: true })).toEqual({
+      grant: "request",
+      session: false,
+      always: false,
+      instruct: false,
+    });
+    // Browser: session equals once, "always" saves a site rule.
+    expect(approvalOptions({ approvalGrant: "site" })).toMatchObject({
+      session: false,
+      always: true,
+    });
+  });
+
+  it("keeps Core markers out of the request preview", () => {
+    const info = parseApprovalInfo("enable_automation", {
+      operation: "automation.enable",
+      approvalGrant: "request",
+      approvalNoteDropped: true,
+    });
+    expect(JSON.stringify(info)).toContain("automation.enable");
+    expect(JSON.stringify(info)).not.toContain("approvalGrant");
+  });
+});
 
 describe("resolveApprovalShortcut", () => {
   it("approves once on Enter and allows session on Shift+Enter when not in an input", () => {
