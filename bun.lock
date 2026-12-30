@@ -43,6 +43,13 @@
         "@mira/storage-api": "workspace:*",
       },
     },
+    "adapters/sandbox-macos": {
+      "name": "@mira/sandbox-macos",
+      "version": "0.1.0",
+      "dependencies": {
+        "@mira/sandbox-api": "workspace:*",
+      },
+    },
     "adapters/store-sqlite": {
       "name": "@mira/store-sqlite",
       "version": "0.1.0",
@@ -72,6 +79,8 @@
         "@mira/runtime-api": "workspace:*",
         "@mira/runtime-dim": "workspace:*",
         "@mira/runtime-pi": "workspace:*",
+        "@mira/sandbox-api": "workspace:*",
+        "@mira/sandbox-macos": "workspace:*",
         "@mira/store-api": "workspace:*",
         "@mira/store-sqlite": "workspace:*",
         "@mira/supervisor-api": "workspace:*",
@@ -80,6 +89,7 @@
         "ws": "^8.23.4",
       },
       "devDependencies": {
+        "@mira/tool-api": "workspace:*",
         "@types/ws": "^8.5.14",
       },
     },
@@ -158,6 +168,7 @@
         "@mira/model-api": "workspace:*",
         "@mira/privacy-api": "workspace:*",
         "@mira/runtime-api": "workspace:*",
+        "@mira/sandbox-api": "workspace:*",
         "@mira/storage-api": "workspace:*",
         "@mira/store-api": "workspace:*",
         "@mira/supervisor-api": "workspace:*",
@@ -199,6 +210,10 @@
     },
     "packages/runtime-api": {
       "name": "@mira/runtime-api",
+      "version": "0.1.0",
+    },
+    "packages/sandbox-api": {
+      "name": "@mira/sandbox-api",
       "version": "0.1.0",
     },
     "packages/storage-api": {
@@ -681,6 +696,10 @@
     "@mira/runtime-dim": ["@mira/runtime-dim@workspace:adapters/runtime-dim"],
 
     "@mira/runtime-pi": ["@mira/runtime-pi@workspace:adapters/runtime-pi"],
+
+    "@mira/sandbox-api": ["@mira/sandbox-api@workspace:packages/sandbox-api"],
+
+    "@mira/sandbox-macos": ["@mira/sandbox-macos@workspace:adapters/sandbox-macos"],
 
     "@mira/storage-api": ["@mira/storage-api@workspace:packages/storage-api"],
 

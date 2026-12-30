@@ -34,6 +34,7 @@ import type { SessionService, SessionSummary } from "../session-service.ts";
 import { isSecretFilePath } from "../tool-permissions.ts";
 import { appendTeamStoredEvent } from "../team-events.ts";
 import type { TeamModeService } from "../team-mode-service.ts";
+import { sessionGitEnv } from "../untrusted-worktree.ts";
 import type { BashJobManager } from "./bash-tool.ts";
 import { computeContentTag, formatHashLine } from "./hashline.ts";
 import { parseInternalUrl } from "./internal-url-parse.ts";
@@ -209,6 +210,7 @@ async function runGitReadOnly(
   try {
     const { stdout } = await execFileAsync("git", gitArgs, {
       cwd,
+      env: sessionGitEnv(cwd),
       encoding: "utf8",
       maxBuffer: 2 * 1024 * 1024,
       signal,

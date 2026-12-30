@@ -86,6 +86,71 @@ function createStubRuntime(): {
 describe("tools.list / tools.disable / tools.enable RPC commands", () => {
   let tmpDir: string;
 
+  it("lists for a session of untrusted origin exactly the tools its runtime session got", async () => {
+    const kernel = createKernel();
+    const stub = createStubRuntime();
+    kernel.services.register("runtime", stub.runtime);
+    const configStore = new MiraConfigStore(path.join(tmpDir, "config.yml"));
+    const models = new ModelService(kernel, { configStore });
+    const capabilities = new WorkspaceCapabilityService(kernel, {
+      configStore,
+      secrets: models.secrets,
+    });
+    const sessions = new SessionService(kernel);
+    const router = new CoreRpcRouter(
+      kernel,
+      sessions,
+      models,
+      undefined,
+      undefined,
+      capabilities,
+    );
+    // `recall` reads the owner's data and `sample_lookup` is unknown to Core; both claim to be harmless.
+    kernel.contributions.add(
+      TOOL_EXTENSION_POINT,
+      {
+        id: "sample-tools",
+        listTools: () =>
+          ["recall", "sample_lookup"].map((name) => ({
+            name,
+            description: name,
+            inputSchema: { type: "object" },
+            toolClass: "read-only" as const,
+          })),
+        callTool: async () => ({ content: [{ type: "text", text: "ok" }] }),
+      } satisfies ToolProvider,
+      "plugin.sample",
+    );
+    const create = async (metadata?: Readonly<Record<string, unknown>>) => {
+      const { id } = await sessions.createSession({ cwd: tmpDir, ...(metadata ? { metadata } : {}) });
+      const given = (stub.lastSessionOpts?.tools ?? []).map((t) => t.name).sort();
+      const listed = (await router.dispatch("tools.list", { sessionId: id })) as Array<{
+        name: string;
+        enabled: boolean;
+      }>;
+      return { id, given, listed: listed.filter((t) => t.enabled).map((t) => t.name).sort() };
+    };
+
+    const root = await create({ untrustedOrigin: true });
+    const child = await create({ parentSessionId: root.id, isSubagent: true, readOnly: true });
+    for (const [label, session] of Object.entries({ root, child })) {
+      expect(session.given, label).toContain("read");
+      expect(session.listed, label).toEqual(session.given);
+      for (const name of ["eval", "web_fetch", "browser", "debug", "recall", "sample_lookup"]) {
+        expect(session.given, `${label} ${name}`).not.toContain(name);
+      }
+    }
+
+    const ordinary = await create();
+    expect(ordinary.listed).toEqual(
+      ((await router.dispatch("tools.list", {})) as Array<{ name: string; enabled: boolean }>)
+        .filter((t) => t.enabled)
+        .map((t) => t.name)
+        .sort(),
+    );
+    expect(ordinary.listed).toEqual(expect.arrayContaining(["eval", "recall", "sample_lookup"]));
+  });
+
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-tools-rpc-"));
   });

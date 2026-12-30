@@ -65,6 +65,58 @@ describe("secretary sanitizers", () => {
     );
   });
 
+  it("hides local paths however they are written", () => {
+    for (const [text, leak] of [
+      ["cwd:/Users/victim/work", "victim"],
+      ["见：/home/victim/a.ts。", "victim"],
+      ["file:///Users/victim/a.ts", "victim"],
+      ["file://localhost/Users/victim/a.ts", "victim"],
+      ["vscode://file/Users/victim/a.ts:3", "victim"],
+      ["/srv/victim/app/config.ts", "victim"],
+      ["(/mnt/victim/x)", "victim"],
+      ["~/Workspace/victim/app.ts", "victim"],
+      ["path=~victim/app.ts", "victim"],
+      ["C:/Users/victim/a.ts", "victim"],
+      ["C:\\Users\\victim\\a.ts", "victim"],
+    ] as const) {
+      const { text: shown, hits } = redactOutbound(text);
+      expect(shown, text).not.toContain(leak);
+      expect(hits, text).toEqual(["local_path"]);
+    }
+  });
+
+  it("hides bot tokens and JSON web tokens", () => {
+    const bot = `123456789:${"Ab3_".repeat(9)}`;
+    const claims = "Q2xhaW1z".repeat(3);
+    const jwt = `eyJ${"hbGci".repeat(4)}.${claims}.`;
+    for (const [text, leak] of [
+      [`token ${bot}`, "Ab3_"],
+      [`https://api.example.com/bot${bot}/getMe`, "Ab3_"],
+      [`${jwt}${"c2ln".repeat(6)}`, claims],
+      [`${jwt} unsigned`, claims],
+    ] as const) {
+      expect(redactOutbound(text).text, text).not.toContain(leak);
+    }
+  });
+
+  it("keeps web addresses, repository paths and ordinary text", () => {
+    for (const text of [
+      "https://example.com/Users/list?next=/home",
+      "https://example.com/data/report.json",
+      "http://localhost:3000/home/settings",
+      "https://people.example.edu/~bob/notes.html",
+      "packages/app/src/index.ts:12:5",
+      "./src/home/page.tsx and ../var/x.ts",
+      "src/Users/list.ts",
+      "GET /api/users/1",
+      "about ~5/10 done, 3:4 ratio, and/or",
+      "at 2026-12-29T10:20:30 build 1234567:ok",
+      "eyJust.a.word",
+    ]) {
+      expect(redactOutbound(text)).toEqual({ text, hits: [] });
+    }
+  });
+
   it("scrubs a held secret by exact value however the reply wraps it", () => {
     const secret = "mg-7f3a9c1e5b2d4f60a8";
     const wrapped = [

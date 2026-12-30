@@ -16,6 +16,7 @@ import {
 } from "../browser/index.ts";
 import type { MiraConfigStore } from "../mira-config.ts";
 import { htmlToReadableText } from "./read-tool.ts";
+import { refuseUntrustedTool } from "./untrusted-tools.ts";
 
 export const CORE_BROWSER_TOOL_PROVIDER_ID = "mira.core.browser";
 export const CORE_WEB_FETCH_TOOL_PROVIDER_ID = "mira.core.web-fetch";
@@ -224,6 +225,7 @@ export class WebFetchToolManager {
     ctx?: ToolContext,
     _kernel?: Kernel,
   ): Promise<ToolResult> {
+    if (ctx?.metadata?.untrustedOrigin === true) return refuseUntrustedTool("web_fetch");
     const sessionId =
       (typeof ctx?.metadata?.sessionId === "string" && ctx.metadata.sessionId) ||
       "default";
@@ -330,14 +332,16 @@ export class WebFetchToolManager {
         });
         const raw = await res.text();
         const contentType = res.headers.get("content-type") ?? "";
+        const finalUrl = res.url || url;
+        const status = res.status;
         const isHtml = contentType.includes("html") || /<html\b/i.test(raw);
         const title = isHtml ? extractTitle(raw) : "";
         const text = isHtml ? htmlToReadableText(raw) : raw;
-        const links = isHtml ? extractLinks(raw, res.url || url) : [];
+        const links = isHtml ? extractLinks(raw, finalUrl) : [];
 
         const snap: WebFetchSnapshot = {
-          url: res.url || url,
-          status: res.status,
+          url: finalUrl,
+          status,
           title,
           text,
           links,

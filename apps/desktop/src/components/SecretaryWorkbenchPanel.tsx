@@ -440,6 +440,16 @@ export const SecretaryWorkbenchPanel = memo(function SecretaryWorkbenchPanel({
                             <p className="text-[12px] leading-[17px] text-[var(--fg-muted)]">
                               {proposal.summary}
                             </p>
+                            {proposal.fullOriginalText && (
+                              <div className="text-[12px] leading-[17px] text-[var(--fg-muted)]">
+                                <div className="text-[11.5px] text-[var(--fg-subtle)]">
+                                  {t("secretary.fullOriginal")}
+                                </div>
+                                <p className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words">
+                                  {proposal.fullOriginalText}
+                                </p>
+                              </div>
+                            )}
                           </div>
                           <div className="flex items-center gap-1.5">
                             <Button

@@ -102,7 +102,9 @@ export async function executeWriteTool(
       },
     ],
     ...(kernel ? { kernel } : {}),
-    runWriteProcessors: editCfg.diagnosticsOnEdit,
+    // Processors may start language servers, which untrusted sessions must not reach.
+    runWriteProcessors:
+      editCfg.diagnosticsOnEdit && ctx?.metadata?.untrustedOrigin !== true,
     ...(ctx?.signal ? { signal: ctx.signal } : {}),
   });
 

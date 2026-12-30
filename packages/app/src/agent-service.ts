@@ -4455,6 +4455,21 @@ export class AgentService {
       const inheritedWriteRoots = this.sessions.getAllowedWriteRoots(
         activeRecord.parentSessionId,
       );
+      let inheritedUntrustedOrigin = false;
+      {
+        const seenAncestors = new Set<string>();
+        let curSess = parent;
+        while (curSess && !seenAncestors.has(curSess.id)) {
+          seenAncestors.add(curSess.id);
+          if (curSess.metadata?.untrustedOrigin === true) {
+            inheritedUntrustedOrigin = true;
+            break;
+          }
+          curSess = curSess.parentSessionId
+            ? this.sessions.getSession(curSess.parentSessionId)
+            : undefined;
+        }
+      }
       const staticPromptCwd = activeRecord.isolation
         ? [
             parent?.projectCwd,
@@ -4532,6 +4547,7 @@ export class AgentService {
           blocking: pending?.blocking === true,
           canSpawn: pending?.canSpawn === true,
           askUser: pending?.askUser === true,
+          ...(inheritedUntrustedOrigin ? { untrustedOrigin: true } : {}),
           ...(effectiveAllowedTools ? { allowedTools: effectiveAllowedTools } : {}),
           ...(pending?.permissionCeiling ? { permissionCeiling: pending.permissionCeiling } : {}),
           ...(activeRecord.isolation ? { isolatedWorktree: effectiveCwd } : {}),

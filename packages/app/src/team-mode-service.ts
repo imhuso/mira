@@ -60,6 +60,7 @@ import {
 } from "./agent-verdict.ts";
 import { shellAnalysis } from "./powershell-analysis.ts";
 import { fetchSharedVerdicts } from "./shared-verdicts.ts";
+import { sessionGitEnv } from "./untrusted-worktree.ts";
 import {
   collectSessionAuthorAttributions,
   formatConflictingAuthors,
@@ -2201,11 +2202,12 @@ export class TeamModeService {
         if (!fs.existsSync(gitEntry)) {
           return { files: [], patch: "" };
         }
+        const env = sessionGitEnv(resolvedCwd);
         // Fast 1-process cleanliness + path check instead of 13-process staged/unstaged full diff
         const statusRes = await execFileAsync(
           "git",
           ["-C", resolvedCwd, "status", "--porcelain=v1", "-uall"],
-          { encoding: "utf8", maxBuffer: 2 * 1024 * 1024 },
+          { encoding: "utf8", maxBuffer: 2 * 1024 * 1024, env },
         ).catch(() => ({ stdout: "" }));
         if (!statusRes.stdout.trim()) {
           return { files: [], patch: "" };
@@ -2226,7 +2228,7 @@ export class TeamModeService {
         const patchRes = await execFileAsync(
           "git",
           ["-C", resolvedCwd, "diff", "HEAD"],
-          { encoding: "utf8", maxBuffer: 2 * 1024 * 1024 },
+          { encoding: "utf8", maxBuffer: 2 * 1024 * 1024, env },
         ).catch(() => ({ stdout: "" }));
         return { files, patch: patchRes.stdout ?? "" };
       } catch {

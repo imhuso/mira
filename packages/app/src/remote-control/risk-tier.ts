@@ -206,7 +206,7 @@ export function buildRemoteActionCard(
     card: {
       id: cardId,
       title: item.title,
-      body: `${headerLine}${item.summary}`,
+      body: item.card?.body ?? `${headerLine}${item.summary}`,
       actions: cardActions,
       deepLink,
     },

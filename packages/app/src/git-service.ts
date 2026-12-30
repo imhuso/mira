@@ -17,6 +17,7 @@ import {
 } from "./mira-config.ts";
 import { AppError } from "./errors.ts";
 import { trimDashes } from "./trim-dashes.ts";
+import { hardenedGitEnv, markUntrustedWorktree, sessionGitEnv } from "./untrusted-worktree.ts";
 
 export interface GitStatusResult {
   readonly isRepo: boolean;
@@ -364,7 +365,7 @@ interface GitExecResult {
 async function runGit(
   cwd: string,
   args: readonly string[],
-  extraEnv?: Readonly<Record<string, string>>,
+  extraEnv?: NodeJS.ProcessEnv,
 ): Promise<GitExecResult> {
   return new Promise((resolve) => {
     execFile(
@@ -374,7 +375,7 @@ async function runGit(
         encoding: "utf8",
         maxBuffer: 8 * 1024 * 1024,
         env: {
-          ...process.env,
+          ...sessionGitEnv(cwd),
           // Prevent read-only commands (`git status`, `git diff`, etc.) from
           // acquiring `.git/.../index.lock` and racing with concurrent git writes.
           GIT_OPTIONAL_LOCKS: "0",
@@ -1129,6 +1130,7 @@ export class GitService {
   async ensureWorktreeForBranch(
     cwd: string,
     requestedBranch: string,
+    options?: { readonly untrusted?: boolean },
   ): Promise<GitWorktreeCreateResult> {
     const t = createCoreTranslator(this.getConfigStore()?.read()?.language);
     if (!cwd || typeof cwd !== "string") {
@@ -1181,19 +1183,22 @@ export class GitService {
       }
     });
     if (existingLinked) {
+      if (options?.untrusted) markUntrustedWorktree(existingLinked.path);
       return {
         path: existingLinked.path,
         branch,
       };
     }
 
-    return this.worktreeCreate(mainRepoRoot, branch);
+    return this.worktreeCreate(mainRepoRoot, branch, undefined, options);
   }
 
+  /** `untrusted`: the files are written by a session seeded from untrusted content. */
   async worktreeCreate(
     cwd: string,
     requestedBranch?: string,
     baseDirOverride?: string,
+    options?: { readonly untrusted?: boolean },
   ): Promise<GitWorktreeCreateResult> {
     const t = createCoreTranslator(this.getConfigStore()?.read()?.language);
     if (!cwd || typeof cwd !== "string") {
@@ -1254,7 +1259,7 @@ export class GitService {
       ? ["worktree", "add", targetPath, branch]
       : ["worktree", "add", "-b", branch, targetPath, "HEAD"];
 
-    const addRes = await runGit(cwd, addArgs);
+    const addRes = await runGit(cwd, addArgs, options?.untrusted ? hardenedGitEnv() : undefined);
     if (!addRes.ok) {
       throw new AppError(
         "GIT_WORKTREE_FAILED",
@@ -1263,6 +1268,7 @@ export class GitService {
         { cwd, path: targetPath, branch },
       );
     }
+    if (options?.untrusted) markUntrustedWorktree(targetPath);
 
     return {
       path: targetPath,

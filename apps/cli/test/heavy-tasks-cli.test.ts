@@ -23,6 +23,22 @@ it("says which provider keys are only held in memory", () => {
   expect(unsaved).toContain("API key not saved");
 });
 
+it("prints the group bind command only when the channel offers one", () => {
+  const pending = {
+    channelId: "im",
+    mode: "code",
+    code: "RC-12AB34CD",
+    command: "/start RC-12AB34CD",
+    expiresAt: Date.now() + 60_000,
+  };
+  const privateOnly = formatHumanOutput(pending);
+  expect(privateOnly).toContain("/start RC-12AB34CD");
+  expect(privateOnly).not.toContain("Send in group");
+  const withGroup = formatHumanOutput({ ...pending, groupCommand: "/bind@mira_bot RC-12AB34CD" });
+  expect(withGroup).toContain("/start RC-12AB34CD");
+  expect(withGroup).toContain("Send in group: /bind@mira_bot RC-12AB34CD");
+});
+
 afterEach(() => {
   while (tempDirs.length > 0) {
     const d = tempDirs.pop()!;

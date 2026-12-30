@@ -701,7 +701,23 @@ export class UnattendedService {
     return false;
   }
 
+  private isUntrustedOriginSession(sessionId: string): boolean {
+    const seen = new Set<string>();
+    let curId: string | undefined = sessionId;
+    while (curId && !seen.has(curId)) {
+      seen.add(curId);
+      const sess = this.sessions.getSession(curId);
+      if (!sess) break;
+      if (sess.metadata?.untrustedOrigin === true) return true;
+      curId = sess.parentSessionId;
+    }
+    return false;
+  }
+
   isActiveForSession(sessionId: string): boolean {
+    if (this.isUntrustedOriginSession(sessionId)) {
+      return false;
+    }
     if (this.isGlobalOn()) {
       return true;
     }
@@ -710,11 +726,17 @@ export class UnattendedService {
 
   /** True when this session itself (not global away) has solo unattended turned on. */
   isSoloUnattendedOn(sessionId: string): boolean {
+    if (this.isUntrustedOriginSession(sessionId)) {
+      return false;
+    }
     const mainId = this.resolveTargetMainSessionId(sessionId);
     return Boolean(this.states.get(mainId)?.on || this.states.get(sessionId)?.on);
   }
 
   getActiveScopeForSession(sessionId: string): UnattendedStateRecord | undefined {
+    if (this.isUntrustedOriginSession(sessionId)) {
+      return undefined;
+    }
     const mainId = this.resolveTargetMainSessionId(sessionId);
     const direct = this.states.get(mainId);
     if (direct?.on) return direct;

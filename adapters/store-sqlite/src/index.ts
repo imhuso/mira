@@ -3417,6 +3417,8 @@ class SqliteSecretaryStore implements SecretaryStore {
   private readonly db: LowLevelDatabase;
   private readonly insertProposalStmt: LowLevelStatement;
   private readonly getProposalStmt: LowLevelStatement;
+  private readonly getProposalByDedupeKeyStmt: LowLevelStatement;
+  private readonly getProposalByResultSessionIdStmt: LowLevelStatement;
   private readonly transitionProposalStmt: LowLevelStatement;
   private readonly upsertDispatchStmt: LowLevelStatement;
   private readonly getDispatchStmt: LowLevelStatement;
@@ -3430,11 +3432,18 @@ class SqliteSecretaryStore implements SecretaryStore {
     this.db = db;
     this.insertProposalStmt = db.prepare(`
       INSERT INTO secretary_proposals (
-        id, secretary_id, kind, payload_json, status, origin_session_id, created_at, decided_at, result_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        id, secretary_id, kind, payload_json, status, origin_session_id,
+        external_dedupe_key, external_submitter_key, created_at, decided_at, result_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     this.getProposalStmt = db.prepare(
       "SELECT * FROM secretary_proposals WHERE id = ?",
+    );
+    this.getProposalByDedupeKeyStmt = db.prepare(
+      "SELECT * FROM secretary_proposals WHERE external_dedupe_key = ? LIMIT 1",
+    );
+    this.getProposalByResultSessionIdStmt = db.prepare(
+      "SELECT * FROM secretary_proposals WHERE json_extract(result_json, '$.sessionId') = ? ORDER BY created_at DESC LIMIT 1",
     );
     this.transitionProposalStmt = db.prepare(`
       UPDATE secretary_proposals
@@ -3510,6 +3519,14 @@ class SqliteSecretaryStore implements SecretaryStore {
       typeof row.origin_session_id === "string" && row.origin_session_id
         ? row.origin_session_id
         : undefined;
+    const externalDedupeKey =
+      typeof row.external_dedupe_key === "string" && row.external_dedupe_key
+        ? row.external_dedupe_key
+        : undefined;
+    const externalSubmitterKey =
+      typeof row.external_submitter_key === "string" && row.external_submitter_key
+        ? row.external_submitter_key
+        : undefined;
     const decidedAt =
       typeof row.decided_at === "number" ? Number(row.decided_at) : undefined;
     const result = this.parseJsonObj(row.result_json);
@@ -3520,6 +3537,8 @@ class SqliteSecretaryStore implements SecretaryStore {
       payload: this.parseJsonObj(row.payload_json) ?? {},
       status: String(row.status) as StoredSecretaryProposalStatus,
       ...(origin ? { originSessionId: origin } : {}),
+      ...(externalDedupeKey ? { externalDedupeKey } : {}),
+      ...(externalSubmitterKey ? { externalSubmitterKey } : {}),
       createdAt: Number(row.created_at),
       ...(decidedAt !== undefined ? { decidedAt } : {}),
       ...(result ? { result } : {}),
@@ -3608,6 +3627,8 @@ class SqliteSecretaryStore implements SecretaryStore {
       JSON.stringify(record.payload),
       record.status,
       record.originSessionId ?? null,
+      record.externalDedupeKey ?? null,
+      record.externalSubmitterKey ?? null,
       record.createdAt,
       record.decidedAt ?? null,
       record.result ? JSON.stringify(record.result) : null,
@@ -3616,6 +3637,46 @@ class SqliteSecretaryStore implements SecretaryStore {
 
   async getProposal(id: string): Promise<SecretaryProposalRecord | undefined> {
     const row = this.getProposalStmt.get(id);
+    return row ? this.mapProposal(row) : undefined;
+  }
+
+  async getProposalByDedupeKey(
+    dedupeKey: string,
+  ): Promise<SecretaryProposalRecord | undefined> {
+    if (!dedupeKey) return undefined;
+    const row = this.getProposalByDedupeKeyStmt.get(dedupeKey);
+    return row ? this.mapProposal(row) : undefined;
+  }
+
+  async countProposalsBySubmitter(
+    submitterKey: string,
+    options?: {
+      readonly status?: StoredSecretaryProposalStatus;
+      readonly sinceCreatedAt?: number;
+    },
+  ): Promise<number> {
+    if (!submitterKey) return 0;
+    const clauses: string[] = ["external_submitter_key = ?"];
+    const params: SqlParam[] = [submitterKey];
+    if (options?.status) {
+      clauses.push("status = ?");
+      params.push(options.status);
+    }
+    if (options?.sinceCreatedAt !== undefined) {
+      clauses.push("created_at >= ?");
+      params.push(options.sinceCreatedAt);
+    }
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM secretary_proposals WHERE ${clauses.join(" AND ")}`)
+      .get(...params);
+    return Number(row?.cnt ?? 0);
+  }
+
+  async getProposalByResultSessionId(
+    sessionId: string,
+  ): Promise<SecretaryProposalRecord | undefined> {
+    if (!sessionId) return undefined;
+    const row = this.getProposalByResultSessionIdStmt.get(sessionId);
     return row ? this.mapProposal(row) : undefined;
   }
 
@@ -4842,6 +4903,8 @@ export class SqliteStore implements Store {
         payload_json TEXT NOT NULL,
         status TEXT NOT NULL,
         origin_session_id TEXT,
+        external_dedupe_key TEXT,
+        external_submitter_key TEXT,
         created_at INTEGER NOT NULL,
         decided_at INTEGER,
         result_json TEXT
@@ -6061,6 +6124,8 @@ const EXPECTED_TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
     "payload_json",
     "status",
     "origin_session_id",
+    "external_dedupe_key",
+    "external_submitter_key",
     "created_at",
     "decided_at",
     "result_json",
@@ -6211,6 +6276,10 @@ const ADDITIVE_COLUMN_MIGRATIONS: Readonly<
     ["cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"],
     ["cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"],
   ],
+  secretary_proposals: [
+    ["external_dedupe_key", "TEXT"],
+    ["external_submitter_key", "TEXT"],
+  ],
   secretary_dispatches: [["origin", "TEXT NOT NULL DEFAULT 'dispatch'"]],
   autopilot_runs: [
     ["waiting_for_session", "INTEGER NOT NULL DEFAULT 0"],
@@ -6281,6 +6350,18 @@ const MIGRATION_INDEXES: readonly MigrationIndexSpec[] = [
     table: "event_log",
     requiredColumns: ["stream_id", "event_kind", "seq"],
     sql: "CREATE INDEX IF NOT EXISTS idx_event_log_stream_kind_seq ON event_log (stream_id, event_kind, seq)",
+  },
+  {
+    name: "idx_secretary_proposals_external_dedupe",
+    table: "secretary_proposals",
+    requiredColumns: ["external_dedupe_key"],
+    sql: "CREATE UNIQUE INDEX IF NOT EXISTS idx_secretary_proposals_external_dedupe ON secretary_proposals (external_dedupe_key) WHERE external_dedupe_key IS NOT NULL",
+  },
+  {
+    name: "idx_secretary_proposals_external_submitter",
+    table: "secretary_proposals",
+    requiredColumns: ["external_submitter_key", "status", "created_at"],
+    sql: "CREATE INDEX IF NOT EXISTS idx_secretary_proposals_external_submitter ON secretary_proposals (external_submitter_key, status, created_at DESC) WHERE external_submitter_key IS NOT NULL",
   },
 ];
 

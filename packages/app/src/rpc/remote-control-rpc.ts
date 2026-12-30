@@ -36,6 +36,10 @@ function parseCardKindsInput(raw: unknown): readonly AttentionKind[] {
   return list as readonly AttentionKind[];
 }
 
+function optionalString(raw: unknown): string | undefined {
+  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+}
+
 export function registerRemoteControlRpcCommands(ctx: RpcContext): void {
   const requireService = () => {
     if (!ctx.remoteControl) {
@@ -68,7 +72,7 @@ export function registerRemoteControlRpcCommands(ctx: RpcContext): void {
     action: "bind",
     kind: "command",
     description:
-      "Begin or poll IM remote control binding (one-time code or QR scan)",
+      "Begin or poll IM remote control binding (one-time code for a private chat or group, or QR scan)",
     positionalArgs: ["channel"],
     inputSchema: {
       type: "object",
@@ -112,7 +116,7 @@ export function registerRemoteControlRpcCommands(ctx: RpcContext): void {
     domain: "remoteControl",
     action: "unbind",
     kind: "command",
-    description: "Unbind the private chat for an IM remote control channel",
+    description: "Unbind the private chat or group for an IM remote control channel",
     positionalArgs: ["channel"],
     inputSchema: {
       type: "object",
@@ -181,6 +185,147 @@ export function registerRemoteControlRpcCommands(ctx: RpcContext): void {
         ...(approvalRemote !== undefined ? { approvalRemote } : {}),
         ...(cardKinds !== undefined ? { cardKinds } : {}),
       });
+    },
+  });
+
+  ctx.commands.register({
+    id: "remoteControl.releaseChannel",
+    domain: "remoteControl",
+    action: "releaseChannel",
+    kind: "command",
+    destructive: true,
+    description:
+      "Release a paused channel (formerly managed by a channel.intake plugin) so owner cards, reports, and notifications resume",
+    positionalArgs: ["channel"],
+    inputSchema: {
+      type: "object",
+      required: ["channel"],
+      properties: {
+        channel: {
+          type: "string",
+          description: "Channel ID to release back to owner remote-control mode",
+        },
+      },
+    },
+    handler: (params) => {
+      if (!isRecord(params)) {
+        throw new RpcParamError("Params must be an object");
+      }
+      return requireService().releaseChannel(requireString(params, "channel"));
+    },
+  });
+
+  ctx.commands.register({
+    id: "remoteControl.identity",
+    domain: "remoteControl",
+    action: "identity",
+    kind: "query",
+    description: "Show the owner identities recorded for a bound channel",
+    positionalArgs: ["channel"],
+    inputSchema: {
+      type: "object",
+      required: ["channel"],
+      properties: {
+        channel: { type: "string", description: "Bound channel ID" },
+      },
+    },
+    handler: (params) => {
+      if (!isRecord(params)) {
+        throw new RpcParamError("Params must be an object");
+      }
+      return requireService().getChannelIdentity(requireString(params, "channel"));
+    },
+  });
+
+  ctx.commands.register({
+    id: "remoteControl.stopIntake",
+    domain: "remoteControl",
+    action: "stopIntake",
+    kind: "command",
+    destructive: true,
+    description:
+      "Stop the external request being handled on a channel, or the running task of one approved proposal",
+    positionalArgs: ["channel"],
+    inputSchema: {
+      type: "object",
+      required: ["channel"],
+      properties: {
+        channel: { type: "string", description: "Bound channel ID" },
+        proposalId: {
+          type: "string",
+          description: "Stop the running task of this proposal instead of the current request",
+        },
+      },
+    },
+    handler: (params) => {
+      if (!isRecord(params)) {
+        throw new RpcParamError("Params must be an object");
+      }
+      return requireService().stopIntake(
+        requireString(params, "channel"),
+        optionalString(params.proposalId),
+      );
+    },
+  });
+
+  ctx.commands.register({
+    id: "remoteControl.steerIntake",
+    domain: "remoteControl",
+    action: "steerIntake",
+    kind: "command",
+    description:
+      "Send guidance to the external request being handled on a channel, or to the running task of one approved proposal",
+    positionalArgs: ["channel", "text"],
+    inputSchema: {
+      type: "object",
+      required: ["channel", "text"],
+      properties: {
+        channel: { type: "string", description: "Bound channel ID" },
+        text: { type: "string", description: "Guidance to send" },
+        proposalId: {
+          type: "string",
+          description: "Guide the running task of this proposal instead of the current request",
+        },
+      },
+    },
+    handler: (params) => {
+      if (!isRecord(params)) {
+        throw new RpcParamError("Params must be an object");
+      }
+      return requireService().steerIntake(
+        requireString(params, "channel"),
+        requireString(params, "text"),
+        optionalString(params.proposalId),
+      );
+    },
+  });
+
+  ctx.commands.register({
+    id: "remoteControl.confirmSensitivePr",
+    domain: "remoteControl",
+    action: "confirmSensitivePr",
+    kind: "command",
+    destructive: true,
+    description:
+      "Owner-only confirmation to push and open a PR for an approved external proposal whose diff touches CI, install scripts, dependency manifests, or lockfiles",
+    positionalArgs: ["proposalId"],
+    inputSchema: {
+      type: "object",
+      required: ["proposalId"],
+      properties: {
+        proposalId: {
+          type: "string",
+          description: "Proposal ID waiting for sensitive-file PR confirmation",
+        },
+      },
+    },
+    handler: (params) => {
+      if (!isRecord(params)) {
+        throw new RpcParamError("Params must be an object");
+      }
+      return requireService().confirmSensitiveProposalPr(
+        requireString(params, "proposalId"),
+      );
     },
   });
 

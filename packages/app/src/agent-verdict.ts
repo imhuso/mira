@@ -10,6 +10,7 @@ import type {
   AgentVerdictKind,
   AgentVerdictOutcome,
 } from "@mira/store-api";
+import { sessionGitEnv } from "./untrusted-worktree.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -378,7 +379,7 @@ async function runGit(
   try {
     const { stdout } = await execFileAsync("git", [...args], {
       cwd,
-      env: env ?? process.env,
+      env: sessionGitEnv(cwd, env),
       maxBuffer: 4 * 1024 * 1024,
       timeout: 15_000,
     });
@@ -466,7 +467,7 @@ async function runGitExitZero(
   try {
     await execFileAsync("git", [...args], {
       cwd,
-      env: env ?? process.env,
+      env: sessionGitEnv(cwd, env),
       timeout: 10_000,
     });
     return true;

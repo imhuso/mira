@@ -618,6 +618,7 @@ export class ReportBridge {
         : {}),
       projectName: projectLabel,
       reportKind: params.reportKind,
+      ...(params.attentionKind ? { attentionKind: params.attentionKind } : {}),
       summary: params.summary,
       title: sessionLabel,
     } satisfies SecretaryDispatchReportedPayload);

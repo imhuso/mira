@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../src/i18n/index.ts";
 import { ChannelBindDialog, startChannelBind } from "../src/components/settings/RemoteBindDialogs.tsx";
+import { RemoteSettingsTab } from "../src/components/settings/RemoteSettingsTab.tsx";
+import * as clipboard from "../src/lib/clipboard.ts";
 import { useRemoteStore } from "../src/store/remote-store.ts";
 import * as sessionStore from "../src/store/session-store.ts";
 
@@ -80,6 +82,100 @@ async function save(value: string) {
     fireEvent.click(screen.getByRole("button", { name: i18n.t("settings.remote.channelSaveAndContinue") }));
   });
 }
+
+const codeChannel: RemoteControlChannelView = {
+  channelId: "acme-chat",
+  pluginId: "acme",
+  name: "Acme Chat",
+  bindFlow: "code",
+  caps: { buttons: true, proactive: true, groupBind: true },
+  connectionState: "connected",
+  reauthRequired: false,
+  bound: false,
+  pushReachable: false,
+};
+
+function renderCodeDialog(groupCommand?: string) {
+  render(
+    <ChannelBindDialog
+      open
+      onClose={() => {}}
+      channel={codeChannel}
+      pendingBind={{
+        channelId: "acme-chat",
+        mode: "code",
+        command: "/bind 4821",
+        ...(groupCommand ? { groupCommand } : {}),
+        expiresAt: Date.now() + 300_000,
+      }}
+      onStartBind={async () => {}}
+    />,
+  );
+}
+
+const click = async (name: string) => {
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name }));
+  });
+};
+
+describe("group chat binding", () => {
+  it("offers only the private command without a group command", async () => {
+    await i18n.changeLanguage("zh-CN");
+    renderCodeDialog();
+
+    expect(screen.getByText("/bind 4821")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "绑定群聊" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "绑定私聊" })).toBeNull();
+  });
+
+  it("shows and copies the command for the selected chat type", async () => {
+    await i18n.changeLanguage("zh-CN");
+    const copy = vi.spyOn(clipboard, "copyText").mockResolvedValue(undefined as never);
+    renderCodeDialog("/bind@acme_bot RC-12345678");
+
+    await click("复制指令");
+    expect(copy).toHaveBeenLastCalledWith("/bind 4821");
+
+    await click("绑定群聊");
+    expect(screen.queryByText("/bind 4821")).toBeNull();
+    expect(screen.getByText(/不要用匿名管理员/)).toBeTruthy();
+    await click("复制指令");
+    expect(copy).toHaveBeenLastCalledWith("/bind@acme_bot RC-12345678");
+
+    await click("绑定私聊");
+    expect(screen.getByText("/bind 4821")).toBeTruthy();
+    expect(screen.queryByText("/bind@acme_bot RC-12345678")).toBeNull();
+  });
+
+  it("labels a bound group as a group chat on the settings page", async () => {
+    await i18n.changeLanguage("zh-CN");
+    vi.spyOn(sessionStore, "getCoreClient").mockReturnValue({
+      dispatch: async () => undefined,
+      query: async () => undefined,
+      subscribe: () => () => {},
+    } as never);
+    useRemoteStore.setState({
+      loaded: true,
+      fetchRemoteAll: async () => {},
+      fetchRemoteControl: async () => {},
+      remoteControl: {
+        approvalRemote: "off",
+        channels: [
+          { ...codeChannel, bound: true, chatType: "group", senderName: "产品群", pushReachable: true },
+        ],
+        pendingBinds: [],
+        cardKinds: [],
+        activeCardCount: 0,
+      },
+    });
+
+    render(<RemoteSettingsTab />);
+
+    expect(screen.getByText(/群聊：产品群/)).toBeTruthy();
+    expect(screen.queryByText(/私聊：产品群/)).toBeNull();
+  });
+});
 
 describe("third-party channel bind dialog", () => {
   it("stays on the credential step and does not bind when the key is rejected", async () => {

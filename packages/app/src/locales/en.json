@@ -54,7 +54,12 @@
     "invalidBranch": "Invalid git branch name \"{{branch}}\"",
     "branchInMain": "Branch \"{{branch}}\" is already checked out in the main repository checkout \"{{path}}\"; choose a separate branch name.",
     "worktreeExists": "Worktree directory already exists: {{path}}",
-    "worktreeCreateFailed": "Failed to create git worktree at \"{{path}}\""
+    "worktreeCreateFailed": "Failed to create git worktree at \"{{path}}\"",
+    "untrustedRepo": {
+      "credentials": "This project's git config contains credentials, so a task from an external request cannot start here. Move the credentials to a credential helper, then try again.",
+      "program": "This project's git config runs a program that cannot be turned off safely, so a task from an external request cannot start here. Remove that setting, then try again.",
+      "gitVersion": "The installed git is too old to handle a task from an external request safely. Update git, then try again."
+    }
   },
   "secretary": {
     "instructTopic": "Instruction to {{issueId}}",

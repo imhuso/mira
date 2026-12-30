@@ -8,6 +8,7 @@ import {
   type ToolDefinition,
   type ToolResult,
 } from "@mira/tool-api";
+import { refuseUntrustedTool } from "./untrusted-tools.ts";
 
 export const CORE_DEBUG_TOOL_PROVIDER_ID = "mira.core.debug";
 const DEFAULT_DAP_TIMEOUT_MS = 10_000;
@@ -198,6 +199,7 @@ export class DebugSessionManager {
     ctx?: ToolContext,
     _kernel?: Kernel,
   ): Promise<ToolResult> {
+    if (ctx?.metadata?.untrustedOrigin === true) return refuseUntrustedTool("debug");
     const action =
       typeof args.action === "string" ? args.action.trim().toLowerCase() : "";
 

@@ -111,6 +111,14 @@ export async function executeLspTool(
   ctx?: ToolContext,
   kernel?: Kernel,
 ): Promise<ToolResult> {
+  // Language servers can run project code (build scripts, configured commands) and follow imports
+  // out of the worktree, so a path check alone cannot confine them.
+  if (ctx?.metadata?.untrustedOrigin === true) {
+    return {
+      content: [{ type: "text", text: "lsp is not available in this session." }],
+      isError: true,
+    };
+  }
   const action = typeof args.action === "string" ? args.action.trim() : "";
   const rawPath = typeof args.path === "string" ? args.path.trim() : "";
   if (!action || !rawPath) {

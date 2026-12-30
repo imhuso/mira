@@ -23,6 +23,7 @@ import { PluginAppIcon } from "../plugin-page/plugin-page-primitives.tsx";
 import { Button } from "../ui/button.tsx";
 import { Dialog, DialogFooter, DialogHeader } from "../ui/dialog.tsx";
 import { Input } from "../ui/input.tsx";
+import { SegmentedControl } from "../ui/segmented-control.tsx";
 import { StatusDot } from "../ui/status-dot.tsx";
 
 function useRemainingCountdown(
@@ -351,6 +352,7 @@ export function ChannelBindDialog({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [bindTarget, setBindTarget] = useState<"private" | "group">("private");
   const baselineBoundAtRef = useRef<number | null>(null);
   const { expired, formatted } = useRemainingCountdown(open, pendingBind?.expiresAt);
 
@@ -358,6 +360,13 @@ export function ChannelBindDialog({
   const name = channel?.name ?? "";
   const isQr = channel?.bindFlow === "qr";
   const isBound = Boolean(channel?.bound && !channel.reauthRequired);
+  const groupCommand = pendingBind?.groupCommand;
+  const isGroupTarget = groupCommand !== undefined && bindTarget === "group";
+  const command = isGroupTarget ? groupCommand : pendingBind?.command;
+  const boundToastKey =
+    channel?.chatType === "group"
+      ? "settings.remote.imBoundGroupToast"
+      : "settings.remote.imBoundToast";
   // A bound channel only opens this dialog to manage its credential.
   const showSetup = setup !== undefined && (!setup.configured || editing || isBound);
 
@@ -368,6 +377,8 @@ export function ChannelBindDialog({
       setCredential("");
       setError(null);
       setConfirmingClear(false);
+      setBindTarget("private");
+      setCopied(false);
       return;
     }
     if (baselineBoundAtRef.current === null) {
@@ -375,10 +386,10 @@ export function ChannelBindDialog({
       return;
     }
     if (isBound && (channel?.boundAt ?? 1) > baselineBoundAtRef.current) {
-      toast.success(t("settings.remote.imBoundToast", { name }));
+      toast.success(t(boundToastKey, { name }));
       onClose();
     }
-  }, [open, isBound, channel?.boundAt, name, onClose, t]);
+  }, [open, isBound, channel?.boundAt, boundToastKey, name, onClose, t]);
 
   const runCredentialCommand = async (
     command: string,
@@ -456,9 +467,9 @@ export function ChannelBindDialog({
   }, [onStartBind, t]);
 
   const handleCopyCommand = async () => {
-    if (!pendingBind?.command) return;
+    if (!command) return;
     try {
-      await copyText(pendingBind.command);
+      await copyText(command);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -603,13 +614,31 @@ export function ChannelBindDialog({
                 </span>
               </div>
             )}
+            {groupCommand !== undefined && (
+              <SegmentedControl
+                fullWidth
+                size="sm"
+                ariaLabel={t("settings.remote.imBindTargetLabel")}
+                value={bindTarget}
+                onValueChange={(next) => {
+                  setBindTarget(next);
+                  setCopied(false);
+                }}
+                options={[
+                  { value: "private", label: t("settings.remote.imBindPrivateChat") },
+                  { value: "group", label: t("settings.remote.imBindGroupChat") },
+                ]}
+              />
+            )}
             <p className="text-[12.5px] leading-[19px] text-[var(--fg-muted)]">
-              {t("settings.remote.imSendCommandHint", { name })}
+              {isGroupTarget
+                ? t("settings.remote.imSendGroupCommandHint", { name })
+                : t("settings.remote.imSendCommandHint", { name })}
             </p>
-            <div className="flex h-9 items-center justify-between gap-2 rounded-[8px] bg-[var(--surface)] px-3">
-              {pendingBind?.command ? (
-                <code className="select-all truncate font-mono text-[13px] font-medium text-[var(--fg)]">
-                  {pendingBind.command}
+            <div className="flex min-h-9 items-center justify-between gap-2 rounded-[8px] bg-[var(--surface)] px-3 py-1">
+              {command ? (
+                <code className="min-w-0 select-all break-all font-mono text-[13px] font-medium text-[var(--fg)]">
+                  {command}
                 </code>
               ) : (
                 <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--fg-subtle)]">
@@ -620,7 +649,7 @@ export function ChannelBindDialog({
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={!pendingBind?.command}
+                disabled={!command}
                 onClick={() => void handleCopyCommand()}
               >
                 {copied ? (
@@ -778,7 +807,7 @@ export function PluginChannelSection({ pluginId }: { readonly pluginId: string }
             <Button size="sm" variant="secondary" onClick={() => openFor(ch)}>
               {ch.bound && !ch.reauthRequired
                 ? t("settings.remote.channelManageCredential")
-                : t("settings.remote.imBindPrivateChat")}
+                : t(ch.caps.groupBind ? "settings.remote.imBind" : "settings.remote.imBindPrivateChat")}
             </Button>
           )}
         </div>

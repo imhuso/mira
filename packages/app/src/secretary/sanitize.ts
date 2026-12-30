@@ -11,6 +11,10 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bmira_dev_[A-Za-z0-9_-]{16,}\b/g,
   /\bAIza[0-9A-Za-z_-]{30,}\b/g,
+  // Telegram bot tokens, also inside `/bot<token>/` URLs
+  /(?<!\d)\d{6,12}:[A-Za-z0-9_-]{30,}/g,
+  // JSON Web Tokens; the signature may be empty
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g,
   // Authorization Bearer tokens
   /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi,
   // Key-value assignments for api_key / token / secret / password
@@ -115,11 +119,17 @@ export interface OutboundRedactionResult {
 }
 
 const KEYCHAIN_NAME_RE = /\bcom\.mira\.desktop(?:\.[A-Za-z0-9_-]+)*\b|\bsecret:\/\/[A-Za-z0-9_.\/-]+/g;
-const MIRA_HOME_TILDE_RE = /~\/\.mira(?:-dev)?(?:\/[^\s"'`)\]>，。；、]*)?/g;
+const MIRA_HOME_TILDE_RE = /~\/\.mira(?:-dev)?(?:\/[^\s"'`)\]>」』】》），。；、]*)?/g;
 const DEVICE_TOKEN_RE = /\b[0-9a-fA-F]{64}\b/g;
-// Absolute local paths (POSIX system roots or Windows drives) not embedded in a URL.
+// `file:` URLs and editor links such as `vscode://file/...`.
+const FILE_URL_RE =
+  /\b(?:file:\/|[a-z][a-z0-9+.-]*:\/\/file\/)[^\s"'`)\]>」』】》），。；、]*/gi;
+// `~/...` and `~user/...`; a `~user` segment inside a web URL follows a slash and is kept.
+const HOME_PATH_RE = /(?<![\w./~-])~(?:[A-Za-z_][\w.-]*)?\/[^\s"'`)\]>」』】》），。；、]+/g;
+// Absolute local paths (POSIX system roots or Windows drives) not embedded in a URL. Unlisted
+// roots are kept: they look the same as web routes such as `/api/users`.
 const ABS_PATH_RE =
-  /(?<![\w.:/-])(?:\/(?:Users|home|private|var|tmp|opt|etc|Volumes|root|usr|Library)(?:\/[^\s"'`)\]>，。；、]+)+|[A-Za-z]:\\[^\s"'`)\]>，。；、]+)/g;
+  /(?<![\w./-])(?:\/(?:Users|home|private|var|tmp|opt|etc|Volumes|root|usr|Library|srv|mnt|media|data|workspaces?|run|proc|nix|snap|System|Applications|Network|builds)(?:\/[^\s"'`)\]>」』】》），。；、]+)+|[A-Za-z]:(?:\\|\/(?!\/))[^\s"'`)\]>」』】》），。；、]+)/g;
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -178,6 +188,8 @@ export function redactOutbound(
   out = apply(out, "mira_path", MIRA_HOME_TILDE_RE);
   out = apply(out, "keychain", KEYCHAIN_NAME_RE);
   out = apply(out, "device_token", DEVICE_TOKEN_RE);
+  out = apply(out, "local_path", FILE_URL_RE);
+  out = apply(out, "local_path", HOME_PATH_RE);
   out = apply(out, "local_path", ABS_PATH_RE);
   return { text: out, hits: [...hits] };
 }
