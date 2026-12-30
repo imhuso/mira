@@ -738,9 +738,21 @@ export async function checkoutGitBranch(
   });
 }
 
-const workspaceFilesCache = new Map<string, Promise<readonly string[]>>();
-const workspaceFilesSyncCache = new Map<string, readonly string[]>();
-const pathResolutionCache = new Map<string, string>();
+const MAX_WORKSPACE_FILES_CACHE_ENTRIES = 16;
+const MAX_WORKSPACE_FILES_TOTAL_PATHS = 32_000;
+const MAX_PATH_RESOLUTION_CACHE_ENTRIES = 512;
+const workspaceFilesCache = new BoundedCache<string, Promise<readonly string[]>>({
+  maxCost: MAX_WORKSPACE_FILES_CACHE_ENTRIES,
+  maxEntries: MAX_WORKSPACE_FILES_CACHE_ENTRIES,
+});
+const workspaceFilesSyncCache = new BoundedCache<string, readonly string[]>({
+  maxCost: MAX_WORKSPACE_FILES_TOTAL_PATHS,
+  maxEntries: MAX_WORKSPACE_FILES_CACHE_ENTRIES,
+});
+const pathResolutionCache = new BoundedCache<string, string>({
+  maxCost: MAX_PATH_RESOLUTION_CACHE_ENTRIES,
+  maxEntries: MAX_PATH_RESOLUTION_CACHE_ENTRIES,
+});
 const MAX_FILE_CACHE_ENTRIES = 64;
 /** Approximate retained source characters across cached workspace files. */
 const MAX_FILE_CACHE_CHARS = 2_000_000;
@@ -811,14 +823,16 @@ export async function fetchWorkspaceFilesList(
     })
     .then((res) => {
       const list = res.files ?? [];
-      workspaceFilesSyncCache.set(cleanCwd, list);
+      workspaceFilesSyncCache.set(cleanCwd, list, Math.max(1, list.length));
       return list;
     })
-    .catch(() => {
-      workspaceFilesCache.delete(cleanCwd);
-      return [] as readonly string[];
+    .catch(() => [] as readonly string[])
+    .finally(() => {
+      if (workspaceFilesCache.peek(cleanCwd) === req) {
+        workspaceFilesCache.delete(cleanCwd);
+      }
     });
-  workspaceFilesCache.set(cleanCwd, req);
+  workspaceFilesCache.set(cleanCwd, req, 1);
   return req;
 }
 
@@ -1013,7 +1027,7 @@ async function resolveInRoot(
   }
 
   if (res.exists) {
-    pathResolutionCache.set(resKey, effectiveRel);
+    pathResolutionCache.set(resKey, effectiveRel, 1);
     rememberFileCache(makeFileCacheKey(root, effectiveRel), res);
   }
   return { resolvedPath: effectiveRel, result: res };
@@ -1053,7 +1067,7 @@ export async function resolveAndFetchWorkspaceFile(
     });
     if (directRes.exists) {
       const resolvedPath = directRes.resolvedPath ?? cleanRaw;
-      pathResolutionCache.set(makeFileCacheKey(roots[0], cleanRaw), resolvedPath);
+      pathResolutionCache.set(makeFileCacheKey(roots[0], cleanRaw), resolvedPath, 1);
       rememberFileCache(makeFileCacheKey(roots[0], resolvedPath), directRes);
       return { resolvedPath, result: directRes };
     }
