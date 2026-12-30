@@ -268,17 +268,17 @@ export function ImageLightbox() {
             {displayName}
           </span>
           {dims && (
-            <span className="font-mono text-[11.5px] text-[var(--fg-subtle)] tabular-nums">
+            <span className="shrink-0 font-mono text-[11.5px] whitespace-nowrap text-[var(--fg-subtle)] tabular-nums">
               {dims.w}×{dims.h}
             </span>
           )}
           {sizeLabel && (
-            <span className="font-mono text-[11.5px] text-[var(--fg-subtle)] tabular-nums">
+            <span className="shrink-0 font-mono text-[11.5px] whitespace-nowrap text-[var(--fg-subtle)] tabular-nums">
               {sizeLabel}
             </span>
           )}
           {total > 1 && (
-            <span className="font-mono text-[11.5px] text-[var(--fg-muted)] tabular-nums">
+            <span className="shrink-0 font-mono text-[11.5px] whitespace-nowrap text-[var(--fg-muted)] tabular-nums">
               {activeState.index + 1} / {total}
             </span>
           )}
