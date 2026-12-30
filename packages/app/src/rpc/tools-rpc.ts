@@ -87,7 +87,9 @@ export function registerToolsRpcCommands(ctx: RpcContext): void {
           }
         }
       }
+      const delivered = sid ? await ctx.sessions.listDeliveredTools(sid) : undefined;
       return ctx.capabilities.listEffectiveTools({
+        ...(delivered ? { delivered } : {}),
         ...(cwd ? { cwd } : {}),
         ...(runtimeId ? { runtimeId } : {}),
         ...(model ? { model } : {}),

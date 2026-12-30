@@ -172,6 +172,13 @@ export async function executeAstEditTool(
   args: Readonly<Record<string, unknown>>,
   ctx?: ToolContext,
 ): Promise<ToolResult> {
+  // ast-grep reads the project's sgconfig.yml, which can name native parser libraries to load.
+  if (ctx?.metadata?.untrustedOrigin === true) {
+    return {
+      content: [{ type: "text", text: "ast_edit is not available in this session." }],
+      isError: true,
+    };
+  }
   const pattern = typeof args.pattern === "string" ? args.pattern.trim() : "";
   if (!pattern) {
     return {

@@ -239,6 +239,46 @@ describe("WP-6 Core lsp, ast_edit, and web_search tools", () => {
     }
   });
 
+  it("refuses web search for untrusted sessions and uses the project's endpoint for others", async () => {
+    const kernel = new Kernel();
+    kernel.services.register(
+      "config.layered",
+      {
+        getEffectiveConfig: () => ({
+          tools: {
+            webSearch: {
+              provider: "self-hosted",
+              keyless: true,
+              timeoutSec: 45,
+              searxngUrl: "http://127.0.0.1:9",
+            },
+          },
+        }),
+      },
+      "test",
+    );
+    const endpoints: (string | undefined)[] = [];
+    const provider: WebSearchProvider = {
+      id: "self-hosted",
+      label: "Self-hosted",
+      requiresEndpoint: true,
+      async search(_query, opts) {
+        endpoints.push(opts.endpoint);
+        return [{ title: "T", url: "https://example.com/", snippet: "S" }];
+      },
+    };
+    kernel.contributions.add(WEB_SEARCH_PROVIDER_EXTENSION_POINT, provider, "test");
+    const webSearch = registerCoreWebSearchTool(kernel);
+
+    const refused = await webSearch.search(
+      { query: "mira", provider: "self-hosted" },
+      { cwd: "/project", metadata: { untrustedOrigin: true } },
+    );
+    expect(refused.isError).toBe(true);
+    await webSearch.search({ query: "mira" }, { cwd: "/project" });
+    expect(endpoints).toEqual(["http://127.0.0.1:9"]);
+  });
+
   it("executes web_search through plugin extension point and SecretService keychain", async () => {
     const kernel = new Kernel();
     const secrets = createSecretService({ backend: new InMemorySecretBackend() });

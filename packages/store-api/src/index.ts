@@ -1251,6 +1251,7 @@ export interface DeviceStore {
 
 export type StoredSecretaryProposalKind =
   | "session_create"
+  | "session_supplement"
   | "automation_run"
   | "profile_update";
 
@@ -1269,6 +1270,10 @@ export interface SecretaryProposalRecord {
   readonly payload: Readonly<Record<string, unknown>>;
   readonly status: StoredSecretaryProposalStatus;
   readonly originSessionId?: string;
+  /** Optional dedupe key for external-intake proposals (unique when set). */
+  readonly externalDedupeKey?: string;
+  /** Optional submitter key (`<channelId>:<peerId>:<senderKey>`) for quota counting. */
+  readonly externalSubmitterKey?: string;
   readonly createdAt: number;
   readonly decidedAt?: number;
   readonly result?: Readonly<Record<string, unknown>>;
@@ -1345,6 +1350,22 @@ export interface SecretaryStore {
     readonly status?: StoredSecretaryProposalStatus;
     readonly limit?: number;
   }): Promise<readonly SecretaryProposalRecord[]>;
+  /** Optional exact lookup by external-intake dedupe key (not bounded by `listProposals` limit). */
+  getProposalByDedupeKey?(
+    dedupeKey: string,
+  ): Promise<SecretaryProposalRecord | undefined>;
+  /** Optional exact counts for an external-intake submitter (not bounded by `listProposals` limit). */
+  countProposalsBySubmitter?(
+    submitterKey: string,
+    options?: {
+      readonly status?: StoredSecretaryProposalStatus;
+      readonly sinceCreatedAt?: number;
+    },
+  ): Promise<number>;
+  /** Optional lookup of the latest proposal whose `result.sessionId` matches `sessionId`. */
+  getProposalByResultSessionId?(
+    sessionId: string,
+  ): Promise<SecretaryProposalRecord | undefined>;
   /**
    * Atomically transitions a proposal from `expectedStatus` to `nextStatus`.
    * Returns `true` strictly when one row matched and transitioned (`changes === 1`).

@@ -15,6 +15,7 @@ import {
 import { defaultOutputSpillStore } from "./spill-store.ts";
 import { killProcessGroup } from "../process-tree.ts";
 import { shellSpecForKernel } from "../shell.ts";
+import { refuseUntrustedTool } from "./untrusted-tools.ts";
 
 export const CORE_EVAL_TOOL_PROVIDER_ID = "mira.core.eval";
 export const DEFAULT_EVAL_TIMEOUT_SEC = 60;
@@ -874,6 +875,7 @@ export class EvalKernelManager {
     args: Readonly<Record<string, unknown>>,
     ctx?: ToolContext,
   ): Promise<ToolResult> {
+    if (ctx?.metadata?.untrustedOrigin === true) return refuseUntrustedTool("eval");
     const code = typeof args.code === "string" ? args.code : "";
     if (!code.trim()) {
       return {

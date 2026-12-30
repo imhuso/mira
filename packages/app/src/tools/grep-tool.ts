@@ -5,6 +5,10 @@ import { promisify } from "node:util";
 import type { Kernel } from "@mira/kernel";
 import type { ToolContext, ToolDefinition, ToolResult } from "@mira/tool-api";
 import { defaultSessionFileLedger } from "./file-ledger.ts";
+import {
+  isGlobPatternConfinedForUntrusted,
+  isReadPathConfinedToWorktree,
+} from "../secretary/external-intake-guard.ts";
 import { computeContentTag, formatHashLine } from "./hashline.ts";
 import { parseInternalUrl, readVirtualUrlText } from "./internal-url.ts";
 import { defaultWorkspaceFileIndex } from "./workspace-index.ts";
@@ -183,7 +187,25 @@ export async function executeGrepTool(
   const virtualTargets: string[] = [];
   const fsTargets: string[] = [];
 
+  if (ctx?.metadata?.untrustedOrigin === true) {
+    if (globs.some((g) => !isGlobPatternConfinedForUntrusted(g))) {
+      return {
+        content: [{ type: "text", text: "Grep glob pattern escapes this session's worktree." }],
+        isError: true,
+      };
+    }
+  }
+
   for (const p of requestedPaths) {
+    if (ctx?.metadata?.untrustedOrigin === true) {
+      const preCheck = isReadPathConfinedToWorktree(baseDir, p);
+      if (!preCheck.ok) {
+        return {
+          content: [{ type: "text", text: preCheck.reason }],
+          isError: true,
+        };
+      }
+    }
     const parsedUrl = parseInternalUrl(p);
     if (parsedUrl && parsedUrl.scheme !== "local") {
       virtualTargets.push(p);
@@ -202,6 +224,15 @@ export async function executeGrepTool(
       (resolved.kind === "exact" || resolved.kind === "unique-suffix") &&
       resolved.absPath
     ) {
+      if (ctx?.metadata?.untrustedOrigin === true) {
+        const confined = isReadPathConfinedToWorktree(baseDir, resolved.absPath);
+        if (!confined.ok) {
+          return {
+            content: [{ type: "text", text: confined.reason }],
+            isError: true,
+          };
+        }
+      }
       fsTargets.push(resolved.absPath);
     } else {
       return {
@@ -264,6 +295,7 @@ export async function executeGrepTool(
       "--color=never",
       "--with-filename",
     ];
+    if (ctx?.metadata?.untrustedOrigin === true) rgArgs.push("--no-config");
     if (ignoreCase) rgArgs.push("-i");
     if (literal) rgArgs.push("-F");
     if (multiline) rgArgs.push("-U", "--multiline-dotall");

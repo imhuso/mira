@@ -40,6 +40,46 @@ export class InMemorySecretaryStore implements SecretaryStore {
       .slice(0, limit);
   }
 
+  async getProposalByDedupeKey(
+    dedupeKey: string,
+  ): Promise<SecretaryProposalRecord | undefined> {
+    if (!dedupeKey) return undefined;
+    for (const p of this.proposals.values()) {
+      if (p.externalDedupeKey === dedupeKey) return p;
+    }
+    return undefined;
+  }
+
+  async countProposalsBySubmitter(
+    submitterKey: string,
+    options?: {
+      readonly status?: StoredSecretaryProposalStatus;
+      readonly sinceCreatedAt?: number;
+    },
+  ): Promise<number> {
+    if (!submitterKey) return 0;
+    let count = 0;
+    for (const p of this.proposals.values()) {
+      if (p.externalSubmitterKey !== submitterKey) continue;
+      if (options?.status && p.status !== options.status) continue;
+      if (options?.sinceCreatedAt !== undefined && p.createdAt < options.sinceCreatedAt) {
+        continue;
+      }
+      count += 1;
+    }
+    return count;
+  }
+
+  async getProposalByResultSessionId(
+    sessionId: string,
+  ): Promise<SecretaryProposalRecord | undefined> {
+    if (!sessionId) return undefined;
+    const matches = [...this.proposals.values()]
+      .filter((p) => p.result && p.result.sessionId === sessionId)
+      .sort((a, b) => b.createdAt - a.createdAt);
+    return matches[0];
+  }
+
   async transitionProposalStatus(
     id: string,
     expectedStatus: StoredSecretaryProposalStatus,

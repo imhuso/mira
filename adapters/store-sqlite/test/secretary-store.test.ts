@@ -164,4 +164,224 @@ describe("SqliteSecretaryStore", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("migrates legacy secretary_proposals tables additively and enforces request dedupe and submitter counts", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-sec-migrate-"));
+    const dbFile = path.join(tmpDir, "state.sqlite");
+
+    try {
+      const { createRequire } = await import("node:module");
+      const req = createRequire(import.meta.url);
+      const Database =
+        "Bun" in globalThis
+          ? (req("bun:sqlite") as {
+              Database: new (p: string) => { exec(sql: string): void; close(): void };
+            }).Database
+          : (req("node:sqlite") as {
+              DatabaseSync: new (p: string) => { exec(sql: string): void; close(): void };
+            }).DatabaseSync;
+      const legacy = new Database(dbFile);
+      legacy.exec(`
+        CREATE TABLE secretary_proposals (
+          id TEXT PRIMARY KEY,
+          secretary_id TEXT NOT NULL DEFAULT 'default',
+          kind TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          status TEXT NOT NULL,
+          origin_session_id TEXT,
+          created_at INTEGER NOT NULL,
+          decided_at INTEGER,
+          result_json TEXT
+        );
+        INSERT INTO secretary_proposals (
+          id, secretary_id, kind, payload_json, status, created_at
+        ) VALUES (
+          'sprop_legacy', 'default', 'session_create', '{"projectId":"p1","prompt":"hi"}', 'pending', 100
+        );
+      `);
+      legacy.close();
+
+      const store = createSqliteStore({ filename: dbFile });
+      const sec = store.secretary;
+
+      const oldRow = await sec.getProposal("sprop_legacy");
+      expect(oldRow?.id).toBe("sprop_legacy");
+      expect(oldRow?.externalDedupeKey).toBeUndefined();
+
+      await sec.insertProposal({
+        id: "sprop_ext_1",
+        secretaryId: "default",
+        kind: "session_create",
+        payload: {
+          projectId: "p1",
+          externalIntake: true,
+          externalOrigin: {
+            channelId: "ext-bot",
+            peerId: "-1001",
+            messageId: "42",
+            senderKey: "user:7",
+            originalText: "add dark mode",
+          },
+        },
+        status: "pending",
+        externalDedupeKey: "ext-bot:-1001:42",
+        externalSubmitterKey: "ext-bot:-1001:user:7",
+        createdAt: 1000,
+      });
+
+      await expect(
+        sec.insertProposal({
+          id: "sprop_ext_dup",
+          secretaryId: "default",
+          kind: "session_create",
+          payload: { projectId: "p1" },
+          status: "pending",
+          externalDedupeKey: "ext-bot:-1001:42",
+          externalSubmitterKey: "ext-bot:-1001:user:7",
+          createdAt: 1001,
+        }),
+      ).rejects.toThrow(/UNIQUE constraint/i);
+
+      await sec.transitionProposalStatus("sprop_ext_1", "pending", "completed", {
+        decidedAt: 1200,
+        result: { ok: true, sessionId: "sess_abc" },
+      });
+
+      await sec.insertProposal({
+        id: "sprop_ext_2",
+        secretaryId: "default",
+        kind: "session_create",
+        payload: { projectId: "p1" },
+        status: "pending",
+        externalDedupeKey: "ext-bot:-1001:43",
+        externalSubmitterKey: "ext-bot:-1001:user:7",
+        createdAt: 2000,
+      });
+
+      expect((await sec.getProposalByDedupeKey?.("ext-bot:-1001:42"))?.id).toBe(
+        "sprop_ext_1",
+      );
+      expect((await sec.getProposalByResultSessionId?.("sess_abc"))?.id).toBe(
+        "sprop_ext_1",
+      );
+      expect(
+        await sec.countProposalsBySubmitter?.("ext-bot:-1001:user:7", {
+          status: "pending",
+        }),
+      ).toBe(1);
+      expect(
+        await sec.countProposalsBySubmitter?.("ext-bot:-1001:user:7", {
+          sinceCreatedAt: 500,
+        }),
+      ).toBe(2);
+      expect(
+        await sec.countProposalsBySubmitter?.("ext-bot:-1001:user:7", {
+          sinceCreatedAt: 1500,
+        }),
+      ).toBe(1);
+
+      await store.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("repairs a latest-version (user_version = 25) database missing external_dedupe_key and external_submitter_key while preserving old proposals", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-sec-repair-v25-"));
+    const dbFile = path.join(tmpDir, "state.sqlite");
+
+    try {
+      const { createRequire } = await import("node:module");
+      const req = createRequire(import.meta.url);
+      const Database =
+        "Bun" in globalThis
+          ? (req("bun:sqlite") as {
+              Database: new (p: string) => {
+                exec(sql: string): void;
+                prepare(sql: string): { all(): Array<Record<string, unknown>> };
+                close(): void;
+              };
+            }).Database
+          : (req("node:sqlite") as {
+              DatabaseSync: new (p: string) => {
+                exec(sql: string): void;
+                prepare(sql: string): { all(): Array<Record<string, unknown>> };
+                close(): void;
+              };
+            }).DatabaseSync;
+
+      const latestMissing = new Database(dbFile);
+      latestMissing.exec(`
+        PRAGMA user_version = 25;
+        CREATE TABLE secretary_proposals (
+          id TEXT PRIMARY KEY,
+          secretary_id TEXT NOT NULL DEFAULT 'default',
+          kind TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          status TEXT NOT NULL,
+          origin_session_id TEXT,
+          created_at INTEGER NOT NULL,
+          decided_at INTEGER,
+          result_json TEXT
+        );
+        INSERT INTO secretary_proposals (
+          id, secretary_id, kind, payload_json, status, created_at
+        ) VALUES (
+          'sprop_v25_old', 'default', 'session_create', '{"projectId":"p1","prompt":"keep me"}', 'pending', 500
+        );
+      `);
+      latestMissing.close();
+
+      const store = createSqliteStore({ filename: dbFile });
+      const oldRow = await store.secretary.getProposal("sprop_v25_old");
+      expect(oldRow?.id).toBe("sprop_v25_old");
+      expect(oldRow?.payload).toEqual({ projectId: "p1", prompt: "keep me" });
+      expect(oldRow?.externalDedupeKey).toBeUndefined();
+      expect(oldRow?.externalSubmitterKey).toBeUndefined();
+
+      await store.secretary.insertProposal({
+        id: "sprop_v25_new",
+        secretaryId: "default",
+        kind: "session_create",
+        payload: { projectId: "p1" },
+        status: "pending",
+        externalDedupeKey: "ext-bot:-1001:99",
+        externalSubmitterKey: "ext-bot:-1001:user:9",
+        createdAt: 600,
+      });
+      await expect(
+        store.secretary.insertProposal({
+          id: "sprop_v25_dup",
+          secretaryId: "default",
+          kind: "session_create",
+          payload: { projectId: "p1" },
+          status: "pending",
+          externalDedupeKey: "ext-bot:-1001:99",
+          externalSubmitterKey: "ext-bot:-1001:user:9",
+          createdAt: 601,
+        }),
+      ).rejects.toThrow(/UNIQUE constraint/i);
+      await store.close();
+
+      const inspect = new Database(dbFile);
+      const cols = inspect
+        .prepare("PRAGMA table_info(secretary_proposals)")
+        .all()
+        .map((c) => String(c.name));
+      const indexes = inspect
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'secretary_proposals'",
+        )
+        .all()
+        .map((r) => String(r.name));
+      inspect.close();
+
+      expect(cols).toContain("external_dedupe_key");
+      expect(cols).toContain("external_submitter_key");
+      expect(indexes).toContain("idx_secretary_proposals_external_dedupe");
+      expect(indexes).toContain("idx_secretary_proposals_external_submitter");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

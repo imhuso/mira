@@ -1036,6 +1036,102 @@ interface ActiveExecLeaseEntry {
   readonly isDaemon: boolean;
 }
 
+const AGY_UNTRUSTED_READ_PATH_KEYS = [
+  "Path",
+  "path",
+  "TargetFile",
+  "targetFile",
+  "filePath",
+  "file_path",
+  "SearchPath",
+  "searchPath",
+  "search_path",
+  "SearchDirectory",
+  "searchDirectory",
+  "search_dir",
+  "DirectoryPath",
+  "directoryPath",
+  "directory",
+  "dir",
+  "TargetDirectory",
+  "targetDirectory",
+  "cwd",
+  "root",
+  "url",
+  "Url",
+  "uri",
+  "Uri",
+] as const;
+
+function isAgySensitiveRelativePath(relReal: string, base: string): boolean {
+  const segs = relReal.split(path.sep);
+  if (
+    segs.includes(".git") ||
+    segs.includes(".ssh") ||
+    segs.includes(".aws") ||
+    segs.includes(".gnupg")
+  ) {
+    return true;
+  }
+  const lower = base.toLowerCase();
+  if (
+    lower === ".env" ||
+    lower.startsWith(".env.") ||
+    lower === ".npmrc" ||
+    lower === ".netrc" ||
+    lower === ".git-credentials" ||
+    lower === "credentials.json" ||
+    lower === "id_rsa" ||
+    lower === "id_ed25519" ||
+    lower === "id_ecdsa" ||
+    lower === "id_dsa" ||
+    lower.startsWith("id_rsa.") ||
+    lower.startsWith("id_ed25519.") ||
+    lower.endsWith(".pem") ||
+    lower.endsWith(".key") ||
+    lower.endsWith(".p12") ||
+    lower.endsWith(".pfx")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isAgyReadPathConfinedToRoot(
+  rootDir: string,
+  rawTarget: string,
+): boolean {
+  const trimmed = rawTarget.trim();
+  if (!trimmed || trimmed.includes("\0")) return false;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return false;
+  if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return false;
+  }
+  const lexicalRoot = path.resolve(rootDir);
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(lexicalRoot);
+  } catch {
+    return false;
+  }
+  const lexicalTarget = path.resolve(lexicalRoot, trimmed);
+  const relLex = path.relative(lexicalRoot, lexicalTarget);
+  const relRealBase = path.relative(realRoot, lexicalTarget);
+  const lexOk = !relLex.startsWith("..") && !path.isAbsolute(relLex);
+  const realBaseOk = !relRealBase.startsWith("..") && !path.isAbsolute(relRealBase);
+  if (!lexOk && !realBaseOk) return false;
+  let realTarget: string;
+  try {
+    realTarget = fs.realpathSync(lexicalTarget);
+  } catch {
+    return false;
+  }
+  const relReal = path.relative(realRoot, realTarget);
+  if (relReal.startsWith("..") || path.isAbsolute(relReal)) return false;
+  if (isAgySensitiveRelativePath(relReal, path.basename(realTarget))) return false;
+  return true;
+}
+
 class AgyRuntimeSession implements RuntimeSession {
   readonly ref: SessionRef;
   private readonly runtime: AgyRuntime;
@@ -1043,6 +1139,7 @@ class AgyRuntimeSession implements RuntimeSession {
   private readonly mcpServers: readonly RuntimeMcpServerSpec[];
   private permissionMode: PermissionMode;
   private readonly readOnly: boolean;
+  private readonly untrustedOrigin: boolean;
   private allowedWriteRoots: readonly string[];
   private readonly evaluateToolPermission?: ToolPermissionEvaluator;
   private readonly acquireExecSlot?: ExecSlotAcquirer;
@@ -1073,6 +1170,7 @@ class AgyRuntimeSession implements RuntimeSession {
       readonly mcpServers?: readonly RuntimeMcpServerSpec[];
       readonly permissionMode?: PermissionMode;
       readonly readOnly?: boolean;
+      readonly untrustedOrigin?: boolean;
       readonly allowedWriteRoots?: readonly string[];
       readonly evaluateToolPermission?: ToolPermissionEvaluator;
       readonly acquireExecSlot?: ExecSlotAcquirer;
@@ -1083,6 +1181,7 @@ class AgyRuntimeSession implements RuntimeSession {
     this.mcpServers = opts.mcpServers ?? [];
     this.permissionMode = opts.permissionMode ?? "default";
     this.readOnly = opts.readOnly === true;
+    this.untrustedOrigin = opts.untrustedOrigin === true;
     this.allowedWriteRoots = opts.allowedWriteRoots ?? [];
     this.evaluateToolPermission = opts.evaluateToolPermission;
     this.acquireExecSlot = opts.acquireExecSlot;
@@ -1598,6 +1697,45 @@ class AgyRuntimeSession implements RuntimeSession {
       !hasArgPath && locationPaths.length > 0
         ? { ...args, paths: locationPaths }
         : args;
+    if (this.untrustedOrigin && toolClass === "read-only") {
+      const candidatePaths: string[] = [];
+      for (const key of AGY_UNTRUSTED_READ_PATH_KEYS) {
+        const val = args[key];
+        if (typeof val === "string" && val.trim().length > 0) {
+          candidatePaths.push(val.trim());
+        }
+      }
+      for (const listKey of ["paths", "Paths"] as const) {
+        const list = args[listKey];
+        if (Array.isArray(list)) {
+          for (const item of list) {
+            if (typeof item === "string" && item.trim().length > 0) {
+              candidatePaths.push(item.trim());
+            }
+          }
+        }
+      }
+      for (const locPath of locationPaths) {
+        candidatePaths.push(locPath);
+      }
+      if (
+        candidatePaths.length === 0 ||
+        candidatePaths.some((p) => !isAgyReadPathConfinedToRoot(this.cwd, p))
+      ) {
+        if (toolCall?.toolCallId) {
+          this.policyDeniedReasons.set(
+            toolCall.toolCallId,
+            `Blocked by Mira untrusted-origin policy: "${rawName}" may only read files inside this session's worktree.`,
+          );
+        }
+        return {
+          outcome: {
+            outcome: "selected",
+            optionId: pickPermissionOptionId(params.options, false),
+          },
+        };
+      }
+    }
     const preparing = this.evaluateToolPermission?.prepare?.(evalInput);
     if (preparing) await preparing;
     const needsApproval = this.evaluateToolPermission
@@ -2545,15 +2683,18 @@ export class AgyRuntime implements AgentRuntime {
       opts.mcpServers?.some((s) => s.name === MIRA_TOOLS_SERVER_NAME),
     );
     const readOnly = opts.metadata?.readOnly === true;
+    const untrustedOrigin = opts.metadata?.untrustedOrigin === true;
     const appendPrompt = buildAgySystemPromptAppend(
       opts.systemPrompt,
       hasMiraTools,
       readOnly,
     );
-    const additionalDirectories = normalizeAdditionalDirectories(
-      opts.cwd,
-      opts.allowedWriteRoots,
-    );
+    const additionalDirectories = untrustedOrigin
+      ? []
+      : normalizeAdditionalDirectories(
+          opts.cwd,
+          opts.allowedWriteRoots,
+        );
 
     const created = await client.request<AcpSessionNewResult>("session/new", {
       cwd: opts.cwd,
@@ -2592,6 +2733,7 @@ export class AgyRuntime implements AgentRuntime {
       mcpServers: opts.mcpServers,
       permissionMode: opts.permissionMode,
       readOnly,
+      untrustedOrigin,
       allowedWriteRoots: opts.allowedWriteRoots,
       evaluateToolPermission: opts.evaluateToolPermission,
       acquireExecSlot: opts.acquireExecSlot,
@@ -2619,18 +2761,20 @@ export class AgyRuntime implements AgentRuntime {
     const client = await this.ensureConnected();
     const cwd = opts?.cwd ?? ref.cwd ?? process.cwd();
     const mcpServers = toAcpMcpServers(opts?.mcpServers);
-    const additionalDirectories = normalizeAdditionalDirectories(
-      cwd,
-      opts?.allowedWriteRoots,
-    );
+    const readOnly = opts?.metadata?.readOnly === true;
+    const untrustedOrigin = opts?.metadata?.untrustedOrigin === true;
+    const additionalDirectories = untrustedOrigin
+      ? []
+      : normalizeAdditionalDirectories(
+          cwd,
+          opts?.allowedWriteRoots,
+        );
     const payload = {
       sessionId: ref.sessionId,
       cwd,
       mcpServers,
       ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
     };
-
-    const readOnly = opts?.metadata?.readOnly === true;
     this.syncReadOnlySessionMarker(ref.sessionId, readOnly);
 
     try {
@@ -2649,6 +2793,7 @@ export class AgyRuntime implements AgentRuntime {
       mcpServers: opts?.mcpServers,
       permissionMode: opts?.permissionMode,
       readOnly,
+      untrustedOrigin,
       allowedWriteRoots: opts?.allowedWriteRoots,
       evaluateToolPermission: opts?.evaluateToolPermission,
       acquireExecSlot: opts?.acquireExecSlot,

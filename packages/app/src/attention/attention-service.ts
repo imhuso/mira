@@ -326,6 +326,8 @@ function itemFingerprint(item: AttentionItem): string {
     title: item.title,
     summary: item.summary,
     detail: item.detail,
+    needsDecision: item.needsDecision,
+    card: item.card,
     riskLevel: item.riskLevel,
     actions: item.actions.map((a) => ({
       id: a.id,

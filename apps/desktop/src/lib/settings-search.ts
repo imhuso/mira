@@ -1331,7 +1331,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     tab: "remote",
     sectionKey: "settings.remote.imSection",
     labelKey: "settings.remote.imSection",
-    keywords: ["telegram", "wechat", "weixin", "bot", "qr", "im", "chat", "微信", "扫码绑定", "远程控制", "私聊"],
+    keywords: ["telegram", "wechat", "weixin", "bot", "qr", "im", "chat", "微信", "扫码绑定", "远程控制", "私聊", "群聊", "group"],
   },
   {
     id: "remoteControl.approval",
