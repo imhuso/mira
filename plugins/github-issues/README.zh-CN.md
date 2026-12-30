@@ -39,7 +39,7 @@
 - **maxActiveClaimsPerSession**：单个会话同时持有的进行中认领上限（默认 `0` 不限）。
 - **claimBudgetMinutes**：单个 Issue 认领的时间预算（分钟，默认 `0` 不限；开启认领守卫时，超出预算后继续派发会提示拆分或确认）。
 - **enforceClaimGuard**：开启认领守卫拦截。派发执行子智能体或运行 `gh pr create / merge` 之前，自动核对关联 Issue 的认领归属和时间预算（默认关闭；派发子智能体时，引用到的未认领 Issue 如果已关闭（`state=closed`）会自动跳过，查询失败时仍按安全策略拦截）。
-- **checkBlockedDependencies**：远程认领和开工前，自动核对 GitHub 原生 `blockedBy` 依赖中是否有未关闭的（默认开启）。
+- **checkBlockedDependencies**：远程认领和开工前，自动核对正文声明与分页后的 GitHub 原生 `blockedBy` 的并集依赖中是否有未关闭的（默认开启）。详情读取、认领、开工检查和流程依赖条件共用同一个解析器；认领、开工检查与 `fresh` 流程判定始终实时查询 GitHub。自动化候选筛选目前仅检查正文引用（`issue.blockedBy`），但 `issue.start` 会在真正开工前执行完整的实时校验。关联 PR 已合并时在上述解析路径上统一按已完成处理。
 - **skipParentIssues**：还有未关闭 GitHub 原生子 Issue（`subIssuesSummary` 未全部完成）的父级 Issue 不会自动开工：自动化、智能开工和批量自动挑选都会跳过（跳过原因 `parent_issue`，并写明子 Issue 数量）；手动 `mira github start` 默认拒绝，只有显式传 `--ignore-parent "<原因>"` 才放行；子 Issue 全部关闭后恢复正常（默认开启）。
 - **requiredCommentHeading**：开工前 Issue 评论（或正文）中必须有的 Markdown 标题文字，如「设计说明」，只认可信作者。没有的 Issue 会跳过（原因 `missing_required_comment`）；评论读取失败时也不开工（默认留空，不检查）。
 - **requiredCommentPrompt**：缺少该评论时的处理说明。自动驾驶按这段说明为每个 Issue 派一次只读分诊会话，每个项目同时最多两个，评论补上后自动开工（默认留空，只跳过）。
@@ -103,6 +103,11 @@
 通过 App 发布的评论、PR 和提交显示为 `<App 名称>[bot]`。要改名称、头像或仓库范围，点「管理」到 GitHub 上修改；「断开连接」会删除本机保存的 App 密钥并改回个人登录，GitHub 上的 App 需要你自己删除。也可以在命令行连接：`mira github app connect --name <名称>`。
 
 App 默认申请 Issues、Pull requests、Contents 的读写权限，以及 Metadata、Commit statuses、Checks 的只读权限；Commit statuses 只读权限用于读取提交的 CI 状态。如果你在此功能上线前就连接过 App，请到该 App 的设置里把 **Commit statuses** 设为 **Read-only** 并保存，然后在打开的页面或重新安装时接受新权限，否则相关仓库的 CI 状态会读取失败。
+
+## 流程触发器与安全护栏覆盖项
+
+- 提供触发器 **`pullRequest.merged`**（可选参数：`number`），发生键为 `<owner/repo>#<number>`，在检测到合并时实时发出，并由 `task-flow` 扫描最近合并的 Pull Request 恢复。
+- `github.start` 声明了 `safeguardOverrides`（`ignoreBlocked`、`ignoreParent`、`takeover`、`forceClaim`、`allowOverlap`、`fromTriage`），自动化规则不能绕过这些检查。
 
 ## 智能体内置工具
 

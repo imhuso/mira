@@ -16,6 +16,15 @@
 
 在自动化的**监听源**中选择**需求**，只会挑出待开工、无人认领且没有未完成依赖的需求，交给**需求开工**动作。可以只处理带指定标签的需求。
 
+## 流程触发器、条件与命令
+
+启用可选的 `task-flow` 插件后：
+
+- 提供触发器 **`issue.completed`**（可选参数：`issue`、`provider`），忽略以 `not_planned`（不计划处理）关闭的需求。实时检测和恢复扫描使用相同的发生键；重新打开并再次完成后会生成新键。
+- 提供条件 **`issue.dependenciesDone`**（参数：`issue`，可选 `provider`）。所有依赖均已完成时满足；有未完成或状态未知的依赖时继续等待；依赖被标为 `not_planned`、未完成且关联 PR 未合并即关闭，或存在依赖环时阻塞；目标需求已完成时返回未满足（丢弃本次触发）。
+- 仅在 `flow` 服务可用时注册 **`issue.startWhenReady`** 和 **`issue.waiting`**。`issue.startWhenReady` 创建一条等待规则，等待期间不认领、不创建 worktree、不启动会话；对同一需求重复请求会返回已有活跃规则。
+- `issue.start` 声明了 `safeguardOverrides`（`ignoreBlocked`、`ignoreParent`、`takeover`、`forceClaim`、`allowOverlap`、`fromTriage`），自动化规则不能绕过这些检查。
+
 ## 设置
 
 | 设置 | 说明 | 默认值 |

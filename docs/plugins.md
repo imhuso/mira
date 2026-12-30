@@ -117,11 +117,12 @@ Everything you register is removed when the plugin stops or fails. Plugins do no
 | `memory.provider` | A long-term memory backend |
 | `issue.provider` | An issue source for the issue board |
 | `tool` | Tools for agents |
-| `command` | Commands for the `mira` CLI and the command palette. Set `destructive: true` when the effect is hard to undo, or when the command lowers protection or widens access, and the palette asks before running it |
+| `command` | Commands for the `mira` CLI and the command palette. Set `destructive: true` when the effect is hard to undo, or when the command lowers protection or widens access, and the palette asks before running it. Set `safeguardOverrides` to list input fields that bypass a safeguard so rule engines reject them |
 | `hook` | Checks around sessions and tool calls; hooks time out after 250 ms and fail open by default |
 | `role` | An agent role |
 | `skill.source`, `context.source`, `mcp.source` | Skills, project instructions and MCP servers |
 | `automation.source` | A source of items for automations |
+| `flow.trigger`, `flow.condition` | Triggers and preconditions for deterministic task-flow rules (actions are `command`s with `automationAction: true`) |
 | `change.check` | An extra check in the change risk gate |
 | `privacy.detector` | A detector for outgoing sensitive data |
 | `storage.area` | A storage usage and safe cleanup area (reports size, preview items/kept reasons, and cleanup via guarded `StorageFs`) |
@@ -136,7 +137,7 @@ The types are in `packages/*-api`.
 
 ### Application services
 
-Add `"app"` to `requires`, then call `ctx.service("app").forPlugin(id)` to reach sessions, workspaces, storage, keychain secrets, scheduled jobs (`every`), notifications and one-off model calls. Send status messages with `app.notify(...)` so that the user's notification settings apply.
+Add `"app"` to `requires`, then call `ctx.service("app").forPlugin(id)` to reach sessions, workspaces, storage, keychain secrets, scheduled jobs (`every`), notifications and one-off model calls. Use `app.commands.dispatch(id, input)` when invoking a command that must go through normal router checks instead of calling its handler directly. Send status messages with `app.notify(...)` so that the user's notification settings apply.
 
 ### Channel takeover (`channel.intake`)
 

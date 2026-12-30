@@ -4,6 +4,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import {
+  resolveGithubDependencies,
+  type GithubDependencyCachedIssue,
+  type ResolveGithubDependenciesResult,
+} from "./dependencies.ts";
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
@@ -263,6 +268,11 @@ export interface GithubClaimEngineOptions {
   readonly buildHeaders: () => Record<string, string>;
   readonly storage: ClaimStorageAdapter;
   readonly getSession?: (sessionId: string) => SessionLineageNode | undefined;
+  readonly resolveLinkedPrState?: (
+    repo: ParsedRepo,
+    issueNumber: number,
+    cached: GithubDependencyCachedIssue | undefined,
+  ) => Promise<"open" | "draft" | "merged" | "closed" | undefined>;
   readonly cacheTtlMs?: number;
   readonly t?: PluginTranslator;
 }
@@ -270,6 +280,7 @@ export interface GithubClaimEngineOptions {
 const LOCAL_CLAIMS_STORAGE_PREFIX = "localClaims:";
 const REMOTE_TOKENS_STORAGE_PREFIX = "claimTokens:";
 const DEFAULT_CACHE_TTL_MS = 10_000;
+const DEFAULT_DEPENDENCY_CACHE_TTL_MS = 60_000;
 const GIT_ZERO_OID = "0000000000000000000000000000000000000000";
 
 function normalizeBaseUrl(raw: string): string {
@@ -718,6 +729,7 @@ export class GithubClaimEngine {
   private readonly buildHeaders: () => Record<string, string>;
   private readonly storage: ClaimStorageAdapter;
   private readonly getSession?: (sessionId: string) => SessionLineageNode | undefined;
+  private readonly resolveLinkedPrState?: GithubClaimEngineOptions["resolveLinkedPrState"];
   private readonly cacheTtlMs: number;
   private readonly t: PluginTranslator;
 
@@ -742,6 +754,14 @@ export class GithubClaimEngine {
     string,
     { readonly message: string; readonly kind: "commit" | "tag" }
   >();
+  private readonly dependencyCache = new Map<
+    string,
+    { readonly at: number; readonly result: ResolveGithubDependenciesResult }
+  >();
+  private readonly dependencyInFlight = new Map<
+    string,
+    Promise<ResolveGithubDependenciesResult>
+  >();
   private readonly storageLocks = new Map<string, Promise<unknown>>();
 
   constructor(options: GithubClaimEngineOptions) {
@@ -756,6 +776,7 @@ export class GithubClaimEngine {
     this.buildHeaders = options.buildHeaders;
     this.storage = options.storage;
     this.getSession = options.getSession;
+    this.resolveLinkedPrState = options.resolveLinkedPrState;
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     this.t = options.t ?? defaultTranslate;
   }
@@ -780,6 +801,7 @@ export class GithubClaimEngine {
     if (!repoSlug) {
       this.singleClaimCache.clear();
       this.repoClaimsCache.clear();
+      this.dependencyCache.clear();
       return;
     }
     const keySlug = repoSlug.toLowerCase();
@@ -790,10 +812,20 @@ export class GithubClaimEngine {
           this.singleClaimCache.delete(k);
         }
       }
+      for (const k of this.dependencyCache.keys()) {
+        if (k.startsWith(`${keySlug}#${issueNumber}:`)) {
+          this.dependencyCache.delete(k);
+        }
+      }
     } else {
       for (const k of this.singleClaimCache.keys()) {
         if (k.startsWith(`${keySlug}#`)) {
           this.singleClaimCache.delete(k);
+        }
+      }
+      for (const k of this.dependencyCache.keys()) {
+        if (k.startsWith(`${keySlug}#`)) {
+          this.dependencyCache.delete(k);
         }
       }
     }
@@ -1252,72 +1284,92 @@ export class GithubClaimEngine {
     return { ok: true, claims: out };
   }
 
+  async resolveDependencies(
+    repo: ParsedRepo,
+    issueNumber: number,
+    options?: {
+      readonly body?: string;
+      readonly cachedIssues?: readonly GithubDependencyCachedIssue[];
+      readonly fresh?: boolean;
+      readonly signal?: AbortSignal;
+      readonly resolveLinkedPrState?: (
+        issueNumber: number,
+        cached: GithubDependencyCachedIssue | undefined,
+      ) => Promise<"open" | "draft" | "merged" | "closed" | undefined>;
+    },
+  ): Promise<ResolveGithubDependenciesResult> {
+    const effectiveResolveLinkedPrState =
+      options?.resolveLinkedPrState ??
+      (this.resolveLinkedPrState
+        ? (depNum: number, cached: GithubDependencyCachedIssue | undefined) =>
+            this.resolveLinkedPrState!(repo, depNum, cached)
+        : undefined);
+    const run = () =>
+      resolveGithubDependencies({
+        repo,
+        issueNumber,
+        ...(options?.body !== undefined ? { body: options.body } : {}),
+        ...(options?.cachedIssues ? { cachedIssues: options.cachedIssues } : {}),
+        getApiBaseUrl: this.getApiBaseUrl,
+        buildHeaders: this.buildHeaders,
+        fetchImpl: this.fetchFn,
+        ...(effectiveResolveLinkedPrState
+          ? { resolveLinkedPrState: effectiveResolveLinkedPrState }
+          : {}),
+        ...(options?.fresh !== undefined ? { fresh: options.fresh } : {}),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+
+    if (options?.fresh) {
+      return run();
+    }
+
+    const bodyKey = options?.body ?? "";
+    const cacheKey = `${repo.slug.toLowerCase()}#${issueNumber}:${bodyKey}`;
+    const cached = this.dependencyCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < DEFAULT_DEPENDENCY_CACHE_TTL_MS) {
+      return cached.result;
+    }
+    const existing = this.dependencyInFlight.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+    const promise = run()
+      .then((result) => {
+        if (result.ok) {
+          this.dependencyCache.set(cacheKey, { at: Date.now(), result });
+        }
+        return result;
+      })
+      .finally(() => {
+        if (this.dependencyInFlight.get(cacheKey) === promise) {
+          this.dependencyInFlight.delete(cacheKey);
+        }
+      });
+    this.dependencyInFlight.set(cacheKey, promise);
+    return promise;
+  }
+
   async fetchOpenBlockers(
     repo: ParsedRepo,
     issueNumber: number,
+    options?: {
+      readonly body?: string;
+    },
   ): Promise<readonly BlockedIssueRef[]> {
-    const apiBase = normalizeBaseUrl(this.getApiBaseUrl());
-    const graphqlUrl = `${apiBase}/graphql`;
-    const query = `query($owner: String!, $repo: String!, $number: Int!) {
-      repository(owner: $owner, name: $repo) {
-        issue(number: $number) {
-          blockedBy(first: 20) {
-            nodes {
-              number
-              title
-              state
-            }
-          }
-        }
+    // Gate decisions must always query live dependency state and never rely on cachedIssues or dependencyCache.
+    const resolved = await this.resolveDependencies(repo, issueNumber, {
+      ...(options?.body !== undefined ? { body: options.body } : {}),
+      fresh: true,
+    });
+    const blockers: BlockedIssueRef[] = [];
+    for (const dep of resolved.dependencies) {
+      // Closed dependencies (including not_planned/duplicate) never block claims or manual starts.
+      if (dep.state === "open") {
+        blockers.push({ number: dep.number, title: dep.title ?? "" });
       }
-    }`;
-    try {
-      const res = await this.fetchFn(graphqlUrl, {
-        method: "POST",
-        headers: {
-          ...this.buildHeaders(),
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          query,
-          variables: {
-            owner: repo.owner,
-            repo: repo.repo,
-            number: issueNumber,
-          },
-        }),
-      });
-      if (!res.ok) return [];
-      const payload = (await res.json()) as {
-        readonly data?: {
-          readonly repository?: {
-            readonly issue?: {
-              readonly blockedBy?: {
-                readonly nodes?: ReadonlyArray<{
-                  readonly number?: number;
-                  readonly title?: string;
-                  readonly state?: string;
-                } | null>;
-              };
-            };
-          };
-        };
-      };
-      const nodes = payload.data?.repository?.issue?.blockedBy?.nodes ?? [];
-      const blockers: BlockedIssueRef[] = [];
-      for (const n of nodes) {
-        if (
-          n &&
-          typeof n.number === "number" &&
-          String(n.state ?? "").toUpperCase() === "OPEN"
-        ) {
-          blockers.push({ number: n.number, title: n.title ?? "" });
-        }
-      }
-      return blockers;
-    } catch {
-      return [];
     }
+    return blockers;
   }
 
   /**

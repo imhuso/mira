@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const GITHUB_TOKEN_SECRET_ID = "github-issues:token";
+import { FLOW_TRIGGER_POINT } from "@mira/flow-api";
 import {
   ISSUE_PROVIDER_POINT,
   type IssueClaimWriteInput,
@@ -31,6 +32,8 @@ import {
   githubIssueKey,
   parseGithubIssueKey,
 } from "./provider.ts";
+import { isNonCompletedGithubCloseReason } from "./dependencies.ts";
+import { createPullRequestMergedHub } from "./pr-trigger.ts";
 import { GITHUB_ISSUE_PROMPT_LOCALES } from "./locales.ts";
 import {
   AUTOMATION_SOURCE_CONTRIBUTION_POINT,
@@ -515,6 +518,7 @@ export interface SyncedGithubPullRequest {
   readonly title?: string;
   readonly state: SessionPullRequestState;
   readonly branch?: string;
+  readonly mergedAt?: string;
   readonly updatedAt: number;
 }
 
@@ -523,6 +527,10 @@ export interface SyncedGithubIssue {
   readonly title: string;
   readonly body: string;
   readonly state: "open" | "closed";
+  readonly stateReason?: string;
+  readonly closedAt?: string;
+  readonly completedAt?: string;
+  readonly completionKey?: string;
   readonly url: string;
   readonly author: string;
   readonly authorAssociation?: string;
@@ -609,6 +617,8 @@ interface GithubApiIssueResponse {
   readonly title: string;
   readonly body?: string | null;
   readonly state?: string;
+  readonly state_reason?: string | null;
+  readonly closed_at?: string | null;
   readonly html_url: string;
   readonly created_at?: string;
   readonly updated_at?: string;
@@ -627,6 +637,73 @@ interface GithubApiCommentResponse {
   readonly created_at?: string;
   readonly author_association?: string;
   readonly user?: { readonly login?: string } | null;
+}
+
+export function isReopenTransition(
+  prev: Pick<SyncedGithubIssue, "state" | "workStatus" | "stateReason"> | undefined,
+  remoteState: "open" | "closed",
+  remoteStateReason: string | undefined,
+): boolean {
+  if (remoteState !== "open" || !prev) return false;
+  if (prev.state === "closed") return true;
+  // GitHub keeps state_reason="reopened" for as long as the issue stays open; reset only once.
+  return (
+    prev.workStatus === "done" &&
+    remoteStateReason?.toLowerCase() === "reopened" &&
+    prev.stateReason?.toLowerCase() !== "reopened"
+  );
+}
+
+export function computeCompletionTransition(
+  prev: SyncedGithubIssue | undefined,
+  next: {
+    readonly state: "open" | "closed";
+    readonly stateReason?: string;
+    readonly closedAt?: string;
+    readonly workStatus: IssueWorkStatus;
+    readonly pullRequest?: SyncedGithubPullRequest;
+    readonly updatedAt: string;
+  },
+): { readonly completedAt?: string; readonly completionKey?: string } {
+  const nextNotPlanned =
+    next.state === "closed" && isNonCompletedGithubCloseReason(next.stateReason);
+  const nextDone = !nextNotPlanned && (next.workStatus === "done" || next.state === "closed");
+  if (!nextDone) {
+    return {};
+  }
+  const prevNotPlanned =
+    prev?.state === "closed" && isNonCompletedGithubCloseReason(prev.stateReason);
+  const prevDone =
+    Boolean(prev) &&
+    !prevNotPlanned &&
+    (prev!.workStatus === "done" || prev!.state === "closed");
+  if (prevDone && prev?.completedAt && prev?.completionKey) {
+    return { completedAt: prev.completedAt, completionKey: prev.completionKey };
+  }
+  const mergedAt =
+    next.pullRequest?.state === "merged" ? next.pullRequest.mergedAt : undefined;
+  if (mergedAt && next.pullRequest) {
+    return {
+      completedAt: mergedAt,
+      completionKey: `pr:${next.pullRequest.number}:${mergedAt}`,
+    };
+  }
+  if (next.state === "closed" && next.closedAt) {
+    return {
+      completedAt: next.closedAt,
+      completionKey: `closed:${next.closedAt}`,
+    };
+  }
+  if (next.pullRequest?.state === "merged") {
+    return {
+      completedAt: next.updatedAt,
+      completionKey: `pr:${next.pullRequest.number}:${next.updatedAt}`,
+    };
+  }
+  return {
+    completedAt: next.updatedAt,
+    completionKey: `done:${next.updatedAt}`,
+  };
 }
 
 /** Initial title of an auto-start session; replaced by `#N title` once it claims an issue. */
@@ -2245,6 +2322,7 @@ export function createGithubIssuesPlugin(
       TOOL_EXTENSION_POINT,
       TOOL_URL_SCHEME_POINT,
       HOOK_EXTENSION_POINT,
+      FLOW_TRIGGER_POINT,
     ],
     readme: pluginReadme,
     locales: { en, "zh-CN": { ...zhCN, readme: pluginReadmeZh } },
@@ -2902,12 +2980,35 @@ export function createGithubIssuesPlugin(
         "User-Agent": "mira-github-issues-plugin",
       });
 
+      const prMergedHub = createPullRequestMergedHub({
+        resolveRepo: (cwd) => resolveRepoForCwd(cwd),
+        getApiBaseUrl: () => normalizeBaseUrl(ctx.config.apiBaseUrl),
+        buildHeaders: buildGithubHeaders,
+        fetchImpl: fetchFn,
+      });
+      ctx.contribute(FLOW_TRIGGER_POINT, prMergedHub.trigger);
+
+      const resolveLiveLinkedPrState = async (
+        repo: ParsedRepo,
+        depNum: number,
+      ): Promise<"open" | "draft" | "merged" | "closed" | undefined> => {
+        const cachedIssues = await loadIssues(repo.slug);
+        const fullDep = cachedIssues.find((i) => i.number === depNum);
+        if (!fullDep || !fullDep.pullRequest?.number) {
+          return undefined;
+        }
+        const refreshed = await fetchPullRequestForIssue(repo, fullDep);
+        return refreshed ? refreshed.state : undefined;
+      };
+
       const claimEngine = new GithubClaimEngine({
         fetchImpl: fetchFn,
         getApiBaseUrl: () => ctx.config.apiBaseUrl,
         buildHeaders: buildGithubHeaders,
         storage: app.storage,
         t: (key, params) => ctx.t(key, params),
+        resolveLinkedPrState: async (repo, depNum) =>
+          resolveLiveLinkedPrState(repo, depNum),
         ...(hasLiveSessionLookup
           ? { getSession: (id: string) => app.sessions.get?.(id) }
           : {}),
@@ -2936,6 +3037,18 @@ export function createGithubIssuesPlugin(
         return issuesCache.get(key) ?? [];
       };
 
+      const providerWatchers = new Set<() => void>();
+      const notifyProviderWatchers = (): void => {
+        if (providerWatchers.size === 0) return;
+        for (const listener of [...providerWatchers]) {
+          try {
+            listener();
+          } catch {
+            // Watcher errors never break storage writes.
+          }
+        }
+      };
+
       const saveIssues = async (
         issues: SyncedGithubIssue[],
         repoSlug?: string,
@@ -2951,6 +3064,7 @@ export function createGithubIssuesPlugin(
           await app.storage.set(syncKey, syncedAt);
         }
         app.views.invalidate(GITHUB_ISSUES_PAGE_ID);
+        notifyProviderWatchers();
       };
 
       const syncSessionMetadataForSession = async (
@@ -3137,6 +3251,7 @@ export function createGithubIssuesPlugin(
               ...(raw.title ? { title: raw.title } : {}),
               state: normalizeGithubPrState(raw),
               ...(raw.head?.ref ? { branch: raw.head.ref } : issue.pullRequest.branch ? { branch: issue.pullRequest.branch } : {}),
+              ...(raw.merged_at ? { mergedAt: raw.merged_at } : {}),
               updatedAt: Date.now(),
             };
           } catch {
@@ -3189,6 +3304,7 @@ export function createGithubIssuesPlugin(
             ...(chosen.title ? { title: chosen.title } : {}),
             state: normalizeGithubPrState(chosen),
             ...(chosen.head?.ref ? { branch: chosen.head.ref } : { branch }),
+            ...(chosen.merged_at ? { mergedAt: chosen.merged_at } : {}),
             updatedAt: Date.now(),
           };
         } catch {
@@ -3224,9 +3340,20 @@ export function createGithubIssuesPlugin(
             ...(pr.branch ?? prevPr?.branch ?? found.worktreeBranch
               ? { branch: pr.branch ?? prevPr?.branch ?? found.worktreeBranch }
               : {}),
+            ...(pr.mergedAt ?? prevPr?.mergedAt
+              ? { mergedAt: pr.mergedAt ?? prevPr?.mergedAt }
+              : {}),
             updatedAt: pr.updatedAt,
           };
 
+          const nextCompletion = computeCompletionTransition(found, {
+            state: found.state,
+            ...(found.stateReason ? { stateReason: found.stateReason } : {}),
+            ...(found.closedAt ? { closedAt: found.closedAt } : {}),
+            workStatus: nextWorkStatus,
+            pullRequest: mergedPr,
+            updatedAt: found.updatedAt,
+          });
           const unchanged =
             prevPr &&
             prevPr.number === mergedPr.number &&
@@ -3234,11 +3361,17 @@ export function createGithubIssuesPlugin(
             prevPr.title === mergedPr.title &&
             prevPr.state === mergedPr.state &&
             prevPr.branch === mergedPr.branch &&
-            found.workStatus === nextWorkStatus;
+            prevPr.mergedAt === mergedPr.mergedAt &&
+            found.workStatus === nextWorkStatus &&
+            found.completedAt === nextCompletion.completedAt &&
+            found.completionKey === nextCompletion.completionKey;
 
+          const { completedAt: _ca, completionKey: _ck, ...foundBase } = found;
           const updatedIssue: SyncedGithubIssue = {
-            ...found,
+            ...foundBase,
             workStatus: nextWorkStatus,
+            ...(nextCompletion.completedAt ? { completedAt: nextCompletion.completedAt } : {}),
+            ...(nextCompletion.completionKey ? { completionKey: nextCompletion.completionKey } : {}),
             pullRequest: mergedPr,
           };
 
@@ -3262,6 +3395,19 @@ export function createGithubIssuesPlugin(
         if (parsedRepo) {
           const policy = await getEffectivePolicy(parsedRepo.slug);
           if (becameMerged) {
+            prMergedHub.notifyMerged({
+              slug: parsedRepo.slug,
+              number: mergedPr.number,
+              url: mergedPr.url,
+              ...(mergedPr.title ? { title: mergedPr.title } : {}),
+              ...(mergedPr.branch ? { branch: mergedPr.branch } : {}),
+              ...(mergedPr.mergedAt ? { mergedAt: mergedPr.mergedAt } : {}),
+              issueNumber,
+              ...(target.projectCwd ?? target.workspaceCwd
+                ? { cwd: target.projectCwd ?? target.workspaceCwd }
+                : {}),
+              at: mergedPr.updatedAt,
+            });
             if (
               policy.claimMode !== "off" &&
               policy.startClaimPolicy !== "off"
@@ -3499,15 +3645,38 @@ export function createGithubIssuesPlugin(
               .filter(Boolean);
             const remoteState: "open" | "closed" =
               item.state === "closed" ? "closed" : "open";
+            const remoteStateReason =
+              typeof item.state_reason === "string" && item.state_reason.trim()
+                ? item.state_reason.trim()
+                : undefined;
+            const remoteClosedAt =
+              remoteState === "closed" && typeof item.closed_at === "string" && item.closed_at.trim()
+                ? item.closed_at.trim()
+                : undefined;
+            const reopenedRemotely = isReopenTransition(
+              prev,
+              remoteState,
+              remoteStateReason,
+            );
             const workStatus: IssueWorkStatus =
               remoteState === "closed" && prev?.workStatus === "in_progress"
                 ? "done"
-                : (prev?.workStatus ?? (remoteState === "closed" ? "done" : "open"));
+                : reopenedRemotely
+                  ? "open"
+                  : (prev?.workStatus ?? (remoteState === "closed" ? "done" : "open"));
             const commentsCount =
               typeof item.comments === "number"
                 ? item.comments
                 : prev?.commentsCount;
             const nextUpdatedAt = item.updated_at ?? new Date().toISOString();
+            const nextCompletion = computeCompletionTransition(prev, {
+              state: remoteState,
+              ...(remoteStateReason ? { stateReason: remoteStateReason } : {}),
+              ...(remoteClosedAt ? { closedAt: remoteClosedAt } : {}),
+              workStatus,
+              ...(prev?.pullRequest ? { pullRequest: prev.pullRequest } : {}),
+              updatedAt: nextUpdatedAt,
+            });
             const keepCachedComments =
               commentsCount === 0
                 ? true
@@ -3522,6 +3691,10 @@ export function createGithubIssuesPlugin(
               title: item.title,
               body: item.body ?? "",
               state: remoteState,
+              ...(remoteStateReason ? { stateReason: remoteStateReason } : {}),
+              ...(remoteClosedAt ? { closedAt: remoteClosedAt } : {}),
+              ...(nextCompletion.completedAt ? { completedAt: nextCompletion.completedAt } : {}),
+              ...(nextCompletion.completionKey ? { completionKey: nextCompletion.completionKey } : {}),
               url: item.html_url,
               author: item.user?.login ?? "unknown",
               ...(item.author_association
@@ -3570,12 +3743,26 @@ export function createGithubIssuesPlugin(
             if (!prev.sessionId && !prev.pullRequest) continue;
             // Missing from a partial listing does not mean closed.
             const closedRemotely = ctx.config.state === "open" && reachedEnd;
+            const nextState = closedRemotely ? ("closed" as const) : prev.state;
+            const nextWorkStatus =
+              closedRemotely && prev.workStatus === "in_progress"
+                ? ("done" as const)
+                : prev.workStatus;
+            const nextCompletion = computeCompletionTransition(prev, {
+              state: nextState,
+              ...(prev.stateReason ? { stateReason: prev.stateReason } : {}),
+              ...(prev.closedAt ? { closedAt: prev.closedAt } : {}),
+              workStatus: nextWorkStatus,
+              ...(prev.pullRequest ? { pullRequest: prev.pullRequest } : {}),
+              updatedAt: prev.updatedAt,
+            });
+            const { completedAt: _ca, completionKey: _ck, ...prevBase } = prev;
             synced.push({
-              ...prev,
-              ...(closedRemotely ? { state: "closed" as const } : {}),
-              ...(closedRemotely && prev.workStatus === "in_progress"
-                ? { workStatus: "done" as const }
-                : {}),
+              ...prevBase,
+              state: nextState,
+              workStatus: nextWorkStatus,
+              ...(nextCompletion.completedAt ? { completedAt: nextCompletion.completedAt } : {}),
+              ...(nextCompletion.completionKey ? { completionKey: nextCompletion.completionKey } : {}),
             });
           }
 
@@ -3628,14 +3815,25 @@ export function createGithubIssuesPlugin(
           return { ok: false, message: ctx.t("sync.isPullRequest", { number: issueNumber }) };
         }
         let remote:
-          | Pick<SyncedGithubIssue, "title" | "body" | "state" | "labels" | "assignees" | "updatedAt">
+          | Pick<SyncedGithubIssue, "title" | "body" | "state" | "stateReason" | "closedAt" | "labels" | "assignees" | "updatedAt">
           | undefined;
         if (rawIssue?.number === issueNumber) {
           const assignees = (rawIssue.assignees ?? []).map((a) => a.login ?? "").filter(Boolean);
+          const remoteState: "open" | "closed" = rawIssue.state === "closed" ? "closed" : "open";
+          const remoteStateReason =
+            typeof rawIssue.state_reason === "string" && rawIssue.state_reason.trim()
+              ? rawIssue.state_reason.trim()
+              : undefined;
+          const remoteClosedAt =
+            remoteState === "closed" && typeof rawIssue.closed_at === "string" && rawIssue.closed_at.trim()
+              ? rawIssue.closed_at.trim()
+              : undefined;
           remote = {
             title: rawIssue.title,
             body: rawIssue.body ?? "",
-            state: rawIssue.state === "closed" ? "closed" : "open",
+            state: remoteState,
+            stateReason: remoteStateReason,
+            closedAt: remoteClosedAt,
             labels: (rawIssue.labels ?? [])
               .map((l) => (typeof l === "string" ? l : (l.name ?? "")))
               .filter(Boolean),
@@ -3718,17 +3916,38 @@ export function createGithubIssuesPlugin(
         const enriched = await withRepoLock(parsed.slug, async () => {
           const latest = await loadIssues(parsed.slug);
           const existing = latest.find((i) => i.number === issueNumber);
-          const merged: SyncedGithubIssue = {
+          const reopenedRemotely = remote
+            ? isReopenTransition(existing, remote.state, remote.stateReason)
+            : false;
+          const nextWorkStatus: IssueWorkStatus =
+            becameMerged ||
+            (remote?.state === "closed" && existing?.workStatus === "in_progress")
+              ? "done"
+              : reopenedRemotely
+                ? "open"
+                : (existing ?? fetchedIssue).workStatus;
+          const mergedBase = {
             ...(existing ?? fetchedIssue),
             ...remote,
-            ...(becameMerged ||
-            (remote?.state === "closed" && existing?.workStatus === "in_progress")
-              ? { workStatus: "done" as const }
-              : {}),
+            workStatus: nextWorkStatus,
             ...(nextPr ? { pullRequest: nextPr } : {}),
             commentsCount: commentsList.length,
             commentsList,
             commentsSyncedAt: Date.now(),
+          };
+          const nextCompletion = computeCompletionTransition(existing, {
+            state: mergedBase.state,
+            ...(mergedBase.stateReason ? { stateReason: mergedBase.stateReason } : {}),
+            ...(mergedBase.closedAt ? { closedAt: mergedBase.closedAt } : {}),
+            workStatus: mergedBase.workStatus,
+            ...(nextPr ? { pullRequest: nextPr } : {}),
+            updatedAt: mergedBase.updatedAt,
+          });
+          const { completedAt: _ca, completionKey: _ck, ...cleanBase } = mergedBase;
+          const merged: SyncedGithubIssue = {
+            ...cleanBase,
+            ...(nextCompletion.completedAt ? { completedAt: nextCompletion.completedAt } : {}),
+            ...(nextCompletion.completionKey ? { completionKey: nextCompletion.completionKey } : {}),
           };
           await saveIssues(
             existing
@@ -3738,6 +3957,21 @@ export function createGithubIssuesPlugin(
           );
           return merged;
         });
+        if (becameMerged && nextPr) {
+          prMergedHub.notifyMerged({
+            slug: parsed.slug,
+            number: nextPr.number,
+            url: nextPr.url,
+            ...(nextPr.title ? { title: nextPr.title } : {}),
+            ...(nextPr.branch ? { branch: nextPr.branch } : {}),
+            ...(nextPr.mergedAt ? { mergedAt: nextPr.mergedAt } : {}),
+            issueNumber,
+            ...(workspaceCwd ?? enriched.projectCwd
+              ? { cwd: workspaceCwd ?? enriched.projectCwd }
+              : {}),
+            at: nextPr.updatedAt,
+          });
+        }
         if (enriched.sessionId) {
           await syncSessionMetadataForSession(enriched.sessionId, parsed.slug);
         }
@@ -4167,6 +4401,7 @@ export function createGithubIssuesPlugin(
             const blockers = await claimEngine.fetchOpenBlockers(
               parsed,
               issueNumber,
+              { body: target.body },
             );
             if (blockers.length > 0) {
               const summary = blockers
@@ -6136,11 +6371,32 @@ export function createGithubIssuesPlugin(
             tone: "danger" as const,
           };
         }
-        const updated = issues.map((item) =>
-          item.number === issueNumber
-            ? { ...item, workStatus: nextStatus }
-            : item,
-        );
+        const updated = issues.map((item) => {
+          if (item.number !== issueNumber) return item;
+          if (nextStatus === "open") {
+            const {
+              closedAt: _closedAt,
+              completedAt: _completedAt,
+              completionKey: _completionKey,
+              ...rest
+            } = item;
+            return { ...rest, workStatus: nextStatus };
+          }
+          const nextCompletion = computeCompletionTransition(item, {
+            state: item.state,
+            ...(item.stateReason ? { stateReason: item.stateReason } : {}),
+            ...(item.closedAt ? { closedAt: item.closedAt } : {}),
+            workStatus: nextStatus,
+            ...(item.pullRequest ? { pullRequest: item.pullRequest } : {}),
+            updatedAt: new Date().toISOString(),
+          });
+          return {
+            ...item,
+            workStatus: nextStatus,
+            ...(nextCompletion.completedAt ? { completedAt: nextCompletion.completedAt } : {}),
+            ...(nextCompletion.completionKey ? { completionKey: nextCompletion.completionKey } : {}),
+          };
+        });
         await saveIssues(updated, parsed?.slug);
         await syncSessionMetadataForSession(target.sessionId, parsed?.slug);
         if (parsed) {
@@ -8723,6 +8979,14 @@ export function createGithubIssuesPlugin(
         kind: "command",
         cwdFromShell: true,
         automationAction: true,
+        safeguardOverrides: [
+          "ignoreBlocked",
+          "ignoreParent",
+          "takeover",
+          "forceClaim",
+          "allowOverlap",
+          "fromTriage",
+        ],
         description: "Start a Mira session for a synced GitHub issue",
         positionalArgs: ["number"],
         inputSchema: {
@@ -11861,6 +12125,15 @@ export function createGithubIssuesPlugin(
           resolved.fromConfigFallback,
         );
 
+        prMergedHub.notifyMerged({
+          slug: resolved.slug,
+          number: prNumber,
+          url: pr.htmlUrl,
+          ...(pr.title ? { title: pr.title } : {}),
+          ...(pr.headRef ? { branch: pr.headRef } : {}),
+          ...(resolved.cwd ? { cwd: resolved.cwd } : {}),
+        });
+
         return {
           headChanged: false as const,
           mergeMethod,
@@ -12279,7 +12552,9 @@ export function createGithubIssuesPlugin(
           !input.forceClaim &&
           policy.checkBlockedDependencies
         ) {
-          const blockers = await claimEngine.fetchOpenBlockers(repo, issueNumber);
+          const blockers = await claimEngine.fetchOpenBlockers(repo, issueNumber, {
+            body: target.body,
+          });
           if (blockers.length > 0) {
             const summary = blockers
               .map((b) => `#${b.number}${b.title ? ` ${b.title}` : ""}`)
@@ -12674,6 +12949,25 @@ export function createGithubIssuesPlugin(
             }
           },
           precheckStart: precheckIssueStartForProvider,
+          async resolveDependencies({ repo, issueNumber, body, fresh, signal }) {
+            const cachedIssues = await loadIssues(repo.slug);
+            return claimEngine.resolveDependencies(repo, issueNumber, {
+              ...(body !== undefined ? { body } : {}),
+              cachedIssues,
+              ...(fresh !== undefined ? { fresh } : {}),
+              ...(signal ? { signal } : {}),
+              resolveLinkedPrState: async (depNum, cached) => {
+                if (!fresh) return cached?.pullRequest?.state;
+                return resolveLiveLinkedPrState(repo, depNum);
+              },
+            });
+          },
+          watch(_scope, onChange) {
+            providerWatchers.add(onChange);
+            return () => {
+              providerWatchers.delete(onChange);
+            };
+          },
           claimRef(key) {
             const parsed = parseGithubIssueKey(key);
             if (!parsed) return undefined;

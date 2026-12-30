@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   ISSUE_STATUSES,
+  type IssueCloseReason,
   type IssueComment,
   type IssueCommentOptions,
   type IssueCreateInput,
@@ -77,6 +78,9 @@ export interface IssueDocument {
   readonly blockedBy: string[];
   readonly createdAt: string;
   readonly updatedAt: string;
+  readonly completedAt?: string;
+  readonly closeReason?: IssueCloseReason;
+  readonly completionSeq?: number;
   readonly body: string;
   readonly comments: IssueComment[];
 }
@@ -474,6 +478,14 @@ export function parseIssueDocument(
   const nowIso = new Date(0).toISOString();
   const createdAt = (parsed.fields.createdAt ?? "").trim() || nowIso;
   const updatedAt = (parsed.fields.updatedAt ?? "").trim() || createdAt;
+  const completedAt = (parsed.fields.completedAt ?? "").trim() || undefined;
+  const rawCloseReason = (parsed.fields.closeReason ?? "").trim();
+  const closeReason: IssueCloseReason | undefined =
+    rawCloseReason === "completed" || rawCloseReason === "not_planned"
+      ? rawCloseReason
+      : undefined;
+  const seqRaw = Number.parseInt(parsed.fields.completionSeq ?? "", 10);
+  const completionSeq = Number.isFinite(seqRaw) && seqRaw > 0 ? seqRaw : undefined;
   return {
     id,
     title,
@@ -484,6 +496,9 @@ export function parseIssueDocument(
     blockedBy,
     createdAt,
     updatedAt,
+    ...(completedAt ? { completedAt } : {}),
+    ...(closeReason ? { closeReason } : {}),
+    ...(completionSeq !== undefined ? { completionSeq } : {}),
     body,
     comments,
   };
@@ -509,6 +524,9 @@ export function serializeIssueDocument(doc: IssueDocument): string {
     `blockedBy: ${yamlArray(doc.blockedBy)}`,
     `createdAt: ${yamlQuote(doc.createdAt)}`,
     `updatedAt: ${yamlQuote(doc.updatedAt)}`,
+    ...(doc.completedAt ? [`completedAt: ${yamlQuote(doc.completedAt)}`] : []),
+    ...(doc.closeReason ? [`closeReason: ${doc.closeReason}`] : []),
+    ...(doc.completionSeq !== undefined ? [`completionSeq: ${doc.completionSeq}`] : []),
     "---",
   ];
   const parts: string[] = [lines.join("\n")];
@@ -638,6 +656,13 @@ function summaryFromEntry(
   providerId: string,
 ): IssueSummary {
   const doc = entry.document;
+  const isCompleted = doc.status === "done" && doc.closeReason !== "not_planned";
+  const completedAt = isCompleted ? (doc.completedAt ?? doc.updatedAt) : undefined;
+  const completionKey = isCompleted
+    ? doc.completionSeq !== undefined
+      ? `seq:${doc.completionSeq}`
+      : `at:${doc.completedAt ?? doc.updatedAt}`
+    : undefined;
   return {
     id: `${providerId}:${entry.key}`,
     ref: { providerId, key: entry.key },
@@ -651,6 +676,9 @@ function summaryFromEntry(
     blockedBy: [...doc.blockedBy],
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
+    ...(completedAt ? { completedAt } : {}),
+    ...(doc.closeReason ? { closeReason: doc.closeReason } : {}),
+    ...(completionKey ? { completionKey } : {}),
     commentCount: doc.comments.length,
     ...(entry.conflict ? { conflict: entry.conflict } : {}),
   };
@@ -780,6 +808,9 @@ export function createIssueLocalProvider(
         blockedBy: normalizeBlockedBy(providerId, input.blockedBy),
         createdAt: timestamp,
         updatedAt: timestamp,
+        ...(status === "done"
+          ? { completedAt: timestamp, closeReason: "completed" as const, completionSeq: 1 }
+          : {}),
         body: (input.body ?? "").trim(),
         comments: [],
       };
@@ -825,8 +856,32 @@ export function createIssueLocalProvider(
         patch.blockedBy !== undefined
           ? normalizeBlockedBy(providerId, patch.blockedBy)
           : [...current.blockedBy];
+      const timestamp = now().toISOString();
+      const wasDone = current.status === "done";
+      const isNowDone = nextStatus === "done";
+      let nextCompletedAt: string | undefined;
+      let nextCloseReason: IssueCloseReason | undefined;
+      let nextCompletionSeq = current.completionSeq;
+      if (isNowDone && !wasDone) {
+        nextCompletedAt = timestamp;
+        nextCloseReason = "completed";
+        nextCompletionSeq = (current.completionSeq ?? 0) + 1;
+      } else if (isNowDone && wasDone) {
+        nextCompletedAt = current.completedAt ?? current.updatedAt;
+        nextCloseReason = current.closeReason ?? "completed";
+      } else {
+        // Reopened: clear completion metadata, keep completionSeq so re-closing yields a new key.
+        nextCompletedAt = undefined;
+        nextCloseReason = undefined;
+      }
+      const {
+        completedAt: _prevCompletedAt,
+        closeReason: _prevCloseReason,
+        completionSeq: _prevCompletionSeq,
+        ...baseCurrent
+      } = current;
       const next: IssueDocument = {
-        ...current,
+        ...baseCurrent,
         id: entry.number,
         title: nextTitle,
         status: nextStatus,
@@ -834,7 +889,10 @@ export function createIssueLocalProvider(
         ...(nextAssignee ? { assignee: nextAssignee } : {}),
         ...(nextParent ? { parent: nextParent } : {}),
         blockedBy: nextBlockedBy,
-        updatedAt: now().toISOString(),
+        updatedAt: timestamp,
+        ...(nextCompletedAt ? { completedAt: nextCompletedAt } : {}),
+        ...(nextCloseReason ? { closeReason: nextCloseReason } : {}),
+        ...(nextCompletionSeq !== undefined ? { completionSeq: nextCompletionSeq } : {}),
         body: nextBody,
         comments: current.comments.map((c) => ({ ...c })),
       };

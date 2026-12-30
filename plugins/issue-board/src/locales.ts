@@ -82,3 +82,84 @@ export const ISSUE_BOARD_PROMPT_LOCALES: Readonly<
     ],
   },
 };
+
+export interface IssueDependencyReasonLocale {
+  readonly missingWorkspace: string;
+  readonly missingTargetIssue: string;
+  readonly cancelled: string;
+  readonly targetLoadFailed: string;
+  readonly targetAlreadyDone: string;
+  readonly targetAlreadyStarted: string;
+  readonly cycleDetected: (path: string) => string;
+  readonly verifyFailed: string;
+  readonly notPlanned: (label: string) => string;
+  readonly prClosedUnmerged: (label: string) => string;
+  readonly multipleBlocked: (count: number, firstLabel: string) => string;
+  readonly waitingFor: (count: number) => string;
+  readonly allDone: (count: number) => string;
+  readonly missingWorkspaceCwd: string;
+  readonly serviceUnavailable: (service: string) => string;
+  readonly missingIssueId: string;
+  readonly alreadyHasWaitingRule: (key: string) => string;
+  readonly startWhenReadyRuleName: (key: string, title: string) => string;
+  readonly scheduledStartWhenReady: (key: string) => string;
+}
+
+export const ISSUE_DEPENDENCY_REASON_LOCALES: Readonly<
+  Record<UiLanguage, IssueDependencyReasonLocale>
+> = {
+  zh: {
+    missingWorkspace: "未选择项目目录。",
+    missingTargetIssue: "未指定目标需求。",
+    cancelled: "已取消依赖检查。",
+    targetLoadFailed: "暂时无法读取目标需求。",
+    targetAlreadyDone: "该需求已完成。",
+    targetAlreadyStarted: "该需求已开工。",
+    cycleDetected: (path) => `检测到循环依赖（${path}）。`,
+    verifyFailed: "暂时无法核实依赖状态。",
+    notPlanned: (label) => `${label} 已按不计划处理关闭。`,
+    prClosedUnmerged: (label) => `${label} 的关联 PR 未合并即已关闭。`,
+    multipleBlocked: (count, firstLabel) =>
+      `有 ${count} 个依赖受阻（例如 ${firstLabel}）。`,
+    waitingFor: (count) => `等待 ${count} 个依赖完成。`,
+    allDone: (count) =>
+      count > 0 ? `全部 ${count} 个依赖已完成。` : "没有未完成的依赖。",
+    missingWorkspaceCwd: "缺少项目目录（cwd）",
+    serviceUnavailable: (service) => `服务「${service}」不可用`,
+    missingIssueId: "缺少需求编号",
+    alreadyHasWaitingRule: (key) => `需求 #${key} 已有生效中的等待规则`,
+    startWhenReadyRuleName: (key, title) => `开始处理 #${key} ${title}`,
+    scheduledStartWhenReady: (key) => `已安排 #${key} 在依赖完成后自动开工`,
+  },
+  en: {
+    missingWorkspace: "No project directory is selected.",
+    missingTargetIssue: "No target issue was specified.",
+    cancelled: "Dependency check was cancelled.",
+    targetLoadFailed: "Could not load the target issue right now.",
+    targetAlreadyDone: "This issue is already completed.",
+    targetAlreadyStarted: "Work on this issue has already started.",
+    cycleDetected: (path) => `Circular dependency detected (${path}).`,
+    verifyFailed: "Could not verify dependencies right now.",
+    notPlanned: (label) => `${label} was closed as not planned.`,
+    prClosedUnmerged: (label) =>
+      `${label} has a pull request closed without merging.`,
+    multipleBlocked: (count, firstLabel) =>
+      `${count} dependencies are blocked (starting with ${firstLabel}).`,
+    waitingFor: (count) =>
+      count === 1
+        ? "Waiting for 1 dependency to complete."
+        : `Waiting for ${count} dependencies to complete.`,
+    allDone: (count) =>
+      count === 0
+        ? "No unfinished dependencies."
+        : count === 1
+          ? "Dependency is completed."
+          : `All ${count} dependencies are completed.`,
+    missingWorkspaceCwd: "Missing workspace directory (cwd)",
+    serviceUnavailable: (service) => `Service "${service}" is not available`,
+    missingIssueId: "Missing issue id",
+    alreadyHasWaitingRule: (key) => `Issue #${key} already has an active waiting rule`,
+    startWhenReadyRuleName: (key, title) => `Start #${key} ${title}`,
+    scheduledStartWhenReady: (key) => `Scheduled #${key} to start when its dependencies are done`,
+  },
+};

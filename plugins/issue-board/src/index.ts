@@ -2,6 +2,12 @@ import pluginReadme from "../README.md" with { type: "text" };
 import pluginReadmeZh from "../README.zh-CN.md" with { type: "text" };
 import en from "../locales/en.json";
 import zhCN from "../locales/zh-CN.json";
+import {
+  FLOW_CONDITION_POINT,
+  FLOW_SERVICE,
+  FLOW_TRIGGER_POINT,
+  type FlowService,
+} from "@mira/flow-api";
 import { ISSUE_PROVIDER_POINT, type IssueProvider } from "@mira/issue-api";
 import { definePlugin, type PluginManifest } from "@mira/kernel";
 import { TOOL_EXTENSION_POINT } from "@mira/tool-api";
@@ -20,6 +26,11 @@ import {
   ISSUE_BOARD_PLUGIN_ID,
   issueBoardSettingsSchema,
 } from "./config.ts";
+import {
+  createIssueCompletedHub,
+  createIssueDependenciesDoneCondition,
+  createIssueFlowCommands,
+} from "./flow.ts";
 import { IssueProviderSource } from "./registry.ts";
 import {
   createIssueBoardService,
@@ -41,6 +52,8 @@ export * from "./claim-reclaim.ts";
 export * from "./claims.ts";
 export * from "./commands.ts";
 export * from "./config.ts";
+export * from "./dependencies.ts";
+export * from "./flow.ts";
 export * from "./page.ts";
 export * from "./registry.ts";
 export * from "./service.ts";
@@ -85,6 +98,8 @@ export function createIssueBoardPlugin(
       COMMAND_CONTRIBUTION_POINT,
       AUTOMATION_SOURCE_CONTRIBUTION_POINT,
       TOOL_EXTENSION_POINT,
+      FLOW_TRIGGER_POINT,
+      FLOW_CONDITION_POINT,
     ],
     settings: issueBoardSettingsSchema,
     apply(ctx) {
@@ -136,6 +151,7 @@ export function createIssueBoardPlugin(
         }
       };
       const inFlightStarts = new InFlightStartTracker();
+      const issueCompletedHub = createIssueCompletedHub(source);
       const deps = {
         source,
         claims,
@@ -145,6 +161,9 @@ export function createIssueBoardPlugin(
         startSkill,
         inFlightStarts,
         t,
+        onIssueUpdated: (detail: import("@mira/issue-api").IssueDetail, cwd: string) => {
+          issueCompletedHub.notifyIssueCompleted(detail, cwd);
+        },
       };
       const resolveSessionId = (sessionId: string) =>
         resolveClaimSessionId(app, sessionId);
@@ -172,10 +191,53 @@ export function createIssueBoardPlugin(
           ...(reportWorktree ? { reportWorktree } : {}),
         }),
       );
+      // Register issue.startWhenReady and issue.waiting only while the flow service exists.
+      let disposed = false;
+      let activeFlowService: FlowService | undefined;
+      let flowCommandUnsubs: (() => void)[] = [];
+      let syncingFlowCommands = false;
+      const disposeFlowCommands = (): void => {
+        const unsubs = flowCommandUnsubs;
+        flowCommandUnsubs = [];
+        activeFlowService = undefined;
+        for (const unsub of unsubs) {
+          try {
+            unsub();
+          } catch {
+            // Ignore cleanup errors.
+          }
+        }
+      };
+      const syncFlowCommands = (): void => {
+        if (disposed || syncingFlowCommands) return;
+        syncingFlowCommands = true;
+        try {
+          const current = ctx.tryService<FlowService>(FLOW_SERVICE);
+          if (current === activeFlowService) return;
+          disposeFlowCommands();
+          if (!current) return;
+          activeFlowService = current;
+          const commands = createIssueFlowCommands({
+            source,
+            getFlow: () => ctx.tryService<FlowService>(FLOW_SERVICE),
+            getLanguage: () => app.uiLanguage?.() ?? "en",
+          });
+          flowCommandUnsubs = commands.map((command) =>
+            ctx.contribute(COMMAND_CONTRIBUTION_POINT, command),
+          );
+        } finally {
+          syncingFlowCommands = false;
+        }
+      };
       ctx.onContributionsChange((point) => {
         if (point === ISSUE_PROVIDER_POINT) {
           app.views.invalidate(ISSUE_BOARD_PAGE_ID);
+          issueCompletedHub.refreshWatches();
         }
+        syncFlowCommands();
+      });
+      ctx.on("kernel:plugin.state", () => {
+        syncFlowCommands();
       });
       for (const command of createIssueCommands(deps)) {
         ctx.contribute(COMMAND_CONTRIBUTION_POINT, command);
@@ -184,6 +246,20 @@ export function createIssueBoardPlugin(
         AUTOMATION_SOURCE_CONTRIBUTION_POINT,
         createIssueAutomationSource({ source, claims, inFlightStarts, t }),
       );
+      ctx.contribute(FLOW_TRIGGER_POINT, issueCompletedHub.trigger);
+      ctx.contribute(
+        FLOW_CONDITION_POINT,
+        createIssueDependenciesDoneCondition(
+          source,
+          () => app.uiLanguage?.() ?? "en",
+        ),
+      );
+      syncFlowCommands();
+      ctx.onDispose(() => {
+        disposed = true;
+        disposeFlowCommands();
+        issueCompletedHub.dispose();
+      });
     },
   });
 }

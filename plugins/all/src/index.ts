@@ -7,6 +7,7 @@ import { modelsCustomPlugin } from "@mira/plugin-models-custom";
 import { modelsPiPlugin } from "@mira/plugin-models-pi";
 import { privacyModelPlugin } from "@mira/plugin-privacy-model";
 import { privacyRulesPlugin } from "@mira/plugin-privacy-rules";
+import { taskFlowPlugin } from "@mira/plugin-task-flow";
 import { ecosystemDiscoveryPlugin } from "@mira/plugin-ecosystem-discovery";
 import { webSearchPlugin } from "@mira/plugin-web-search";
 import { wordCompletionPlugin } from "@mira/plugin-word-completion";
@@ -27,6 +28,7 @@ export const builtinPlugins: readonly PluginManifest[] = [
   githubIssuesPlugin,
   issueLocalPlugin,
   issueBoardPlugin,
+  taskFlowPlugin,
   wordCompletionPlugin,
 ];
 

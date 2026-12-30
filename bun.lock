@@ -179,6 +179,10 @@
         "zod": "^4.0.0",
       },
     },
+    "packages/flow-api": {
+      "name": "@mira/flow-api",
+      "version": "0.1.0",
+    },
     "packages/issue-api": {
       "name": "@mira/issue-api",
       "version": "0.1.0",
@@ -250,6 +254,7 @@
         "@mira/plugin-models-pi": "workspace:*",
         "@mira/plugin-privacy-model": "workspace:*",
         "@mira/plugin-privacy-rules": "workspace:*",
+        "@mira/plugin-task-flow": "workspace:*",
         "@mira/plugin-web-search": "workspace:*",
         "@mira/plugin-word-completion": "workspace:*",
       },
@@ -269,6 +274,7 @@
       "name": "@mira/plugin-github-issues",
       "version": "0.1.0",
       "dependencies": {
+        "@mira/flow-api": "workspace:*",
         "@mira/issue-api": "workspace:*",
         "@mira/kernel": "workspace:*",
         "@mira/tool-api": "workspace:*",
@@ -280,6 +286,7 @@
       "name": "@mira/plugin-issue-board",
       "version": "0.1.0",
       "dependencies": {
+        "@mira/flow-api": "workspace:*",
         "@mira/issue-api": "workspace:*",
         "@mira/kernel": "workspace:*",
         "@mira/tool-api": "workspace:*",
@@ -339,6 +346,15 @@
         "@mira/kernel": "workspace:*",
         "@mira/privacy-api": "workspace:*",
         "zod": "^4.0.0",
+      },
+    },
+    "plugins/task-flow": {
+      "name": "@mira/plugin-task-flow",
+      "version": "0.1.0",
+      "dependencies": {
+        "@mira/flow-api": "workspace:*",
+        "@mira/kernel": "workspace:*",
+        "@mira/ui-api": "workspace:*",
       },
     },
     "plugins/web-search": {
@@ -655,6 +671,8 @@
 
     "@mira/desktop": ["@mira/desktop@workspace:apps/desktop"],
 
+    "@mira/flow-api": ["@mira/flow-api@workspace:packages/flow-api"],
+
     "@mira/issue-api": ["@mira/issue-api@workspace:packages/issue-api"],
 
     "@mira/kernel": ["@mira/kernel@workspace:packages/kernel"],
@@ -680,6 +698,8 @@
     "@mira/plugin-privacy-model": ["@mira/plugin-privacy-model@workspace:plugins/privacy-model"],
 
     "@mira/plugin-privacy-rules": ["@mira/plugin-privacy-rules@workspace:plugins/privacy-rules"],
+
+    "@mira/plugin-task-flow": ["@mira/plugin-task-flow@workspace:plugins/task-flow"],
 
     "@mira/plugin-web-search": ["@mira/plugin-web-search@workspace:plugins/web-search"],
 

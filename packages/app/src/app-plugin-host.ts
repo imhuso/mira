@@ -21,6 +21,7 @@ import {
   type ChangeGateStats,
   type ChangeSubject,
   type ChangeVerdict,
+  type CallerContext,
   type CommandMetadata,
   type ContentContribution,
   type ContentContributionDescriptor,
@@ -156,6 +157,8 @@ export interface PluginNoticeInput {
 
 export interface ScopedAppPluginApi {
   readonly pluginId: string;
+  /** True in one-shot headless / probe processes where background plugin loops must not run. */
+  readonly headless?: boolean;
   /** Current interface language, for messages a plugin sends into a session on the user's behalf. */
   uiLanguage(): UiLanguage;
   readonly sessions: AppPluginHost["sessions"];
@@ -258,6 +261,12 @@ export interface AppPluginHostOptions {
   readonly commands: CoreCommandRegistry;
   readonly listWorkspaces: () => Promise<readonly PluginWorkspaceInfo[]>;
   readonly getSecrets: () => SecretService;
+  readonly dispatchCommand?: (
+    id: string,
+    input: Record<string, unknown>,
+    caller?: CallerContext,
+  ) => Promise<unknown>;
+  readonly headless?: boolean;
 }
 
 /**
@@ -277,12 +286,15 @@ export class AppPluginHost {
   private readonly commandRegistry: CoreCommandRegistry;
   private readonly listWorkspacesFn: () => Promise<readonly PluginWorkspaceInfo[]>;
   private readonly getSecretsFn: () => SecretService;
+  private readonly dispatchCommandFn?: AppPluginHostOptions["dispatchCommand"];
+  readonly headless: boolean;
   private readonly fallbackKv = new Map<string, unknown>();
   private readonly activeTimers = new Map<string, Set<ReturnType<typeof setInterval>>>();
 
   readonly sessions: {
     list(options?: { readonly includeArchived?: boolean }): readonly SessionSummary[];
     get(sessionId: string): SessionSummary | undefined;
+    isDraining(): boolean;
     create(options: CreateSessionOptions): Promise<SessionSummary>;
     prompt(sessionId: string, text: string): Promise<void>;
     /**
@@ -404,6 +416,11 @@ export class AppPluginHost {
       id: string,
       input?: Record<string, unknown>,
     ): Promise<TResult>;
+    /** Dispatches through CoreRpcRouter with `{ kind: "local" }` so router checks apply. */
+    dispatch<TResult = unknown>(
+      id: string,
+      input?: Record<string, unknown>,
+    ): Promise<TResult>;
   };
 
   readonly events: {
@@ -441,6 +458,8 @@ export class AppPluginHost {
     this.commandRegistry = options.commands;
     this.listWorkspacesFn = options.listWorkspaces;
     this.getSecretsFn = options.getSecrets;
+    this.dispatchCommandFn = options.dispatchCommand;
+    this.headless = options.headless === true;
 
     // Clean up managed background jobs whenever a plugin transitions out of active.
     this.kernel.events.on<{ id: string; to: string }>(
@@ -455,6 +474,10 @@ export class AppPluginHost {
     this.sessions = {
       list: (opts) => this.sessionService.listSessions(opts),
       get: (sessionId: string) => this.sessionService.getSession(sessionId),
+      isDraining: () =>
+        typeof this.sessionService.isDraining === "function"
+          ? this.sessionService.isDraining()
+          : false,
       create: (opts: CreateSessionOptions) => this.sessionService.createSession(opts),
       prompt: async (sessionId: string, text: string) => {
         await this.sessionService.ensureSessionModel(sessionId);
@@ -720,6 +743,22 @@ export class AppPluginHost {
         }
         return (await def.handler(input ?? {})) as TResult;
       },
+      dispatch: async <TResult = unknown>(
+        id: string,
+        input?: Record<string, unknown>,
+      ): Promise<TResult> => {
+        if (!this.dispatchCommandFn) {
+          throw new AppError(
+            "CAPABILITY_UNSUPPORTED",
+            -32603,
+            "Command dispatch is not wired on this plugin host",
+            { id },
+          );
+        }
+        return (await this.dispatchCommandFn(id, input ?? {}, {
+          kind: "local",
+        })) as TResult;
+      },
     };
 
     this.events = {
@@ -897,6 +936,7 @@ export class AppPluginHost {
   forPlugin(pluginId: string): ScopedAppPluginApi {
     return {
       pluginId,
+      headless: this.headless,
       uiLanguage: () =>
         resolvePromptLanguage(
           this.kernel.services

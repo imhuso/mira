@@ -29,6 +29,7 @@ import type { InFlightStartTracker } from "./claim-reclaim.ts";
 import type { IssueBoardSettings } from "./config.ts";
 import { ISSUE_BOARD_DEFAULT_LIMIT, ISSUE_BOARD_PAGE_ID } from "./config.ts";
 import { fallbackIssueBoardT, type IssueBoardTranslate } from "./i18n.ts";
+import { findUnfinishedBlockers } from "./dependencies.ts";
 import { checkIssuePathOverlap } from "./paths.ts";
 import { ISSUE_BOARD_PROMPT_LOCALES } from "./locales.ts";
 import type { IssueProviderSource } from "./registry.ts";
@@ -1102,21 +1103,13 @@ export async function startIssues(
       });
       continue;
     }
-    if (detail.blockedBy.length > 0 && input.ignoreBlocked !== true) {
-      const unfinished: IssueBlockerRef[] = [];
-      for (const blockerId of detail.blockedBy) {
-        try {
-          const blocker = await context.source.getIssue(resolvedScope, provider.id, blockerId);
-          if (blocker.detail.status !== "done") {
-            unfinished.push({
-              id: blocker.detail.ref.key,
-              ...(blocker.detail.title ? { title: blocker.detail.title } : {}),
-            });
-          }
-        } catch {
-          unfinished.push({ id: blockerId });
-        }
-      }
+    if ((detail.blockedBy.length > 0 || provider.dependencies) && input.ignoreBlocked !== true) {
+      const unfinished = await findUnfinishedBlockers(
+        context.source,
+        resolvedScope,
+        provider,
+        detail,
+      );
       if (unfinished.length > 0) {
         skipped.push({
           id: detail.id,
@@ -1494,25 +1487,13 @@ async function startTeamSessionBatch(
         });
         continue;
       }
-      if (detail.blockedBy.length > 0 && input.ignoreBlocked !== true) {
-        const unfinished: IssueBlockerRef[] = [];
-        for (const blockerId of detail.blockedBy) {
-          try {
-            const blocker = await context.source.getIssue(
-              resolvedScope,
-              provider.id,
-              blockerId,
-            );
-            if (blocker.detail.status !== "done") {
-              unfinished.push({
-                id: blocker.detail.ref.key,
-                ...(blocker.detail.title ? { title: blocker.detail.title } : {}),
-              });
-            }
-          } catch {
-            unfinished.push({ id: blockerId });
-          }
-        }
+      if ((detail.blockedBy.length > 0 || provider.dependencies) && input.ignoreBlocked !== true) {
+        const unfinished = await findUnfinishedBlockers(
+          context.source,
+          resolvedScope,
+          provider,
+          detail,
+        );
         if (unfinished.length > 0) {
           skipped.push({
             id: detail.id,
