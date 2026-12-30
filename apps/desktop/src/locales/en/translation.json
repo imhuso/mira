@@ -7643,10 +7643,11 @@
     }
   },
   "browser": {
+    "thinking": "Thinking…",
     "leavePageHint": "Press Shift+Esc to leave the page",
     "agentHoldsAddress": "The agent is in control. Take over before opening a page.",
     "takeoverAndOpen": "Take over and open",
-    "unsupportedAddress": "Opening local files isn't supported. Only web addresses can be opened.",
+    "unsupportedAddress": "This address can't be opened. Only web addresses are supported.",
     "siteInfo": "Site information",
     "security": {
       "secure": "Connection is encrypted",

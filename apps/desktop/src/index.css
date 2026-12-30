@@ -1772,6 +1772,17 @@ svg g.status-arc-spin {
   animation: mira-browser-target-in 280ms var(--ease) both;
 }
 
+@keyframes mira-browser-thinking {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* The component drops this class after a while, so a stalled agent goes still. */
+.mira-browser-thinking {
+  animation: mira-browser-thinking 1.4s ease-in-out infinite;
+}
+
 .mira-browser-shape-in {
   animation: mira-browser-shape-in 180ms var(--ease);
 }

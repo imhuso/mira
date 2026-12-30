@@ -43,6 +43,7 @@ export function BrowserAgentPointer({
   kind,
   pressKey,
   motion,
+  pulse,
   label,
 }: {
   readonly x: number;
@@ -53,6 +54,7 @@ export function BrowserAgentPointer({
   /** Changes on every click to replay the press. */
   readonly pressKey?: number;
   readonly motion: boolean;
+  readonly pulse: boolean;
   readonly label: string;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
@@ -110,6 +112,7 @@ export function BrowserAgentPointer({
             "absolute max-w-[180px] truncate rounded-full bg-[var(--accent)] px-2 py-0.5 text-[11px] leading-4 font-medium whitespace-nowrap text-[var(--bg)] shadow-[var(--shadow-control)]",
             x > stageWidth - LABEL_ROOM_X ? "right-1" : "left-4",
             y > stageHeight - LABEL_ROOM_Y ? "bottom-2" : "top-5",
+            pulse && "mira-browser-thinking",
           )}
         >
           {label}

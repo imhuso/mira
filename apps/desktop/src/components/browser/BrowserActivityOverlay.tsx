@@ -12,6 +12,8 @@ export interface BrowserActivityOverlayProps {
   readonly fill?: boolean;
   readonly activeSpotlight: BrowserDomHighlightBox | null;
   readonly effectAlive: boolean;
+  /** Waiting for the next step: the pointer stays, with an animated label. */
+  readonly thinking: boolean;
   readonly activeCursor: BrowserCursorEvent | undefined;
   readonly pointer: { readonly x: number; readonly y: number } | null;
   readonly label: string;
@@ -30,6 +32,7 @@ export function BrowserActivityOverlay({
   fill = false,
   activeSpotlight,
   effectAlive,
+  thinking,
   activeCursor,
   pointer,
   label,
@@ -131,12 +134,7 @@ export function BrowserActivityOverlay({
 
       {/* Stays mounted between steps so the next one glides from here. */}
       {pointer && (
-        <div
-          className={cn(
-            "absolute inset-0 transition-opacity duration-[240ms] ease-[var(--ease)]",
-            effectAlive ? "opacity-100" : "opacity-0",
-          )}
-        >
+        <div className="absolute inset-0">
           <BrowserAgentPointer
             x={Math.round(pointer.x * scale)}
             y={Math.round(pointer.y * scale)}
@@ -149,6 +147,7 @@ export function BrowserActivityOverlay({
                 : undefined
             }
             motion={motion}
+            pulse={motion && thinking}
             label={label}
           />
         </div>

@@ -7,6 +7,9 @@ import { cursorReceivedAt, useBrowserStore } from "../../store/browser-store.ts"
 import { BrowserActivityOverlay } from "./BrowserActivityOverlay.tsx";
 
 const CURSOR_EFFECT_HOLD_MS = 1900;
+// Planning the next step usually takes seconds to tens of seconds; past this the
+// agent may be stalled, so the label stays but stops moving.
+const THINKING_ANIMATION_MS = 30_000;
 
 /** Localized step text derived from structured cursor fields (never show backend-built strings). */
 function stepLabel(cursor: BrowserCursorEvent, t: TFunction): string | null {
@@ -66,7 +69,8 @@ export function BrowserAgentActivity({
 }: BrowserAgentActivityProps) {
   const { t } = useTranslation();
   const cursor = useBrowserStore((s) => s.cursorsByTab[tabId]);
-  const [held, setHeld] = useState(false);
+  // "step" plays the effects; "thinking" and "resting" are the wait for the next one.
+  const [phase, setPhase] = useState<"step" | "thinking" | "resting">("resting");
   const [box, setBox] = useState<BrowserDomHighlightBox | null>(null);
   const [pointer, setPointer] = useState<{ readonly x: number; readonly y: number } | null>(null);
 
@@ -78,14 +82,21 @@ export function BrowserAgentActivity({
     }
     // A remount (resize, sidebar toggle) must not replay a finished step.
     const age = Date.now() - (cursorReceivedAt.get(cursor) ?? cursor.timestamp);
-    const remaining = CURSOR_EFFECT_HOLD_MS - age;
-    setHeld(remaining > 0);
-    if (remaining <= 0) return;
-    const timer = setTimeout(() => setHeld(false), remaining);
-    return () => clearTimeout(timer);
+    const stepLeft = CURSOR_EFFECT_HOLD_MS - age;
+    const thinkingLeft = stepLeft + THINKING_ANIMATION_MS;
+    setPhase(stepLeft > 0 ? "step" : thinkingLeft > 0 ? "thinking" : "resting");
+    const toThinking =
+      stepLeft > 0 ? setTimeout(() => setPhase("thinking"), stepLeft) : undefined;
+    const toResting =
+      thinkingLeft > 0 ? setTimeout(() => setPhase("resting"), thinkingLeft) : undefined;
+    return () => {
+      clearTimeout(toThinking);
+      clearTimeout(toResting);
+    };
   }, [cursor]);
 
   if (!place || !live || controlState !== "agent") return null;
+  const held = phase === "step";
   const overlay = (
     <BrowserActivityOverlay
       width={place.width}
@@ -98,7 +109,8 @@ export function BrowserAgentActivity({
       effectAlive={held}
       activeCursor={cursor}
       pointer={pointer}
-      label={(held && cursor && stepLabel(cursor, t)) || ""}
+      thinking={phase === "thinking"}
+      label={held ? (cursor && stepLabel(cursor, t)) || "" : t("browser.thinking")}
     />
   );
   if (native) return overlayContainer ? createPortal(overlay, overlayContainer) : null;

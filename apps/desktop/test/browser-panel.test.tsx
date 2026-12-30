@@ -78,6 +78,7 @@ describe("browser panel", () => {
         fill={false}
         activeSpotlight={{ x: 10, y: 10, width: 40, height: 20 }}
         effectAlive
+        thinking
         activeCursor={{ tabId: "t", kind: "click", x: 20, y: 20, timestamp: 1 }}
         pointer={{ x: 20, y: 20 }}
         label="step"

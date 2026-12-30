@@ -140,13 +140,46 @@ describe("agent activity", () => {
     expect(container.innerHTML).toBe("");
   });
 
-  it("stops the glow and the step label once the step is over", () => {
+  it("shows thinking between steps until the next one replaces it", () => {
     vi.useFakeTimers();
     step();
     const { container } = render(activity("agent"));
     expect(container.querySelector(".mira-browser-aura")).not.toBeNull();
+    expect(container.textContent).toBe("browser.step.fill");
     act(() => vi.advanceTimersByTime(2000));
     expect(container.querySelector(".mira-browser-aura")).toBeNull();
-    expect(container.textContent).toBe("");
+    expect(container.textContent).toBe("browser.thinking");
+    act(() => step());
+    expect(container.textContent).toBe("browser.step.fill");
+  });
+
+  it("goes still when no next step arrives, without replaying on remount", () => {
+    vi.useFakeTimers();
+    step();
+    const first = render(activity("agent"));
+    act(() => vi.advanceTimersByTime(2000));
+    expect(first.container.querySelector(".mira-browser-thinking")).not.toBeNull();
+    act(() => vi.advanceTimersByTime(30_000));
+    expect(first.container.querySelector(".mira-browser-thinking")).toBeNull();
+    expect(first.container.textContent).toBe("browser.thinking");
+    first.unmount();
+    const { container } = render(activity("agent"));
+    expect(container.textContent).toBe("browser.thinking");
+    expect(container.querySelector(".mira-browser-thinking, .mira-browser-aura")).toBeNull();
+  });
+
+  it.each([
+    ["manual", true],
+    ["idle", true],
+    ["paused_auth", true],
+    ["agent", false],
+  ] as const)("drops thinking at once when %s and live is %s", (controlState, live) => {
+    vi.useFakeTimers();
+    step();
+    const view = render(activity("agent"));
+    act(() => vi.advanceTimersByTime(2000));
+    expect(view.container.textContent).toBe("browser.thinking");
+    view.rerender(activity(controlState, live));
+    expect(view.container.innerHTML).toBe("");
   });
 });
