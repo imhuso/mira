@@ -36,7 +36,11 @@ import {
 import type { LayeredConfigService } from "../config/index.ts";
 import { createCoreTranslator } from "../i18n/index.ts";
 import { resolveMiraHomeDir, type MiraConfigStore } from "../mira-config.ts";
-import { SESSION_ACTIVITY_CHANGED_TOPIC, SESSION_UPDATED_TOPIC } from "../session/session-helpers.ts";
+import {
+  SESSION_ACTIVITY_CHANGED_TOPIC,
+  SESSION_APPROVAL_USER_ALLOWED_TOPIC,
+  SESSION_UPDATED_TOPIC,
+} from "../session/session-helpers.ts";
 import type { SessionService } from "../session-service.ts";
 import type { BashJobManager } from "../tools/bash-tool.ts";
 import {
@@ -63,10 +67,12 @@ import {
   defaultDnsResolver,
   EgressProxy,
   evaluateBrowserRules,
+  formatOrigin,
   type DnsResolverFn,
   isPortOwnedByPidSet,
 } from "./egress-proxy.ts";
 import { FrameHub } from "./frame-hub.ts";
+import { SiteApprovals, type SiteAnswer, type SiteRequest } from "./site-approvals.ts";
 import { BrowserHostRegistry } from "./browser-host-bridge.ts";
 import {
   type AcquiredBrowserContext,
@@ -300,6 +306,10 @@ export class BrowserService {
   private unregisterAttention?: () => void;
   private readonly unsubscribeActivity: () => void;
   private readonly unsubscribeSessions: () => void;
+  private readonly unsubscribeUserApprovals: () => void;
+  private readonly siteApprovals = new SiteApprovals((scope, sites) =>
+    this.askSiteAccess(scope, sites),
+  );
   private readonly unsubscribeConfig: () => void;
   private knownDenyPatterns = new Set<string>();
 
@@ -312,46 +322,18 @@ export class BrowserService {
       getRules: (projectCwd) => this.listRules(projectCwd),
       isSessionOwnedListeningPort: (sessionId, port) =>
         this.isSessionOwnedListeningPort(sessionId, port),
+      isOriginApproved: (sessionId, origin) => {
+        const scope = this.approvalScope(sessionId);
+        if (!scope || this.siteApprovals.isDeclined(scope.id, origin)) return false;
+        return scope.unprompted || this.siteApprovals.isApproved(scope.id, origin);
+      },
       onApprovalRequired: async (req) => {
-        const sessions = this.options.sessions?.();
-        if (!sessions || !req.sessionId) return false;
-        const sess = sessions.getSession(req.sessionId);
-        if (!sess) return false;
-        const rootSid = this.resolveRootSessionId(req.sessionId) ?? req.sessionId;
-        const rootSess = sessions.getSession(rootSid) ?? sess;
-        const mode = rootSess.permissionMode ?? "default";
-        if (mode === "turbo" || mode === "auto") {
-          return true;
-        }
-        try {
-          const t = this.translator();
-          const decision = await sessions.requestInteractiveApproval(rootSid, {
-            action: t("browser.allowAccessAction", { origin: req.origin }),
-            detail: {
-              tool: "browser",
-              approvalGrant: "site",
-              origin: req.origin,
-              url: scrubSensitiveUrl(req.url),
-              summary: req.origin,
-            },
-          });
-          if (decision.kind === "allow") {
-            if (decision.scope === "always") {
-              try {
-                const parsed = new URL(req.origin);
-                const pat = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
-                const cur = this.listRules().filter((r) => r.scope === "global");
-                this.setGlobalRules([...cur, { pattern: pat, policy: "allow" }]);
-              } catch {
-                // ignore
-              }
-            }
-            return true;
-          }
-          return false;
-        } catch {
-          return false;
-        }
+        const scope = this.approvalScope(req.sessionId);
+        if (!scope || this.siteApprovals.isDeclined(scope.id, req.origin)) return false;
+        return (
+          scope.unprompted ||
+          this.siteApprovals.request(scope.id, { origin: req.origin, url: req.url })
+        );
       },
       onOriginVisited: (contextId, origin) => {
         const sid = this.contextToSession.get(contextId);
@@ -428,14 +410,25 @@ export class BrowserService {
         };
         const state = payload?.activity?.state;
         if (payload?.sessionId && (state === "idle" || state === "interrupted")) {
+          this.siteApprovals.abandon(payload.sessionId);
           this.releaseSessionTabs(payload.sessionId, state === "idle");
         }
       },
     );
     this.unsubscribeSessions = options.kernel.events.on(SESSION_UPDATED_TOPIC, (raw) => {
       const summary = raw as { readonly id?: string; readonly archived?: boolean };
-      if (summary?.id && summary.archived) this.releaseSessionTabs(summary.id);
+      if (summary?.id && summary.archived) {
+        this.releaseSessionTabs(summary.id);
+        this.siteApprovals.forget(summary.id);
+      }
     });
+    this.unsubscribeUserApprovals = options.kernel.events.on(
+      SESSION_APPROVAL_USER_ALLOWED_TOPIC,
+      (raw) => {
+        const { sessionId, detail } = raw as { sessionId: string; detail?: unknown };
+        this.rememberApprovedOpen(sessionId, detail);
+      },
+    );
     this.knownDenyPatterns = this.collectGlobalDenyPatterns();
     this.unsubscribeConfig = options.kernel.events.on("config.updated", (raw) => {
       const payload = raw as
@@ -535,6 +528,81 @@ export class BrowserService {
       }
     }
     return isPortOwnedByPidSet(port, rootPids);
+  }
+
+  /** Site approvals belong to the root session; `unprompted` modes never show a card. */
+  private approvalScope(
+    sessionId: string | undefined,
+  ): { readonly id: string; readonly unprompted: boolean } | undefined {
+    const sessions = this.options.sessions?.();
+    if (!sessions || !sessionId) return undefined;
+    const session = sessions.getSession(sessionId);
+    if (!session) return undefined;
+    const id = this.resolveRootSessionId(sessionId) ?? sessionId;
+    const mode = (sessions.getSession(id) ?? session).permissionMode;
+    return { id, unprompted: mode === "turbo" || mode === "auto" };
+  }
+
+  /** One approval card for every site collected for this root session. */
+  private async askSiteAccess(
+    scope: string,
+    sites: readonly SiteRequest[],
+  ): Promise<SiteAnswer> {
+    const sessions = this.options.sessions?.();
+    if (!sessions) return "unanswered";
+    const origins = sites.map((site) => site.origin);
+    const t = this.translator();
+    const decision = await sessions.requestInteractiveApproval(scope, {
+      action:
+        origins.length === 1
+          ? t("browser.allowAccessAction", { origin: origins[0]! })
+          : t("browser.allowSitesAction", { count: origins.length }),
+      detail: {
+        tool: "browser",
+        approvalGrant: "site",
+        origin: origins[0]!,
+        origins,
+        url: scrubSensitiveUrl(sites[0]!.url),
+        summary: origins.join(", "),
+      },
+    });
+    if (decision.kind !== "allow") return decision.automatic ? "unanswered" : "deny";
+    if (decision.scope === "always") {
+      try {
+        const added = origins.map((origin) => {
+          const { hostname, port } = new URL(origin);
+          return { pattern: port ? `${hostname}:${port}` : hostname, policy: "allow" as const };
+        });
+        const current = this.listRules().filter((r) => r.scope === "global");
+        this.setGlobalRules([...current, ...added]);
+      } catch {
+        // The sites stay allowed for this session even if the rules cannot be saved.
+      }
+    }
+    return "allow";
+  }
+
+  /** Allowing a `browser` open call also allows the exact origin of its URL. */
+  private rememberApprovedOpen(sessionId: string, detail: unknown): void {
+    const { toolName, input } = (detail ?? {}) as {
+      readonly toolName?: unknown;
+      readonly input?: { readonly action?: unknown; readonly url?: unknown };
+    };
+    if (toolName !== "browser" || input?.action !== "open" || typeof input.url !== "string") {
+      return;
+    }
+    const scope = this.approvalScope(sessionId);
+    const url = URL.parse(input.url.trim());
+    if (!scope || !url || (url.protocol !== "http:" && url.protocol !== "https:")) return;
+    const scheme = url.protocol.slice(0, -1);
+    this.siteApprovals.approve(
+      scope.id,
+      formatOrigin(
+        scheme,
+        url.hostname.replace(/^\[|\]$/g, ""),
+        Number(url.port) || (scheme === "https" ? 443 : 80),
+      ),
+    );
   }
 
   private resolveRootSessionId(sessionId?: string): string | undefined {
@@ -742,6 +810,18 @@ export class BrowserService {
     );
     const addedDeny = [...nextDeny].some((pat) => !this.knownDenyPatterns.has(pat));
     this.knownDenyPatterns = nextDeny;
+    this.siteApprovals.revoke((scope, origin) => {
+      const { protocol, hostname, port } = new URL(origin);
+      const scheme = protocol.slice(0, -1);
+      return (
+        evaluateBrowserRules(
+          this.listRules(this.options.sessions?.()?.getSession(scope)?.cwd),
+          hostname.replace(/^\[|\]$/g, ""),
+          Number(port) || (scheme === "https" || scheme === "wss" ? 443 : 80),
+          scheme,
+        ) === "deny"
+      );
+    });
     const revoked = this.egressProxy.enforceRules();
     if (addedDeny || forceCacheClear || revoked > 0) {
       const seenContexts = new Set<string>();
@@ -2409,6 +2489,8 @@ export class BrowserService {
     this.unregisterAttention?.();
     this.unsubscribeActivity();
     this.unsubscribeSessions();
+    this.unsubscribeUserApprovals();
+    this.siteApprovals.dispose();
     this.unsubscribeConfig();
     await this.closeAllTabs();
     await this.frameHub.disposeAll();

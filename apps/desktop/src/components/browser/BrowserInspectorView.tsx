@@ -47,6 +47,7 @@ import {
 import { isRemoteShell } from "../../lib/core-client.ts";
 import { getBrowserViewHost, invoke, isDesktopShell, listen } from "../../lib/shell/index.ts";
 import { nativeViewTarget, useNativeBrowserView } from "./native-browser-view.ts";
+import { approvalSites, pendingSiteApproval } from "../../lib/approval-display.ts";
 import { browserConnectionSecurity, resolveBrowserAddress } from "../../lib/browser-address.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import { openExternalUrl } from "../../lib/project-actions.ts";
@@ -165,6 +166,9 @@ export function BrowserInspectorView({
   const resumeTab = useBrowserStore((s) => s.resumeTab);
   const closeTab = useBrowserStore((s) => s.closeTab);
 
+  const waitingApproval = useSessionStore((s) =>
+    s.activeSessionId ? pendingSiteApproval(s.approvalsBySession[s.activeSessionId]) : undefined,
+  );
   const sessionCwd = useSessionStore((s) => s.cwd);
   const connectionState = useSessionStore((s) => s.connectionState);
   const activeProjectPath = useProjectsStore((s) => {
@@ -1749,6 +1753,18 @@ export function BrowserInspectorView({
             </ContextMenuItem>
           </ContextMenuContent>
         </ContextMenu>
+        </div>
+      )}
+
+      {waitingApproval && (
+        <div
+          role="status"
+          className="border-t border-[var(--border)] px-3 py-2 text-[12px] leading-[18px] text-[var(--fg-muted)]"
+        >
+          <p>{t("browser.awaitingSiteApproval")}</p>
+          <p className="font-mono text-[var(--fg)] [overflow-wrap:anywhere]">
+            {approvalSites(waitingApproval.detail).join(", ")}
+          </p>
         </div>
       )}
 

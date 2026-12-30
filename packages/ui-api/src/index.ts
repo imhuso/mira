@@ -3332,7 +3332,7 @@ export interface BrowserCursorEvent {
 export interface ApprovalEffects {
   /**
    * `request`: nothing is remembered beyond this request. `site`: a browser origin,
-   * remembered while that browser stays open, or saved when allowed always.
+   * remembered for the session, or saved when allowed always.
    */
   readonly approvalGrant?: "request" | "site";
   /** A note sent with a deny is discarded. */
