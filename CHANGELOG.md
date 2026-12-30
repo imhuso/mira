@@ -28,6 +28,7 @@ This is the first public version of Mira. Changes made before it are not listed.
 - Reverting to an earlier message also stops the agents and background jobs of that conversation, cancels a pending automatic retry, and puts queued messages back in the input box. `mira session rollback --keepWork` leaves them alone.
 - Code blocks ask before they run a dangerous or multi-line command.
 - The command palette shows what a Core command does, has a button to copy its CLI form, and asks before it runs a command that is hard to undo, lowers protection or widens access.
+- Browser: saved profiles now open in the browser inside the desktop app by default, with separate sign-ins per profile. Existing sign-ins are carried over once, and each profile can be switched to **External** in Settings or with `mira browser profile host set`. The browser panel shows which browser a tab uses. Packaged apps encrypt the embedded browser's saved cookies; the system may ask for permission, and going back to an older version can lose those sign-ins. See [docs/browser.md](docs/browser.md).
 
 ### Fixed
 
