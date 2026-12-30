@@ -129,6 +129,47 @@ export interface IssueSyncResult {
   readonly syncedAt?: string;
 }
 
+/** Desktop mirror of the `@mira/flow-api` rule view, limited to what the issue view reads. */
+export type IssueWaitingStatus =
+  | "waiting"
+  | "blocked"
+  | "running"
+  | "done"
+  | "failed"
+  | "cancelled";
+
+export interface IssueWaitingRule {
+  readonly id: string;
+  readonly status: IssueWaitingStatus;
+  readonly reason?: string;
+  /** Set when the engine itself wrote `reason` (technical English); absent for condition reasons. */
+  readonly reasonCode?: string;
+  /** The refusal text behind an engine reason, when there is one. */
+  readonly reasonDetail?: string;
+  readonly waitingFor?: readonly {
+    readonly id: string;
+    readonly title?: string;
+    readonly state?: string;
+  }[];
+  readonly do: readonly {
+    readonly command: string;
+    readonly args?: Record<string, unknown>;
+  }[];
+  readonly tags?: readonly string[];
+  readonly updatedAt: number;
+}
+
+export interface IssueWaitingResult {
+  readonly enabled: boolean;
+  readonly rules: readonly IssueWaitingRule[];
+}
+
+export interface IssueStartWhenReadyInput {
+  readonly id: string;
+  readonly model: { readonly provider: string; readonly id: string } | null;
+  readonly thinkingLevel?: string;
+}
+
 export interface IssueCreatePayload {
   readonly title: string;
   readonly body?: string;
@@ -281,6 +322,38 @@ export const issueClient = {
         ...(input.operatorInitiated ? { operatorInitiated: true } : {}),
       },
     });
+  },
+  async waiting(scope: { readonly cwd: string }): Promise<IssueWaitingResult> {
+    return getCoreClient().query<unknown, IssueWaitingResult>({
+      name: "issue.waiting",
+      params: scope,
+    });
+  },
+  async startWhenReady(scope: IssueScope, input: IssueStartWhenReadyInput): Promise<void> {
+    await getCoreClient().dispatch({
+      name: "issue.startWhenReady",
+      payload: {
+        ...scope,
+        id: input.id,
+        ...(input.model?.provider && input.model.id
+          ? { model: `${input.model.provider}/${input.model.id}` }
+          : {}),
+        ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
+      },
+    });
+  },
+  /** Starts now with the arguments saved in a waiting rule, on the user's explicit request. */
+  async startSaved(
+    scope: IssueScope,
+    args: Record<string, unknown>,
+  ): Promise<IssueStartResult> {
+    return getCoreClient().dispatch<unknown, IssueStartResult>({
+      name: "issue.start",
+      payload: { ...scope, ...args, ignoreBlocked: true, operatorInitiated: true },
+    });
+  },
+  async cancelRule(ruleId: string): Promise<void> {
+    await getCoreClient().dispatch({ name: "flow.cancel", payload: { id: ruleId } });
   },
   async triage(scope: IssueScope, input: IssueTriageInput): Promise<IssueStartResult> {
     return getCoreClient().dispatch<unknown, IssueStartResult>({

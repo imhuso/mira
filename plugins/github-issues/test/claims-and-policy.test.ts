@@ -2429,4 +2429,105 @@ describe("shared claim leases, start gating, and collision pause", () => {
       expect(res.ok).toBe(true);
     });
   });
+
+  describe("live linked PR check during start gate (read-only)", () => {
+    it("allows starting issue 1 when open dependency 2 has a newly merged PR without writing issue 2 or updating its stored PR state", async () => {
+      const writesForIssue2: string[] = [];
+      const baseGh = makeGithubMock({
+        issues: [
+          Object.assign(issueJson(1, []), { body: "Depends on #2" }),
+          Object.assign(issueJson(2, []), { body: "" }),
+        ],
+      });
+      const wrappedFetch: typeof fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "POST" && url.endsWith("/graphql")) {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as { query?: string; variables?: { number?: number } };
+          if (parsed.query?.includes("blockedBy") && parsed.variables?.number === 1) {
+            return Response.json({
+              data: {
+                repository: {
+                  issue: {
+                    body: "Depends on #2",
+                    blockedBy: {
+                      pageInfo: { hasNextPage: false },
+                      nodes: [
+                        { number: 2, title: "Issue #2", state: "OPEN", stateReason: null },
+                      ],
+                    },
+                  },
+                },
+              },
+            });
+          }
+        }
+        if (method === "GET" && url.includes("/pulls/20")) {
+          return Response.json({
+            number: 20,
+            html_url: "https://github.com/acme/platform/pull/20",
+            title: "Fix #2",
+            state: "closed",
+            merged_at: "2026-12-01T00:00:00Z",
+          });
+        }
+        if (
+          method !== "GET" &&
+          method !== "HEAD" &&
+          !url.endsWith("/graphql") &&
+          (url.includes("/issues/2/") || url.includes("/issues/2") || url.includes("/issue-2"))
+        ) {
+          writesForIssue2.push(`${method} ${url}`);
+        }
+        return baseGh.fetchImpl(input, init);
+      };
+
+      const env = setupMockPluginEnv({
+        fetchImpl: wrappedFetch,
+        pluginConfig: {
+          claimMode: "remote",
+          checkBlockedDependencies: true,
+        },
+      });
+      await env.kernel.reconcile();
+      await env.getCmd("github.sync").handler({});
+
+      // Seed stored linked PR 20 as open on issue 2.
+      for (const [k, v] of env.kv.entries()) {
+        if (Array.isArray(v) && v.some((item) => item && typeof item === "object" && (item as { number?: number }).number === 2)) {
+          env.kv.set(
+            k,
+            v.map((item) =>
+              item && typeof item === "object" && (item as { number?: number }).number === 2
+                ? {
+                    ...item,
+                    pullRequest: {
+                      number: 20,
+                      url: "https://github.com/acme/platform/pull/20",
+                      state: "open",
+                      updatedAt: 1,
+                    },
+                  }
+                : item,
+            ),
+          );
+        }
+      }
+
+      const res = (await env.getCmd("github.start").handler({ number: 1 })) as Record<string, unknown>;
+      expect(res.ok).toBe(true);
+      expect(writesForIssue2).toEqual([]);
+
+      let storedPrState: string | undefined;
+      for (const v of env.kv.values()) {
+        if (Array.isArray(v)) {
+          const found = v.find(
+            (item) => item && typeof item === "object" && (item as { number?: number }).number === 2,
+          ) as { pullRequest?: { state?: string } } | undefined;
+          if (found?.pullRequest) storedPrState = found.pullRequest.state;
+        }
+      }
+      expect(storedPrState).toBe("open");
+    });
+  });
 });

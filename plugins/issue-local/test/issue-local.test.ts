@@ -129,4 +129,60 @@ describe("issue-local provider", () => {
     expect(doc.status).toBe("done");
     expect(parseIssueDocument(serializeIssueDocument(doc), 1).title).toBe("标题");
   });
+
+  it("derives a stable completion identity that changes after reopen and re-complete", async () => {
+    const repo = tempDir("mira-issue-complete-");
+    fs.mkdirSync(path.join(repo, ".git"));
+    // Frozen clock verifies completionKey changes even within the same millisecond.
+    const frozen = () => new Date("2026-12-17T08:00:00.000Z");
+    const { create, update, comment, get } = requireProvider({
+      miraHomeDir: tempDir("mira-issue-home-"),
+      now: frozen,
+    });
+    const scope = { cwd: repo };
+    const created = await create(scope, { title: "A" });
+    expect(created.completedAt).toBeUndefined();
+    expect(created.completionKey).toBeUndefined();
+
+    const done1 = await update(scope, created.ref.key, { status: "done" });
+    expect(done1.closeReason).toBe("completed");
+    expect(done1.completedAt).toBe("2026-12-17T08:00:00.000Z");
+    expect(done1.completionKey).toBeTruthy();
+
+    // Editing or commenting on a completed issue keeps the same completionKey.
+    await update(scope, created.ref.key, { title: "A edited" });
+    await comment(scope, created.ref.key, "note");
+    const stillDone = await get(scope, created.ref.key);
+    expect(stillDone.completionKey).toBe(done1.completionKey);
+
+    // Reopening clears completion metadata.
+    const reopened = await update(scope, created.ref.key, { status: "ready" });
+    expect(reopened.completedAt).toBeUndefined();
+    expect(reopened.closeReason).toBeUndefined();
+    expect(reopened.completionKey).toBeUndefined();
+
+    // Re-completing yields a distinct completionKey even at the exact same timestamp.
+    const done2 = await update(scope, created.ref.key, { status: "done" });
+    expect(done2.closeReason).toBe("completed");
+    expect(done2.completionKey).toBeTruthy();
+    expect(done2.completionKey).not.toBe(done1.completionKey);
+  });
+
+  it("derives a stable completion identity for hand-edited done files", async () => {
+    const repo = tempDir("mira-issue-manual-done-");
+    fs.mkdirSync(path.join(repo, ".git"));
+    const issuesDir = path.join(repo, ".mira", "issues");
+    fs.mkdirSync(issuesDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(issuesDir, "1-manual.md"),
+      "---\nid: 1\ntitle: \"Manual\"\nstatus: done\nupdatedAt: \"2026-12-17T09:00:00.000Z\"\n---\n",
+      "utf8",
+    );
+    const { get } = requireProvider({ miraHomeDir: tempDir("mira-issue-home-") });
+    const first = await get({ cwd: repo }, "1");
+    const second = await get({ cwd: repo }, "1");
+    expect(first.completionKey).toBeTruthy();
+    expect(first.completionKey).toBe(second.completionKey);
+    expect(first.completedAt).toBe("2026-12-17T09:00:00.000Z");
+  });
 });

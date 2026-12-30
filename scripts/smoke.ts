@@ -12777,6 +12777,176 @@ const scenarios: { name: string; run(ctx: Ctx): Promise<void> }[] = [
       }
     },
   },
+  {
+    name: "task-flow: disabled by default, dependency waiting, single run attempt, cancel",
+    async run(ctx) {
+      // 1. Disabled by default: flow commands must not be registered.
+      const beforePlugins = await mira<Array<{ id: string; enabled: boolean }>>("plugin", "list");
+      const tfBefore = beforePlugins.find((p) => p.id === "task-flow");
+      assert(tfBefore && tfBefore.enabled === false, "task-flow must be disabled by default");
+      let disabledFailed = false;
+      try {
+        await mira("flow", "list");
+      } catch {
+        disabledFailed = true;
+      }
+      assert(disabledFailed, "flow.list must fail while task-flow is disabled");
+
+      // 2. Enable task-flow.
+      await mira("plugin", "enable", "task-flow");
+      let createdId: string | undefined;
+      let issueAId: string | undefined;
+      let issueBId: string | undefined;
+      try {
+        const catalog = await mira<unknown>("flow", "catalog");
+        assert(catalog && typeof catalog === "object", "flow.catalog must return an object");
+
+        // 3. Create local issues A and B (B depends on A).
+        const isGitRepo = existsSync(join(ctx.workdir, ".git"));
+        const worktreesBefore = isGitRepo
+          ? execFileSync("git", ["worktree", "list", "--porcelain"], {
+              cwd: ctx.workdir,
+              encoding: "utf8",
+            })
+          : null;
+        const issueA = await mira<{ id: string }>(
+          "issue",
+          "create",
+          "--title",
+          "Smoke flow prerequisite A",
+          "--cwd",
+          ctx.workdir,
+        );
+        issueAId = issueA.id;
+        const issueB = await mira<{ id: string }>(
+          "issue",
+          "create",
+          "--title",
+          "Smoke flow dependent B",
+          "--cwd",
+          ctx.workdir,
+          "--blockedBy",
+          issueA.id,
+        );
+        issueBId = issueB.id;
+        assert(issueA.id && issueB.id, "local issues A and B must have ids");
+
+        // 4. issue.startWhenReady on B creates no claim, worktree, or session while waiting.
+        const createdRes = await mira<{ rule?: { id: string; status: string } }>(
+          "issue",
+          "startWhenReady",
+          "--id",
+          issueB.id,
+          "--cwd",
+          ctx.workdir,
+        );
+        const created = createdRes.rule;
+        assert(created && created.id, `startWhenReady must return a rule id, got: ${JSON.stringify(createdRes)}`);
+        createdId = created.id;
+
+        const worktreesAfter = isGitRepo
+          ? execFileSync("git", ["worktree", "list", "--porcelain"], {
+              cwd: ctx.workdir,
+              encoding: "utf8",
+            })
+          : null;
+        assert(
+          worktreesAfter === worktreesBefore,
+          "startWhenReady must not create a git worktree while waiting",
+        );
+
+        const bDetail = await mira<{
+          active?: { sessionId?: string | null; status?: string | null } | null;
+          linkedSessionIds?: string[];
+        }>("issue", "get", "--id", issueB.id, "--cwd", ctx.workdir);
+        assert(!bDetail.active, "issue B must have no active claim while waiting");
+        assert(
+          !bDetail.linkedSessionIds || bDetail.linkedSessionIds.length === 0,
+          "issue B must have no linked session while waiting",
+        );
+
+        // 5. Before completing A: flow.list and flow.get show the rule waiting with zero run entries.
+        const rules = await mira<Array<{ id: string; status: string }>>("flow", "list");
+        assert(
+          rules.some((r) => r.id === created.id),
+          `flow.list must include rule ${created.id}`,
+        );
+        await mira("flow", "check", created.id);
+        const beforeCheck = await mira<{
+          rule: { id: string; status: string };
+          log: Array<{ kind: string; outcome?: string; occurrenceKey?: string; attempt?: number }>;
+        }>("flow", "get", created.id);
+        assert(beforeCheck.rule.id === created.id, "flow.get must return the rule");
+        assert(
+          beforeCheck.rule.status === "waiting",
+          `rule must remain waiting before A completes, got: ${beforeCheck.rule.status}`,
+        );
+        assert(
+          beforeCheck.log.filter((e) => e.kind === "run").length === 0,
+          `expected 0 run entries before A completes, got: ${JSON.stringify(beforeCheck.log)}`,
+        );
+
+        // 6. Complete A, run flow.check twice, assert exactly one run attempt sequence.
+        await mira("issue", "close", "--id", issueA.id, "--cwd", ctx.workdir);
+        await mira("flow", "check", created.id);
+        await mira("flow", "check", created.id);
+
+        const afterCheck = await mira<{
+          rule: { id: string; status: string };
+          log: Array<{ kind: string; outcome?: string; occurrenceKey?: string; attempt?: number }>;
+        }>("flow", "get", created.id);
+        const runEntries = afterCheck.log.filter((e) => e.kind === "run");
+        assert(
+          runEntries.length >= 1,
+          `expected at least 1 run entry after completing A, got log: ${JSON.stringify(afterCheck.log)}`,
+        );
+        const occurrenceKeys = new Set(runEntries.map((e) => e.occurrenceKey));
+        assert(
+          occurrenceKeys.size === 1,
+          `all run entries must share one occurrenceKey, got: ${JSON.stringify(runEntries)}`,
+        );
+        const attempts = runEntries.map((e) => e.attempt);
+        assert(
+          attempts.filter((a) => a === 1).length === 1,
+          `expected exactly one run entry with attempt 1, got: ${JSON.stringify(runEntries)}`,
+        );
+        assert(
+          new Set(attempts).size === attempts.length,
+          `duplicate attempt numbers found in run entries: ${JSON.stringify(runEntries)}`,
+        );
+
+        // 7. Create another waiting rule and cancel it.
+        const waitingRule = await mira<{ id: string; status: string }>(
+          "flow",
+          "create",
+          "--on",
+          "session.finished",
+          "--do",
+          JSON.stringify([{ command: "flow.notify", args: { message: "smoke cancel" } }]),
+          "--cwd",
+          ctx.workdir,
+        );
+        assert(waitingRule.status === "waiting", "new rule should be waiting");
+        const cancelled = await mira<{ id: string; status: string }>(
+          "flow",
+          "cancel",
+          waitingRule.id,
+        );
+        assert(cancelled.status === "cancelled", "flow.cancel must cancel a waiting rule");
+      } finally {
+        if (createdId) {
+          await mira("flow", "cancel", createdId).catch(() => {});
+        }
+        if (issueAId) {
+          await mira("issue", "close", "--id", issueAId, "--cwd", ctx.workdir).catch(() => {});
+        }
+        if (issueBId) {
+          await mira("issue", "close", "--id", issueBId, "--cwd", ctx.workdir).catch(() => {});
+        }
+        await mira("plugin", "disable", "task-flow").catch(() => {});
+      }
+    },
+  },
 ];
 
 /**

@@ -49,6 +49,31 @@ export interface IssueLinkedPr {
   readonly url: string;
   readonly number: number;
   readonly state: IssueLinkedPrState;
+  /** ISO 8601 merge timestamp when known. */
+  readonly mergedAt?: string;
+}
+
+export type IssueCloseReason = "completed" | "not_planned";
+
+export type IssueDependencyState = "open" | "completed" | "not_planned" | "unknown";
+
+export interface IssueDependency {
+  readonly id: string;
+  readonly key: string;
+  readonly title?: string;
+  readonly state: IssueDependencyState;
+  /** Linked pull request state when known (e.g. `"closed"` without merging). */
+  readonly linkedPrState?: IssueLinkedPrState;
+  /** Where this dependency was declared. */
+  readonly source?: "body" | "native" | "both";
+}
+
+export interface IssueDependenciesResult {
+  readonly ok: boolean;
+  /** True when the provider could not authoritatively verify all dependencies or their states. */
+  readonly unknown?: boolean;
+  readonly dependencies: readonly IssueDependency[];
+  readonly message?: string;
 }
 
 export interface IssueSummary {
@@ -66,6 +91,12 @@ export interface IssueSummary {
   readonly createdAt?: string;
   /** ISO 8601 timestamp. */
   readonly updatedAt: string;
+  /** ISO 8601 completion timestamp when the issue is completed. */
+  readonly completedAt?: string;
+  /** Why a closed issue was closed (`completed` or `not_planned`). */
+  readonly closeReason?: IssueCloseReason;
+  /** Stable provider-derived completion identity (changes after reopen + complete). */
+  readonly completionKey?: string;
   readonly url?: string;
   /** Linked pull request, if the provider tracks PR delivery. */
   readonly linkedPr?: IssueLinkedPr;
@@ -296,6 +327,12 @@ export interface IssueProvider {
   ): Promise<IssueProviderScopeInfo | undefined> | IssueProviderScopeInfo | undefined;
   /** Optional remote/cache sync for the whole scope or a single issue key. */
   sync?(scope: IssueScope, key?: string): Promise<IssueSyncResult>;
+  /** Optional authoritative dependency resolution with each dependency's state. */
+  dependencies?(
+    scope: IssueScope,
+    key: string,
+    options?: { readonly fresh?: boolean; readonly signal?: AbortSignal },
+  ): Promise<IssueDependenciesResult>;
   list(scope: IssueScope, filter?: IssueFilter): Promise<readonly IssueSummary[]>;
   get(scope: IssueScope, key: string): Promise<IssueDetail>;
   create?(scope: IssueScope, input: IssueCreateInput): Promise<IssueDetail>;

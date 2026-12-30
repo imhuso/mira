@@ -205,6 +205,11 @@ export interface CommandMetadata {
    */
   readonly automationAction?: boolean;
   /**
+   * Input field names that bypass a safeguard enforced by this command (for example skipping
+   * prerequisite or claim checks). Automated rule engines refuse actions that set any of them.
+   */
+  readonly safeguardOverrides?: readonly string[];
+  /**
    * Interactive UIs ask for confirmation before they run the command; the CLI and RPC behavior is
    * unchanged. Set it when the effects are hard to undo (it deletes, clears, resets or stops
    * something, or starts work that cannot be taken back), and when it lowers protection or widens

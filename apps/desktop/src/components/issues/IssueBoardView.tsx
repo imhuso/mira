@@ -1,6 +1,7 @@
 import type { ModelRef, ThinkingLevel } from "@mira/runtime-api";
 import {
   CircleDot,
+  Clock,
   ExternalLink,
   ListTodo,
   Loader2,
@@ -32,6 +33,7 @@ import {
   type IssueBatchMode,
   type IssueProviderInfo,
   type IssueStartMode,
+  type IssueWaitingStatus,
   type IssueSummary,
   type IssueTab,
   useIssueBoardStore,
@@ -62,6 +64,7 @@ import {
   IssueStatusIcon,
   LinkedPrChip,
 } from "./issue-ui-helpers.tsx";
+import { activeRuleFor, useIssueWaiting } from "./use-issue-waiting.ts";
 
 export interface IssueBoardViewProps {
   readonly variant: "inspector" | "expanded";
@@ -145,6 +148,8 @@ export function IssueBoardView({
 
   const loadSeq = useRef(0);
   const containerRef = useRef<HTMLDivElement>(null);
+  const reloadSilently = useRef<() => void>(() => {});
+  const waiting = useIssueWaiting(cwd, () => reloadSilently.current());
 
   const reload = useCallback(
     async (silent = false) => {
@@ -193,6 +198,7 @@ export function IssueBoardView({
     },
     [cwd, providerFilter, setProviderFilter, setStoreProviders, t],
   );
+  reloadSilently.current = () => void reload(true);
 
   useEffect(() => {
     void reload(loaded);
@@ -673,6 +679,7 @@ export function IssueBoardView({
                       selected={issue.id === selectedId}
                       checked={checked.has(issue.id)}
                       selectable={canStart && issue.status === "ready"}
+                      waitingStatus={activeRuleFor(waiting.rules, issue.id)?.status}
                       onToggle={(on) =>
                         setChecked((prev) => {
                           const next = new Set(prev);
@@ -807,6 +814,11 @@ export function IssueBoardView({
               issueId={selectedId}
               providers={providers}
               allIssues={issues}
+              waiting={waiting}
+              startOptions={{
+                model: model ? { provider: model.provider ?? "", id: model.id } : null,
+                ...(effort ? { thinkingLevel: effort } : {}),
+              }}
               narrow={isSingleColumn}
               starting={starting}
               startingThis={
@@ -840,6 +852,7 @@ function IssueListRow({
   selected,
   checked,
   selectable,
+  waitingStatus,
   onToggle,
   onSelect,
 }: {
@@ -851,6 +864,8 @@ function IssueListRow({
   readonly checked: boolean;
   readonly selectable: boolean;
   readonly onToggle: (on: boolean) => void;
+  /** State of the rule holding this issue, if any. */
+  readonly waitingStatus?: IssueWaitingStatus;
   readonly onSelect: () => void;
 }) {
   const { t } = useTranslation();
@@ -905,6 +920,24 @@ function IssueListRow({
         <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--fg-muted)]">
           <span className="shrink-0 font-mono">{shortKey}</span>
           <IssueSourceIcon provider={provider} hasUrl={Boolean(issue.url)} />
+          {waitingStatus && (
+            <Badge
+              variant={
+                waitingStatus === "failed"
+                  ? "danger"
+                  : waitingStatus === "blocked"
+                    ? "warning"
+                    : "muted"
+              }
+            >
+              <Clock className="size-3" strokeWidth={1.5} />
+              {waitingStatus === "failed"
+                ? t("issues.waiting.markFailed")
+                : waitingStatus === "blocked"
+                  ? t("issues.waiting.markBlocked")
+                  : t("issues.waiting.mark")}
+            </Badge>
+          )}
           {!Number.isNaN(ts) && (
             <span className="shrink-0">· {formatRelativeTimestamp(ts, language)}</span>
           )}

@@ -48,6 +48,7 @@ export interface IssueCommandDeps {
   readonly startSkill?: (cwd: string) => Promise<StartSkillResolution | undefined>;
   readonly inFlightStarts?: InFlightStartTracker;
   readonly t?: IssueBoardTranslate;
+  readonly onIssueUpdated?: (detail: IssueDetail, cwd: string) => void;
 }
 
 interface CommandInput {
@@ -224,6 +225,7 @@ async function applyPatch(
     throw new Error(t("command.noChanges"));
   }
   const detail = await provider.update(resolved.scope, resolved.detail.ref.key, patch as IssueWritePatch);
+  deps.onIssueUpdated?.(detail, resolved.scope.cwd);
   deps.app.views.invalidate(ISSUE_BOARD_PAGE_ID);
   return detail;
 }
@@ -639,6 +641,14 @@ export function createIssueCommands(
     domain: "issue",
     action: "start",
     automationAction: true,
+    safeguardOverrides: [
+      "ignoreBlocked",
+      "ignoreParent",
+      "takeover",
+      "forceClaim",
+      "allowOverlap",
+      "fromTriage",
+    ],
     description: "Create a session and start working on issues",
     cwdFromShell: true,
     positionalArgs: ["ids"],

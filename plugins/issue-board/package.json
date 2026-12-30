@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@mira/flow-api": "workspace:*",
     "@mira/issue-api": "workspace:*",
     "@mira/kernel": "workspace:*",
     "@mira/tool-api": "workspace:*",

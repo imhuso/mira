@@ -3,12 +3,14 @@ import { defaultTranslate, type PluginTranslator } from "./i18n.ts";
 import {
   issueId,
   matchesIssueFilter,
+  type IssueCloseReason,
   type IssueComment,
   type IssueCreateInput,
   type IssueClaimMirrorInput,
   type IssueClaimSnapshot,
   type IssueClaimWriteInput,
   type IssueClaimWriteResult,
+  type IssueDependenciesResult,
   type IssueDetail,
   type IssueFilter,
   type IssueProvider,
@@ -22,6 +24,10 @@ import {
   type IssueSyncResult,
   type IssueWritePatch,
 } from "@mira/issue-api";
+import {
+  extractBodyDependencyNumbers,
+  isNonCompletedGithubCloseReason,
+} from "./dependencies.ts";
 
 export const GITHUB_ISSUE_PROVIDER_ID = "github";
 
@@ -30,6 +36,10 @@ export interface GithubProviderIssue {
   readonly title: string;
   readonly body: string;
   readonly state: "open" | "closed";
+  readonly stateReason?: string;
+  readonly closedAt?: string;
+  readonly completedAt?: string;
+  readonly completionKey?: string;
   readonly url: string;
   readonly author: string;
   readonly labels: readonly string[];
@@ -49,6 +59,7 @@ export interface GithubProviderIssue {
     readonly number: number;
     readonly url: string;
     readonly state: "open" | "draft" | "merged" | "closed";
+    readonly mergedAt?: string;
   };
 }
 
@@ -122,6 +133,15 @@ export interface GithubProviderDeps {
     | { readonly refKey: string; readonly refName: string }
     | undefined;
   claimLeaseMinutes?(action: "work" | "triage"): number | undefined;
+  resolveDependencies?(input: {
+    readonly repo: GithubProviderRepo;
+    readonly issueNumber: number;
+    readonly body?: string;
+    readonly cwd: string;
+    readonly fresh?: boolean;
+    readonly signal?: AbortSignal;
+  }): Promise<IssueDependenciesResult>;
+  watch?(scope: IssueScope, onChange: () => void): () => void;
   onSessionStarted?(input: {
     readonly repo: GithubProviderRepo;
     readonly issueNumber: number;
@@ -178,27 +198,64 @@ function issueStatusOf(
   return "ready";
 }
 
-function extractDependencyNumbers(
-  body: string,
-  pattern: RegExp,
-): number[] {
-  const out: number[] = [];
-  const global = new RegExp(pattern.source, `${pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`}`);
-  let match: RegExpExecArray | null;
-  while ((match = global.exec(body)) !== null) {
-    const num = Number(match[1]);
-    if (Number.isInteger(num) && num > 0 && !out.includes(num)) {
-      out.push(num);
-    }
+function closeReasonOf(issue: GithubProviderIssue): IssueCloseReason | undefined {
+  if (issue.state === "closed") {
+    return isNonCompletedGithubCloseReason(issue.stateReason)
+      ? "not_planned"
+      : "completed";
   }
-  return out;
+  // A merged linked PR counts as completed across all paths.
+  if (issue.workStatus === "done") {
+    return "completed";
+  }
+  return undefined;
+}
+
+function completionMetaOf(issue: GithubProviderIssue): {
+  readonly completedAt?: string;
+  readonly closeReason?: IssueCloseReason;
+  readonly completionKey?: string;
+} {
+  const closeReason = closeReasonOf(issue);
+  if (!closeReason) {
+    return {};
+  }
+  if (closeReason === "not_planned") {
+    return { closeReason };
+  }
+  // Prefer the transition-captured identity stored with the cached issue so PR merge -> issue close keeps one key.
+  if (issue.completedAt && issue.completionKey) {
+    return {
+      closeReason,
+      completedAt: issue.completedAt,
+      completionKey: issue.completionKey,
+    };
+  }
+  if (issue.state === "closed") {
+    const completedAt = issue.closedAt ?? issue.updatedAt;
+    return {
+      closeReason,
+      completedAt,
+      completionKey: issue.closedAt ? `closed:${issue.closedAt}` : `closed:${issue.updatedAt}`,
+    };
+  }
+  if (issue.pullRequest?.state === "merged") {
+    const completedAt = issue.pullRequest.mergedAt ?? issue.updatedAt;
+    return {
+      closeReason,
+      completedAt,
+      completionKey: `pr:${issue.pullRequest.number}:${issue.pullRequest.mergedAt ?? issue.updatedAt}`,
+    };
+  }
+  return {
+    closeReason,
+    completedAt: issue.updatedAt,
+    completionKey: `done:${issue.updatedAt}`,
+  };
 }
 
 function blockedByOf(issue: GithubProviderIssue, slug: string): string[] {
-  const numbers = extractDependencyNumbers(
-    issue.body,
-    /(?:blocked\s+by|depends\s+on|依赖|阻塞于)\s*:?\s*#(\d+)/gi,
-  );
+  const numbers = extractBodyDependencyNumbers(issue.body);
   return numbers.map((num) =>
     issueId({ providerId: GITHUB_ISSUE_PROVIDER_ID, key: githubIssueKey(slug, num) }),
   );
@@ -235,6 +292,7 @@ function summaryFromIssue(
   const blockingLabel = findMatchingBlockingLabel(issue.labels, blockingLabels);
   const commentCount =
     issue.commentsList !== undefined ? issue.commentsList.length : issue.commentsCount;
+  const completion = completionMetaOf(issue);
   return {
     id,
     ref: { providerId: GITHUB_ISSUE_PROVIDER_ID, key },
@@ -249,6 +307,9 @@ function summaryFromIssue(
     ...(blockingLabel ? { blockingLabel } : {}),
     ...(issue.createdAt ? { createdAt: issue.createdAt } : {}),
     updatedAt: issue.updatedAt,
+    ...(completion.completedAt ? { completedAt: completion.completedAt } : {}),
+    ...(completion.closeReason ? { closeReason: completion.closeReason } : {}),
+    ...(completion.completionKey ? { completionKey: completion.completionKey } : {}),
     url: issue.url,
     ...(issue.pullRequest
       ? {
@@ -256,6 +317,7 @@ function summaryFromIssue(
             url: issue.pullRequest.url,
             number: issue.pullRequest.number,
             state: issue.pullRequest.state,
+            ...(issue.pullRequest.mergedAt ? { mergedAt: issue.pullRequest.mergedAt } : {}),
           },
         }
       : {}),
@@ -445,8 +507,49 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
       if (!issue) {
         throw new Error(t("common.issueNotFound", { number: target.issueNumber }));
       }
-      return detailFromIssue(issue, target.repo.slug, policy.blockingLabels);
+      const detail = detailFromIssue(issue, target.repo.slug, policy.blockingLabels);
+      if (deps.resolveDependencies) {
+        const resolved = await deps
+          .resolveDependencies({
+            repo: target.repo,
+            issueNumber: target.issueNumber,
+            body: issue.body,
+            cwd: scope.cwd,
+          })
+          .catch(() => undefined);
+        if (resolved && resolved.dependencies.length > 0) {
+          const union = [...new Set([...detail.blockedBy, ...resolved.dependencies.map((d) => d.id)])];
+          return { ...detail, blockedBy: union };
+        }
+      }
+      return detail;
     },
+    ...(deps.resolveDependencies
+      ? {
+          async dependencies(scope, key, options): Promise<IssueDependenciesResult> {
+            const target = resolveTarget(scope, key);
+            const issues = await deps.loadIssues(target.repo.slug);
+            let issue = issues.find((item) => item.number === target.issueNumber);
+            if (!issue) {
+              const synced = await deps
+                .syncIssueDetail(target.issueNumber, scope.cwd)
+                .catch(() => ({ ok: false as const, message: t("common.syncFailed") }));
+              if (synced.ok && synced.issue) {
+                issue = synced.issue;
+              }
+            }
+            return deps.resolveDependencies!({
+              repo: target.repo,
+              issueNumber: target.issueNumber,
+              ...(issue ? { body: issue.body } : {}),
+              cwd: scope.cwd,
+              ...(options?.fresh !== undefined ? { fresh: options.fresh } : {}),
+              ...(options?.signal ? { signal: options.signal } : {}),
+            });
+          },
+        }
+      : {}),
+    ...(deps.watch ? { watch: deps.watch } : {}),
     async create(scope, input: IssueCreateInput): Promise<IssueDetail> {
       const repo = deps.resolveRepo(scope.cwd);
       if (!repo) {

@@ -117,11 +117,12 @@ bun build src/index.ts --target=bun --outfile dist/index.js
 | `memory.provider` | 长期记忆后端 |
 | `issue.provider` | 需求看板的需求来源 |
 | `tool` | 给智能体的工具 |
-| `command` | `mira` CLI 和命令面板里的命令。效果难以撤销，或者会降低保护、扩大访问范围时，设置 `destructive: true`，命令面板会先确认再执行 |
+| `command` | `mira` CLI 和命令面板里的命令。效果难以撤销，或者会降低保护、扩大访问范围时，设置 `destructive: true`，命令面板会先确认再执行。用 `safeguardOverrides` 声明会绕过保护校验的参数字段，规则引擎会拒绝设置这些字段的动作 |
 | `hook` | 会话和工具调用前后的检查；250 毫秒超时，默认出错放行 |
 | `role` | 智能体角色 |
 | `skill.source`、`context.source`、`mcp.source` | 技能、项目指令和 MCP 服务 |
 | `automation.source` | 自动化的条目来源 |
+| `flow.trigger`、`flow.condition` | 确定性任务流规则的触发器和前置条件（动作复用标记了 `automationAction: true` 的 `command`） |
 | `change.check` | 改动风险闸门的额外检查 |
 | `privacy.detector` | 出站敏感信息检测器 |
 | `storage.area` | 存储占用统计与安全清理区域（上报占用、预览可清理与保留原因，并通过受保护的 `StorageFs` 执行清理） |
@@ -136,7 +137,7 @@ bun build src/index.ts --target=bun --outfile dist/index.js
 
 ### 应用服务
 
-在 `requires` 中加入 `"app"`，再调用 `ctx.service("app").forPlugin(id)`，即可使用会话、工作区、存储、钥匙串密钥、定时任务（`every`）、通知和一次性模型调用。状态消息请用 `app.notify(...)` 发送，这样用户的通知设置才会生效。
+在 `requires` 中加入 `"app"`，再调用 `ctx.service("app").forPlugin(id)`，即可使用会话、工作区、存储、钥匙串密钥、定时任务（`every`）、通知和一次性模型调用。需要走正常路由校验而非直接调用处理器时，使用 `app.commands.dispatch(id, input)`。状态消息请用 `app.notify(...)` 发送，这样用户的通知设置才会生效。
 
 ### 渠道接管（`channel.intake`）
 

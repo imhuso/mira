@@ -690,6 +690,9 @@ export class CoreRpcRouter {
         commands: this.commands,
         listWorkspaces: () => this.listWorkspaces(),
         getSecrets: () => this.getSecrets(),
+        ...(options?.headless || options?.probe ? { headless: true } : {}),
+        dispatchCommand: (method, params, caller) =>
+          this.dispatch(method, params, caller),
       });
     if (!kernel.services.has(APP_SERVICE_NAME)) {
       kernel.services.register(APP_SERVICE_NAME, this.appHost, "core");
