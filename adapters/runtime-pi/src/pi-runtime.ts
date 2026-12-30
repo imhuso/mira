@@ -2887,6 +2887,8 @@ class PiRuntimeSession implements RuntimeSession {
 
 export class PiRuntime implements AgentRuntime {
   readonly id = "pi";
+  readonly isBuiltin = true;
+  readonly displayName = "PI";
   readonly agentDir: string;
   private readonly mcpCredentials: PiMcpCredentialStore;
   private readonly mcpStdioPool: PiSharedStdioMcpPool;

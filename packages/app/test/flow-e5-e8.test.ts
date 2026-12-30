@@ -14,6 +14,7 @@ import type {
   CommandUsageRecord,
   EventAppendInput,
   EventQuery,
+  ExternalSqliteRow,
   PromptHistoryRecord,
   SessionSearchDocument,
   Store,
@@ -270,6 +271,43 @@ function createInMemoryStore(): Store {
         return [...cmdUsage.values()].sort(
           (a, b) => b.count - a.count || b.lastUsedAt - a.lastUsedAt,
         );
+      },
+    },
+    externalSqlite: {
+      query(dbPath, fn) {
+        const req = createRequire(import.meta.url);
+        if ("Bun" in globalThis) {
+          const { Database } = req("bun:sqlite") as {
+            Database: new (
+              f: string,
+              o?: { readonly?: boolean },
+            ) => {
+              query(sql: string): { all(...p: unknown[]): ExternalSqliteRow[] };
+              close(): void;
+            };
+          };
+          const db = new Database(dbPath, { readonly: true });
+          try {
+            return fn((sql, params = []) => db.query(sql).all(...params));
+          } finally {
+            db.close();
+          }
+        }
+        const { DatabaseSync } = req("node:sqlite") as {
+          DatabaseSync: new (
+            f: string,
+            o?: { readOnly?: boolean },
+          ) => {
+            prepare(sql: string): { all(...p: unknown[]): ExternalSqliteRow[] };
+            close(): void;
+          };
+        };
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          return fn((sql, params = []) => db.prepare(sql).all(...params));
+        } finally {
+          db.close();
+        }
       },
     },
     async close() {},

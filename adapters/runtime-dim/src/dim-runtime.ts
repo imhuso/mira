@@ -1404,6 +1404,8 @@ class DimRuntimeSession implements RuntimeSession {
 
 export class DimRuntime implements AgentRuntime {
   readonly id = "dim";
+  readonly isBuiltin = false;
+  readonly displayName = "Dim";
   readonly client = new DimAppServerClient();
 
   private customPath?: string;

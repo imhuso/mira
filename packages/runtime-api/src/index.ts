@@ -1249,6 +1249,10 @@ export interface OutboundPrivacyFilter {
 
 export interface AgentRuntime {
   readonly id: string;
+  /** Whether this runtime is Mira's bundled built-in engine rather than an external/managed runtime. */
+  readonly isBuiltin?: boolean;
+  /** Optional human-readable display name for this runtime (falls back to `id`). */
+  readonly displayName?: string;
   /** Required when `capabilities().outboundPrivacy` is true. */
   setOutboundPrivacyFilter?(filter: OutboundPrivacyFilter | undefined): void;
   capabilities(): RuntimeCapabilities;

@@ -523,4 +523,28 @@ describe("@mira/store-sqlite", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("queries external SQLite databases read-only via store.externalSqlite", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-ext-sqlite-"));
+    const mainDbPath = path.join(tmpDir, "state.sqlite");
+    const extDbPath = path.join(tmpDir, "external.sqlite");
+    try {
+      // Seed an external SQLite database using a separate SqliteStore instance
+      const extStore = createSqliteStore({ filename: extDbPath });
+      await extStore.kv.set("greeting", { text: "hello" });
+      await extStore.close();
+
+      const store = createSqliteStore({ filename: mainDbPath });
+      const rows = store.externalSqlite.query(extDbPath, (query) =>
+        query("SELECT key, value_json FROM kv_entries WHERE key = ?", ["greeting"]),
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.key).toBe("greeting");
+      expect(rows[0]?.value_json).toBe(JSON.stringify({ text: "hello" }));
+
+      await store.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

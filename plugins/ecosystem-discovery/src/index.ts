@@ -16,6 +16,7 @@ import {
   type SkillDescriptor,
   type SkillSourceProvider,
 } from "@mira/tool-api";
+import type { UiLanguage } from "@mira/ui-api";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 
@@ -60,6 +61,38 @@ export type EcosystemDiscoverySettings = z.output<
 
 export interface EcosystemDiscoveryPluginOptions {
   readonly homeDir?: string;
+}
+
+interface EcosystemDiscoveryAppHost {
+  forPlugin?(pluginId: string): { uiLanguage?(): UiLanguage };
+  uiLanguage?(): UiLanguage;
+}
+
+const RUNTIME_SOURCE_LABELS: Record<
+  UiLanguage,
+  { readonly builtinRuntime: string }
+> = {
+  zh: { builtinRuntime: "内置运行时" },
+  en: { builtinRuntime: "Built-in Runtime" },
+};
+
+function resolveUiLanguage(
+  app: EcosystemDiscoveryAppHost | undefined,
+): UiLanguage {
+  const lang =
+    app?.forPlugin?.("ecosystem-discovery")?.uiLanguage?.() ??
+    app?.uiLanguage?.();
+  return lang && lang in RUNTIME_SOURCE_LABELS ? lang : "zh";
+}
+
+function resolveRuntimeSourceLabel(
+  runtime: AgentRuntime,
+  language: UiLanguage,
+): string {
+  if (runtime.isBuiltin) {
+    return RUNTIME_SOURCE_LABELS[language].builtinRuntime;
+  }
+  return runtime.displayName ?? runtime.id;
 }
 
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/;
@@ -727,7 +760,10 @@ export function createEcosystemDiscoveryPlugin(
             if (typeof runtime?.listBuiltinSkills === "function") {
               try {
                 const runtimeSkills = await runtime.listBuiltinSkills(cwd);
-                const label = runtime.id === "pi" ? "内置运行时" : runtime.id;
+                const label = resolveRuntimeSourceLabel(
+                  runtime,
+                  resolveUiLanguage(ctx.tryService<EcosystemDiscoveryAppHost>("app")),
+                );
                 for (const rs of runtimeSkills) {
                   byName.set(rs.name, {
                     name: rs.name,
@@ -814,7 +850,10 @@ export function createEcosystemDiscoveryPlugin(
             if (typeof runtime?.listBuiltinMcpServers === "function") {
               try {
                 const runtimeServers = runtime.listBuiltinMcpServers(cwd);
-                const label = runtime.id === "pi" ? "内置运行时" : runtime.id;
+                const label = resolveRuntimeSourceLabel(
+                  runtime,
+                  resolveUiLanguage(ctx.tryService<EcosystemDiscoveryAppHost>("app")),
+                );
                 for (const srv of runtimeServers) {
                   const cleanName = sanitizeMcpServerName(srv.name);
                   if (!cleanName) continue;

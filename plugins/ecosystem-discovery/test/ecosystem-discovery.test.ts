@@ -421,4 +421,119 @@ describe("@mira/plugin-ecosystem-discovery", () => {
 
     await kernel.dispose();
   });
+
+  it("localizes built-in runtime sourceLabel via AgentRuntime.isBuiltin and falls back to displayName/id", async () => {
+    const fakeHome = makeTempDir("compat-rt-label-home-");
+    const repoDir = makeTempDir("compat-rt-label-repo-");
+    fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+
+    let currentLang: "zh" | "en" = "en";
+    const makeRuntime = (overrides: Partial<AgentRuntime>): AgentRuntime => ({
+      id: "custom-rt",
+      capabilities: () => ({
+        subagents: false,
+        sessionResume: false,
+        thinkingStream: false,
+        approvalCallback: false,
+        mcp: true,
+        modelSwitching: false,
+        modelProviders: false,
+        costTracking: false,
+        rewind: "none",
+        steer: false,
+        listModels: false,
+        modelSwitchInTurn: false,
+        permissionModes: ["default"],
+      }),
+      supportedApis: () => [],
+      listModels: async () => [],
+      createSession: async () => {
+        throw new Error("not needed");
+      },
+      resumeSession: async () => {
+        throw new Error("not needed");
+      },
+      listBuiltinSkills: async () => [
+        {
+          name: "rt-skill",
+          description: "Runtime skill",
+          filePath: "/tmp/rt/SKILL.md",
+          baseDir: "/tmp/rt",
+        },
+      ],
+      listBuiltinMcpServers: () => [
+        {
+          name: "rt-mcp",
+          transport: "stdio",
+          command: "echo",
+        },
+      ],
+      ...overrides,
+    });
+
+    const kernel = createKernel();
+    kernel.services.register("app", {
+      forPlugin: () => ({ uiLanguage: () => currentLang }),
+    });
+    kernel.services.register(
+      "runtime",
+      makeRuntime({ id: "custom-builtin", isBuiltin: true, displayName: "Custom" }),
+    );
+    kernel.register(createEcosystemDiscoveryPlugin({ homeDir: fakeHome }));
+    await kernel.reconcile();
+
+    const skillProvider = kernel.contributions.getAll<SkillSourceProvider>(
+      SKILL_SOURCE_EXTENSION_POINT,
+    )[0]!;
+    const mcpProvider = kernel.contributions.getAll<McpSourceProvider>(
+      MCP_SOURCE_EXTENSION_POINT,
+    )[0]!;
+
+    // Built-in runtime uses localized label in English
+    expect((await skillProvider.listSkills(repoDir))[0]?.sourceLabel).toBe(
+      "Built-in Runtime",
+    );
+    expect(mcpProvider.listMcpServers(repoDir)[0]?.sourceLabel).toBe(
+      "Built-in Runtime",
+    );
+
+    // Switches to Chinese when UI language changes
+    currentLang = "zh";
+    expect((await skillProvider.listSkills(repoDir))[0]?.sourceLabel).toBe(
+      "内置运行时",
+    );
+    expect(mcpProvider.listMcpServers(repoDir)[0]?.sourceLabel).toBe(
+      "内置运行时",
+    );
+
+    // Non-builtin runtime uses displayName, falling back to id
+    await kernel.dispose();
+
+    const kernel2 = createKernel();
+    kernel2.services.register("app", {
+      forPlugin: () => ({ uiLanguage: () => currentLang }),
+    });
+    kernel2.services.register(
+      "runtime",
+      makeRuntime({ id: "agy", isBuiltin: false, displayName: "Antigravity" }),
+    );
+    kernel2.register(createEcosystemDiscoveryPlugin({ homeDir: fakeHome }));
+    await kernel2.reconcile();
+
+    const skillProvider2 = kernel2.contributions.getAll<SkillSourceProvider>(
+      SKILL_SOURCE_EXTENSION_POINT,
+    )[0]!;
+    const mcpProvider2 = kernel2.contributions.getAll<McpSourceProvider>(
+      MCP_SOURCE_EXTENSION_POINT,
+    )[0]!;
+
+    expect((await skillProvider2.listSkills(repoDir))[0]?.sourceLabel).toBe(
+      "Antigravity",
+    );
+    expect(mcpProvider2.listMcpServers(repoDir)[0]?.sourceLabel).toBe(
+      "Antigravity",
+    );
+
+    await kernel2.dispose();
+  });
 });
