@@ -5,6 +5,7 @@ import {
   type BrowserActuationRule,
   type BrowserCursorEvent,
   type BrowserEngineStatus,
+  type BrowserProfileHostPreference,
   type BrowserProfileScope,
   type BrowserProfileSnapshotView,
   type BrowserProfileView,
@@ -159,6 +160,11 @@ export interface BrowserStoreState {
     readonly startUrl?: string;
   }) => Promise<BrowserProfileView>;
   loginProfile: (name: string, url?: string, cwd?: string) => Promise<BrowserTabView>;
+  setProfileHost: (
+    name: string,
+    hostPreference: BrowserProfileHostPreference,
+    cwd?: string,
+  ) => Promise<void>;
   clearProfile: (name: string, cwd?: string) => Promise<void>;
   deleteProfile: (name: string, cwd?: string) => Promise<void>;
   loadSnapshots: (name: string, cwd?: string) => Promise<readonly BrowserProfileSnapshotView[]>;
@@ -523,6 +529,15 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
     });
     await get().refreshProfiles(cleanCwd);
     return res.profile;
+  },
+
+  async setProfileHost(name, hostPreference, cwd) {
+    const cleanCwd = normalizeBrowserCwd(cwd);
+    await requireClient().dispatch({
+      name: "browser.profile.host.set",
+      payload: { name, hostPreference, ...(cleanCwd ? { cwd: cleanCwd } : {}) },
+    });
+    await get().refreshProfiles(cleanCwd);
   },
 
   async loginProfile(name, url, cwd) {

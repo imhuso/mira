@@ -39,6 +39,8 @@ Some things work only on the Mac, whatever the scope: reading or changing stored
 
 `operate` and `browser-control` do not include secrets, plugin management, model service credentials, other settings, a shell, or remote access settings. `mira commands` shows what the current caller is allowed to run.
 
+For where browser pages run and how sign-ins are kept, see [Browser](browser.md).
+
 ## Security notes
 
 - The connection is plain HTTP and WebSocket. It relies on Tailscale or your local network for protection. Do not use it on a network you do not trust.

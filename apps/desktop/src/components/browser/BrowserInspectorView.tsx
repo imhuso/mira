@@ -1780,6 +1780,7 @@ export function BrowserInspectorView({
               : activeTab.profileName
           }
           profileKind={t(CONTEXT_KIND_LABEL_KEY[activeTab.contextKind])}
+          host={activeTab.host}
           busy={busyAction}
           keyboardHint={
             canInteract && activeTab.controlState !== "agent"
