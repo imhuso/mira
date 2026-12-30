@@ -548,13 +548,19 @@ export function createIssueBoardPage(deps: IssuePageDeps): PluginPageContributio
           matchesQuery(issue, query),
       );
       const details = new Map<string, IssueDetail>();
+      const detailConcurrency = 5;
+      const workerCount = Math.min(detailConcurrency, visibleIssues.length);
+      let nextIssueIndex = 0;
       await Promise.all(
-        visibleIssues.map(async (issue) => {
-          try {
-            const resolved = await deps.source.getIssue(scope, issue.providerId, issue.id);
-            details.set(issue.id, resolved.detail);
-          } catch {
-            // Detail is optional in the list; keep the row without expansion.
+        Array.from({ length: workerCount }, async () => {
+          while (nextIssueIndex < visibleIssues.length) {
+            const issue = visibleIssues[nextIssueIndex++]!;
+            try {
+              const resolved = await deps.source.getIssue(scope, issue.providerId, issue.id);
+              details.set(issue.id, resolved.detail);
+            } catch {
+              // Detail is optional in the list; keep the row without expansion.
+            }
           }
         }),
       );

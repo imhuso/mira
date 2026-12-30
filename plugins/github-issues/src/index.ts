@@ -5038,15 +5038,15 @@ export function createGithubIssuesPlugin(
           launch?.promptMode === "full" || launch?.promptMode === "minimal"
             ? launch.promptMode
             : ctx.config.promptMode;
+        const promptLanguage = app.uiLanguage?.();
         const claimInstruction =
           autoPolicy.claimMode === "off"
             ? undefined
-            : app.uiLanguage?.() === "en"
-              ? `Before doing any work, you must call the \`${resolveClaimToolName()}\` tool (\`action: "acquire"\`) to claim the selected issue. If the claim fails, someone is already working on it: move on to the next one, and never start without a claim.`
-              : `动手前必须先调用 \`${resolveClaimToolName()}\` 工具（\`action: "acquire"\`）认领选中的 Issue；认领失败说明已有人在做，换下一条，不得在未认领时开工。`;
+            : GITHUB_ISSUE_PROMPT_LOCALES[
+                promptLanguage ?? "zh"
+              ].claimBeforeWorkInstruction(resolveClaimToolName());
         const effectiveDeliveryTarget: DeliveryTarget =
           launch?.deliveryTarget ?? autoPolicy.deliveryTarget;
-        const promptLanguage = app.uiLanguage?.();
         const deliveryInstruction = buildDeliveryTargetPromptInstruction(
           effectiveDeliveryTarget,
           promptLanguage,
@@ -6767,6 +6767,8 @@ export function createGithubIssuesPlugin(
         disposers.length = 0;
         streamTextBuffer.clear();
         lastSessionStatus.clear();
+        tokenProvider = undefined;
+        githubClient.reset();
       });
 
       const page: PluginPageContribution = {

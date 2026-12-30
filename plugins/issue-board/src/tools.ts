@@ -254,17 +254,17 @@ function legacyResult(result: BridgedClaimResult): Record<string, unknown> {
 
 function formatHoldDuration(sinceIso: string, nowMs = Date.now()): string {
   const parsed = Date.parse(sinceIso);
-  if (!Number.isFinite(parsed)) return "刚刚";
+  if (!Number.isFinite(parsed)) return "just now";
   const diffMin = Math.max(0, Math.floor((nowMs - parsed) / 60_000));
-  if (diffMin < 1) return "刚刚";
-  if (diffMin < 60) return `${diffMin} 分钟`;
+  if (diffMin < 1) return "just now";
+  if (diffMin < 60) return `${diffMin}m`;
   const hours = Math.floor(diffMin / 60);
   const remMin = diffMin % 60;
   if (hours < 24) {
-    return remMin > 0 ? `${hours} 小时 ${remMin} 分钟` : `${hours} 小时`;
+    return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`;
   }
   const days = Math.floor(hours / 24);
-  return `${days} 天`;
+  return `${days}d`;
 }
 
 function formatClaimLine(claim: LegacyClaimRecord): string {
@@ -298,7 +298,7 @@ export function createIssueBoardToolProvider(
         call.name !== LEGACY_GITHUB_CLAIM_TOOL_NAME
       ) {
         return {
-          content: [{ type: "text", text: `未知工具：${call.name}` }],
+          content: [{ type: "text", text: `Unknown tool: ${call.name}` }],
           isError: true,
         };
       }
@@ -309,7 +309,12 @@ export function createIssueBoardToolProvider(
           : undefined) ?? ctx?.cwd;
       if (!effectiveCwd) {
         return {
-          content: [{ type: "text", text: "缺少项目目录，无法操作需求认领。" }],
+          content: [
+            {
+              type: "text",
+              text: "Missing project directory; cannot operate on issue claims.",
+            },
+          ],
           isError: true,
         };
       }
@@ -325,7 +330,7 @@ export function createIssueBoardToolProvider(
           content: [
             {
               type: "text",
-              text: `无效的 action：必须是 status、acquire、handover 或 release。`,
+              text: "Invalid action: must be status, acquire, handover, or release.",
             },
           ],
           isError: true,
@@ -355,7 +360,7 @@ export function createIssueBoardToolProvider(
           ).map(legacyClaim);
           const summary =
             active.length === 0
-              ? "当前没有活跃认领。"
+              ? "No active claims."
               : active.map((claim) => `- ${formatClaimLine(claim)}`).join("\n");
           return {
             content: [
@@ -372,7 +377,7 @@ export function createIssueBoardToolProvider(
           };
         }
         return {
-          content: [{ type: "text", text: "缺少需求编号或标识。" }],
+          content: [{ type: "text", text: "Missing issue number or identifier." }],
           isError: true,
         };
       }
@@ -389,7 +394,7 @@ export function createIssueBoardToolProvider(
           content: [
             {
               type: "text",
-              text: `无法读取需求 ${rawId}：${err instanceof Error ? err.message : String(err)}`,
+              text: `Failed to read issue ${rawId}: ${err instanceof Error ? err.message : String(err)}`,
             },
           ],
           isError: true,
@@ -422,7 +427,7 @@ export function createIssueBoardToolProvider(
             content: [
               {
                 type: "text",
-                text: `Issue #${issueNumber ?? detail.ref.key} 当前未被认领（策略模式：${claimMode}）。`,
+                text: `Issue #${issueNumber ?? detail.ref.key} is currently unclaimed (policy mode: ${claimMode}).`,
               },
               {
                 type: "json",
@@ -443,7 +448,7 @@ export function createIssueBoardToolProvider(
           content: [
             {
               type: "text",
-              text: `${formatClaimLine(legacy)}（${ownedByCurrent ? "当前会话持有" : "其他会话/设备持有"}）`,
+              text: `${formatClaimLine(legacy)} (${ownedByCurrent ? "held by current session" : "held by another session/device"})`,
             },
             {
               type: "json",
@@ -506,13 +511,13 @@ export function createIssueBoardToolProvider(
           const code = checked.code ? legacyCode(checked.code) : undefined;
           return {
             content: [
-              { type: "text", text: checked.message ?? "需求未通过认领检查。" },
+              { type: "text", text: checked.message ?? "Issue did not pass claim check." },
               {
                 type: "json",
                 data: {
                   ok: false,
                   ...(code ? { code } : {}),
-                  message: checked.message ?? "需求未通过认领检查。",
+                  message: checked.message ?? "Issue did not pass claim check.",
                 },
               },
             ],

@@ -267,7 +267,7 @@ export async function acquireClaimWithBridge(
         ok: false,
         mode: fallbackMode(target),
         code: "not_claimed",
-        message: "需求当前没有被认领",
+        message: "Issue is not currently claimed.",
       };
     }
     if (
@@ -279,7 +279,7 @@ export async function acquireClaimWithBridge(
         ok: false,
         mode: existing.mode,
         code: "not_owner",
-        message: "认领令牌不匹配，不能交接该认领",
+        message: "Claim token mismatch; cannot hand over this claim.",
         claim: existing,
       };
     }
@@ -289,13 +289,13 @@ export async function acquireClaimWithBridge(
     options.takeover !== true &&
     options.force !== true
   ) {
-    const holderLabel = existing.holder?.trim() || existing.sessionId?.trim() || "未知持有者";
-    const expiresHint = existing.expiresAt ? `，过期时间：${existing.expiresAt}` : "";
+    const holderLabel = existing.holder?.trim() || existing.sessionId?.trim() || "unknown holder";
+    const expiresHint = existing.expiresAt ? `, expired at: ${existing.expiresAt}` : "";
     return {
       ok: false,
       mode: existing.mode,
       code: "lease_expired",
-      message: `认领已过期，需要手动接管（持有者：${holderLabel}${expiresHint}）`,
+      message: `Claim has expired and requires manual takeover (holder: ${holderLabel}${expiresHint}).`,
       claim: existing,
     };
   }
@@ -415,7 +415,7 @@ export async function inspectRawClaimSnapshot(
         return { ok: true, claim: snap };
       }
       if (provider.writeClaim) {
-        return { ok: false, message: "无法读取远端认领锁当前状态" };
+        return { ok: false, message: "Unable to read current remote claim lock state." };
       }
     } catch (err) {
       return {
@@ -543,7 +543,7 @@ export async function bindSessionWithBridge(
   >,
 ): Promise<BridgedClaimResult> {
   if (target.mechanism === "none") {
-    return { ok: true, mode: "none", message: "该需求来源不需要认领" };
+    return { ok: true, mode: "none", message: "This issue source does not require claims." };
   }
   const records = await claims.loadAll();
   const localExisting = records[target.issueId];
@@ -553,7 +553,7 @@ export async function bindSessionWithBridge(
       ok: false,
       mode: fallbackMode(target),
       code: "not_claimed",
-      message: "占位认领锁已不存在，无法绑定会话",
+      message: "Placeholder claim lock no longer exists; cannot bind session.",
     };
   }
 
@@ -607,7 +607,7 @@ export async function bindSessionWithBridge(
           return {
             ok: true,
             mode: synced.mode,
-            message: "已确认认领锁绑定到目标会话",
+            message: "Confirmed claim lock bound to target session.",
             claim: synced,
           };
         }
@@ -623,7 +623,7 @@ export async function bindSessionWithBridge(
                 : "claim_error"),
             message:
               written?.message ??
-              (writeErr instanceof Error ? writeErr.message : "绑定认领锁失败"),
+              (writeErr instanceof Error ? writeErr.message : "Failed to bind claim lock."),
             conflictHolder: recordFromSnapshot(target, reloaded),
           };
         }
@@ -638,7 +638,7 @@ export async function bindSessionWithBridge(
       code: claimErrorCodeOf(written?.code) ?? "claim_error",
       message:
         written?.message ??
-        (writeErr instanceof Error ? writeErr.message : String(writeErr ?? "绑定认领锁失败")),
+        (writeErr instanceof Error ? writeErr.message : String(writeErr ?? "Failed to bind claim lock.")),
       ...(written?.conflictHolder
         ? { conflictHolder: recordFromSnapshot(target, written.conflictHolder) }
         : {}),

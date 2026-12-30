@@ -102,6 +102,7 @@ export interface ClaimEngineOptions {
 }
 
 const CLAIMS_STORAGE_KEY = "claims";
+const DEFAULT_GIT_TIMEOUT_MS = 20_000;
 
 interface GitResult {
   readonly ok: boolean;
@@ -109,13 +110,19 @@ interface GitResult {
   readonly stderr: string;
 }
 
-function runGit(args: readonly string[], cwd: string, input?: string): Promise<GitResult> {
+export function runGit(
+  args: readonly string[],
+  cwd: string,
+  input?: string,
+  timeoutMs = DEFAULT_GIT_TIMEOUT_MS,
+): Promise<GitResult> {
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn("git", ["-C", cwd, ...args], {
         env: {
           ...process.env,
+          GIT_TERMINAL_PROMPT: "0",
           GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME ?? "Mira",
           GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL ?? "mira@localhost",
           GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME ?? "Mira",
@@ -128,19 +135,44 @@ function runGit(args: readonly string[], cwd: string, input?: string): Promise<G
       resolve({ ok: false, stdout: "", stderr: err instanceof Error ? err.message : String(err) });
       return;
     }
+    let settled = false;
     let stdout = "";
     let stderr = "";
+    const finish = (result: GitResult): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Best-effort kill on timeout.
+      }
+      const sep = stderr.length > 0 && !stderr.endsWith("\n") ? "\n" : "";
+      finish({
+        ok: false,
+        stdout,
+        stderr: `${stderr}${sep}git timed out after ${timeoutMs}ms`,
+      });
+    }, timeoutMs);
+    timer.unref?.();
+
     child.stdout?.on("data", (chunk: Buffer | string) => {
       stdout += String(chunk);
     });
     child.stderr?.on("data", (chunk: Buffer | string) => {
       stderr += String(chunk);
     });
+    child.stdin?.on("error", () => {
+      // Ignore EPIPE when git exits before consuming stdin.
+    });
     child.on("error", (err) => {
-      resolve({ ok: false, stdout, stderr: `${stderr}${err.message}` });
+      finish({ ok: false, stdout, stderr: `${stderr}${err.message}` });
     });
     child.on("close", (code) => {
-      resolve({ ok: code === 0, stdout, stderr });
+      finish({ ok: code === 0, stdout, stderr });
     });
     if (input !== undefined) {
       child.stdin?.write(input);

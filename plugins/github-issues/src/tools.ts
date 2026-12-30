@@ -332,7 +332,12 @@ export function createGithubIssuesToolProvider(
       if (call.name === GITHUB_REVIEW_SUBMIT_TOOL_DEFINITION.name) {
         if (!deps.submitExternalReviewVerdict) {
           return {
-            content: [{ type: "text", text: "当前环境未启用外部 Issue 评审裁决提交。" }],
+            content: [
+              {
+                type: "text",
+                text: "External issue review verdict submission is not enabled in this environment.",
+              },
+            ],
             isError: true,
           };
         }
@@ -342,7 +347,12 @@ export function createGithubIssuesToolProvider(
             : "";
         if (!rawSessionId) {
           return {
-            content: [{ type: "text", text: "缺少会话上下文，无法提交评审裁决。" }],
+            content: [
+              {
+                type: "text",
+                text: "Missing session context; cannot submit review verdict.",
+              },
+            ],
             isError: true,
           };
         }
@@ -359,7 +369,7 @@ export function createGithubIssuesToolProvider(
             content: [
               {
                 type: "text",
-                text: '无效的 verdict：必须是 "accepted"、"invalid"、"duplicate" 或 "harmful"。',
+                text: 'Invalid verdict: must be "accepted", "invalid", "duplicate", or "harmful".',
               },
             ],
             isError: true,
@@ -369,7 +379,9 @@ export function createGithubIssuesToolProvider(
           typeof args.summary === "string" ? args.summary.trim() : "";
         if (!summary) {
           return {
-            content: [{ type: "text", text: "缺少非空的 summary 结论摘要。" }],
+            content: [
+              { type: "text", text: "Missing non-empty summary for review verdict." },
+            ],
             isError: true,
           };
         }
@@ -428,7 +440,7 @@ export function createGithubIssuesToolProvider(
             content: [
               {
                 type: "text",
-                text: "参数 `paths` 不能为空，请提供至少一个待检查的文件或目录前缀。",
+                text: "Parameter `paths` cannot be empty; provide at least one file or directory prefix to check.",
               },
             ],
             isError: true,
@@ -454,7 +466,7 @@ export function createGithubIssuesToolProvider(
             content: [
               {
                 type: "text",
-                text: `未检测到路径重叠（已检查前缀：${report.checkedPrefixes.join(", ")}）。`,
+                text: `No path overlap detected (checked prefixes: ${report.checkedPrefixes.join(", ")}).`,
               },
               { type: "json", data: report },
             ],
@@ -462,10 +474,12 @@ export function createGithubIssuesToolProvider(
         }
 
         const lines = [
-          `检测到 ${report.conflicts.length} 处在途改动与目标路径重叠：`,
+          `Detected ${report.conflicts.length} in-flight change(s) overlapping target paths:`,
         ];
         for (const c of report.conflicts) {
-          lines.push(`- **${c.label}**：${c.files.slice(0, 10).join(", ")}${c.files.length > 10 ? ` 等 ${c.files.length} 个文件` : ""}`);
+          lines.push(
+            `- **${c.label}**: ${c.files.slice(0, 10).join(", ")}${c.files.length > 10 ? ` (+${c.files.length - 10} more, ${c.files.length} files total)` : ""}`,
+          );
         }
         return {
           content: [
@@ -486,7 +500,7 @@ export function createGithubIssuesToolProvider(
             content: [
               {
                 type: "text",
-                text: "当前目录未检测到 GitHub 远程仓库，且插件设置未指定默认仓库（owner/repo）。",
+                text: "No GitHub remote detected in the current directory and no default repository (owner/repo) is configured.",
               },
             ],
             isError: true,
@@ -522,7 +536,7 @@ export function createGithubIssuesToolProvider(
                 content: [
                   {
                     type: "text",
-                    text: `查询 #${issueNumber} 认领状态失败：${single.error ?? "未知错误"}`,
+                    text: `Failed to check claim status for #${issueNumber}: ${single.error ?? "unknown error"}`,
                   },
                 ],
                 isError: true,
@@ -533,7 +547,7 @@ export function createGithubIssuesToolProvider(
                 content: [
                   {
                     type: "text",
-                    text: `Issue #${issueNumber} 当前未被认领（策略模式：${policy.claimMode}）。`,
+                    text: `Issue #${issueNumber} is currently unclaimed (policy mode: ${policy.claimMode}).`,
                   },
                   {
                     type: "json",
@@ -553,7 +567,7 @@ export function createGithubIssuesToolProvider(
               content: [
                 {
                   type: "text",
-                  text: `${formatClaimLine(single.claim)}（${ownedByCurrent ? "当前会话持有" : "其他会话/设备持有"}）`,
+                  text: `${formatClaimLine(single.claim)} (${ownedByCurrent ? "held by current session" : "held by another session/device"})`,
                 },
                 {
                   type: "json",
@@ -576,7 +590,7 @@ export function createGithubIssuesToolProvider(
               content: [
                 {
                   type: "text",
-                  text: `列出 ${repo.slug} 认领记录失败：${all.error ?? "未知错误"}`,
+                  text: `Failed to list claims for ${repo.slug}: ${all.error ?? "unknown error"}`,
                 },
               ],
               isError: true,
@@ -587,8 +601,8 @@ export function createGithubIssuesToolProvider(
           );
           const summary =
             list.length === 0
-              ? `${repo.slug} 当前没有活跃的认领锁（策略模式：${policy.claimMode}）。`
-              : `${repo.slug} 当前共 ${list.length} 条活跃认领：\n${list.map((c) => `- ${formatClaimLine(c)}`).join("\n")}`;
+              ? `No active claims for ${repo.slug} (policy mode: ${policy.claimMode}).`
+              : `${repo.slug} has ${list.length} active claim(s):\n${list.map((c) => `- ${formatClaimLine(c)}`).join("\n")}`;
           return {
             content: [
               { type: "text", text: summary },
@@ -609,7 +623,7 @@ export function createGithubIssuesToolProvider(
             content: [
               {
                 type: "text",
-                text: `操作 \`${action}\` 需要提供有效的正整数 \`issueNumber\`。`,
+                text: `Action \`${action}\` requires a valid positive integer \`issueNumber\`.`,
               },
             ],
             isError: true,
@@ -734,7 +748,7 @@ export function createGithubIssuesToolProvider(
           content: [
             {
               type: "text",
-              text: `未知的认领操作 "${action}"，支持 status / acquire / handover / release。`,
+              text: `Unknown claim action "${action}"; supported actions: status, acquire, handover, release.`,
             },
           ],
           isError: true,
@@ -742,7 +756,7 @@ export function createGithubIssuesToolProvider(
       }
 
       return {
-        content: [{ type: "text", text: `未知工具：${call.name}` }],
+        content: [{ type: "text", text: `Unknown tool: ${call.name}` }],
         isError: true,
       };
     },

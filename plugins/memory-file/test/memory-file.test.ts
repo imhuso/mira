@@ -11,6 +11,7 @@ import {
   createMemoryFilePlugin,
   globalMemoryFilePath,
   projectMemoryFilePath,
+  resolveFilePathForScope,
 } from "../src/index.ts";
 
 describe("@mira/plugin-memory-file", () => {
@@ -90,5 +91,16 @@ describe("@mira/plugin-memory-file", () => {
 
     await kernel.dispose();
     fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("rejects path traversal scope keys in resolveFilePathForScope", () => {
+    const base = "/tmp/mira-home-test";
+    for (const bad of ["..", ".", "../escape", "a/b", "a\\b", "..."]) {
+      expect(() =>
+        resolveFilePathForScope({ kind: "project", key: bad }, base),
+      ).toThrow(/Invalid memory scope key/);
+    }
+    const valid = resolveFilePathForScope({ kind: "project", key: "demo-project" }, base);
+    expect(valid).toBe(path.resolve(base, "memory", "projects", "demo-project", "MEMORY.md"));
   });
 });

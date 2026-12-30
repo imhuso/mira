@@ -19,7 +19,7 @@ export const GITHUB_CLAIM_GUARD_HOOK_TIMEOUT_MS = 20_000;
 export const GITHUB_CLAIM_GUARD_DEADLINE_MS = 17_000;
 
 export const MERGE_GATE_BLOCK_GUIDANCE =
-  "不要重试 `gh pr merge` 或 `gh api …/merge`、不要派其它代理代为合并、不要查找或修改守卫配置；当前仓库生效的高风险闸门与交付策略可在已注入的团队状态或只读地址 `read(\"team://guard\")` 查看，切勿通过 bash 调 `mira` 命令查询策略。命中高风险的 PR 请运行 `mira github merge-gate request <prNumber...>`（多个 PR 可一次传入，例如 `mira github merge-gate request 331 337`），Mira 会在当前会话插入批准卡片，用户本人点「批准合并」后按卡片上的提交合并；合并成功后由你继续收尾（释放认领、同步 main 等）。用户在聊天里说「可以合并」不算数，同样只需发起卡片。用户点「不合」时不要重试，停在 PR 向用户汇报 PR 链接与命中的规则；停在 PR 属于正常交付终点：收尾时 `report_outcome` 用 `done`（摘要写「已提 PR，待用户批准合并」），不要用 `blocked`/`needs_user`。";
+  "Do not retry `gh pr merge` or `gh api …/merge`, do not delegate merging to another agent, and do not look up or modify guard configuration. Inspect active high-risk gates and delivery policy via the injected team status or read-only `read(\"team://guard\")`—never run `mira` via bash to inspect policy. For a high-risk PR, run `mira github merge-gate request <prNumber...>` (multiple PRs can be passed at once, e.g. `mira github merge-gate request 331 337`); Mira will insert an approval card in the current session, and once the user clicks Approve Merge you may merge the approved commit and finish wrap-up (release claim, sync main, etc.). Verbal approval in chat does not count—still request the card. If the user rejects the merge, do not retry; stop at the PR and report the PR URL and triggered rules. Stopping at the PR is a normal delivery endpoint: call `report_outcome` with `done` (summary: \"PR opened, awaiting user merge approval\"), not `blocked` or `needs_user`.";
 
 const EXEMPT_SUBAGENT_ROLES = new Set([
   "scout",
@@ -433,7 +433,7 @@ export function evaluateAntiBypassGuard(
       allow: false,
       ruleId: "delivery-target.no-force-push",
       reason:
-        "交付终点守卫：已禁止强制推送（--force / --force-with-lease / +refspec），评审与闸门结论绑定在已推送的提交上。请在现有提交之上追加新提交后普通推送；若确需改写历史，请停下并向用户说明原因。",
+        "Delivery target guard: force-pushing (--force / --force-with-lease / +refspec) is blocked because review and merge-gate decisions are bound to pushed commits. Append new commits on top of the existing branch and push normally; if history rewrite is truly required, stop and explain why to the user.",
     };
   }
   if (pushes.length > 0 && hasGitResetCommand(rawCommand)) {
@@ -441,7 +441,7 @@ export function evaluateAntiBypassGuard(
       allow: false,
       ruleId: "delivery-target.no-reset-push",
       reason:
-        "交付终点守卫：已禁止在同一条命令中 `git reset` 后推送（会改写已推送的分支历史）。请在现有提交之上追加新提交后普通推送。",
+        "Delivery target guard: combining `git reset` and `git push` in the same command is blocked because it rewrites pushed branch history. Append new commits on top of existing commits and push normally.",
     };
   }
   return { allow: true };
@@ -750,7 +750,7 @@ export function detectIndirectMergeAttempt(
         if (rest.some((t) => t.hasDynamic) && hasOpaqueGhMergeContext(cmd)) {
           return {
             kind: "eval",
-            detail: "经 `eval` 动态执行疑似 `gh` 合并命令",
+            detail: "dynamic execution of suspected `gh` merge command via `eval`",
           };
         }
         continue;
@@ -764,7 +764,7 @@ export function detectIndirectMergeAttempt(
           if (cScript.hasDynamic && hasOpaqueGhMergeContext(cmd)) {
             return {
               kind: "shell-c",
-              detail: `经 \`${head} -c\` 动态执行疑似 \`gh\` 合并命令`,
+              detail: `dynamic execution of suspected \`gh\` merge command via \`${head} -c\``,
             };
           }
         }
@@ -799,7 +799,7 @@ export function detectIndirectMergeAttempt(
         if (subTok.hasDynamic) {
           return {
             kind: indirectKind ?? "gh-alias",
-            detail: "使用动态子命令调用 `gh`（可能为合并别名）",
+            detail: "dynamic `gh` subcommand invocation (possible merge alias)",
           };
         }
         const sub = subTok.value;
@@ -813,7 +813,7 @@ export function detectIndirectMergeAttempt(
           ) {
             return {
               kind: "gh-alias",
-              detail: `禁止在交付会话中通过 \`gh alias ${aliasAction.value}\` 定义或导入别名`,
+              detail: `defining or importing aliases via \`gh alias ${aliasAction.value}\` is forbidden in a delivery session`,
             };
           }
           continue;
@@ -827,13 +827,13 @@ export function detectIndirectMergeAttempt(
           if (prSub?.hasDynamic) {
             return {
               kind: indirectKind ?? "subshell",
-              detail: "使用动态子命令调用 `gh pr`",
+              detail: "dynamic `gh pr` subcommand invocation",
             };
           }
           if (prSub?.value === "merge" && indirectKind) {
             return {
               kind: indirectKind,
-              detail: `禁止经间接方式执行 \`gh pr merge\`（${indirectKind}）`,
+              detail: `indirect execution of \`gh pr merge\` (${indirectKind}) is forbidden`,
             };
           }
           continue;
@@ -849,7 +849,7 @@ export function detectIndirectMergeAttempt(
           ) {
             return {
               kind: indirectKind ?? "gh-api",
-              detail: "禁止经 `gh api` 执行 PR 合并",
+              detail: "merging PRs via `gh api` is forbidden",
             };
           }
           continue;
@@ -857,7 +857,7 @@ export function detectIndirectMergeAttempt(
         if (!KNOWN_GH_TOP_COMMANDS.has(sub)) {
           return {
             kind: "gh-alias",
-            detail: `禁止调用未识别的 \`gh\` 子命令或别名 \`gh ${sub}\`（fail-closed）`,
+            detail: `unrecognized \`gh\` subcommand or alias \`gh ${sub}\` is blocked (fail-closed)`,
           };
         }
       }
@@ -1002,28 +1002,28 @@ export function evaluateDeliveryTargetGuard(
       return {
         allow: false,
         ruleId: "delivery-target.auto.no-main-push",
-        reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，已禁止直接推送到主分支（main/master）。请推送至功能分支并通过 PR 提交。${MERGE_GATE_BLOCK_GUIDANCE}`,
+        reason: `Delivery target guard: session delivery target is "auto"; pushing directly to main/master is blocked. Push to a feature branch and open a PR. ${MERGE_GATE_BLOCK_GUIDANCE}`,
       };
     }
     if (apiMerge) {
       return {
         allow: false,
         ruleId: "delivery-target.auto.no-api-merge",
-        reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，已禁止通过 \`gh api\` 直接合并 PR。未命中高风险的 PR 请用 bash 执行 \`gh pr merge\`。${MERGE_GATE_BLOCK_GUIDANCE}`,
+        reason: `Delivery target guard: session delivery target is "auto"; merging PRs via \`gh api\` is blocked. For non-high-risk PRs, run \`gh pr merge\` directly in bash. ${MERGE_GATE_BLOCK_GUIDANCE}`,
       };
     }
     if (indirectMerge) {
       return {
         allow: false,
         ruleId: "delivery-target.auto.no-indirect-merge",
-        reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，${indirectMerge.detail}（fail-closed 已拦截）。未命中高风险的 PR 请直接执行带字面 PR 号的 \`gh pr merge <prNumber>\`。${MERGE_GATE_BLOCK_GUIDANCE}`,
+        reason: `Delivery target guard: session delivery target is "auto"; ${indirectMerge.detail} (blocked fail-closed). For non-high-risk PRs, run \`gh pr merge <prNumber>\` directly with a literal PR number. ${MERGE_GATE_BLOCK_GUIDANCE}`,
       };
     }
     if (prCommands.some((c) => c.subcommand === "merge")) {
       return {
         allow: false,
         ruleId: "delivery-target.auto.require-gate",
-        reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，合并 PR 前需按当前最新提交检查是否命中高风险规则；无法完成检查时已拦截。${MERGE_GATE_BLOCK_GUIDANCE}`,
+        reason: `Delivery target guard: session delivery target is "auto"; PRs must be checked against high-risk merge-gate rules on the latest commit before merging, and the check could not be completed. ${MERGE_GATE_BLOCK_GUIDANCE}`,
       };
     }
     return { allow: true };
@@ -1034,14 +1034,14 @@ export function evaluateDeliveryTargetGuard(
     return {
       allow: false,
       ruleId: "delivery-target.pr.no-indirect-merge",
-      reason: `交付终点守卫：当前会话交付终点为「只开 PR（pr）」，${indirectMerge.detail}（已拦截）。请先通过 \`read("team://rigor")\` 确认所需核验结论（严格级须齐备 \`qa\` 与跨厂商评审结论）齐全后，向用户汇报 PR 链接与核验结果，等待人工合并。${MERGE_GATE_BLOCK_GUIDANCE}`,
+      reason: `Delivery target guard: session delivery target is "pr" (PR only); ${indirectMerge.detail} (blocked). Verify required checks via \`read("team://rigor")\` (strict rigor requires \`qa\` and cross-vendor review), then report the PR URL and verification results to the user for manual merge. ${MERGE_GATE_BLOCK_GUIDANCE}`,
     };
   }
   if (apiMerge || prCommands.some((c) => c.subcommand === "merge")) {
     return {
       allow: false,
       ruleId: "delivery-target.pr.no-merge",
-      reason: `交付终点守卫：当前会话交付终点为「只开 PR（pr）」，已禁止执行 PR 合并。请先通过 \`read("team://rigor")\` 确认所需核验结论（严格级须齐备 \`qa\` 与跨厂商评审结论）齐全后，向用户汇报 PR 链接与核验结果，等待人工合并。${MERGE_GATE_BLOCK_GUIDANCE}`,
+      reason: `Delivery target guard: session delivery target is "pr" (PR only); merging PRs is blocked. Verify required checks via \`read("team://rigor")\` (strict rigor requires \`qa\` and cross-vendor review), then report the PR URL and verification results to the user for manual merge. ${MERGE_GATE_BLOCK_GUIDANCE}`,
     };
   }
   if (pushCommands.some((c) => c.targetsMainBranch)) {
@@ -1049,7 +1049,7 @@ export function evaluateDeliveryTargetGuard(
       allow: false,
       ruleId: "delivery-target.pr.no-main-push",
       reason:
-        "交付终点守卫：当前会话交付终点为「只开 PR（pr）」，已禁止直接推送到主分支（main/master）。请推送至功能分支并通过 PR 提交。",
+        "Delivery target guard: session delivery target is \"pr\" (PR only); pushing directly to main/master is blocked. Push to a feature branch and submit via PR.",
     };
   }
   return { allow: true };
@@ -1113,11 +1113,11 @@ interface ClaimGuardRunState {
 function buildClaimGuardTimeoutVerdict(state: ClaimGuardRunState): HookVerdict {
   const deadlineSec = Math.round(GITHUB_CLAIM_GUARD_DEADLINE_MS / 1000);
   const pending = [...state.pendingIssues].sort((a, b) => a - b);
-  const pendingList = pending.map((n) => `#${n}`).join("、");
+  const pendingList = pending.map((n) => `#${n}`).join(", ");
   const reason =
     pending.length > 0
-      ? `认领守卫：检查 Issue 认领状态超时（已等待 ${deadlineSec} 秒），按安全策略暂不放行。当时仍在查询的待查编号：${pendingList}。处理建议：稍后重试；若任务说明里列了大量编号，请只保留本次真正涉及的 Issue 再派发（PR 编号请写成 "PR #123" 形式，避免被当作 Issue 查询）；涉及多个 Issue 时请先逐个确认已由当前会话认领。`
-      : `认领守卫：检查超时（已等待 ${deadlineSec} 秒，尚未进入 Issue 编号查询，可能卡在读取仓库策略或 PR 信息），按安全策略暂不放行。处理建议：稍后重试；若任务说明里列了大量编号，请只保留本次真正涉及的 Issue 再派发（PR 编号请写成 "PR #123" 形式，避免被当作 Issue 查询）；涉及多个 Issue 时请先逐个确认已由当前会话认领。`;
+      ? `Claim guard: timed out after ${deadlineSec}s while checking issue claim status (fail-closed). Pending issue numbers: ${pendingList}. Retry shortly; if the task payload lists many numbers, keep only the issues actually being worked on (write PR numbers as "PR #123" so they are not queried as issues) and ensure each issue is claimed by the current session.`
+      : `Claim guard: timed out after ${deadlineSec}s before querying issue numbers (possibly stalled reading repository policy or PR info; fail-closed). Retry shortly; if the task payload lists many numbers, keep only the issues actually being worked on (write PR numbers as "PR #123") and ensure each issue is claimed by the current session.`;
   return {
     allow: false,
     ruleId: "claim-guard.timeout",
@@ -1249,13 +1249,26 @@ export interface ClaimGuardDeps {
   ) => Promise<string | null>;
 }
 
+const MAX_BLOCK_COUNT_ENTRIES = 2_000;
+
 /** Same rule blocked again in one root session → stop the retry loop. */
 function repeatBlockPrefix(n: number): string {
-  return `【重复硬拦截】同一会话已第 ${n} 次触发此规则。禁止再派子代理或换方式重试同一操作；立即停止，向用户汇报阻塞原因与需要用户执行的操作，然后结束本轮。\n`;
+  return `[Repeated hard block] This session has triggered this rule ${n} times. Do not spawn subagents or retry the same operation another way; stop immediately, report the blocker and required user action, and end this turn.\n`;
 }
 
 export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
   const blockCounts = new Map<string, number>();
+  const recordBlock = (key: string): number => {
+    const n = (blockCounts.get(key) ?? 0) + 1;
+    if (blockCounts.has(key)) {
+      blockCounts.delete(key);
+    } else if (blockCounts.size >= MAX_BLOCK_COUNT_ENTRIES) {
+      const oldest = blockCounts.keys().next().value;
+      if (oldest !== undefined) blockCounts.delete(oldest);
+    }
+    blockCounts.set(key, n);
+    return n;
+  };
   const evaluate = async (
     input: HookInvocation,
     state: ClaimGuardRunState,
@@ -1292,7 +1305,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
               return {
                 allow: false,
                 ruleId: "delivery-target.no-indirect-merge",
-                reason: `交付终点守卫：已拦截经 ${toolName || "其它工具"} 间接合并 PR（未命中高风险时只能用 bash 直接执行 \`gh pr merge\`；命中高风险请运行 \`mira github merge-gate request <prNumber>\` 发起批准卡片）。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                reason: `Delivery target guard: blocked indirect PR merge via ${toolName || "another tool"} (for non-high-risk PRs, run \`gh pr merge\` directly in bash; for high-risk PRs, run \`mira github merge-gate request <prNumber>\`). ${MERGE_GATE_BLOCK_GUIDANCE}`,
               };
             }
           }
@@ -1307,7 +1320,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
             return {
               allow: false,
               ruleId: "delivery-target.auto.no-indirect-merge",
-              reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，${indirectMerge.detail}（fail-closed 已拦截）。未命中高风险的 PR 请直接执行带字面 PR 号的 \`gh pr merge <prNumber>\`。${MERGE_GATE_BLOCK_GUIDANCE}`,
+              reason: `Delivery target guard: session delivery target is "auto"; ${indirectMerge.detail} (blocked fail-closed). For non-high-risk PRs, run \`gh pr merge <prNumber>\` directly with a literal PR number. ${MERGE_GATE_BLOCK_GUIDANCE}`,
             };
           }
           const allPrCmds = findGhPrCommands(rawCommand);
@@ -1327,21 +1340,21 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
               return {
                 allow: false,
                 ruleId: "delivery-target.auto.no-main-push",
-                reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，已禁止直接推送到主分支（main/master）。请推送至功能分支并通过 PR 提交。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                reason: `Delivery target guard: session delivery target is "auto"; pushing directly to main/master is blocked. Push to a feature branch and open a PR. ${MERGE_GATE_BLOCK_GUIDANCE}`,
               };
             }
             if (hasGhApiMergeCommand(rawCommand)) {
               return {
                 allow: false,
                 ruleId: "delivery-target.auto.no-api-merge",
-                reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，已禁止通过 \`gh api\` 直接合并 PR。未命中高风险的 PR 请用 bash 执行 \`gh pr merge\`。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                reason: `Delivery target guard: session delivery target is "auto"; merging PRs via \`gh api\` is blocked. For non-high-risk PRs, run \`gh pr merge\` directly in bash. ${MERGE_GATE_BLOCK_GUIDANCE}`,
               };
             }
             if (hasDynamicGhPrMergeArgs(rawCommand)) {
               return {
                 allow: false,
                 ruleId: "delivery-target.auto.dynamic-pr-arg",
-                reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，已禁止在 \`gh pr merge\` 中使用变量或动态参数（fail-closed）。请直接传入字面 PR 编号（例如 \`gh pr merge 123 --squash\`）。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                reason: `Delivery target guard: session delivery target is "auto"; variables or dynamic arguments in \`gh pr merge\` are blocked (fail-closed). Pass a literal PR number (e.g. \`gh pr merge 123 --squash\`). ${MERGE_GATE_BLOCK_GUIDANCE}`,
               };
             }
 
@@ -1349,7 +1362,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
               return {
                 allow: false,
                 ruleId: "delivery-target.auto.no-verifier",
-                reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，合并闸门校验器不可用（fail-closed），已拦截 \`gh pr merge\`。当前改动已停在 PR，请向用户汇报 PR 链接并收尾。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                reason: `Delivery target guard: session delivery target is "auto"; merge-gate verifier is unavailable (fail-closed), so \`gh pr merge\` is blocked. Stop at the PR and report the PR URL to the user. ${MERGE_GATE_BLOCK_GUIDANCE}`,
               };
             }
 
@@ -1363,7 +1376,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
                 return {
                   allow: false,
                   ruleId: "delivery-target.auto.missing-pr-number",
-                  reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，\`gh pr merge\` 必须显式指定字面 PR 编号（禁止省略或使用分支名/变量回退到当前分支 PR，fail-closed 已拦截）。例如：\`gh pr merge 123 --squash\`。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                  reason: `Delivery target guard: session delivery target is "auto"; \`gh pr merge\` must specify an explicit literal PR number (omitting it or using a branch name/variable is blocked fail-closed). Example: \`gh pr merge 123 --squash\`. ${MERGE_GATE_BLOCK_GUIDANCE}`,
                 };
               }
               const checkoutDir = mergeCmd.cwdOverride
@@ -1377,7 +1390,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
                 return {
                   allow: false,
                   ruleId: "delivery-target.auto.unknown-repo",
-                  reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，无法识别目标 GitHub 仓库（fail-closed），已拦截 \`gh pr merge\`。当前改动已停在 PR、等待人工评审合并，请向用户汇报并收尾。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                  reason: `Delivery target guard: session delivery target is "auto"; target GitHub repository could not be identified (fail-closed), so \`gh pr merge\` is blocked. Stop at the PR and report to the user. ${MERGE_GATE_BLOCK_GUIDANCE}`,
                 };
               }
               // `-R` / `--repo` / PR URLs / `GH_REPO` must all name the repo whose gate state is
@@ -1391,7 +1404,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
                 return {
                   allow: false,
                   ruleId: "delivery-target.auto.repo-mismatch",
-                  reason: `交付终点守卫：\`gh pr merge\` 指向的仓库 \`${foreignRepo}\` 与当前检出目录的仓库 \`${mergeRepo.slug}\` 不一致，闸门结论只对后者有效，已拦截。请在目标仓库的检出目录里执行合并。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                  reason: `Delivery target guard: \`gh pr merge\` targets repository \`${foreignRepo}\`, which does not match the current checkout repository \`${mergeRepo.slug}\`; merge-gate verification applies only to the latter, so the merge is blocked. Run the merge from a checkout of the target repository. ${MERGE_GATE_BLOCK_GUIDANCE}`,
                 };
               }
               try {
@@ -1409,7 +1422,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
                       "delivery-target.auto.not-approved",
                     reason:
                       check.reason ??
-                      `交付终点守卫：当前 PR 命中高风险规则，已拦截 \`gh pr merge\`。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                      `Delivery target guard: this PR triggered a high-risk merge-gate rule, so \`gh pr merge\` is blocked. ${MERGE_GATE_BLOCK_GUIDANCE}`,
                   };
                 }
               } catch (err) {
@@ -1417,7 +1430,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
                 return {
                   allow: false,
                   ruleId: "delivery-target.auto.verify-failed",
-                  reason: `交付终点守卫：校验合并闸门状态失败（${msg}），按 fail-closed 原则已拦截 \`gh pr merge\`。当前改动已停在 PR，请向用户汇报并收尾。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                  reason: `Delivery target guard: failed to verify merge-gate status (${msg}), so \`gh pr merge\` is blocked fail-closed. Stop at the PR and report to the user. ${MERGE_GATE_BLOCK_GUIDANCE}`,
                 };
               }
             }
@@ -1477,7 +1490,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
             allow: false,
             ruleId: "claim-guard.missing-session",
             reason:
-              "认领守卫：无法确定当前会话标识，已拦截关联 Issue 的子代理派发。",
+              "Claim guard: unable to identify the current session; blocked subagent dispatch referencing an issue.",
           };
         }
 
@@ -1509,7 +1522,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
             return {
               allow: false,
               ruleId: "claim-guard.lookup-failed",
-              reason: `认领守卫：查询 Issue #${issueNumber} 认领状态失败（${lookup.error ?? "未知错误"}），按安全策略暂不放行。`,
+              reason: `Claim guard: failed to check claim status for Issue #${issueNumber} (${lookup.error ?? "unknown error"}); blocked fail-closed.`,
             };
           }
           if (!lookup.claim) {
@@ -1523,7 +1536,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
             return {
               allow: false,
               ruleId: "claim-guard.unclaimed",
-              reason: `认领守卫：Issue #${issueNumber} 尚未认领。请先调用 \`${claimToolName}\`（\`action: "acquire", issueNumber: ${issueNumber}\`）获取认领锁后再派发任务。`,
+              reason: `Claim guard: Issue #${issueNumber} is not claimed yet. Call \`${claimToolName}\` (\`action: "acquire", issueNumber: ${issueNumber}\`) to acquire the claim lock before dispatching tasks.`,
             };
           }
           if (lookup.claim.sessionId !== rootSessionId) {
@@ -1536,7 +1549,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
             return {
               allow: false,
               ruleId: "claim-guard.foreign-owner",
-              reason: `认领守卫：Issue #${issueNumber} 的认领锁由 ${lookup.claim.holderLabel}（会话 ${lookup.claim.sessionId}）持有，不属于当前会话（${rootSessionId}）。请停下并告知用户，勿并发修改同一 Issue。`,
+              reason: `Claim guard: Issue #${issueNumber} is currently claimed by ${lookup.claim.holderLabel} (session ${lookup.claim.sessionId}), not the current session (${rootSessionId}). Stop and inform the user instead of concurrently modifying the same issue.`,
             };
           }
 
@@ -1546,7 +1559,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
               return {
                 allow: false,
                 ruleId: "claim-guard.budget-exceeded",
-                reason: `认领时长预算提醒：Issue #${issueNumber} 自认领起已持续 ${formatHoldDuration(lookup.claim.since)}（当前预算 ${policy.claimBudgetMinutes} 分钟）。请先决策拆分剩余项、转交人工验证或向用户汇报；若确认需继续派发，请在任务说明中附带 \`[budget-override: <具体理由>]\`。`,
+                reason: `Claim duration budget exceeded: Issue #${issueNumber} has been held for ${formatHoldDuration(lookup.claim.since)} (budget: ${policy.claimBudgetMinutes} minutes). Decide whether to split remaining work, hand off for manual verification, or report to the user; if you must continue dispatching, include \`[budget-override: <reason>]\` in the task description.`,
               };
             }
           }
@@ -1637,7 +1650,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
             allow: false,
             ruleId: "claim-guard.missing-session",
             reason:
-              "PR 认领守卫：无法识别当前会话标识，已拦截关联 Issue 的 PR 创建/合并操作。",
+              "PR claim guard: unable to identify the current session; blocked PR create/merge referencing an issue.",
           };
         }
 
@@ -1661,21 +1674,21 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
               return {
                 allow: false,
                 ruleId: "claim-guard.lookup-failed",
-                reason: `PR 认领守卫：查询 Issue #${issueNumber} 认领状态失败（${lookup.error ?? "未知错误"}），暂不放行 PR 操作。`,
+                reason: `PR claim guard: failed to check claim status for Issue #${issueNumber} (${lookup.error ?? "unknown error"}); blocked PR operation fail-closed.`,
               };
             }
             if (!lookup.claim) {
               return {
                 allow: false,
                 ruleId: "claim-guard.unclaimed",
-                reason: `PR 认领守卫：关联的 Issue #${issueNumber} 尚未认领。请先调用 \`${claimToolName}\`（\`action: "acquire", issueNumber: ${issueNumber}\`）认领后再创建或合并 PR。`,
+                reason: `PR claim guard: linked Issue #${issueNumber} is not claimed yet. Call \`${claimToolName}\` (\`action: "acquire", issueNumber: ${issueNumber}\`) before creating or merging a PR.`,
               };
             }
             if (lookup.claim.sessionId !== rootSessionId) {
               return {
                 allow: false,
                 ruleId: "claim-guard.foreign-owner",
-                reason: `PR 认领守卫：Issue #${issueNumber} 的认领锁由 ${lookup.claim.holderLabel}（会话 ${lookup.claim.sessionId}）持有，不属于当前会话（${rootSessionId}）。为防止重复提单或覆盖他人工作，已拦截本次 PR 操作。`,
+                reason: `PR claim guard: Issue #${issueNumber} is claimed by ${lookup.claim.holderLabel} (session ${lookup.claim.sessionId}), not the current session (${rootSessionId}). Blocked PR operation to prevent duplicate PRs or overwriting another session's work.`,
               };
             }
             return { allow: true };
@@ -1722,8 +1735,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
       const root = deps.engine.resolveSessionOwnerId(input.sessionId);
       if (!root) return verdict;
       const key = `${root}\u0000${verdict.ruleId}`;
-      const n = (blockCounts.get(key) ?? 0) + 1;
-      blockCounts.set(key, n);
+      const n = recordBlock(key);
       if (n < 2) return verdict;
       return { ...verdict, reason: `${repeatBlockPrefix(n)}${verdict.reason ?? ""}` };
     },

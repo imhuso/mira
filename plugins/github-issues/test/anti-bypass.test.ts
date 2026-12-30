@@ -63,21 +63,21 @@ describe("repeat-block circuit breaker", () => {
   it("escalates only from the second block of the same rule in the same root session", async () => {
     const first = await call("root", "git push --force origin x");
     expect(first.allow).toBe(false);
-    expect(first.reason).not.toContain("重复硬拦截");
+    expect(first.reason).not.toContain("Repeated hard block");
 
     // Subagent counts toward its root session.
     const second = await call("child", "git push -f origin x");
-    expect(second.reason).toContain("重复硬拦截");
-    expect(second.reason).toContain("第 2 次");
+    expect(second.reason).toContain("Repeated hard block");
+    expect(second.reason).toContain("2 times");
 
     // A different rule starts its own count.
     const other = await call("root", "git reset --hard HEAD~1 && git push origin x");
     expect(other.allow).toBe(false);
-    expect(other.reason).not.toContain("重复硬拦截");
+    expect(other.reason).not.toContain("Repeated hard block");
 
     // A different root session is independent.
     const elsewhere = await call("root-2", "git push --force origin x");
-    expect(elsewhere.reason).not.toContain("重复硬拦截");
+    expect(elsewhere.reason).not.toContain("Repeated hard block");
   });
 
   it("does not apply anti-bypass rules to commands the user runs themselves", async () => {

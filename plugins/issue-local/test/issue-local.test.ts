@@ -129,4 +129,14 @@ describe("issue-local provider", () => {
     expect(doc.status).toBe("done");
     expect(parseIssueDocument(serializeIssueDocument(doc), 1).title).toBe("标题");
   });
+
+  it("rejects path traversal projectId values in resolveLocalIssueLocation", () => {
+    const nonGit = tempDir("mira-issue-nongit-");
+    const home = tempDir("mira-issue-home-");
+    for (const bad of ["..", ".", "../escape", "a/b", "a\\b"]) {
+      expect(() =>
+        resolveLocalIssueLocation(nonGit, { miraHomeDir: home, projectId: bad }),
+      ).toThrow(/Invalid projectId/);
+    }
+  });
 });

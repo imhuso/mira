@@ -1213,7 +1213,7 @@ describe("claim binding retry, failure rollback, and reassignment protection", (
 
     const single = await startIssues(ctx, { cwd, ids: [issue1.id], mode: "single" });
     expect(single.skipReason).toBe("claim_expired");
-    expect(single.message).toContain("认领已过期，需要手动接管");
+    expect(single.message).toContain("Claim has expired and requires manual takeover");
     expect(single.message).toContain("alice");
 
     const batch = await startIssues(ctx, {

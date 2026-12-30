@@ -15,6 +15,7 @@ export interface GithubIssuePromptLocale {
   readonly fullBatchHeading: (count: number, repoSlug: string) => string;
   readonly autoStartReadyHeading: (repoSlug: string, count: number) => string;
   readonly autoStartMoreLine: (remaining: number) => string;
+  readonly claimBeforeWorkInstruction: (claimToolName: string) => string;
   readonly defaultTriageLines: (params: {
     readonly number: number;
     readonly title: string;
@@ -63,6 +64,8 @@ export const GITHUB_ISSUE_PROMPT_LOCALES: Readonly<
     autoStartReadyHeading: (repoSlug, count) =>
       `当前仓库（${repoSlug}）可开工 Issue（共 ${count} 项，供参考自主挑选）：`,
     autoStartMoreLine: (remaining) => `- …以及其余 ${remaining} 项`,
+    claimBeforeWorkInstruction: (claimToolName) =>
+      `动手前必须先调用 \`${claimToolName}\` 工具（\`action: "acquire"\`）认领选中的 Issue；认领失败说明已有人在做，换下一条，不得在未认领时开工。`,
     defaultTriageLines: ({ number, title, url, marker }) => [
       `请复核 GitHub Issue #${number}「${title}」（${url}）：`,
       "1. 调研当前仓库代码与相关上下文，按仓库规则核实问题背景、影响范围与可行方案；",
@@ -127,6 +130,8 @@ export const GITHUB_ISSUE_PROMPT_LOCALES: Readonly<
     autoStartReadyHeading: (repoSlug, count) =>
       `Issues ready to start in this repository (${repoSlug}, ${count} total, for you to choose from):`,
     autoStartMoreLine: (remaining) => `- …and ${remaining} more`,
+    claimBeforeWorkInstruction: (claimToolName) =>
+      `Before doing any work, you must call the \`${claimToolName}\` tool (\`action: "acquire"\`) to claim the selected issue. If the claim fails, someone is already working on it: move on to the next one, and never start without a claim.`,
     defaultTriageLines: ({ number, title, url, marker }) => [
       `Please triage GitHub Issue #${number} "${title}" (${url}):`,
       "1. Investigate the current repository code and related context, and verify the background, impact, and feasible solutions according to the repository rules;",

@@ -60,8 +60,28 @@ export function resolveFilePathForScope(
   if (scope.rootPath && scope.rootPath.trim().length > 0) {
     return projectMemoryFilePath(scope.rootPath);
   }
-  const safeKey = scope.key.replace(/[^A-Za-z0-9._-]/g, "_") || "project";
-  return path.join(miraHomeDir, "memory", "projects", safeKey, "MEMORY.md");
+  const rawKey = scope.key.trim();
+  if (
+    !rawKey ||
+    rawKey === "." ||
+    rawKey === ".." ||
+    rawKey.includes("/") ||
+    rawKey.includes("\\") ||
+    rawKey.includes("\0")
+  ) {
+    throw new Error(`Invalid memory scope key: ${scope.key}`);
+  }
+  const safeKey = rawKey.replace(/[^A-Za-z0-9._-]/g, "_");
+  if (!safeKey || safeKey === "." || safeKey === ".." || /^\.+$/.test(safeKey)) {
+    throw new Error(`Invalid memory scope key: ${scope.key}`);
+  }
+  const projectsBase = path.resolve(miraHomeDir, "memory", "projects");
+  const targetPath = path.resolve(projectsBase, safeKey, "MEMORY.md");
+  const rel = path.relative(projectsBase, targetPath);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`Invalid memory scope key: ${scope.key}`);
+  }
+  return targetPath;
 }
 
 function readFileIfExists(filePath: string): string | null {

@@ -418,7 +418,7 @@ describe("github claim guard: role inheritance, concurrency, and timeout", () =>
       expect(verdict.ruleId).toBe("claim-guard.timeout");
       expect(verdict.reason).toContain("#1");
       expect(verdict.reason).toContain("#2");
-      expect(verdict.reason).toContain("重试");
+      expect(verdict.reason).toContain("Retry");
       expect(verdict.reason).toContain("PR #");
       expect(verdict.reason).not.toContain(GITHUB_CLAIM_GUARD_HOOK_ID);
 
@@ -437,7 +437,7 @@ describe("github claim guard: role inheritance, concurrency, and timeout", () =>
       const secondVerdict = await secondPromise;
       expect(secondVerdict.allow).toBe(false);
       expect(secondVerdict.ruleId).toBe("claim-guard.timeout");
-      expect(secondVerdict.reason).toContain("重复硬拦截");
+      expect(secondVerdict.reason).toContain("Repeated hard block");
     } finally {
       vi.useRealTimers();
     }
@@ -466,8 +466,8 @@ describe("github claim guard: role inheritance, concurrency, and timeout", () =>
 
       expect(verdict.allow).toBe(false);
       expect(verdict.ruleId).toBe("claim-guard.timeout");
-      expect(verdict.reason).toContain("尚未进入 Issue 编号查询");
-      expect(verdict.reason).toContain("重试");
+      expect(verdict.reason).toContain("before querying issue numbers");
+      expect(verdict.reason).toContain("Retry");
     } finally {
       vi.useRealTimers();
     }
@@ -498,7 +498,7 @@ describe("github claim guard: role inheritance, concurrency, and timeout", () =>
 
       expect(verdict.allow).toBe(false);
       expect(verdict.ruleId).toBe("claim-guard.timeout");
-      expect(verdict.reason).toContain(allNumbers.map((n) => `#${n}`).join("、"));
+      expect(verdict.reason).toContain(allNumbers.map((n) => `#${n}`).join(", "));
       for (const n of allNumbers) {
         expect(verdict.reason).toContain(`#${n}`);
       }

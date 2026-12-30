@@ -179,15 +179,39 @@ export function resolveLocalIssueLocation(
   const resolvedCwd = path.resolve(expandHomePath(cwd));
   const git = resolveGitRoot(resolvedCwd);
   const projectRoot = git.projectRoot;
-  const projectId = options.projectId?.trim() || computeLocalProjectId(projectRoot);
-  const issuesDir = git.isGit
-    ? path.join(projectRoot, ".mira", LOCAL_ISSUES_DIR_NAME)
-    : path.join(
-        resolveMiraHomeDir(options.miraHomeDir),
-        "projects",
-        projectId,
-        LOCAL_ISSUES_DIR_NAME,
-      );
+  const rawProjectId = options.projectId?.trim();
+  if (
+    rawProjectId !== undefined &&
+    rawProjectId.length > 0 &&
+    (rawProjectId === "." ||
+      rawProjectId === ".." ||
+      rawProjectId.includes("/") ||
+      rawProjectId.includes("\\") ||
+      rawProjectId.includes("\0") ||
+      /^\.+$/.test(rawProjectId))
+  ) {
+    throw new Error(`Invalid projectId: ${options.projectId}`);
+  }
+  const projectId = rawProjectId || computeLocalProjectId(projectRoot);
+  let issuesDir: string;
+  if (git.isGit) {
+    issuesDir = path.join(projectRoot, ".mira", LOCAL_ISSUES_DIR_NAME);
+  } else {
+    const projectsBase = path.resolve(
+      resolveMiraHomeDir(options.miraHomeDir),
+      "projects",
+    );
+    const targetDir = path.resolve(
+      projectsBase,
+      projectId,
+      LOCAL_ISSUES_DIR_NAME,
+    );
+    const rel = path.relative(projectsBase, targetDir);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new Error(`Invalid projectId: ${options.projectId}`);
+    }
+    issuesDir = targetDir;
+  }
   return { projectRoot, isGit: git.isGit, projectId, issuesDir };
 }
 
@@ -578,6 +602,64 @@ function loadEntries(issuesDir: string, providerId: string): readonly LocatedEnt
   return entries;
 }
 
+function loadEntryByKey(
+  issuesDir: string,
+  providerId: string,
+  key: string,
+): LocatedEntry | undefined {
+  const trimmed = key.trim();
+  const duplicateMatch = /^(\d+)-(\d+)$/.exec(trimmed);
+  const plainMatch = /^\d+$/.exec(trimmed);
+  if (!duplicateMatch && !plainMatch) {
+    return resolveEntry(loadEntries(issuesDir, providerId), trimmed);
+  }
+  const targetNumber = Number.parseInt(
+    duplicateMatch ? duplicateMatch[1]! : trimmed,
+    10,
+  );
+  const targetIndex = duplicateMatch
+    ? Number.parseInt(duplicateMatch[2]!, 10) - 1
+    : 0;
+  if (!Number.isFinite(targetNumber) || targetNumber <= 0 || targetIndex < 0) {
+    return undefined;
+  }
+  const group = scanIssueFiles(issuesDir).filter(
+    (file) => file.number === targetNumber,
+  );
+  const file = group[targetIndex];
+  if (!file) {
+    return undefined;
+  }
+  const conflict =
+    group.length > 1
+      ? `编号 ${targetNumber} 重复（${group.length} 个文件）`
+      : undefined;
+  const filePath = path.join(issuesDir, file.fileName);
+  let raw = "";
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    raw = "";
+  }
+  const parsedDoc = parseIssueDocument(raw, targetNumber);
+  const doc: IssueDocument = {
+    ...parsedDoc,
+    id: targetNumber,
+    parent: parsedDoc.parent
+      ? normalizeIssueRefValue(providerId, parsedDoc.parent)
+      : undefined,
+    blockedBy: normalizeRefList(providerId, parsedDoc.blockedBy),
+  };
+  return {
+    filePath,
+    fileName: file.fileName,
+    number: targetNumber,
+    key: keyFromFileNumber(targetNumber, targetIndex),
+    ...(conflict ? { conflict } : {}),
+    document: doc,
+  };
+}
+
 function resolveEntry(
   entries: readonly LocatedEntry[],
   key: string,
@@ -637,6 +719,14 @@ function writeDocument(filePath: string, doc: IssueDocument): void {
   fs.writeFileSync(filePath, serializeIssueDocument(doc), "utf8");
 }
 
+function writeDocumentExclusive(filePath: string, doc: IssueDocument): void {
+  ensureDirectory(path.dirname(filePath));
+  fs.writeFileSync(filePath, serializeIssueDocument(doc), {
+    encoding: "utf8",
+    flag: "wx",
+  });
+}
+
 function normalizeBlockedBy(providerId: string, values: readonly string[] | undefined): string[] {
   return normalizeRefList(providerId, values ?? []);
 }
@@ -665,8 +755,8 @@ export function createIssueLocalProvider(
     return { location, entries: loadEntries(location.issuesDir, providerId) };
   };
   const findEntry = (scope: IssueScope, key: string): LocatedEntry => {
-    const { entries } = entriesFor(scope);
-    const entry = resolveEntry(entries, key);
+    const location = locationFor(scope);
+    const entry = loadEntryByKey(location.issuesDir, providerId, key);
     if (!entry) {
       throw new Error(`需求不存在：${key}`);
     }
@@ -727,26 +817,45 @@ export function createIssueLocalProvider(
       const status = input.status ? assertStatus(input.status) : "ready";
       const location = locationFor(scope);
       ensureDirectory(location.issuesDir);
-      const number = maxNumberFor(scope) + 1;
+      let number = maxNumberFor(scope) + 1;
       const timestamp = now().toISOString();
-      const doc: IssueDocument = {
-        id: number,
-        title,
-        status,
-        labels: normalizeIssueLabels(input.labels),
-        ...(input.assignee?.trim() ? { assignee: input.assignee.trim() } : {}),
-        ...(input.parent?.trim()
-          ? { parent: normalizeIssueRefValue(providerId, input.parent) }
-          : {}),
-        blockedBy: normalizeBlockedBy(providerId, input.blockedBy),
-        createdAt: timestamp,
-        updatedAt: timestamp,
-        body: (input.body ?? "").trim(),
-        comments: [],
-      };
-      const fileName = `${number}-${slugifyTitle(title)}.md`;
-      const filePath = path.join(location.issuesDir, fileName);
-      writeDocument(filePath, doc);
+      const slug = slugifyTitle(title);
+      const maxAttempts = 64;
+      let doc!: IssueDocument;
+      let fileName!: string;
+      let filePath!: string;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        doc = {
+          id: number,
+          title,
+          status,
+          labels: normalizeIssueLabels(input.labels),
+          ...(input.assignee?.trim() ? { assignee: input.assignee.trim() } : {}),
+          ...(input.parent?.trim()
+            ? { parent: normalizeIssueRefValue(providerId, input.parent) }
+            : {}),
+          blockedBy: normalizeBlockedBy(providerId, input.blockedBy),
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          body: (input.body ?? "").trim(),
+          comments: [],
+        };
+        fileName = `${number}-${slug}.md`;
+        filePath = path.join(location.issuesDir, fileName);
+        try {
+          writeDocumentExclusive(filePath, doc);
+          break;
+        } catch (err) {
+          if (
+            (err as NodeJS.ErrnoException)?.code === "EEXIST" &&
+            attempt + 1 < maxAttempts
+          ) {
+            number = Math.max(number + 1, maxNumberFor(scope) + 1);
+            continue;
+          }
+          throw err;
+        }
+      }
       const entry: LocatedEntry = {
         filePath,
         fileName,
