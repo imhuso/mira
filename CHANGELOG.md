@@ -39,3 +39,4 @@ This is the first public version of Mira. Changes made before it are not listed.
 - Antigravity: signing in and out from the model settings works. When it cannot finish, Mira says what to do and gives the command to run, for PowerShell on Windows.
 - Windows: `agy` is found in its default install folder without restarting Mira.
 - macOS: switching to another version registers the background service again, so the system does not hold the new version to the old one's launch restrictions.
+- Browser: in a medium or narrow window the browser panel no longer opens by itself over the approval buttons. The attention dot still shows, and you can open the panel by hand.
