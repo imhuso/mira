@@ -108,6 +108,26 @@ describe("browser panel keyboard", () => {
     expect(fireEvent.keyDown(renderPanel("manual").proxy, { key: "Tab" })).toBe(false);
   });
 
+  it("reaches the address bar with Meta+L from the surrounding panel's headers, but not from outside it", () => {
+    const { address } = renderPanel("manual", (view) => (
+      <>
+        <button type="button">outside</button>
+        <aside data-inspector-panel="true">
+          <button type="button">header</button>
+          {view}
+        </aside>
+      </>
+    ));
+    const outside = screen.getByText("outside");
+    outside.focus();
+    expect(fireEvent.keyDown(outside, { key: "l", metaKey: true })).toBe(true);
+    expect(document.activeElement).toBe(outside);
+    const header = screen.getByText("header");
+    header.focus();
+    expect(fireEvent.keyDown(header, { key: "l", metaKey: true })).toBe(false);
+    expect(document.activeElement).toBe(address);
+  });
+
   it("leaves the page with Shift+Escape and reaches the address bar with Meta+L", () => {
     const { proxy, address } = renderPanel("manual");
     proxy.focus();

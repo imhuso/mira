@@ -934,6 +934,20 @@ export function BrowserInspectorView({
     if (await handleTakeover()) await openAddress(url);
   };
 
+  // The panel's own tab headers sit outside this view, so their Cmd/Ctrl+L is caught at the window.
+  useEffect(() => {
+    if (!visible) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "l") return;
+      if (!(e.target instanceof Element) || !e.target.closest("[data-inspector-panel]")) return;
+      e.preventDefault();
+      urlInputRef.current?.focus();
+      urlInputRef.current?.select();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visible]);
+
   /** Leaves the page: to the control bar's action when there is one, else the address bar. */
   const focusOutOfPage = (surface: Element | null) => {
     const action = surface?.querySelector<HTMLButtonElement>(
