@@ -1365,8 +1365,9 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
       sessions: () =>
         ({
           getSession: (id: string) => (id === "sess-1" ? { id, cwd: projectDir, permissionMode: "default" } : undefined),
-          requestInteractiveApproval: async (sessionId: string, req: { detail?: { origin?: string } }) => {
-            approvalCalls.push({ sessionId, origin: req.detail?.origin ?? "" });
+          requestInteractiveApproval: async (sessionId: string, req: { detail: { origins: string[] } }) => {
+            // Chrome's own requests can share the card, so record every origin on it.
+            for (const origin of req.detail.origins) approvalCalls.push({ sessionId, origin });
             return { kind: allowApproval ? "allow" : "deny" };
           },
         }) as never,
@@ -1676,8 +1677,8 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
         ({
           getSession: (id: string) =>
             id === "agent-sess" ? { id, cwd: projectDir, permissionMode: "default" } : undefined,
-          requestInteractiveApproval: async (_sid: string, req: { detail?: { origin?: string } }) => {
-            approvalOrigins.push(req.detail?.origin ?? "");
+          requestInteractiveApproval: async (_sid: string, req: { detail: { origins: string[] } }) => {
+            approvalOrigins.push(...req.detail.origins);
             return { kind: allowApproval ? "allow" : "deny" };
           },
         }) as never,
