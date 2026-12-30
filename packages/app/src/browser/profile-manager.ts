@@ -544,6 +544,19 @@ function buildStorageHydrationScript(origins: readonly StoredOriginStorage[]): s
   })();`;
 }
 
+interface InFlightProfileStart {
+  promise: Promise<RunningProfileProcess>;
+  readonly kind: "ensure" | "reattach" | "fallback";
+  readonly mode: "embedded" | "external";
+  readonly targetHost?: CdpConnection;
+  ownerSessionId?: string;
+  projectCwd?: string;
+  holderKind?: "agent" | "human";
+  cancelled: boolean;
+  cancelReason?: string;
+  readonly abortController: AbortController;
+}
+
 export interface ProfileManagerOptions {
   readonly miraHome?: string;
   readonly egressProxy: EgressProxy;
@@ -568,6 +581,7 @@ export class ProfileManager {
   private readonly leases = new Map<string, ActiveLease>();
   private readonly leaseWaiters = new Map<string, Array<() => void>>();
   private readonly namedProcesses = new Map<string, RunningProfileProcess>();
+  private readonly startingProfiles = new Map<string, InFlightProfileStart>();
   private readonly clearingEmbeddedInFlight = new Map<string, Promise<void>>();
   private readonly activeMigrationControllers = new Map<string, AbortController>();
   private readonly activeMigrationCleanups = new Set<Promise<void>>();
@@ -1186,7 +1200,11 @@ export class ProfileManager {
         projectCwd: input.projectCwd,
         snapshotName: `seed-for-${cleanName}`,
       });
-      await this.restoreSnapshot(cleanName, snap.id, { projectCwd: input.projectCwd });
+      const snapData = this.loadSnapshotData(src.id, snap.id);
+      if (!snapData) {
+        throw new Error(`Snapshot "${snap.id}" not found for source profile "${src.name}".`);
+      }
+      await this.applySnapshotToProfile(meta, snapData, { projectCwd: input.projectCwd });
     }
 
     this.options.onProfilesChanged?.();
@@ -1713,7 +1731,11 @@ export class ProfileManager {
     meta: StoredProfileMeta,
     conn: CdpConnection,
     browserContextId: string,
+    externalSignal?: AbortSignal,
   ): Promise<void> {
+    if (externalSignal?.aborted) {
+      throw new Error("Migration aborted.");
+    }
     if (meta.embeddedMigratedAt !== undefined || meta.embeddedMigrationFailed) {
       return;
     }
@@ -1728,6 +1750,8 @@ export class ProfileManager {
     const hasCookiesDb = Boolean(this.findExternalCookiesDb(userDataDir));
     const abortController = new AbortController();
     this.activeMigrationControllers.set(meta.id, abortController);
+    const onExternalAbort = () => abortController.abort();
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
     const unsubClose = conn.onClose(() => abortController.abort());
 
     const runMigration = async (signal: AbortSignal): Promise<void> => {
@@ -1836,7 +1860,7 @@ export class ProfileManager {
       ]);
     } catch (err) {
       abortController.abort();
-      if (!conn.isConnected()) {
+      if (!conn.isConnected() || externalSignal?.aborted) {
         throw err;
       }
       if (!this.profileExists(meta.id)) {
@@ -1850,10 +1874,109 @@ export class ProfileManager {
       this.options.onProfilesChanged?.();
     } finally {
       if (timeoutTimer) clearTimeout(timeoutTimer);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
       unsubClose();
       if (this.activeMigrationControllers.get(meta.id) === abortController) {
         this.activeMigrationControllers.delete(meta.id);
       }
+    }
+  }
+
+  private assertStartNotCancelled(entry: InFlightProfileStart, profileId: string): void {
+    if (entry.cancelled) {
+      throw new Error(entry.cancelReason ?? `Profile "${profileId}" start-up was cancelled.`);
+    }
+  }
+
+  private async cancelInFlightStart(profileId: string, reason: string): Promise<void> {
+    const entry = this.startingProfiles.get(profileId);
+    if (!entry) return;
+    entry.cancelled = true;
+    entry.cancelReason = entry.cancelReason ?? reason;
+    entry.abortController.abort();
+    await entry.promise.catch(() => {});
+  }
+
+  private resolveEffectiveProxyOwner(
+    profileId: string,
+    fallback: {
+      readonly ownerSessionId?: string;
+      readonly projectCwd?: string;
+      readonly holderKind?: "agent" | "human";
+    },
+  ): {
+    readonly ownerSessionId?: string;
+    readonly projectCwd?: string;
+    readonly holderKind?: "agent" | "human";
+  } {
+    const lease = this.leases.get(profileId);
+    if (lease) {
+      return {
+        ownerSessionId: lease.sessionId,
+        projectCwd: fallback.projectCwd,
+        holderKind: lease.holderKind,
+      };
+    }
+    return fallback;
+  }
+
+  private async runSingleFlightStart(
+    profileId: string,
+    spec: {
+      readonly kind: "ensure" | "reattach" | "fallback";
+      readonly mode: "embedded" | "external";
+      readonly targetHost?: CdpConnection;
+      readonly ownerSessionId?: string;
+      readonly projectCwd?: string;
+      readonly holderKind?: "agent" | "human";
+    },
+    work: (entry: InFlightProfileStart) => Promise<RunningProfileProcess>,
+  ): Promise<RunningProfileProcess> {
+    while (true) {
+      const existing = this.startingProfiles.get(profileId);
+      if (existing) {
+        const compatible =
+          !existing.cancelled &&
+          existing.mode === spec.mode &&
+          (spec.mode === "external" || existing.targetHost === spec.targetHost);
+        if (compatible) {
+          existing.ownerSessionId = spec.ownerSessionId;
+          existing.projectCwd = spec.projectCwd;
+          existing.holderKind = spec.holderKind;
+          return existing.promise;
+        }
+        if (spec.kind === "fallback" || spec.kind === "reattach") {
+          existing.cancelled = true;
+          existing.cancelReason = existing.cancelReason ?? `Superseded by profile "${profileId}" ${spec.kind}.`;
+          existing.abortController.abort();
+        }
+        await existing.promise.catch(() => {});
+        continue;
+      }
+
+      const entry: InFlightProfileStart = {
+        promise: undefined as unknown as Promise<RunningProfileProcess>,
+        kind: spec.kind,
+        mode: spec.mode,
+        ...(spec.targetHost ? { targetHost: spec.targetHost } : {}),
+        ownerSessionId: spec.ownerSessionId,
+        projectCwd: spec.projectCwd,
+        holderKind: spec.holderKind,
+        cancelled: false,
+        abortController: new AbortController(),
+      };
+      const promise = (async () => {
+        try {
+          return await work(entry);
+        } finally {
+          if (this.startingProfiles.get(profileId) === entry) {
+            this.startingProfiles.delete(profileId);
+          }
+        }
+      })();
+      entry.promise = promise;
+      this.startingProfiles.set(profileId, entry);
+      return promise;
     }
   }
 
@@ -1862,9 +1985,12 @@ export class ProfileManager {
     host: CdpConnection,
     contextId: string,
     proxyUrl: string,
+    startEntry: InFlightProfileStart,
   ): Promise<RunningProfileProcess> {
+    this.assertStartNotCancelled(startEntry, meta.id);
     if (this.readPendingEmbeddedClears().has(meta.id)) {
       await this.flushPendingEmbeddedClears(meta.id);
+      this.assertStartNotCancelled(startEntry, meta.id);
     }
 
     const { browserContextId } = await host.send<{ browserContextId: string }>(
@@ -1878,7 +2004,31 @@ export class ProfileManager {
 
     let procRec: RunningProfileProcess | undefined;
     try {
-      await this.migrateExternalDataToEmbedded(meta, host, browserContextId);
+      this.assertStartNotCancelled(startEntry, meta.id);
+      if (!this.profileExists(meta.id)) {
+        throw new Error(`Browser profile "${meta.name}" was deleted during start-up.`);
+      }
+      await this.migrateExternalDataToEmbedded(
+        meta,
+        host,
+        browserContextId,
+        startEntry.abortController.signal,
+      );
+      this.assertStartNotCancelled(startEntry, meta.id);
+      if (!this.profileExists(meta.id)) {
+        throw new Error(`Browser profile "${meta.name}" was deleted during start-up.`);
+      }
+      if (startEntry.kind === "ensure" && startEntry.mode === "embedded") {
+        const freshMeta = this.findStoredProfile(meta.id, meta.projectPath);
+        if (!freshMeta) {
+          throw new Error(`Browser profile "${meta.name}" was deleted during start-up.`);
+        }
+        if ((freshMeta.hostPreference ?? "auto") === "external") {
+          throw new Error(
+            `Browser profile "${meta.name}" host preference changed to external during start-up.`,
+          );
+        }
+      }
       const pendingHydration = this.buildPendingHydrationPayload(meta.id);
 
       const rec: RunningProfileProcess = {
@@ -1948,20 +2098,93 @@ export class ProfileManager {
     if (!meta) throw new Error(`Browser profile "${profileId}" not found.`);
     const host = this.resolveEmbeddedHost();
     if (!host) throw new Error("Embedded browser host is not available for reconnect.");
-    const contextId = `named:${meta.id}`;
-    const proxy = await this.options.egressProxy.ensureContextProxy({
-      contextId,
-      holderKind,
-      ownerSessionId,
-      projectCwd: projectCwd ?? meta.projectPath,
-    });
-    const prev = this.namedProcesses.get(meta.id);
-    if (prev) {
-      prev.unsubClose?.();
-      if (prev.idleTimer) clearTimeout(prev.idleTimer);
-      this.namedProcesses.delete(meta.id);
-    }
-    return this.launchEmbeddedProfileContext(meta, host, contextId, proxy.proxyUrl);
+    return this.runSingleFlightStart(
+      meta.id,
+      {
+        kind: "reattach",
+        mode: "embedded",
+        targetHost: host,
+        ownerSessionId,
+        projectCwd,
+        holderKind,
+      },
+      async (entry) => {
+        const latestMeta = this.findStoredProfile(meta.id, projectCwd ?? meta.projectPath);
+        if (!latestMeta) throw new Error(`Browser profile "${profileId}" not found.`);
+        if ((latestMeta.hostPreference ?? "auto") === "external") {
+          throw new Error(
+            `Browser profile "${latestMeta.name}" is configured to use the external browser.`,
+          );
+        }
+        const activeHost = this.resolveEmbeddedHost();
+        if (!activeHost || activeHost !== host) {
+          throw new Error("Embedded browser host is not available for reconnect.");
+        }
+        const existing = this.namedProcesses.get(latestMeta.id);
+        if (
+          existing?.connection.isConnected() &&
+          existing.embedded &&
+          existing.connection === host
+        ) {
+          if (existing.idleTimer) {
+            clearTimeout(existing.idleTimer);
+            existing.idleTimer = null;
+          }
+          existing.lastActiveAt = Date.now();
+          const owner = this.resolveEffectiveProxyOwner(latestMeta.id, entry);
+          this.options.egressProxy.updateContextOwner(
+            existing.contextId,
+            owner.ownerSessionId,
+            owner.projectCwd,
+            owner.holderKind,
+          );
+          return existing;
+        }
+        const contextId = `named:${latestMeta.id}`;
+        const proxy = await this.options.egressProxy.ensureContextProxy({
+          contextId,
+          holderKind: entry.holderKind,
+          ownerSessionId: entry.ownerSessionId,
+          projectCwd: entry.projectCwd ?? latestMeta.projectPath,
+        });
+        try {
+          this.assertStartNotCancelled(entry, latestMeta.id);
+          const ownerBefore = this.resolveEffectiveProxyOwner(latestMeta.id, entry);
+          this.options.egressProxy.updateContextOwner(
+            contextId,
+            ownerBefore.ownerSessionId,
+            ownerBefore.projectCwd,
+            ownerBefore.holderKind,
+          );
+          const prev = this.namedProcesses.get(latestMeta.id);
+          if (prev) {
+            prev.unsubClose?.();
+            if (prev.idleTimer) clearTimeout(prev.idleTimer);
+            this.namedProcesses.delete(latestMeta.id);
+          }
+          const proc = await this.launchEmbeddedProfileContext(
+            latestMeta,
+            host,
+            contextId,
+            proxy.proxyUrl,
+            entry,
+          );
+          const ownerAfter = this.resolveEffectiveProxyOwner(latestMeta.id, entry);
+          this.options.egressProxy.updateContextOwner(
+            contextId,
+            ownerAfter.ownerSessionId,
+            ownerAfter.projectCwd,
+            ownerAfter.holderKind,
+          );
+          return proc;
+        } catch (err) {
+          if (this.namedProcesses.get(latestMeta.id)?.contextId !== contextId) {
+            await this.options.egressProxy.releaseContextProxy(contextId);
+          }
+          throw err;
+        }
+      },
+    );
   }
 
   /**
@@ -1976,26 +2199,75 @@ export class ProfileManager {
   ): Promise<RunningProfileProcess> {
     const meta = this.findStoredProfile(profileId, projectCwd);
     if (!meta) throw new Error(`Browser profile "${profileId}" not found.`);
-    const prev = this.namedProcesses.get(meta.id);
-    if (prev) {
-      prev.unsubClose?.();
-      if (prev.idleTimer) clearTimeout(prev.idleTimer);
-      this.namedProcesses.delete(meta.id);
-    }
-    await this.evictLruIdleNamedProcessIfNeeded();
-    const contextId = `named:${meta.id}`;
-    const proxy = await this.options.egressProxy.ensureContextProxy({
-      contextId,
-      holderKind,
-      ownerSessionId,
-      projectCwd: projectCwd ?? meta.projectPath,
-    });
-    this.options.egressProxy.updateContextOwner(contextId, ownerSessionId, projectCwd, holderKind);
-    return this.launchNamedProcess(meta, contextId, false, proxy.proxyUrl);
+    return this.runSingleFlightStart(
+      meta.id,
+      {
+        kind: "fallback",
+        mode: "external",
+        ownerSessionId,
+        projectCwd,
+        holderKind,
+      },
+      async (entry) => {
+        const latestMeta = this.findStoredProfile(meta.id, projectCwd ?? meta.projectPath);
+        if (!latestMeta) throw new Error(`Browser profile "${profileId}" not found.`);
+        const existing = this.namedProcesses.get(latestMeta.id);
+        if (existing?.connection.isConnected() && !existing.embedded) {
+          if (existing.idleTimer) {
+            clearTimeout(existing.idleTimer);
+            existing.idleTimer = null;
+          }
+          existing.lastActiveAt = Date.now();
+          const owner = this.resolveEffectiveProxyOwner(latestMeta.id, entry);
+          this.options.egressProxy.updateContextOwner(
+            existing.contextId,
+            owner.ownerSessionId,
+            owner.projectCwd,
+            owner.holderKind,
+          );
+          return existing;
+        }
+        const prev = this.namedProcesses.get(latestMeta.id);
+        if (prev) {
+          prev.unsubClose?.();
+          if (prev.idleTimer) clearTimeout(prev.idleTimer);
+          this.namedProcesses.delete(latestMeta.id);
+        }
+        await this.evictLruIdleNamedProcessIfNeeded();
+        this.assertStartNotCancelled(entry, latestMeta.id);
+        const contextId = `named:${latestMeta.id}`;
+        const proxy = await this.options.egressProxy.ensureContextProxy({
+          contextId,
+          holderKind: entry.holderKind,
+          ownerSessionId: entry.ownerSessionId,
+          projectCwd: entry.projectCwd ?? latestMeta.projectPath,
+        });
+        try {
+          this.assertStartNotCancelled(entry, latestMeta.id);
+          if (!this.profileExists(latestMeta.id)) {
+            throw new Error(`Browser profile "${latestMeta.name}" was deleted during start-up.`);
+          }
+          const owner = this.resolveEffectiveProxyOwner(latestMeta.id, entry);
+          this.options.egressProxy.updateContextOwner(
+            contextId,
+            owner.ownerSessionId,
+            owner.projectCwd,
+            owner.holderKind,
+          );
+          return this.launchNamedProcess(latestMeta, contextId, false, proxy.proxyUrl);
+        } catch (err) {
+          if (this.namedProcesses.get(latestMeta.id)?.contextId !== contextId) {
+            await this.options.egressProxy.releaseContextProxy(contextId);
+          }
+          throw err;
+        }
+      },
+    );
   }
 
   /** Releases lease and egress proxy for a profile whose embedded host disconnected. */
   async releaseDisconnectedProfile(profileId: string): Promise<void> {
+    await this.cancelInFlightStart(profileId, `Profile "${profileId}" was released.`);
     const prev = this.namedProcesses.get(profileId);
     if (prev) {
       prev.unsubClose?.();
@@ -2012,64 +2284,157 @@ export class ProfileManager {
     projectCwd?: string,
     holderKind?: "agent" | "human",
   ): Promise<RunningProfileProcess> {
-    await this.namedProcesses.get(meta.id)?.replacing?.catch(() => {});
-    const existing = this.namedProcesses.get(meta.id);
     const preferredHost = this.shouldUseEmbedded(meta);
-    if (existing?.connection.isConnected()) {
-      const sameMode =
-        (existing.embedded && preferredHost !== null && existing.connection === preferredHost) ||
-        (!existing.embedded && preferredHost === null);
-      if (sameMode) {
-        if (existing.idleTimer) {
-          clearTimeout(existing.idleTimer);
-          existing.idleTimer = null;
+    const desiredMode = preferredHost ? "embedded" : "external";
+    const inFlight = this.startingProfiles.get(meta.id);
+    if (!inFlight) {
+      const existing = this.namedProcesses.get(meta.id);
+      if (existing?.connection.isConnected() && !existing.replacing) {
+        const sameMode =
+          (existing.embedded && preferredHost !== null && existing.connection === preferredHost) ||
+          (!existing.embedded && preferredHost === null);
+        if (sameMode) {
+          if (existing.idleTimer) {
+            clearTimeout(existing.idleTimer);
+            existing.idleTimer = null;
+          }
+          existing.lastActiveAt = Date.now();
+          this.options.egressProxy.updateContextOwner(
+            existing.contextId,
+            ownerSessionId,
+            projectCwd,
+            holderKind,
+          );
+          return existing;
         }
-        existing.lastActiveAt = Date.now();
-        this.options.egressProxy.updateContextOwner(
-          existing.contextId,
-          ownerSessionId,
-          projectCwd,
-          holderKind,
-        );
-        return existing;
       }
-      await this.stopNamedProcess(meta.id);
-    } else if (existing) {
-      existing.unsubClose?.();
-      this.namedProcesses.delete(meta.id);
     }
 
-    const contextId = `named:${meta.id}`;
-    if (preferredHost) {
-      const proxy = await this.options.egressProxy.ensureContextProxy({
-        contextId,
-        holderKind,
+    return this.runSingleFlightStart(
+      meta.id,
+      {
+        kind: "ensure",
+        mode: desiredMode,
+        ...(preferredHost ? { targetHost: preferredHost } : {}),
         ownerSessionId,
-        projectCwd: projectCwd ?? meta.projectPath,
-      });
-      this.options.egressProxy.resetContextTaint(contextId);
-      try {
-        return await this.launchEmbeddedProfileContext(
-          meta,
-          preferredHost,
-          contextId,
-          proxy.proxyUrl,
-        );
-      } catch (err) {
-        await this.options.egressProxy.releaseContextProxy(contextId);
-        throw err;
-      }
-    }
+        projectCwd,
+        holderKind,
+      },
+      async (entry) => {
+        await this.namedProcesses.get(meta.id)?.replacing?.catch(() => {});
+        this.assertStartNotCancelled(entry, meta.id);
 
-    await this.evictLruIdleNamedProcessIfNeeded();
-    const proxy = await this.options.egressProxy.ensureContextProxy({
-      contextId,
-      holderKind,
-      ownerSessionId,
-      projectCwd: projectCwd ?? meta.projectPath,
-    });
-    this.options.egressProxy.resetContextTaint(contextId);
-    return this.launchNamedProcess(meta, contextId, false, proxy.proxyUrl);
+        const latestMeta = this.findStoredProfile(meta.id, projectCwd ?? meta.projectPath);
+        if (!latestMeta) {
+          throw new Error(`Browser profile "${meta.name}" not found.`);
+        }
+        const effectiveHost = this.shouldUseEmbedded(latestMeta);
+        if (
+          (entry.mode === "embedded" && effectiveHost !== entry.targetHost) ||
+          (entry.mode === "external" && effectiveHost !== null)
+        ) {
+          throw new Error(`Browser profile "${latestMeta.name}" host mode changed during start-up.`);
+        }
+
+        const existing = this.namedProcesses.get(latestMeta.id);
+        if (existing?.connection.isConnected()) {
+          const sameMode =
+            (existing.embedded && effectiveHost !== null && existing.connection === effectiveHost) ||
+            (!existing.embedded && effectiveHost === null);
+          if (sameMode) {
+            if (existing.idleTimer) {
+              clearTimeout(existing.idleTimer);
+              existing.idleTimer = null;
+            }
+            existing.lastActiveAt = Date.now();
+            const owner = this.resolveEffectiveProxyOwner(latestMeta.id, entry);
+            this.options.egressProxy.updateContextOwner(
+              existing.contextId,
+              owner.ownerSessionId,
+              owner.projectCwd,
+              owner.holderKind,
+            );
+            return existing;
+          }
+          await this.stopNamedProcessInternal(latestMeta.id);
+          this.assertStartNotCancelled(entry, latestMeta.id);
+        } else if (existing) {
+          existing.unsubClose?.();
+          if (existing.idleTimer) clearTimeout(existing.idleTimer);
+          this.namedProcesses.delete(latestMeta.id);
+        }
+
+        const contextId = `named:${latestMeta.id}`;
+        if (effectiveHost) {
+          const proxy = await this.options.egressProxy.ensureContextProxy({
+            contextId,
+            holderKind: entry.holderKind,
+            ownerSessionId: entry.ownerSessionId,
+            projectCwd: entry.projectCwd ?? latestMeta.projectPath,
+          });
+          try {
+            this.assertStartNotCancelled(entry, latestMeta.id);
+            const ownerBefore = this.resolveEffectiveProxyOwner(latestMeta.id, entry);
+            this.options.egressProxy.updateContextOwner(
+              contextId,
+              ownerBefore.ownerSessionId,
+              ownerBefore.projectCwd,
+              ownerBefore.holderKind,
+            );
+            this.options.egressProxy.resetContextTaint(contextId);
+            const proc = await this.launchEmbeddedProfileContext(
+              latestMeta,
+              effectiveHost,
+              contextId,
+              proxy.proxyUrl,
+              entry,
+            );
+            const ownerAfter = this.resolveEffectiveProxyOwner(latestMeta.id, entry);
+            this.options.egressProxy.updateContextOwner(
+              contextId,
+              ownerAfter.ownerSessionId,
+              ownerAfter.projectCwd,
+              ownerAfter.holderKind,
+            );
+            return proc;
+          } catch (err) {
+            if (this.namedProcesses.get(latestMeta.id)?.contextId !== contextId) {
+              await this.options.egressProxy.releaseContextProxy(contextId);
+            }
+            throw err;
+          }
+        }
+
+        await this.evictLruIdleNamedProcessIfNeeded();
+        this.assertStartNotCancelled(entry, latestMeta.id);
+        const proxy = await this.options.egressProxy.ensureContextProxy({
+          contextId,
+          holderKind: entry.holderKind,
+          ownerSessionId: entry.ownerSessionId,
+          projectCwd: entry.projectCwd ?? latestMeta.projectPath,
+        });
+        try {
+          this.assertStartNotCancelled(entry, latestMeta.id);
+          if (!this.profileExists(latestMeta.id)) {
+            throw new Error(`Browser profile "${latestMeta.name}" was deleted during start-up.`);
+          }
+          const owner = this.resolveEffectiveProxyOwner(latestMeta.id, entry);
+          this.options.egressProxy.updateContextOwner(
+            contextId,
+            owner.ownerSessionId,
+            owner.projectCwd,
+            owner.holderKind,
+          );
+          this.options.egressProxy.resetContextTaint(contextId);
+          return this.launchNamedProcess(latestMeta, contextId, false, proxy.proxyUrl);
+        } catch (err) {
+          if (this.namedProcesses.get(latestMeta.id)?.contextId !== contextId) {
+            await this.options.egressProxy.releaseContextProxy(contextId);
+          }
+          throw err;
+        }
+      },
+    );
   }
 
   private launchNamedProcess(
@@ -2140,6 +2505,11 @@ export class ProfileManager {
   }
 
   private async stopNamedProcess(profileId: string): Promise<void> {
+    await this.cancelInFlightStart(profileId, `Profile "${profileId}" is stopping.`);
+    await this.stopNamedProcessInternal(profileId);
+  }
+
+  private async stopNamedProcessInternal(profileId: string): Promise<void> {
     await this.namedProcesses.get(profileId)?.replacing?.catch(() => {});
     const rec = this.namedProcesses.get(profileId);
     if (!rec) return;
@@ -2342,6 +2712,7 @@ export class ProfileManager {
       }
     }
 
+    const capturedLeaseId = lease.leaseId;
     try {
       const procRec = await this.ensureNamedProcess(
         meta,
@@ -2349,11 +2720,17 @@ export class ProfileManager {
         input.projectCwd,
         input.holderKind,
       );
-      meta.lastUsedAt = Date.now();
-      this.writeMeta(meta);
+      if (this.leases.get(meta.id)?.leaseId !== capturedLeaseId || !this.profileExists(meta.id)) {
+        throw new Error(`Browser profile "${meta.name}" is no longer available.`);
+      }
+      const latestMeta = this.findStoredProfile(meta.id, input.projectCwd);
+      if (!latestMeta) {
+        throw new Error(`Browser profile "${meta.name}" is no longer available.`);
+      }
+      latestMeta.lastUsedAt = Date.now();
+      this.writeMeta(latestMeta);
 
       let released = false;
-      const capturedLeaseId = lease.leaseId;
       return {
         contextKey: procRec.contextId,
         connection: procRec.connection,
@@ -2382,7 +2759,9 @@ export class ProfileManager {
         },
       };
     } catch (err) {
-      this.releaseLeaseByProfileId(meta.id);
+      if (this.leases.get(meta.id)?.leaseId === capturedLeaseId) {
+        this.releaseLeaseByProfileId(meta.id);
+      }
       throw err;
     }
   }
@@ -2602,6 +2981,11 @@ export class ProfileManager {
     persistToDisk: boolean,
     browserContextId?: string,
   ): Promise<StoredProfileSnapshot> {
+    if (conn.managedExternally && !browserContextId) {
+      throw new Error(
+        `Missing browserContextId for shared browser host snapshot on profile "${meta.id}".`,
+      );
+    }
     const cookieRes = await conn.send<{ cookies?: StoredCookieEntry[] }>(
       "Storage.getCookies",
       browserContextId ? { browserContextId } : {},
@@ -2631,10 +3015,16 @@ export class ProfileManager {
     );
     try {
       const targetsRes = await conn.send<{
-        targetInfos?: Array<{ targetId: string; type: string; url: string }>;
+        targetInfos?: Array<{
+          targetId: string;
+          type: string;
+          url: string;
+          browserContextId?: string;
+        }>;
       }>("Target.getTargets", {});
       let anyPageTargetId: string | undefined;
       for (const t of targetsRes.targetInfos ?? []) {
+        if (browserContextId && t.browserContextId !== browserContextId) continue;
         if (t.type === "page" && !anyPageTargetId) {
           anyPageTargetId = t.targetId;
         }
@@ -2855,6 +3245,19 @@ export class ProfileManager {
       );
     }
 
+    await this.applySnapshotToProfile(meta, snap, options);
+
+    const view = this.listSnapshots(meta.name, options?.projectCwd).find(
+      (s) => s.id === snap.id,
+    )!;
+    return view;
+  }
+
+  private async applySnapshotToProfile(
+    meta: StoredProfileMeta,
+    snap: StoredProfileSnapshot,
+    options?: { readonly projectCwd?: string },
+  ): Promise<void> {
     const ctx = await this.acquireContext({
       profileSpec: meta.name,
       holderKind: "human",
@@ -2864,6 +3267,11 @@ export class ProfileManager {
     });
 
     try {
+      if (ctx.connection.managedExternally && !ctx.browserContextId) {
+        throw new Error(
+          `Missing browserContextId for shared browser host restore on profile "${meta.id}".`,
+        );
+      }
       const ctxParams = ctx.browserContextId ? { browserContextId: ctx.browserContextId } : {};
       await ctx.connection.send("Network.clearBrowserCookies", ctxParams).catch(() => {
         // Fallback via temporary page target if browser-level Network domain isn't enabled
@@ -2913,11 +3321,6 @@ export class ProfileManager {
     } finally {
       await ctx.release();
     }
-
-    const view = this.listSnapshots(meta.name, options?.projectCwd).find(
-      (s) => s.id === snap.id,
-    )!;
-    return view;
   }
 
   notifyViewerCountChanged(profileId: string | undefined): void {
@@ -2926,8 +3329,16 @@ export class ProfileManager {
   }
 
   async disposeAll(): Promise<void> {
+    for (const entry of this.startingProfiles.values()) {
+      entry.cancelled = true;
+      entry.cancelReason = entry.cancelReason ?? "Browser service is disposing.";
+      entry.abortController.abort();
+    }
     for (const ctrl of this.activeMigrationControllers.values()) {
       ctrl.abort();
+    }
+    if (this.startingProfiles.size > 0) {
+      await Promise.allSettled([...this.startingProfiles.values()].map((e) => e.promise));
     }
     if (this.activeMigrationCleanups.size > 0) {
       await Promise.allSettled([...this.activeMigrationCleanups]);

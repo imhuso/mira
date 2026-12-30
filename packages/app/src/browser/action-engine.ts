@@ -561,16 +561,18 @@ export class BrowserPageController {
       .catch(() => {});
 
     // Set safe download directory (executable extensions are removed immediately on completion)
-    await this.options.connection
-      .send("Browser.setDownloadBehavior", {
-        behavior: "allow",
-        downloadPath: this.options.downloadsDir,
-        eventsEnabled: true,
-        ...(this.options.browserContextId
-          ? { browserContextId: this.options.browserContextId }
-          : {}),
-      })
-      .catch(() => {});
+    if (!this.options.connection.managedExternally || this.options.browserContextId) {
+      await this.options.connection
+        .send("Browser.setDownloadBehavior", {
+          behavior: "allow",
+          downloadPath: this.options.downloadsDir,
+          eventsEnabled: true,
+          ...(this.options.browserContextId
+            ? { browserContextId: this.options.browserContextId }
+            : {}),
+        })
+        .catch(() => {});
+    }
 
     if (this.options.storageHydrationScript) {
       await this.updateStorageHydration(

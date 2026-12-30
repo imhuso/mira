@@ -1347,13 +1347,16 @@ export class BrowserService {
         type: string;
         url: string;
         openerId?: string;
+        browserContextId?: string;
       }>;
     }>("Target.getTargets", {});
     const managed = new Set([...this.tabs.values()].map((t) => t.targetId));
+    const ctxId = tab.acquired.browserContextId;
     const popup = targetInfos.find(
       (t) =>
         t.type === "page" &&
         !managed.has(t.targetId) &&
+        (!ctxId || t.browserContextId === ctxId) &&
         (t.openerId === tab.targetId || (url !== "" && t.url === url)),
     );
     if (!popup) return;

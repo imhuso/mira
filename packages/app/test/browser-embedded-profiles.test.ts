@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createKernel } from "@mira/kernel";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BROWSER_HOST_PROTOCOL_VERSION,
   BrowserService,
@@ -1270,5 +1270,431 @@ describe("Embedded persistent browser profiles", () => {
     const leakedCtxId = goodHost.createdContexts.find((c) => c.persistentKey === p4.id)!.id;
     expect(goodHost.disposedContexts).toContain(leakedCtxId);
     expect(svc.listProfiles({ projectCwd: projectDir }).find((p) => p.id === p4.id)?.processRunning).toBe(false);
+  });
+
+  it("isolates snapshot, live fork, and create-from-profile storage by browserContextId on a shared embedded host", async () => {
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+    });
+    services.push(svc);
+
+    const alpha = await svc.createProfile({ name: "iso-alpha", scope: "project", projectCwd: projectDir });
+    const beta = await svc.createProfile({ name: "iso-beta", scope: "project", projectCwd: projectDir });
+    // Give alpha a bound origin whose tab is closed so DOMStorage fallback also exercises filtering
+    svc.profiles.recordVisitedOrigin(alpha.id, "https://closed-alpha.example.com");
+
+    const ctxByKey = new Map<string, string>();
+    const domStorageTargets: string[] = [];
+    let domStorageEnabledOn: string[] = [];
+    let lastAttachBySession = new Map<string, string>();
+
+    const host = await attachFakeHost(svc, {
+      capabilities: { nativeView: true, persistentContexts: true },
+      onCommand: (method, params) => {
+        if (method === "Target.createBrowserContext") {
+          return undefined;
+        }
+        if (method === "Target.getTargets") {
+          const ctxAlpha = ctxByKey.get(alpha.id) ?? "missing-alpha";
+          const ctxBeta = ctxByKey.get(beta.id) ?? "missing-beta";
+          return {
+            targetInfos: [
+              // Put beta FIRST so an unscoped anyPageTargetId pick would wrongly choose beta
+              {
+                targetId: "tgt-beta",
+                type: "page",
+                url: "https://beta.example.com/",
+                browserContextId: ctxBeta,
+              },
+              {
+                targetId: "tgt-unscoped",
+                type: "page",
+                url: "https://unscoped.example.com/",
+              },
+              {
+                targetId: "tgt-alpha",
+                type: "page",
+                url: "https://alpha.example.com/",
+                browserContextId: ctxAlpha,
+              },
+            ],
+          };
+        }
+        if (method === "Target.attachToTarget") {
+          const tid = String(params.targetId ?? "");
+          const sid = `sid-for-${tid}`;
+          lastAttachBySession.set(sid, tid);
+          return { sessionId: sid };
+        }
+        if (method === "Runtime.evaluate") {
+          const lastCmd = host.commands.at(-1);
+          const tid = lastCmd?.sessionId ? lastAttachBySession.get(lastCmd.sessionId) : undefined;
+          if (tid === "tgt-beta") {
+            return {
+              result: {
+                value: {
+                  origin: "https://beta.example.com",
+                  localStorage: { secret: "BETA_ONLY_SECRET" },
+                  sessionStorage: {},
+                },
+              },
+            };
+          }
+          if (tid === "tgt-unscoped") {
+            return {
+              result: {
+                value: {
+                  origin: "https://unscoped.example.com",
+                  localStorage: { leaked: "UNSCOPED_SECRET" },
+                  sessionStorage: {},
+                },
+              },
+            };
+          }
+          if (tid === "tgt-alpha") {
+            return {
+              result: {
+                value: {
+                  origin: "https://alpha.example.com",
+                  localStorage: { token: "ALPHA_TOKEN" },
+                  sessionStorage: {},
+                },
+              },
+            };
+          }
+          return undefined;
+        }
+        if (method === "DOMStorage.enable") {
+          const lastCmd = host.commands.at(-1);
+          if (lastCmd?.sessionId) domStorageEnabledOn.push(lastAttachBySession.get(lastCmd.sessionId) ?? "");
+          return {};
+        }
+        if (method === "DOMStorage.getDOMStorageItems") {
+          const lastCmd = host.commands.at(-1);
+          const tid = lastCmd?.sessionId ? lastAttachBySession.get(lastCmd.sessionId) : "";
+          domStorageTargets.push(tid ?? "");
+          if (tid === "tgt-alpha") {
+            return { entries: [["k", "alpha-closed-val"]] };
+          }
+          return { entries: [["k", "WRONG_CONTEXT_VAL"]] };
+        }
+        return undefined;
+      },
+    });
+
+    const alphaTab = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "iso-alpha",
+      projectCwd: projectDir,
+    });
+    const betaTab = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "iso-beta",
+      projectCwd: projectDir,
+    });
+    for (const c of host.createdContexts) {
+      if (c.persistentKey) ctxByKey.set(c.persistentKey, c.id);
+    }
+
+    // 1. Snapshot of alpha must contain only alpha's origins and never pollute alpha's storage cache
+    const snap = await svc.createSnapshot("iso-alpha", { projectCwd: projectDir });
+    expect(snap.origins).toContain("https://alpha.example.com");
+    expect(snap.origins).toContain("https://closed-alpha.example.com");
+    expect(snap.origins).not.toContain("https://beta.example.com");
+    expect(snap.origins).not.toContain("https://unscoped.example.com");
+    expect(domStorageEnabledOn).toEqual(["tgt-alpha"]);
+    expect(domStorageTargets).toEqual(["tgt-alpha"]);
+
+    const alphaCachePath = path.join(miraHome, "browser", "profiles", alpha.id, "storage-cache.json");
+    const alphaCache = fs.readFileSync(alphaCachePath, "utf8");
+    expect(alphaCache).toContain("ALPHA_TOKEN");
+    expect(alphaCache).not.toContain("BETA_ONLY_SECRET");
+    expect(alphaCache).not.toContain("UNSCOPED_SECRET");
+
+    // 2. Live fork of leased alpha (remove snapshot first so live-fork path executes)
+    fs.rmSync(path.join(miraHome, "browser", "snapshots", alpha.id), { recursive: true, force: true });
+    host.addedScripts.length = 0;
+    const forkTab = await svc.openTab({
+      url: "about:blank",
+      profileSpec: { fork: "iso-alpha" },
+      projectCwd: projectDir,
+      sessionId: "sess-fork",
+    });
+    const forkScript = host.addedScripts.map((s) => s.source).join("\n");
+    expect(forkScript).toContain("ALPHA_TOKEN");
+    expect(forkScript).not.toContain("BETA_ONLY_SECRET");
+    expect(forkScript).not.toContain("UNSCOPED_SECRET");
+    await svc.closeTab(forkTab.tab.id);
+
+    // 3. Create-from-profile copies only alpha's storage into the new profile
+    const clone = await svc.createProfile({
+      name: "iso-clone",
+      scope: "project",
+      projectCwd: projectDir,
+      fromProfile: "iso-alpha",
+    });
+    const cloneCachePath = path.join(miraHome, "browser", "profiles", clone.id, "storage-cache.json");
+    const cloneCache = fs.readFileSync(cloneCachePath, "utf8");
+    expect(cloneCache).toContain("ALPHA_TOKEN");
+    expect(cloneCache).not.toContain("BETA_ONLY_SECRET");
+    expect(cloneCache).not.toContain("UNSCOPED_SECRET");
+
+    await svc.closeTab(alphaTab.tab.id);
+    await svc.closeTab(betaTab.tab.id);
+  });
+
+  it("single-flights concurrent opens with migration, shares failures and allows retry, and keeps profiles parallel", async () => {
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+      getBinary: () =>
+        writeFakePipeChromeBinary(tmpDir, {
+          name: "race-mig-chrome",
+          cookies: [{ name: "sid", value: "v1", domain: "example.com", path: "/" }],
+          delayCookiesMs: 80,
+        }),
+    });
+    services.push(svc);
+
+    const prof = await svc.createProfile({ name: "race-mig", scope: "project", projectCwd: projectDir });
+    const other = await svc.createProfile({ name: "race-other", scope: "project", projectCwd: projectDir });
+    const cookiesDb = path.join(miraHome, "browser", "profiles", prof.id, "user-data", "Default", "Cookies");
+    fs.mkdirSync(path.dirname(cookiesDb), { recursive: true });
+    fs.writeFileSync(cookiesDb, "sqlite-data", "utf8");
+
+    const startedAt = new Map<string, number>();
+    let releaseOther = false;
+    const host = await attachFakeHost(svc, {
+      capabilities: { nativeView: true, persistentContexts: true },
+      onCommand: (method, params) => {
+        if (method === "Target.createBrowserContext") {
+          const key = String(params.persistentKey ?? "");
+          startedAt.set(key, Date.now());
+          if (key === other.id) releaseOther = true;
+        }
+        return undefined;
+      },
+    });
+
+    const updateOwnerSpy = vi.spyOn(svc.egressProxy, "updateContextOwner");
+    const releaseProxySpy = vi.spyOn(svc.egressProxy, "releaseContextProxy");
+
+    // Two concurrent human opens of `race-mig` + one concurrent open of `race-other`
+    const [r1, r2, rOther] = await Promise.allSettled([
+      svc.openTab({
+        url: "about:blank",
+        profileSpec: "race-mig",
+        projectCwd: projectDir,
+        sessionId: "human-1",
+        controlState: "manual",
+      }),
+      svc.openTab({
+        url: "about:blank",
+        profileSpec: "race-mig",
+        projectCwd: projectDir,
+        sessionId: "human-2",
+        controlState: "manual",
+      }),
+      svc.openTab({
+        url: "about:blank",
+        profileSpec: "race-other",
+        projectCwd: projectDir,
+        sessionId: "human-other",
+        controlState: "manual",
+      }),
+    ]);
+
+    expect(r1.status).toBe("fulfilled");
+    expect(r2.status).toBe("fulfilled");
+    expect(rOther.status).toBe("fulfilled");
+    // Different profile started without waiting for race-mig's migration
+    expect(releaseOther).toBe(true);
+    expect(startedAt.has(other.id)).toBe(true);
+
+    const migContexts = host.createdContexts.filter((c) => c.persistentKey === prof.id);
+    expect(migContexts).toHaveLength(1);
+    expect(host.setCookieBatches.filter((b) => b.browserContextId === migContexts[0]!.id)).toHaveLength(1);
+
+    // embeddedMigratedAt must not be clobbered by concurrent acquireContext writeMeta
+    const metaAfter = JSON.parse(
+      fs.readFileSync(path.join(miraHome, "browser", "profiles", prof.id, "meta.json"), "utf8"),
+    ) as { embeddedMigratedAt?: number };
+    expect(typeof metaAfter.embeddedMigratedAt).toBe("number");
+
+    // Proxy ownership reflects the transferred human holder during start-up, then matches the active manual holder after tab registration
+    const profOwnerUpdates = updateOwnerSpy.mock.calls.filter((c) => c[0] === `named:${prof.id}`);
+    expect(profOwnerUpdates.some((c) => c[1] === "human-2" && c[3] === "human")).toBe(true);
+    expect(["human-1", "human-2"]).toContain(profOwnerUpdates.at(-1)?.[1]);
+    expect(profOwnerUpdates.at(-1)?.[3]).toBe("human");
+
+    if (r1.status === "fulfilled") await svc.closeTab(r1.value.tab.id);
+    if (r2.status === "fulfilled") await svc.closeTab(r2.value.tab.id);
+    if (rOther.status === "fulfilled") await svc.closeTab(rOther.value.tab.id);
+
+    // Failed start shares rejection to all concurrent callers, cleans up proxy/lease, and retry succeeds
+    const failProf = await svc.createProfile({ name: "race-fail", scope: "project", projectCwd: projectDir });
+    const activeConn = svc.browserHost.getActiveConnection()!;
+    const origSend = activeConn.send.bind(activeConn);
+    let failFirst = true;
+    activeConn.send = async <T = Record<string, unknown>>(
+      method: string,
+      params?: Record<string, unknown>,
+      opts?: { sessionId?: string; timeoutMs?: number },
+    ): Promise<T> => {
+      if (method === "Target.createBrowserContext" && params?.persistentKey === failProf.id && failFirst) {
+        await sleep(30);
+        failFirst = false;
+        throw new Error("transient host boom");
+      }
+      return origSend<T>(method, params, opts);
+    };
+
+    releaseProxySpy.mockClear();
+    const [f1, f2] = await Promise.allSettled([
+      svc.openTab({
+        url: "about:blank",
+        profileSpec: "race-fail",
+        projectCwd: projectDir,
+        controlState: "manual",
+      }),
+      svc.openTab({
+        url: "about:blank",
+        profileSpec: "race-fail",
+        projectCwd: projectDir,
+        controlState: "manual",
+      }),
+    ]);
+    expect(f1.status).toBe("rejected");
+    expect(f2.status).toBe("rejected");
+    expect(String((f1 as PromiseRejectedResult).reason)).toContain("transient host boom");
+    expect(String((f2 as PromiseRejectedResult).reason)).toContain("transient host boom");
+    expect(releaseProxySpy).toHaveBeenCalledWith(`named:${failProf.id}`);
+    expect(svc.listProfiles({ projectCwd: projectDir }).find((p) => p.id === failProf.id)?.lease).toBeUndefined();
+
+    // Retry immediately after failure succeeds cleanly
+    const retry = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "race-fail",
+      projectCwd: projectDir,
+      controlState: "manual",
+    });
+    expect(retry.tab.host).toBe("embedded");
+    await svc.closeTab(retry.tab.id);
+  });
+
+  it("single-flights reattach and fallback, and cleans up context/proxy/lease when cancelled during start-up", async () => {
+    const fakeChrome = writeFakePipeChromeBinary(tmpDir, { name: "fb-race-chrome" });
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+      getBinary: () => fakeChrome,
+    });
+    services.push(svc);
+
+    const prof = await svc.createProfile({ name: "rf", scope: "project", projectCwd: projectDir });
+    const host = await attachFakeHost(svc, {
+      capabilities: { nativeView: true, persistentContexts: true },
+    });
+    const updateOwnerSpy = vi.spyOn(svc.egressProxy, "updateContextOwner");
+    const releaseProxySpy = vi.spyOn(svc.egressProxy, "releaseContextProxy");
+
+    // 1. Concurrent reattach calls create only 1 context
+    const [a1, a2] = await Promise.all([
+      svc.profiles.reattachEmbeddedProfile(prof.id, "s1", projectDir, "human"),
+      svc.profiles.reattachEmbeddedProfile(prof.id, "s2", projectDir, "human"),
+    ]);
+    expect(a1).toBe(a2);
+    expect(host.createdContexts.filter((c) => c.persistentKey === prof.id)).toHaveLength(1);
+    expect(updateOwnerSpy.mock.calls.filter((c) => c[0] === `named:${prof.id}`).at(-1)?.[1]).toBe("s2");
+
+    // 2. Concurrent fallback calls return the exact same external process
+    const [e1, e2] = await Promise.all([
+      svc.profiles.fallbackProfileToExternal(prof.id, "s3", projectDir, "agent"),
+      svc.profiles.fallbackProfileToExternal(prof.id, "s4", projectDir, "agent"),
+    ]);
+    expect(e1).toBe(e2);
+    expect(e1.embedded).toBe(false);
+    expect(updateOwnerSpy.mock.calls.filter((c) => c[0] === `named:${prof.id}`).at(-1)?.[1]).toBe("s4");
+    await svc.profiles.releaseDisconnectedProfile(prof.id);
+    await e1.connection.close().catch(() => {});
+
+    // 3. Releasing during an in-flight start disposes the created context and leaks no proxy/lease
+    const cancelProf = await svc.createProfile({ name: "cancel-me", scope: "project", projectCwd: projectDir });
+    const activeConn = svc.browserHost.getActiveConnection()!;
+    const origSend = activeConn.send.bind(activeConn);
+    let resolveCreate!: () => void;
+    let createStarted!: () => void;
+    const createStartedPromise = new Promise<void>((r) => {
+      createStarted = r;
+    });
+    const createGate = new Promise<void>((r) => {
+      resolveCreate = r;
+    });
+    activeConn.send = async <T = Record<string, unknown>>(
+      method: string,
+      params?: Record<string, unknown>,
+      opts?: { sessionId?: string; timeoutMs?: number },
+    ): Promise<T> => {
+      if (method === "Target.createBrowserContext" && params?.persistentKey === cancelProf.id) {
+        createStarted();
+        await createGate;
+      }
+      return origSend<T>(method, params, opts);
+    };
+
+    releaseProxySpy.mockClear();
+    const openPromise = svc.openTab({
+      url: "about:blank",
+      profileSpec: "cancel-me",
+      projectCwd: projectDir,
+      controlState: "manual",
+    });
+    await createStartedPromise;
+    const releasePromise = svc.profiles.releaseDisconnectedProfile(cancelProf.id);
+    resolveCreate();
+
+    await expect(openPromise).rejects.toThrow();
+    await releasePromise;
+
+    const cancelledCtx = host.createdContexts.find((c) => c.persistentKey === cancelProf.id);
+    expect(cancelledCtx).toBeDefined();
+    expect(host.disposedContexts).toContain(cancelledCtx!.id);
+    expect(releaseProxySpy).toHaveBeenCalledWith(`named:${cancelProf.id}`);
+    expect(svc.listProfiles({ projectCwd: projectDir }).find((p) => p.id === cancelProf.id)?.lease).toBeUndefined();
+    expect(svc.listProfiles({ projectCwd: projectDir }).find((p) => p.id === cancelProf.id)?.processRunning).toBe(false);
+
+    // 4. Changing hostPreference to external during start-up disposes the newly created embedded context
+    const prefProf = await svc.createProfile({ name: "pref-flip", scope: "project", projectCwd: projectDir });
+    activeConn.send = async <T = Record<string, unknown>>(
+      method: string,
+      params?: Record<string, unknown>,
+      opts?: { sessionId?: string; timeoutMs?: number },
+    ): Promise<T> => {
+      const res = await origSend<T>(method, params, opts);
+      if (method === "Target.createBrowserContext" && params?.persistentKey === prefProf.id) {
+        const metaPath = path.join(miraHome, "browser", "profiles", prefProf.id, "meta.json");
+        const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as Record<string, unknown>;
+        meta.hostPreference = "external";
+        fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
+      }
+      return res;
+    };
+
+    releaseProxySpy.mockClear();
+    await expect(
+      svc.openTab({
+        url: "about:blank",
+        profileSpec: "pref-flip",
+        projectCwd: projectDir,
+        controlState: "manual",
+      }),
+    ).rejects.toThrow(/host preference changed/i);
+    const prefCtx = host.createdContexts.find((c) => c.persistentKey === prefProf.id);
+    expect(prefCtx).toBeDefined();
+    expect(host.disposedContexts).toContain(prefCtx!.id);
+    expect(releaseProxySpy).toHaveBeenCalledWith(`named:${prefProf.id}`);
+    expect(svc.listProfiles({ projectCwd: projectDir }).find((p) => p.id === prefProf.id)?.lease).toBeUndefined();
+    expect(svc.listProfiles({ projectCwd: projectDir }).find((p) => p.id === prefProf.id)?.processRunning).toBe(false);
   });
 });
