@@ -257,12 +257,39 @@ export async function defaultDnsResolver(hostname: string): Promise<readonly str
   return records.map((r) => r.address);
 }
 
+interface ActiveConnection {
+  readonly host: string;
+  readonly port: number;
+  readonly scheme: string;
+  readonly origin: string;
+  readonly resolvedIps: readonly string[];
+  readonly destroy: () => void;
+}
+
+function formatOrigin(scheme: string, cleanHost: string, port: number): string {
+  return `${scheme}://${cleanHost.includes(":") ? `[${cleanHost}]` : cleanHost}:${port}`;
+}
+
+function isExplicitLocalOrLiteralHostName(cleanHost: string): boolean {
+  const lowerHost = cleanHost.toLowerCase();
+  return (
+    net.isIP(cleanHost) !== 0 ||
+    lowerHost === "localhost" ||
+    lowerHost.endsWith(".localhost") ||
+    lowerHost.endsWith(".local") ||
+    lowerHost.endsWith(".internal")
+  );
+}
+
 interface ContextProxyBinding {
   readonly state: EgressContextState;
   readonly server: http.Server;
   readonly port: number;
   readonly approvedOrigins: Set<string>;
   readonly declinedOrigins: Set<string>;
+  readonly activeConnections: Set<ActiveConnection>;
+  stateVersion: number;
+  released: boolean;
 }
 
 /**
@@ -324,6 +351,9 @@ export class EgressProxy {
       port,
       approvedOrigins,
       declinedOrigins,
+      activeConnections: new Set<ActiveConnection>(),
+      stateVersion: 0,
+      released: false,
     };
     this.bindings.set(input.contextId, binding);
     return { proxyUrl: `http://127.0.0.1:${port}`, port };
@@ -334,14 +364,17 @@ export class EgressProxy {
     ownerSessionId?: string,
     projectCwd?: string,
     holderKind?: "agent" | "human",
-  ): void {
+  ): number {
     const b = this.bindings.get(contextId);
-    if (!b) return;
+    if (!b) return 0;
     const mutable = b.state as {
       ownerSessionId?: string;
       projectCwd?: string;
       holderKind?: "agent" | "human";
     };
+    const prevOwner = mutable.ownerSessionId;
+    const prevCwd = mutable.projectCwd;
+    const prevHolderKind = mutable.holderKind;
     mutable.ownerSessionId = ownerSessionId;
     if (projectCwd !== undefined) {
       mutable.projectCwd = projectCwd;
@@ -349,6 +382,177 @@ export class EgressProxy {
     if (holderKind !== undefined) {
       mutable.holderKind = holderKind;
     }
+    b.stateVersion++;
+    if (
+      prevHolderKind !== mutable.holderKind ||
+      prevOwner !== mutable.ownerSessionId ||
+      prevCwd !== mutable.projectCwd
+    ) {
+      return this.closeRevokedConnections(b, mutable.holderKind !== "human");
+    }
+    return 0;
+  }
+
+  private evaluateStaticDeny(
+    binding: ContextProxyBinding,
+    scheme: string,
+    cleanHost: string,
+    port: number,
+    ips: readonly string[],
+    rules: readonly BrowserActuationRule[],
+  ): { readonly category: EgressBlockedEvent["category"]; readonly reason: string } | undefined {
+    const origin = formatOrigin(scheme, cleanHost, port);
+
+    // Rule 1a: Hard deny link-local / cloud metadata / unspecified IPs (169.254.0.0/16, 0.0.0.0, ::, fe80::)
+    if (ips.some(isLinkLocalOrUnspecifiedIp)) {
+      return {
+        category: "hard_deny_ip",
+        reason: `Hard-denied link-local or metadata address (${ips.join(",")})`,
+      };
+    }
+
+    const anyLoopback = ips.some(isLoopbackIp);
+    const anyPrivate = ips.some(isPrivateNetworkIp);
+    const isExplicitLocalOrLiteralHost = isExplicitLocalOrLiteralHostName(cleanHost);
+
+    // Rule 1b: Hard deny Mira Core & EgressProxy own ports on loopback/private IPs
+    const forbiddenPorts = this.options.getForbiddenLocalPorts?.() ?? DEFAULT_CORE_RESERVED_PORTS;
+    if (
+      (anyLoopback || anyPrivate) &&
+      (this.ownPorts.has(port) ||
+        DEFAULT_CORE_RESERVED_PORTS.has(port) ||
+        forbiddenPorts.has(port))
+    ) {
+      return {
+        category: "hard_deny_port",
+        reason: `Hard-denied protected Mira Core / EgressProxy port ${port}`,
+      };
+    }
+
+    // Rule 2a: Direct DNS Rebinding protection — an external DNS hostname resolving to a
+    // loopback or private IP is always blocked unless explicitly literal/localhost/mDNS.
+    if ((anyLoopback || anyPrivate) && !isExplicitLocalOrLiteralHost) {
+      return {
+        category: "public_to_private",
+        reason: `Blocked external hostname "${cleanHost}" resolving to private/loopback IP (${ips.join(",")}) — DNS rebinding protection`,
+      };
+    }
+
+    // Rule 2b: Public-origin taint rule — once a context loads any public origin,
+    // it can NEVER reach loopback or private LAN addresses (blocks SSRF + cross-origin fetch/WS/img to 127.0.0.1!).
+    if ((anyLoopback || anyPrivate) && binding.state.taintedByPublicOrigin) {
+      return {
+        category: "public_to_private",
+        reason: `Blocked request from public-tainted context to private/loopback IP (${ips.join(",")})`,
+      };
+    }
+
+    // Rule 3: Explicit `browser.rules` (global + project)
+    if (evaluateBrowserRules(rules, cleanHost, port, scheme) === "deny") {
+      return {
+        category: "rule_deny",
+        reason: `Denied by browser actuation rule for ${origin}`,
+      };
+    }
+
+    return undefined;
+  }
+
+  private isConnectionStillAllowed(
+    binding: ContextProxyBinding,
+    conn: Pick<ActiveConnection, "host" | "port" | "scheme" | "origin" | "resolvedIps">,
+    rules: readonly BrowserActuationRule[],
+    closeUnapprovedForAgent: boolean,
+  ): { readonly allowed: boolean; readonly denial?: { readonly category: EgressBlockedEvent["category"]; readonly reason: string } } {
+    const denial = this.evaluateStaticDeny(
+      binding,
+      conn.scheme,
+      conn.host,
+      conn.port,
+      conn.resolvedIps,
+      rules,
+    );
+    if (denial) {
+      return { allowed: false, denial };
+    }
+
+    const rulePolicy = evaluateBrowserRules(rules, conn.host, conn.port, conn.scheme);
+    if (rulePolicy === "allow" || binding.approvedOrigins.has(conn.origin)) {
+      return { allowed: true };
+    }
+
+    const anyLoopback = conn.resolvedIps.some(isLoopbackIp);
+    const anyPrivate = conn.resolvedIps.some(isPrivateNetworkIp);
+    const isExplicitLocalOrLiteralHost = isExplicitLocalOrLiteralHostName(conn.host);
+
+    if (!closeUnapprovedForAgent && binding.state.holderKind === "human") {
+      if (!anyPrivate) return { allowed: true };
+      if (anyLoopback && isExplicitLocalOrLiteralHost && rulePolicy !== "ask") {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        denial: { category: "rule_deny", reason: `Unapproved target ${conn.origin}` },
+      };
+    }
+
+    if (
+      anyLoopback &&
+      isExplicitLocalOrLiteralHost &&
+      rulePolicy !== "ask" &&
+      (this.options.isSessionOwnedListeningPort?.(
+        binding.state.ownerSessionId,
+        conn.port,
+      ) ??
+        false)
+    ) {
+      return { allowed: true };
+    }
+
+    return {
+      allowed: false,
+      denial: {
+        category: "user_declined",
+        reason: `Origin ${conn.origin} is not approved for agent control`,
+      },
+    };
+  }
+
+  private closeRevokedConnections(
+    binding: ContextProxyBinding,
+    closeUnapprovedForAgent: boolean,
+  ): number {
+    const rules = this.options.getRules?.(binding.state.projectCwd) ?? [];
+    for (const origin of [...binding.approvedOrigins]) {
+      try {
+        const parsed = new URL(origin);
+        const scheme = parsed.protocol.slice(0, -1);
+        const host = parsed.hostname.replace(/^\[|\]$/g, "");
+        const port = parsed.port
+          ? Number(parsed.port)
+          : scheme === "https" || scheme === "wss"
+            ? 443
+            : 80;
+        if (evaluateBrowserRules(rules, host, port, scheme) === "deny") {
+          binding.approvedOrigins.delete(origin);
+        }
+      } catch {
+        // ignore malformed origin key
+      }
+    }
+    let closed = 0;
+    for (const conn of [...binding.activeConnections]) {
+      const check = this.isConnectionStillAllowed(binding, conn, rules, closeUnapprovedForAgent);
+      if (!check.allowed) {
+        binding.activeConnections.delete(conn);
+        if (check.denial?.category === "rule_deny") {
+          binding.approvedOrigins.delete(conn.origin);
+        }
+        conn.destroy();
+        closed++;
+      }
+    }
+    return closed;
   }
 
   activateContextNavigation(contextId: string): void {
@@ -365,11 +569,36 @@ export class EgressProxy {
     }
   }
 
+  /**
+   * Re-evaluates current browser rules against live CONNECT tunnels, active
+   * HTTP streams, and cached origin approvals so newly added `deny` rules take
+   * effect immediately even on already-visited sites with pooled connections.
+   */
+  enforceRules(contextId?: string): number {
+    const targets = contextId
+      ? (() => {
+          const b = this.bindings.get(contextId);
+          return b ? [b] : [];
+        })()
+      : [...this.bindings.values()];
+    let closed = 0;
+    for (const binding of targets) {
+      binding.stateVersion++;
+      closed += this.closeRevokedConnections(binding, binding.state.holderKind !== "human");
+    }
+    return closed;
+  }
+
   async releaseContextProxy(contextId: string): Promise<void> {
     const b = this.bindings.get(contextId);
     if (!b) return;
+    b.released = true;
     this.bindings.delete(contextId);
     this.ownPorts.delete(b.port);
+    for (const conn of [...b.activeConnections]) {
+      b.activeConnections.delete(conn);
+      conn.destroy();
+    }
     await new Promise<void>((resolve) => {
       b.server.close(() => resolve());
     });
@@ -395,6 +624,7 @@ export class EgressProxy {
     readonly allow: boolean;
     readonly connectIp?: string;
     readonly connectPort?: number;
+    readonly resolvedIps?: readonly string[];
     readonly reason?: string;
   }> {
     const cleanHost = host.replace(/^\[|\]$/g, "");
@@ -404,7 +634,7 @@ export class EgressProxy {
     if (isChromiumBackgroundTelemetryHost(lowerCleanHost, binding.state.navigationActive)) {
       return { allow: false, reason: "Blocked Chromium background telemetry request" };
     }
-    const origin = `${scheme}://${cleanHost.includes(":") ? `[${cleanHost}]` : cleanHost}:${port}`;
+    const origin = formatOrigin(scheme, cleanHost, port);
 
     let ips: readonly string[];
     try {
@@ -435,95 +665,24 @@ export class EgressProxy {
       return { allow: false, reason };
     }
 
-    // Rule 1a: Hard deny link-local / cloud metadata / unspecified IPs (169.254.0.0/16, 0.0.0.0, ::, fe80::)
-    if (ips.some(isLinkLocalOrUnspecifiedIp)) {
-      const reason = `Hard-denied link-local or metadata address (${ips.join(",")})`;
+    const rules = this.options.getRules?.(binding.state.projectCwd) ?? [];
+    const staticDenial = this.evaluateStaticDeny(binding, scheme, cleanHost, port, ips, rules);
+    if (staticDenial) {
       this.emitBlocked({
         contextId: binding.state.contextId,
-        category: "hard_deny_ip",
+        category: staticDenial.category,
         method,
         url: fullUrl,
         resolvedIps: ips,
-        reason,
+        reason: staticDenial.reason,
       });
-      return { allow: false, reason };
+      return { allow: false, reason: staticDenial.reason };
     }
 
     const anyLoopback = ips.some(isLoopbackIp);
     const anyPrivate = ips.some(isPrivateNetworkIp);
-    const lowerHost = cleanHost.toLowerCase();
-    const isExplicitLocalOrLiteralHost =
-      net.isIP(cleanHost) !== 0 ||
-      lowerHost === "localhost" ||
-      lowerHost.endsWith(".localhost") ||
-      lowerHost.endsWith(".local") ||
-      lowerHost.endsWith(".internal");
-
-    // Rule 1b: Hard deny Mira Core & EgressProxy own ports on loopback/private IPs
-    const forbiddenPorts = this.options.getForbiddenLocalPorts?.() ?? DEFAULT_CORE_RESERVED_PORTS;
-    if (
-      (anyLoopback || anyPrivate) &&
-      (this.ownPorts.has(port) ||
-        DEFAULT_CORE_RESERVED_PORTS.has(port) ||
-        forbiddenPorts.has(port))
-    ) {
-      const reason = `Hard-denied protected Mira Core / EgressProxy port ${port}`;
-      this.emitBlocked({
-        contextId: binding.state.contextId,
-        category: "hard_deny_port",
-        method,
-        url: fullUrl,
-        resolvedIps: ips,
-        reason,
-      });
-      return { allow: false, reason };
-    }
-
-    // Rule 2a: Direct DNS Rebinding protection — an external DNS hostname resolving to a
-    // loopback or private IP is always blocked unless explicitly literal/localhost/mDNS.
-    if ((anyLoopback || anyPrivate) && !isExplicitLocalOrLiteralHost) {
-      const reason = `Blocked external hostname "${cleanHost}" resolving to private/loopback IP (${ips.join(",")}) — DNS rebinding protection`;
-      this.emitBlocked({
-        contextId: binding.state.contextId,
-        category: "public_to_private",
-        method,
-        url: fullUrl,
-        resolvedIps: ips,
-        reason,
-      });
-      return { allow: false, reason };
-    }
-
-    // Rule 2b: Public-origin taint rule — once a context loads any public origin,
-    // it can NEVER reach loopback or private LAN addresses (blocks SSRF + cross-origin fetch/WS/img to 127.0.0.1!).
-    if ((anyLoopback || anyPrivate) && binding.state.taintedByPublicOrigin) {
-      const reason = `Blocked request from public-tainted context to private/loopback IP (${ips.join(",")})`;
-      this.emitBlocked({
-        contextId: binding.state.contextId,
-        category: "public_to_private",
-        method,
-        url: fullUrl,
-        resolvedIps: ips,
-        reason,
-      });
-      return { allow: false, reason };
-    }
-
-    // Rule 3: Explicit `browser.rules` (global + project)
-    const rules = this.options.getRules?.(binding.state.projectCwd) ?? [];
+    const isExplicitLocalOrLiteralHost = isExplicitLocalOrLiteralHostName(cleanHost);
     const rulePolicy = evaluateBrowserRules(rules, cleanHost, port, scheme);
-    if (rulePolicy === "deny") {
-      const reason = `Denied by browser actuation rule for ${origin}`;
-      this.emitBlocked({
-        contextId: binding.state.contextId,
-        category: "rule_deny",
-        method,
-        url: fullUrl,
-        resolvedIps: ips,
-        reason,
-      });
-      return { allow: false, reason };
-    }
 
     let allowed = rulePolicy === "allow" || binding.approvedOrigins.has(origin);
 
@@ -577,6 +736,19 @@ export class EgressProxy {
           url: fullUrl,
         });
         if (ok) {
+          const latestRules = this.options.getRules?.(binding.state.projectCwd) ?? [];
+          if (evaluateBrowserRules(latestRules, cleanHost, port, scheme) === "deny") {
+            const reason = `Denied by browser actuation rule for ${origin}`;
+            this.emitBlocked({
+              contextId: binding.state.contextId,
+              category: "rule_deny",
+              method,
+              url: fullUrl,
+              resolvedIps: ips,
+              reason,
+            });
+            return { allow: false, reason };
+          }
           binding.approvedOrigins.add(origin);
           allowed = true;
         } else {
@@ -612,7 +784,11 @@ export class EgressProxy {
     }
 
     if (!anyPrivate) {
+      const wasTainted = binding.state.taintedByPublicOrigin;
       binding.state.taintedByPublicOrigin = true;
+      if (!wasTainted) {
+        this.closeRevokedConnections(binding, binding.state.holderKind !== "human");
+      }
     }
     binding.state.visitedOrigins.add(origin);
     this.options.onOriginVisited?.(binding.state.contextId, origin);
@@ -621,6 +797,7 @@ export class EgressProxy {
       allow: true,
       connectIp: ips[0]!,
       connectPort: port,
+      resolvedIps: ips,
     };
   }
 
@@ -645,7 +822,10 @@ export class EgressProxy {
     }
 
     const scheme = parsed.protocol.slice(0, -1);
+    const cleanHost = parsed.hostname.replace(/^\[|\]$/g, "");
     const port = parsed.port ? Number(parsed.port) : scheme === "https" ? 443 : 80;
+    const origin = formatOrigin(scheme, cleanHost, port);
+    const versionBefore = binding.stateVersion;
     const verdict = await this.adjudicate(
       binding,
       req.method ?? "GET",
@@ -659,6 +839,42 @@ export class EgressProxy {
       res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
       res.end(`Blocked by Mira EgressProxy: ${verdict.reason ?? "Forbidden"}`);
       return;
+    }
+
+    if (binding.released || binding.stateVersion !== versionBefore) {
+      const latestRules = this.options.getRules?.(binding.state.projectCwd) ?? [];
+      const recheck = binding.released
+        ? {
+            allowed: false as const,
+            denial: { category: "rule_deny" as const, reason: "Proxy context released" },
+          }
+        : this.isConnectionStillAllowed(
+            binding,
+            {
+              host: cleanHost,
+              port,
+              scheme,
+              origin,
+              resolvedIps: verdict.resolvedIps ?? [verdict.connectIp],
+            },
+            latestRules,
+            binding.state.holderKind !== "human",
+          );
+      if (!recheck.allowed) {
+        if (recheck.denial && !binding.released) {
+          this.emitBlocked({
+            contextId: binding.state.contextId,
+            category: recheck.denial.category,
+            method: req.method ?? "GET",
+            url: parsed.toString(),
+            resolvedIps: verdict.resolvedIps ?? [verdict.connectIp],
+            reason: recheck.denial.reason,
+          });
+        }
+        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end(`Blocked by Mira EgressProxy: ${recheck.denial?.reason ?? "Forbidden"}`);
+        return;
+      }
     }
 
     const fwdHeaders: http.OutgoingHttpHeaders = { ...req.headers, host: parsed.host };
@@ -678,7 +894,29 @@ export class EgressProxy {
         upstreamRes.pipe(res);
       },
     );
-    upstreamReq.on("error", (err) => {
+    const activeConn: ActiveConnection = {
+      host: cleanHost,
+      port,
+      scheme,
+      origin,
+      resolvedIps: verdict.resolvedIps ?? [verdict.connectIp],
+      destroy: () => {
+        upstreamReq.destroy();
+        if (!res.headersSent) {
+          res.destroy();
+        } else {
+          res.end();
+        }
+        req.socket.destroy();
+      },
+    };
+    binding.activeConnections.add(activeConn);
+    const cleanup = () => {
+      binding.activeConnections.delete(activeConn);
+    };
+    res.once("close", cleanup);
+    upstreamReq.once("error", (err) => {
+      cleanup();
       if (!res.headersSent) {
         res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
       }
@@ -713,7 +951,10 @@ export class EgressProxy {
       }
     }
 
+    const cleanHost = host.replace(/^\[|\]$/g, "");
     const scheme = port === 80 ? "ws" : "https";
+    const origin = formatOrigin(scheme, cleanHost, port);
+    const versionBefore = binding.stateVersion;
     const verdict = await this.adjudicate(
       binding,
       "CONNECT",
@@ -731,20 +972,91 @@ export class EgressProxy {
       return;
     }
 
-    const upstream = net.connect(verdict.connectPort, verdict.connectIp, () => {
+    if (binding.released || binding.stateVersion !== versionBefore) {
+      const latestRules = this.options.getRules?.(binding.state.projectCwd) ?? [];
+      const recheck = binding.released
+        ? {
+            allowed: false as const,
+            denial: { category: "rule_deny" as const, reason: "Proxy context released" },
+          }
+        : this.isConnectionStillAllowed(
+            binding,
+            {
+              host: cleanHost,
+              port,
+              scheme,
+              origin,
+              resolvedIps: verdict.resolvedIps ?? [verdict.connectIp],
+            },
+            latestRules,
+            binding.state.holderKind !== "human",
+          );
+      if (!recheck.allowed) {
+        if (recheck.denial && !binding.released) {
+          this.emitBlocked({
+            contextId: binding.state.contextId,
+            category: recheck.denial.category,
+            method: "CONNECT",
+            url: `${scheme}://${host}:${port}`,
+            resolvedIps: verdict.resolvedIps ?? [verdict.connectIp],
+            reason: recheck.denial.reason,
+          });
+        }
+        clientSocket.write(
+          "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nBlocked by Mira EgressProxy\r\n",
+        );
+        clientSocket.destroy();
+        return;
+      }
+    }
+
+    const upstream = net.connect(verdict.connectPort, verdict.connectIp);
+    const activeConn: ActiveConnection = {
+      host: cleanHost,
+      port,
+      scheme,
+      origin,
+      resolvedIps: verdict.resolvedIps ?? [verdict.connectIp],
+      destroy: () => {
+        upstream.destroy();
+        clientSocket.destroy();
+      },
+    };
+    binding.activeConnections.add(activeConn);
+    const cleanup = () => {
+      binding.activeConnections.delete(activeConn);
+    };
+    upstream.once("connect", () => {
+      if (!binding.activeConnections.has(activeConn) || clientSocket.destroyed) {
+        cleanup();
+        upstream.destroy();
+        clientSocket.destroy();
+        return;
+      }
       clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head.length > 0) upstream.write(head);
       upstream.pipe(clientSocket);
       clientSocket.pipe(upstream);
     });
-    upstream.on("error", () => {
+    upstream.once("error", () => {
+      cleanup();
       try {
-        clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+        if (!clientSocket.destroyed) {
+          clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+        }
       } catch {
         // ignore
       }
       clientSocket.destroy();
     });
-    clientSocket.on("error", () => upstream.destroy());
+    upstream.once("close", cleanup);
+    clientSocket.once("error", () => {
+      cleanup();
+      upstream.destroy();
+    });
+    clientSocket.once("close", () => {
+      cleanup();
+      upstream.destroy();
+    });
   }
 }

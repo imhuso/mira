@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as http from "node:http";
+import * as net from "node:net";
 import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1560,5 +1561,327 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     expect(idleOnly.tab.controlState).toBe("agent");
     expect(svc.listTabs().find((t) => t.id === idleOnly.tab.id)?.controlState).toBe("idle");
     expect(getContextHolderKind(idleCtx)).toBe("agent");
+  }, 60_000);
+
+  it("closes revoked CONNECT tunnels on rule changes and handback without dropping allowed connections, and blocks cached pages after deny", async () => {
+    const echoSockets = new Set<net.Socket>();
+    const echoServer = net.createServer((sock) => {
+      echoSockets.add(sock);
+      sock.on("close", () => echoSockets.delete(sock));
+      sock.pipe(sock);
+    });
+    await new Promise<void>((resolve) => echoServer.listen(0, "127.0.0.1", resolve));
+    const echoPort = (echoServer.address() as AddressInfo).port;
+
+    const cachePort = await startLocalHttpServer((_req, res) => {
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "public, max-age=3600",
+      });
+      res.end("<html><head><title>Cached</title></head><body><h1>CACHED_REAL_PAGE</h1></body></html>");
+    });
+
+    // Redirect fake public IPs (198.18.x.x) to our local echo server strictly for this test.
+    const origSocketConnect = net.Socket.prototype.connect;
+    const rawConnect = origSocketConnect as unknown as (
+      this: net.Socket,
+      ...a: unknown[]
+    ) => net.Socket;
+    net.Socket.prototype.connect = function patchedConnect(
+      this: net.Socket,
+      ...args: unknown[]
+    ) {
+      const first = args[0];
+      if (Array.isArray(first)) {
+        const opts = first[0] as Record<string, unknown> | undefined;
+        if (opts && typeof opts.host === "string" && opts.host.startsWith("198.18.")) {
+          return rawConnect.call(
+            this,
+            { ...opts, host: "127.0.0.1", port: echoPort },
+            ...first.slice(1),
+          );
+        }
+      }
+      if (
+        first &&
+        typeof first === "object" &&
+        !Array.isArray(first) &&
+        typeof (first as Record<string, unknown>).host === "string" &&
+        String((first as Record<string, unknown>).host).startsWith("198.18.")
+      ) {
+        return rawConnect.call(
+          this,
+          { ...(first as Record<string, unknown>), host: "127.0.0.1", port: echoPort },
+          ...args.slice(1),
+        );
+      }
+      if (typeof first === "number" && typeof args[1] === "string" && args[1].startsWith("198.18.")) {
+        return rawConnect.call(this, echoPort, "127.0.0.1", ...args.slice(2));
+      }
+      return rawConnect.apply(this, args);
+    } as typeof net.Socket.prototype.connect;
+
+    const blockedEvents: Array<{ category: string; url: string }> = [];
+    const approvalOrigins: string[] = [];
+    let allowApproval = false;
+
+    const configService = new LayeredConfigService({
+      globalConfigPath: path.join(miraHome, "config.yml"),
+      miraHomeDir: miraHome,
+      homeDir: tmpDir,
+    });
+    const kernel = createKernel();
+    const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
+    const svc = new BrowserService({
+      kernel,
+      miraHome,
+      configService,
+      getBinary: () => chromeBin,
+      sessions: () =>
+        ({
+          getSession: (id: string) =>
+            id === "agent-sess" ? { id, cwd: projectDir, permissionMode: "default" } : undefined,
+          requestInteractiveApproval: async (_sid: string, req: { detail?: { origin?: string } }) => {
+            approvalOrigins.push(req.detail?.origin ?? "");
+            return { kind: allowApproval ? "allow" : "deny" };
+          },
+        }) as never,
+      dnsResolver: async (hostname) => {
+        if (hostname === "127.0.0.1" || hostname === "localhost") return ["127.0.0.1"];
+        if (hostname === "other.test") return ["198.18.1.2"];
+        if (hostname === "allowed.test") return ["198.18.1.3"];
+        if (hostname === "approved.test") return ["198.18.1.4"];
+        if (hostname === "cfg.test") return ["198.18.1.5"];
+        if (hostname === "proj.test") return ["198.18.1.6"];
+        if (hostname === "ws.test") return ["198.18.1.7"];
+        return ["198.18.1.1"];
+      },
+    });
+    services.push(svc);
+    kernel.events.on("browser.event", (raw) => {
+      const ev = raw as { kind?: string; category?: string; url?: string };
+      if (ev.kind === "blocked" && ev.category && ev.url) {
+        blockedEvents.push({ category: ev.category, url: ev.url });
+      }
+    });
+
+    const getContextProxyPort = (tabId: string): number => {
+      const tabs = (svc as unknown as { tabs: Map<string, { acquired: { contextKey: string } }> }).tabs;
+      const ctxKey = tabs.get(tabId)?.acquired.contextKey;
+      const bindings = (svc.egressProxy as unknown as { bindings: Map<string, { port: number }> }).bindings;
+      const port = ctxKey ? bindings.get(ctxKey)?.port : undefined;
+      if (!port) throw new Error(`Missing proxy port for tab ${tabId}`);
+      return port;
+    };
+
+    const openConnectTunnel = (proxyPort: number, target: string) =>
+      new Promise<{ statusCode: number; socket: net.Socket; closed: Promise<void> }>((resolve, reject) => {
+        const req = http.request({
+          host: "127.0.0.1",
+          port: proxyPort,
+          method: "CONNECT",
+          path: target,
+          headers: { host: target },
+        });
+        req.once("connect", (res, socket) => {
+          const closed = new Promise<void>((r) => socket.once("close", () => r()));
+          socket.on("error", () => {});
+          resolve({ statusCode: res.statusCode ?? 0, socket, closed });
+        });
+        req.once("error", reject);
+        req.end();
+      });
+
+    const roundTrip = (sock: net.Socket, payload: string, timeoutMs = 400): Promise<string> =>
+      new Promise((resolve, reject) => {
+        if (sock.destroyed) {
+          reject(new Error("socket destroyed"));
+          return;
+        }
+        const timer = setTimeout(() => {
+          cleanup();
+          reject(new Error("echo timeout"));
+        }, timeoutMs);
+        const onData = (buf: Buffer) => {
+          cleanup();
+          resolve(buf.toString("utf8"));
+        };
+        const onClose = () => {
+          cleanup();
+          reject(new Error("socket closed"));
+        };
+        const cleanup = () => {
+          clearTimeout(timer);
+          sock.off("data", onData);
+          sock.off("close", onClose);
+        };
+        sock.once("data", onData);
+        sock.once("close", onClose);
+        sock.write(payload);
+      });
+
+    const waitClosed = async (closed: Promise<void>, label: string) => {
+      const winner = await Promise.race([
+        closed.then(() => "closed" as const),
+        sleep(1_000).then(() => "open" as const),
+      ]);
+      expect(winner, `expected ${label} tunnel to be closed`).toBe("closed");
+    };
+
+    const openTunnels: net.Socket[] = [];
+    try {
+      if (!chromeBin) return;
+
+      svc.setGlobalRules([{ pattern: "allowed.test", policy: "allow" }]);
+      svc.profiles.createProfile({ name: "tunnel-prof", scope: "project", projectCwd: projectDir });
+
+      // Start with a manual tab holding tunnels to example.test, other.test, ws.test, cfg.test, proj.test, allowed.test.
+      const manualTab = await svc.openTab({
+        url: "about:blank",
+        profileSpec: "tunnel-prof",
+        controlState: "manual",
+        projectCwd: projectDir,
+      });
+      const proxyPort = getContextProxyPort(manualTab.tab.id);
+
+      const exTunnel = await openConnectTunnel(proxyPort, "example.test:443");
+      const otherTunnel = await openConnectTunnel(proxyPort, "other.test:443");
+      const wsTunnel = await openConnectTunnel(proxyPort, "ws.test:80");
+      const cfgTunnel = await openConnectTunnel(proxyPort, "cfg.test:443");
+      const projTunnel = await openConnectTunnel(proxyPort, "proj.test:443");
+      const allowedTunnel = await openConnectTunnel(proxyPort, "allowed.test:443");
+      openTunnels.push(
+        exTunnel.socket,
+        otherTunnel.socket,
+        wsTunnel.socket,
+        cfgTunnel.socket,
+        projTunnel.socket,
+        allowedTunnel.socket,
+      );
+
+      for (const t of [exTunnel, otherTunnel, wsTunnel, cfgTunnel, projTunnel, allowedTunnel]) {
+        expect(t.statusCode).toBe(200);
+      }
+      expect(await roundTrip(exTunnel.socket, "ping-ex")).toBe("ping-ex");
+      expect(await roundTrip(otherTunnel.socket, "ping-other")).toBe("ping-other");
+      expect(await roundTrip(wsTunnel.socket, "ping-ws")).toBe("ping-ws");
+      expect(await roundTrip(allowedTunnel.socket, "ping-allowed")).toBe("ping-allowed");
+
+      // 1. Adding a global deny rule immediately closes example.test and ws.test tunnels,
+      //    while unrelated connections stay open and usable.
+      svc.setGlobalRules([
+        { pattern: "allowed.test", policy: "allow" },
+        { pattern: "example.test", policy: "deny" },
+        { pattern: "ws.test", policy: "deny" },
+      ]);
+      await waitClosed(exTunnel.closed, "example.test");
+      await waitClosed(wsTunnel.closed, "ws.test");
+      expect(await roundTrip(otherTunnel.socket, "still-other")).toBe("still-other");
+      expect(await roundTrip(allowedTunnel.socket, "still-allowed")).toBe("still-allowed");
+
+      const blockedRetry = await openConnectTunnel(proxyPort, "example.test:443");
+      expect(blockedRetry.statusCode).toBe(403);
+      expect(
+        blockedEvents.some((e) => e.category === "rule_deny" && e.url.includes("example.test")),
+      ).toBe(true);
+
+      // 2. Updating rules via `config.updated` (as `config.set` does) closes cfg.test immediately.
+      configService.set(
+        "browser.rules",
+        [
+          { pattern: "allowed.test", policy: "allow" },
+          { pattern: "example.test", policy: "deny" },
+          { pattern: "ws.test", policy: "deny" },
+          { pattern: "cfg.test", policy: "deny" },
+        ],
+        { scope: "global" },
+      );
+      kernel.events.emit("config.updated", { key: "browser.rules", scope: "global" });
+      await waitClosed(cfgTunnel.closed, "cfg.test");
+      expect(await roundTrip(otherTunnel.socket, "still-other-2")).toBe("still-other-2");
+      expect((await openConnectTunnel(proxyPort, "cfg.test:443")).statusCode).toBe(403);
+
+      // 3. Updating project `.mira/browser.yml` takes effect on the next navigation.
+      fs.mkdirSync(path.join(projectDir, ".mira"), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectDir, ".mira", "browser.yml"),
+        "rules:\n  - pattern: proj.test\n    policy: deny\n",
+        "utf8",
+      );
+      await svc.openTab({
+        url: "about:blank",
+        tabId: manualTab.tab.id,
+        controlState: "manual",
+      });
+      await waitClosed(projTunnel.closed, "proj.test");
+      expect(await roundTrip(otherTunnel.socket, "still-other-3")).toBe("still-other-3");
+      expect((await openConnectTunnel(proxyPort, "proj.test:443")).statusCode).toBe(403);
+
+      // 4. Handing a tab back to an agent closes the user's unapproved tunnel (other.test)
+      //    while keeping explicitly allowed connections (allowed.test) open.
+      const agentTab = await svc.openTab({
+        url: "about:blank",
+        profileSpec: "tunnel-prof",
+        controlState: "agent",
+        sessionId: "agent-sess",
+        projectCwd: projectDir,
+      });
+      await waitClosed(otherTunnel.closed, "other.test on handback");
+      expect(await roundTrip(allowedTunnel.socket, "still-allowed-agent")).toBe(
+        "still-allowed-agent",
+      );
+      allowApproval = false;
+      expect((await openConnectTunnel(proxyPort, "other.test:443")).statusCode).toBe(403);
+      expect(approvalOrigins).toContain("https://other.test:443");
+
+      // 5. Switching from agent back to human must NOT drop an already-approved tunnel.
+      allowApproval = true;
+      const approvedTunnel = await openConnectTunnel(proxyPort, "approved.test:443");
+      openTunnels.push(approvedTunnel.socket);
+      expect(approvedTunnel.statusCode).toBe(200);
+      expect(await roundTrip(approvedTunnel.socket, "agent-approved")).toBe("agent-approved");
+
+      svc.takeoverTab(agentTab.tab.id);
+      expect(await roundTrip(approvedTunnel.socket, "human-kept")).toBe("human-kept");
+      expect(await roundTrip(allowedTunnel.socket, "human-allowed-kept")).toBe(
+        "human-allowed-kept",
+      );
+
+      // 6. Real Chrome HTTP cache must not bypass a newly added deny rule on the same tab or a new tab.
+      const cachedUrl = `http://127.0.0.1:${cachePort}/cached`;
+      const firstCached = await svc.openTab({
+        url: cachedUrl,
+        tabId: manualTab.tab.id,
+        controlState: "manual",
+      });
+      expect(firstCached.snapshot.text).toContain("CACHED_REAL_PAGE");
+      expect(firstCached.tab.loadError).toBeUndefined();
+
+      svc.setGlobalRules([
+        { pattern: "allowed.test", policy: "allow" },
+        { pattern: `127.0.0.1:${cachePort}`, policy: "deny" },
+      ]);
+      const retrySameTab = await svc.openTab({
+        url: cachedUrl,
+        tabId: manualTab.tab.id,
+        controlState: "manual",
+      });
+      expect(retrySameTab.tab.loadError).toEqual({ code: "HTTP_403", reason: "blocked_rule" });
+      expect(retrySameTab.snapshot.text).not.toContain("CACHED_REAL_PAGE");
+
+      const newTab = await svc.openTab({
+        url: cachedUrl,
+        profileSpec: "tunnel-prof",
+        controlState: "manual",
+        projectCwd: projectDir,
+      });
+      expect(newTab.tab.loadError).toEqual({ code: "HTTP_403", reason: "blocked_rule" });
+      expect(newTab.snapshot.text).not.toContain("CACHED_REAL_PAGE");
+    } finally {
+      net.Socket.prototype.connect = origSocketConnect;
+      for (const s of openTunnels) s.destroy();
+      for (const s of echoSockets) s.destroy();
+      await new Promise<void>((r) => echoServer.close(() => r()));
+    }
   }, 60_000);
 });

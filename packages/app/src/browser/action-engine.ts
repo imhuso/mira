@@ -1024,9 +1024,19 @@ export class BrowserPageController {
     };
   }
 
+  async clearCache(): Promise<void> {
+    await this.options.connection
+      .send(
+        "Network.clearBrowserCache",
+        {},
+        { sessionId: this.mainSessionId, timeoutMs: 3_000 },
+      )
+      .catch(() => {});
+  }
+
   async navigate(
     url: string,
-    options?: { readonly allowLoadError?: boolean },
+    options?: { readonly allowLoadError?: boolean; readonly bypassCache?: boolean },
   ): Promise<PageSnapshotOutput> {
     this.emitCursor("thinking", undefined, undefined, `Opening ${scrubSensitiveUrl(url)}`);
     this.refMap.clear();
@@ -1047,57 +1057,74 @@ export class BrowserPageController {
       this.loadWaiters.add(onDone);
     });
 
-    const navRes = await this.options.connection.send<{ errorText?: string }>(
-      "Page.navigate",
-      { url },
-      { sessionId: this.mainSessionId },
-    );
-    if (navRes.errorText && navRes.errorText !== "net::ERR_ABORTED") {
-      this.loading = false;
-      for (const fn of this.loadWaiters) fn();
-      this.loadWaiters.clear();
-      const category =
-        this.lookupNavEgressBlockCategory(this.lastFailedDocUrl ?? url) ??
-        this.lookupNavEgressBlockCategory(url);
-      this.loadErrorState = buildLoadError(navRes.errorText, category);
-      this.currentUrl = url;
-      this.currentTitle = "";
-      this.options.onPageUpdated?.({
-        url: this.currentUrl,
-        title: this.currentTitle,
-        loading: false,
-        loadError: this.loadErrorState,
-      });
-      if (!options?.allowLoadError) {
-        throw new Error(`Navigation to "${scrubSensitiveUrl(url)}" failed: ${navRes.errorText}`);
+    if (options?.bypassCache) {
+      await this.options.connection
+        .send("Network.setCacheDisabled", { cacheDisabled: true }, { sessionId: this.mainSessionId })
+        .catch(() => {});
+    }
+    try {
+      const navRes = await this.options.connection.send<{ errorText?: string }>(
+        "Page.navigate",
+        { url },
+        { sessionId: this.mainSessionId },
+      );
+      if (navRes.errorText && navRes.errorText !== "net::ERR_ABORTED") {
+        this.loading = false;
+        for (const fn of this.loadWaiters) fn();
+        this.loadWaiters.clear();
+        const category =
+          this.lookupNavEgressBlockCategory(this.lastFailedDocUrl ?? url) ??
+          this.lookupNavEgressBlockCategory(url);
+        this.loadErrorState = buildLoadError(navRes.errorText, category);
+        this.currentUrl = url;
+        this.currentTitle = "";
+        this.options.onPageUpdated?.({
+          url: this.currentUrl,
+          title: this.currentTitle,
+          loading: false,
+          loadError: this.loadErrorState,
+        });
+        if (!options?.allowLoadError) {
+          throw new Error(`Navigation to "${scrubSensitiveUrl(url)}" failed: ${navRes.errorText}`);
+        }
+        return {
+          url: this.currentUrl,
+          title: this.currentTitle,
+          text: "",
+          elements: [],
+        };
       }
-      return {
-        url: this.currentUrl,
-        title: this.currentTitle,
-        text: "",
-        elements: [],
-      };
+      await loadDone;
+      await new Promise((r) => setTimeout(r, 150));
+      if (this.loadErrorState) {
+        this.currentUrl = url;
+        this.currentTitle = "";
+        this.options.onPageUpdated?.({
+          url: this.currentUrl,
+          title: this.currentTitle,
+          loading: false,
+          loadError: this.loadErrorState,
+        });
+        return {
+          url: this.currentUrl,
+          title: this.currentTitle,
+          text: "",
+          elements: [],
+        };
+      }
+      this.pendingNavUrl = undefined;
+      return this.snapshot();
+    } finally {
+      if (options?.bypassCache) {
+        await this.options.connection
+          .send(
+            "Network.setCacheDisabled",
+            { cacheDisabled: false },
+            { sessionId: this.mainSessionId },
+          )
+          .catch(() => {});
+      }
     }
-    await loadDone;
-    await new Promise((r) => setTimeout(r, 150));
-    if (this.loadErrorState) {
-      this.currentUrl = url;
-      this.currentTitle = "";
-      this.options.onPageUpdated?.({
-        url: this.currentUrl,
-        title: this.currentTitle,
-        loading: false,
-        loadError: this.loadErrorState,
-      });
-      return {
-        url: this.currentUrl,
-        title: this.currentTitle,
-        text: "",
-        elements: [],
-      };
-    }
-    this.pendingNavUrl = undefined;
-    return this.snapshot();
   }
 
   async goBack(): Promise<PageSnapshotOutput> {
@@ -1140,10 +1167,14 @@ export class BrowserPageController {
     return this.snapshot();
   }
 
-  async reload(): Promise<PageSnapshotOutput> {
+  async reload(options?: { readonly ignoreCache?: boolean }): Promise<PageSnapshotOutput> {
     this.clearNavigationErrorState();
     this.pendingNavUrl = this.currentUrl;
-    await this.options.connection.send("Page.reload", {}, { sessionId: this.mainSessionId });
+    await this.options.connection.send(
+      "Page.reload",
+      options?.ignoreCache ? { ignoreCache: true } : {},
+      { sessionId: this.mainSessionId },
+    );
     await new Promise((r) => setTimeout(r, 250));
     return this.snapshot();
   }

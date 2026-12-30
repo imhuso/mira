@@ -62,6 +62,7 @@ import {
 import {
   defaultDnsResolver,
   EgressProxy,
+  evaluateBrowserRules,
   type DnsResolverFn,
   isPortOwnedByPidSet,
 } from "./egress-proxy.ts";
@@ -122,6 +123,9 @@ interface ManagedTab {
   humanActiveUntil?: number;
   /** Settles once every agent action accepted so far has finished; unset when none is running. */
   agentActions?: Promise<void>;
+  /** Pending HTTP cache invalidation after rule changes or human -> agent handback. */
+  needsCacheClear?: boolean;
+  cacheClearInFlight?: Promise<void>;
   readonly createdAt: number;
   updatedAt: number;
 }
@@ -286,6 +290,7 @@ export class BrowserService {
   private readonly windowSwitches = new Map<string, Promise<void>>();
   private readonly windowIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly contextToSession = new Map<string, string>();
+  private readonly lastHolderByContext = new Map<string, "agent" | "human">();
   private readonly hostFactsBySession = new Map<string, AgentHostFactsAccumulator>();
   private readonly finalizedHostFacts = new Map<string, BrowserHostFacts>();
   private externalCdpConn: CdpConnection | null = null;
@@ -293,6 +298,8 @@ export class BrowserService {
   private unregisterAttention?: () => void;
   private readonly unsubscribeActivity: () => void;
   private readonly unsubscribeSessions: () => void;
+  private readonly unsubscribeConfig: () => void;
+  private knownDenyPatterns = new Set<string>();
 
   constructor(private readonly options: BrowserServiceOptions) {
     this.miraHome = options.miraHome ?? resolveMiraHomeDir();
@@ -425,6 +432,19 @@ export class BrowserService {
     this.unsubscribeSessions = options.kernel.events.on(SESSION_UPDATED_TOPIC, (raw) => {
       const summary = raw as { readonly id?: string; readonly archived?: boolean };
       if (summary?.id && summary.archived) this.releaseSessionTabs(summary.id);
+    });
+    this.knownDenyPatterns = this.collectGlobalDenyPatterns();
+    this.unsubscribeConfig = options.kernel.events.on("config.updated", (raw) => {
+      const payload = raw as
+        | { readonly key?: string; readonly scope?: string; readonly cwd?: string }
+        | undefined;
+      if (
+        payload?.key === undefined ||
+        payload.key === "browser" ||
+        payload.key === "browser.rules"
+      ) {
+        this.syncRuleChanges(payload?.scope === "project" || Boolean(payload?.cwd));
+      }
     });
 
     const initialAttention = options.attention?.();
@@ -655,6 +675,82 @@ export class BrowserService {
     return out;
   }
 
+  private isUrlDeniedByRule(rawUrl: string, projectCwd?: string): boolean {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      const scheme = parsed.protocol.slice(0, -1);
+      const port = parsed.port ? Number(parsed.port) : scheme === "https" ? 443 : 80;
+      return (
+        evaluateBrowserRules(this.listRules(projectCwd), parsed.hostname, port, scheme) === "deny"
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private collectGlobalDenyPatterns(): Set<string> {
+    return new Set(
+      this.listRules()
+        .filter((r) => r.policy === "deny")
+        .map((r) => r.pattern.toLowerCase()),
+    );
+  }
+
+  private ensureTabCacheFresh(tab: ManagedTab): Promise<void> {
+    if (!tab.needsCacheClear) {
+      return tab.cacheClearInFlight ?? Promise.resolve();
+    }
+    tab.needsCacheClear = false;
+    const run = tab.controller
+      .clearCache()
+      .catch(() => {})
+      .finally(() => {
+        if (tab.cacheClearInFlight === run) {
+          tab.cacheClearInFlight = undefined;
+        }
+      });
+    tab.cacheClearInFlight = run;
+    return run;
+  }
+
+  private markContextCacheDirty(contextKey: string): void {
+    let leadTab: ManagedTab | undefined;
+    for (const tab of this.tabs.values()) {
+      if (tab.acquired.contextKey !== contextKey) continue;
+      if (!leadTab) {
+        leadTab = tab;
+        tab.needsCacheClear = true;
+        const p = this.ensureTabCacheFresh(tab);
+        for (const sibling of this.tabs.values()) {
+          if (sibling.acquired.contextKey === contextKey && sibling !== tab) {
+            sibling.needsCacheClear = false;
+            sibling.cacheClearInFlight = p;
+          }
+        }
+      }
+    }
+  }
+
+  private syncRuleChanges(forceCacheClear = false): readonly BrowserActuationRule[] {
+    const nextRules = this.listRules();
+    const nextDeny = new Set(
+      nextRules.filter((r) => r.policy === "deny").map((r) => r.pattern.toLowerCase()),
+    );
+    const addedDeny = [...nextDeny].some((pat) => !this.knownDenyPatterns.has(pat));
+    this.knownDenyPatterns = nextDeny;
+    const revoked = this.egressProxy.enforceRules();
+    if (addedDeny || forceCacheClear || revoked > 0) {
+      const seenContexts = new Set<string>();
+      for (const tab of this.tabs.values()) {
+        if (seenContexts.has(tab.acquired.contextKey)) continue;
+        seenContexts.add(tab.acquired.contextKey);
+        this.markContextCacheDirty(tab.acquired.contextKey);
+      }
+    }
+    return nextRules;
+  }
+
   setGlobalRules(rules: readonly BrowserActuationRule[]): readonly BrowserActuationRule[] {
     const cleaned = rules
       .filter(
@@ -665,7 +761,7 @@ export class BrowserService {
       )
       .map((r) => ({ pattern: r.pattern.trim(), policy: r.policy }));
     this.options.configService?.set("browser.rules", cleaned, { scope: "global" });
-    return this.listRules();
+    return this.syncRuleChanges();
   }
 
   isExternalCdpEnabled(): { readonly enabled: boolean; readonly url?: string } {
@@ -821,12 +917,17 @@ export class BrowserService {
       siblings[0]!;
     const holderKind: "agent" | "human" =
       controlling.controlState === "manual" ? "human" : "agent";
-    this.egressProxy.updateContextOwner(
+    const prevHolder = this.lastHolderByContext.get(contextKey);
+    this.lastHolderByContext.set(contextKey, holderKind);
+    const revoked = this.egressProxy.updateContextOwner(
       contextKey,
       controlling.ownerSessionId,
       controlling.projectCwd,
       holderKind,
     );
+    if ((prevHolder === "human" && holderKind === "agent") || revoked > 0) {
+      this.markContextCacheDirty(contextKey);
+    }
     if (controlling.ownerSessionId) {
       this.contextToSession.set(contextKey, controlling.ownerSessionId);
     } else {
@@ -1153,6 +1254,15 @@ export class BrowserService {
   ): Promise<PageSnapshotOutput> {
     const ctxKey = tab.acquired.contextKey;
     this.egressProxy.activateContextNavigation(ctxKey);
+    const revoked = this.egressProxy.enforceRules(ctxKey);
+    if (revoked > 0) {
+      this.markContextCacheDirty(ctxKey);
+    }
+    await this.ensureTabCacheFresh(tab);
+    if (revoked > 0) {
+      await new Promise<void>((r) => setImmediate(r));
+    }
+    const bypassCache = this.isUrlDeniedByRule(targetUrl, tab.projectCwd);
     if (this.isExplicitLocalTargetUrl(targetUrl)) {
       const siblingOnPublic = [...this.tabs.values()].some(
         (other) =>
@@ -1171,7 +1281,10 @@ export class BrowserService {
         this.egressProxy.resetContextTaint(ctxKey);
       }
     }
-    return tab.controller.navigate(targetUrl, options);
+    return tab.controller.navigate(
+      targetUrl,
+      bypassCache ? { ...options, bypassCache: true } : options,
+    );
   }
 
   async openTab(input: {
@@ -1787,15 +1900,26 @@ export class BrowserService {
 
     try {
       let snapshot: PageSnapshotOutput | undefined;
+      if (act !== "snapshot" && act !== "diagnostics") {
+        const revoked = this.egressProxy.enforceRules(tab.acquired.contextKey);
+        if (revoked > 0) {
+          this.markContextCacheDirty(tab.acquired.contextKey);
+        }
+      }
 
       if (act === "snapshot") {
         snapshot = await tab.controller.snapshot();
       } else if (act === "back") {
+        await this.ensureTabCacheFresh(tab);
         snapshot = await tab.controller.goBack();
       } else if (act === "forward") {
+        await this.ensureTabCacheFresh(tab);
         snapshot = await tab.controller.goForward();
       } else if (act === "reload") {
-        snapshot = await tab.controller.reload();
+        await this.ensureTabCacheFresh(tab);
+        snapshot = await tab.controller.reload({
+          ignoreCache: this.isUrlDeniedByRule(tab.controller.url, tab.projectCwd),
+        });
       } else if (act === "click") {
         if (!input.target) throw new Error('Action "click" requires `target` (e.g. `@e2`).');
         snapshot = await tab.controller.click(input.target);
@@ -1970,7 +2094,13 @@ export class BrowserService {
       event.kind === "key" ||
       event.kind === "insertText" ||
       event.kind === "imeComposition";
-    if (active) this.noteHumanActivity(tabId);
+    if (active) {
+      this.noteHumanActivity(tabId);
+      const revoked = this.egressProxy.enforceRules(tab.acquired.contextKey);
+      if (revoked > 0) {
+        this.markContextCacheDirty(tab.acquired.contextKey);
+      }
+    }
     const res = await tab.controller.dispatchTakeoverInput(event);
     if (!(event.kind === "mouse" && event.type === "mouseMoved")) {
       this.frameHub.nudgeTabFrame(tabId, 45);
@@ -2106,6 +2236,7 @@ export class BrowserService {
     );
     if (!stillUsingContext) {
       this.contextToSession.delete(tab.acquired.contextKey);
+      this.lastHolderByContext.delete(tab.acquired.contextKey);
       await tab.acquired.release();
     } else {
       this.syncLease(tab);
@@ -2191,6 +2322,7 @@ export class BrowserService {
     this.unregisterAttention?.();
     this.unsubscribeActivity();
     this.unsubscribeSessions();
+    this.unsubscribeConfig();
     await this.closeAllTabs();
     await this.frameHub.disposeAll();
     await this.profiles.disposeAll();
