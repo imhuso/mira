@@ -39,7 +39,12 @@ interface ContextRecord {
   downloadBehavior: "allow" | "deny" | "default";
   downloadDir: string | null;
   downloadEvents: boolean;
-  downloadHooked: boolean;
+}
+
+interface SessionDownloadHook {
+  ctx: ContextRecord;
+  disposed: boolean;
+  readonly handler: (event: Electron.Event, item: Electron.DownloadItem) => void;
 }
 
 interface TargetRecord {
@@ -131,6 +136,7 @@ const SAME_SITE_TO_ELECTRON: Readonly<Record<string, "strict" | "lax" | "no_rest
  */
 export class ElectronCdpBridge {
   private readonly contexts = new Map<string, ContextRecord>();
+  private readonly sessionDownloadHooks = new Map<string, SessionDownloadHook>();
   private readonly targets = new Map<string, TargetRecord>();
   private readonly sessionToTarget = new Map<string, string>();
   private readonly childSessionToTarget = new Map<string, string>();
@@ -371,7 +377,6 @@ export class ElectronCdpBridge {
       downloadBehavior: "default",
       downloadDir: null,
       downloadEvents: false,
-      downloadHooked: false,
     };
     this.contexts.set(this.defaultContextId, rec);
     return rec;
@@ -392,44 +397,65 @@ export class ElectronCdpBridge {
   }
 
   private hookDownloads(ctx: ContextRecord): void {
-    if (ctx.downloadHooked) return;
-    ctx.downloadHooked = true;
-    ctx.ses.on("will-download", (_event, item) => {
-      if (ctx.downloadBehavior === "deny") {
-        item.cancel();
-        return;
-      }
-      const guid = randomUUID();
-      const rawName = item.getFilename();
-      const safeName = path.basename(rawName || "download");
-      const savePath = ctx.downloadDir ? path.join(ctx.downloadDir, safeName) : undefined;
-      if (savePath) {
-        item.setSavePath(savePath);
-      }
-      if (ctx.downloadEvents) {
-        this.options.emitEvent({
-          method: "Browser.downloadWillBegin",
-          params: {
-            guid,
-            suggestedFilename: safeName,
-            url: item.getURL(),
-          },
+    const existing = this.sessionDownloadHooks.get(ctx.partition);
+    if (existing) {
+      existing.ctx = ctx;
+      return;
+    }
+    const hook: SessionDownloadHook = {
+      ctx,
+      disposed: false,
+      handler: (_event, item) => {
+        if (hook.disposed || this.sessionDownloadHooks.get(ctx.partition) !== hook) return;
+        const active = hook.ctx;
+        if (active.downloadBehavior === "deny") {
+          item.cancel();
+          return;
+        }
+        const guid = randomUUID();
+        const rawName = item.getFilename();
+        const safeName = path.basename(rawName || "download");
+        const savePath = active.downloadDir ? path.join(active.downloadDir, safeName) : undefined;
+        if (savePath) {
+          item.setSavePath(savePath);
+        }
+        if (active.downloadEvents) {
+          this.options.emitEvent({
+            method: "Browser.downloadWillBegin",
+            params: {
+              guid,
+              suggestedFilename: safeName,
+              url: item.getURL(),
+            },
+          });
+        }
+        item.on("done", (_ev, state) => {
+          if (hook.disposed || hook.ctx !== active || !active.downloadEvents) return;
+          this.options.emitEvent({
+            method: "Browser.downloadProgress",
+            params: {
+              guid,
+              state: state === "completed" ? "completed" : "canceled",
+              filePath: savePath ?? item.getSavePath(),
+              totalBytes: item.getTotalBytes(),
+              receivedBytes: item.getReceivedBytes(),
+            },
+          });
         });
-      }
-      item.on("done", (_ev, state) => {
-        if (!ctx.downloadEvents) return;
-        this.options.emitEvent({
-          method: "Browser.downloadProgress",
-          params: {
-            guid,
-            state: state === "completed" ? "completed" : "canceled",
-            filePath: savePath ?? item.getSavePath(),
-            totalBytes: item.getTotalBytes(),
-            receivedBytes: item.getReceivedBytes(),
-          },
-        });
-      });
-    });
+      },
+    };
+    this.sessionDownloadHooks.set(ctx.partition, hook);
+    ctx.ses.on("will-download", hook.handler);
+  }
+
+  private unhookDownloads(ctx: ContextRecord): void {
+    const hook = this.sessionDownloadHooks.get(ctx.partition);
+    if (!hook || hook.ctx !== ctx) return;
+    hook.disposed = true;
+    this.sessionDownloadHooks.delete(ctx.partition);
+    if (typeof ctx.ses.removeListener === "function") {
+      ctx.ses.removeListener("will-download", hook.handler);
+    }
   }
 
   private attachViewToWindow(
@@ -615,7 +641,6 @@ export class ElectronCdpBridge {
         downloadBehavior: "default",
         downloadDir: null,
         downloadEvents: false,
-        downloadHooked: false,
       });
       return { browserContextId };
     }
@@ -630,6 +655,7 @@ export class ElectronCdpBridge {
             await this.closeTarget(tid);
           }
         }
+        this.unhookDownloads(ctx);
         this.contexts.delete(ctxId);
       }
       const ses = session.fromPartition(partition);
@@ -658,6 +684,7 @@ export class ElectronCdpBridge {
       if (ctx.ephemeral) {
         await ctx.ses.clearStorageData().catch(() => {});
       }
+      this.unhookDownloads(ctx);
       this.contexts.delete(ctxId);
       return {};
     }
@@ -1121,6 +1148,7 @@ export class ElectronCdpBridge {
       if (ctx.ephemeral) {
         await ctx.ses.clearStorageData().catch(() => {});
       }
+      this.unhookDownloads(ctx);
       this.contexts.delete(ctxId);
     }
   }
@@ -1130,6 +1158,13 @@ export class ElectronCdpBridge {
       this.destroyOverlay(owner);
     }
     await this.closeAllTargets();
+    for (const [partition, hook] of [...this.sessionDownloadHooks.entries()]) {
+      hook.disposed = true;
+      this.sessionDownloadHooks.delete(partition);
+      if (typeof hook.ctx.ses.removeListener === "function") {
+        hook.ctx.ses.removeListener("will-download", hook.handler);
+      }
+    }
     if (this.parkedWindow && !this.parkedWindow.isDestroyed()) {
       this.parkedWindow.destroy();
     }

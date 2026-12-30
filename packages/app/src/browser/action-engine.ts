@@ -377,6 +377,10 @@ export interface PageControllerOptions {
   readonly downloadsDir: string;
   readonly screenshotDir: string;
   readonly storageHydrationScript?: string;
+  /** Origins whose one-time migration hydration script should be marked applied once visited. */
+  readonly pendingHydrationOrigins?: readonly string[];
+  /** Called once per origin when a document on that origin commits with the hydration script active. */
+  readonly onOriginHydrated?: (origin: string) => void;
   readonly headed?: boolean;
   /** The page target is gone (window closed or crashed). */
   readonly onDetached?: () => void;
@@ -455,9 +459,17 @@ export class BrowserPageController {
   private activeModifiers = 0;
   private lastCursorProbeAt = 0;
   private unsubscribeEvents?: () => void;
+  private hydrationScriptId: string | undefined;
+  private pendingHydrationOrigins = new Set<string>();
+  private hydrationScriptQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: PageControllerOptions) {
     this.mainSessionId = options.mainSessionId;
+    if (options.pendingHydrationOrigins) {
+      for (const origin of options.pendingHydrationOrigins) {
+        this.pendingHydrationOrigins.add(origin);
+      }
+    }
   }
 
   get cdpSessionId(): string {
@@ -561,16 +573,60 @@ export class BrowserPageController {
       .catch(() => {});
 
     if (this.options.storageHydrationScript) {
-      await this.options.connection
-        .send(
-          "Page.addScriptToEvaluateOnNewDocument",
-          { source: this.options.storageHydrationScript },
-          { sessionId: this.mainSessionId },
-        )
-        .catch(() => {});
+      await this.updateStorageHydration(
+        this.options.storageHydrationScript,
+        this.options.pendingHydrationOrigins,
+      );
     }
 
     await this.applyViewport(this.viewport);
+  }
+
+  updateStorageHydration(
+    script: string | undefined,
+    pendingOrigins?: readonly string[],
+  ): Promise<void> {
+    this.pendingHydrationOrigins = new Set(pendingOrigins ?? []);
+    const next = this.hydrationScriptQueue.then(async () => {
+      if (this.hydrationScriptId) {
+        const oldId = this.hydrationScriptId;
+        this.hydrationScriptId = undefined;
+        await this.options.connection
+          .send(
+            "Page.removeScriptToEvaluateOnNewDocument",
+            { identifier: oldId },
+            { sessionId: this.mainSessionId },
+          )
+          .catch(() => {});
+      }
+      if (script) {
+        const added = await this.options.connection
+          .send<{ identifier?: string }>(
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: script },
+            { sessionId: this.mainSessionId },
+          )
+          .catch(() => undefined);
+        if (typeof added?.identifier === "string" && added.identifier) {
+          this.hydrationScriptId = added.identifier;
+        }
+      }
+    });
+    this.hydrationScriptQueue = next.catch(() => {});
+    return next;
+  }
+
+  private markHydratedOriginFromUrl(rawUrl: string): void {
+    if (this.pendingHydrationOrigins.size === 0) return;
+    if (!/^https?:\/\//i.test(rawUrl)) return;
+    let origin: string;
+    try {
+      origin = new URL(rawUrl).origin;
+    } catch {
+      return;
+    }
+    if (!this.pendingHydrationOrigins.delete(origin)) return;
+    this.options.onOriginHydrated?.(origin);
   }
 
   private async enableDomainsForSession(
@@ -720,6 +776,9 @@ export class BrowserPageController {
         this.options.onPageUpdated?.({ loading: false });
       } else if (ev.method === "Page.frameNavigated" && ev.params?.frame) {
         const frame = ev.params.frame as { parentId?: string; url?: string; name?: string };
+        if (typeof frame.url === "string" && !isErrorPageUrl(frame.url) && !this.loadErrorState) {
+          this.markHydratedOriginFromUrl(frame.url);
+        }
         if (!frame.parentId && typeof frame.url === "string") {
           if (isErrorPageUrl(frame.url) || this.loadErrorState) {
             return;
@@ -2694,5 +2753,7 @@ export class BrowserPageController {
     this.loadErrorState = undefined;
     this.pendingNavUrl = undefined;
     this.lastFailedDocUrl = undefined;
+    this.pendingHydrationOrigins.clear();
+    this.hydrationScriptId = undefined;
   }
 }

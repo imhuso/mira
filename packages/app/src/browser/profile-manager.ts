@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import type {
   BrowserActuationRule,
@@ -32,22 +31,14 @@ export const WINDOW_IDLE_MS = 60_000;
 const DEFAULT_LEASE_WAIT_MS = 60_000;
 const DEFAULT_MIGRATION_TIMEOUT_MS = 20_000;
 
-const MIGRATION_SKIP_ENTRIES = new Set([
-  "SingletonLock",
-  "SingletonCookie",
-  "SingletonSocket",
-  "Cache",
-  "Code Cache",
-  "GPUCache",
-  "GrShaderCache",
-  "ShaderCache",
-  "DawnCache",
-  "DawnWebGPUCache",
-  "GraphiteDawnCache",
-  "Service Worker",
-  "BrowserMetrics",
-  "Crashpad",
-]);
+const SQLITE_SIDECARS = ["", "-wal", "-shm", "-journal"] as const;
+const MIGRATION_TMP_OWNER_FILE = ".owner.json";
+const MIGRATION_TMP_ORPHAN_GRACE_MS = 60_000;
+
+export interface ProfileClearResult {
+  readonly embeddedCleared: boolean;
+  readonly pendingEmbeddedClear: boolean;
+}
 
 /** Persistent profile created on demand for each project. */
 export const PROJECT_DEFAULT_PROFILE_NAME = "default";
@@ -210,6 +201,7 @@ export interface RunningProfileProcess {
   replacing?: Promise<unknown>;
   unsubClose?: () => void;
   storageHydrationScript?: string;
+  pendingHydrationOrigins?: readonly string[];
   lastActiveAt: number;
   idleTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -228,6 +220,7 @@ export interface AcquiredBrowserContext {
   /** Can be switched to a real window. */
   readonly canOpenWindow?: boolean;
   readonly storageHydrationScript?: string;
+  readonly pendingHydrationOrigins?: readonly string[];
   release(): Promise<void>;
 }
 
@@ -293,28 +286,191 @@ function tryAcquireCrossProcessFileLock(
   return false;
 }
 
-function copyUserDataForMigration(srcDir: string, dstDir: string): void {
-  fs.mkdirSync(dstDir, { recursive: true, mode: 0o700 });
-  if (!fs.existsSync(srcDir)) return;
-  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    if (MIGRATION_SKIP_ENTRIES.has(entry.name)) continue;
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw new Error("Migration aborted.");
+  }
+}
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new Error("Migration aborted."));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new Error("Migration aborted."));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function copyFileOwnerOnlyAsync(
+  src: string,
+  dst: string,
+  signal: AbortSignal,
+): Promise<void> {
+  throwIfAborted(signal);
+  const dstDir = path.dirname(dst);
+  await fs.promises.mkdir(dstDir, { recursive: true, mode: 0o700 });
+  await fs.promises.chmod(dstDir, 0o700).catch(() => {});
+  throwIfAborted(signal);
+  await fs.promises.copyFile(src, dst);
+  await fs.promises.chmod(dst, 0o600).catch(() => {});
+}
+
+async function copyDirOwnerOnlyAsync(
+  srcDir: string,
+  dstDir: string,
+  signal: AbortSignal,
+  skipNames?: ReadonlySet<string>,
+): Promise<void> {
+  throwIfAborted(signal);
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(srcDir, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw err;
+  }
+  await fs.promises.mkdir(dstDir, { recursive: true, mode: 0o700 });
+  await fs.promises.chmod(dstDir, 0o700).catch(() => {});
+  for (const entry of entries) {
+    throwIfAborted(signal);
+    if (skipNames?.has(entry.name)) continue;
     const srcPath = path.join(srcDir, entry.name);
     const dstPath = path.join(dstDir, entry.name);
     let stat: fs.Stats;
     try {
-      stat = fs.lstatSync(srcPath);
+      stat = await fs.promises.lstat(srcPath);
     } catch {
       continue;
     }
     if (stat.isSymbolicLink()) continue;
     if (stat.isDirectory()) {
-      copyUserDataForMigration(srcPath, dstPath);
+      await copyDirOwnerOnlyAsync(srcPath, dstPath, signal, skipNames);
     } else if (stat.isFile()) {
+      await copyFileOwnerOnlyAsync(srcPath, dstPath, signal);
+    }
+  }
+}
+
+async function copyUserDataForMigrationAsync(
+  srcDir: string,
+  dstDir: string,
+  signal: AbortSignal,
+): Promise<void> {
+  throwIfAborted(signal);
+  await fs.promises.mkdir(dstDir, { recursive: true, mode: 0o700 });
+  await fs.promises.chmod(dstDir, 0o700).catch(() => {});
+
+  // Copy Local State (contains os_crypt.encrypted_key on Windows and key metadata).
+  const localStateSrc = path.join(srcDir, "Local State");
+  try {
+    const st = await fs.promises.lstat(localStateSrc);
+    if (st.isFile() && !st.isSymbolicLink()) {
+      await copyFileOwnerOnlyAsync(localStateSrc, path.join(dstDir, "Local State"), signal);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      // Non-fatal on platforms that do not require Local State for decryption.
+    }
+  }
+
+  // Copy Default/Preferences if present (small file; ensureWebRtcPreferencesLocked updates it).
+  const prefsSrc = path.join(srcDir, "Default", "Preferences");
+  try {
+    const st = await fs.promises.lstat(prefsSrc);
+    if (st.isFile() && !st.isSymbolicLink()) {
+      await copyFileOwnerOnlyAsync(prefsSrc, path.join(dstDir, "Default", "Preferences"), signal);
+    }
+  } catch {
+    // Optional metadata file.
+  }
+
+  // Copy the Cookies database and its SQLite sidecar files (-wal, -shm, -journal).
+  // Failing to copy a present cookie database MUST fail migration.
+  const cookieCandidates = [
+    path.join("Default", "Network", "Cookies"),
+    path.join("Default", "Cookies"),
+  ];
+  let copiedCookiesDb = false;
+  for (const rel of cookieCandidates) {
+    throwIfAborted(signal);
+    const srcBase = path.join(srcDir, rel);
+    let baseStat: fs.Stats;
+    try {
+      baseStat = await fs.promises.lstat(srcBase);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw new Error(`Failed reading cookie database "${rel}" during migration.`);
+    }
+    if (baseStat.isSymbolicLink()) {
+      throw new Error(`Refusing to copy symlinked cookie database "${rel}" during migration.`);
+    }
+    if (!baseStat.isFile() || baseStat.size === 0) continue;
+
+    for (const suffix of SQLITE_SIDECARS) {
+      const srcFile = `${srcBase}${suffix}`;
+      const dstFile = path.join(dstDir, `${rel}${suffix}`);
+      let st: fs.Stats;
       try {
-        fs.copyFileSync(srcPath, dstPath);
-      } catch {
-        // Skip unreadable or transient files.
+        st = await fs.promises.lstat(srcFile);
+      } catch (err) {
+        if (suffix !== "" && (err as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw new Error(`Failed reading cookie file "${rel}${suffix}" during migration.`);
       }
+      if (st.isSymbolicLink()) {
+        if (suffix === "") {
+          throw new Error(`Refusing to copy symlinked cookie database "${rel}" during migration.`);
+        }
+        continue;
+      }
+      if (!st.isFile()) {
+        if (suffix === "") {
+          throw new Error(`Cookie database "${rel}" is not a regular file.`);
+        }
+        continue;
+      }
+      await copyFileOwnerOnlyAsync(srcFile, dstFile, signal);
+    }
+    copiedCookiesDb = true;
+    break;
+  }
+  if (!copiedCookiesDb) {
+    throw new Error("Cookie database could not be copied during migration.");
+  }
+
+  // Copy LevelDB localStorage files asynchronously (skip LOCK so temp Chrome can open it).
+  const localStorageSrc = path.join(srcDir, "Default", "Local Storage", "leveldb");
+  const localStorageDst = path.join(dstDir, "Default", "Local Storage", "leveldb");
+  try {
+    const lsStat = await fs.promises.lstat(localStorageSrc);
+    if (lsStat.isDirectory() && !lsStat.isSymbolicLink()) {
+      await copyDirOwnerOnlyAsync(localStorageSrc, localStorageDst, signal, new Set(["LOCK"]));
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      // localStorage extraction is best-effort when cookies are already copied.
     }
   }
 }
@@ -413,6 +569,8 @@ export class ProfileManager {
   private readonly leaseWaiters = new Map<string, Array<() => void>>();
   private readonly namedProcesses = new Map<string, RunningProfileProcess>();
   private readonly clearingEmbeddedInFlight = new Map<string, Promise<void>>();
+  private readonly activeMigrationControllers = new Map<string, AbortController>();
+  private readonly activeMigrationCleanups = new Set<Promise<void>>();
   private ephemeralHost: {
     connection: CdpConnection;
     userDataDir: string;
@@ -426,10 +584,152 @@ export class ProfileManager {
     this.maxNamedProcesses = options.maxNamedProcesses ?? MAX_NAMED_PROFILE_PROCESSES;
     this.idleReapMs = options.idleReapMs ?? IDLE_REAP_MS;
     this.migrationTimeoutMs = options.migrationTimeoutMs ?? DEFAULT_MIGRATION_TIMEOUT_MS;
+    void this.sweepStaleMigrationCopies().catch(() => {});
   }
 
   private profilesRoot(): string {
     return path.join(this.miraHome, "browser", "profiles");
+  }
+
+  private profileExists(profileId: string): boolean {
+    return fs.existsSync(path.join(this.profilesRoot(), profileId, "meta.json"));
+  }
+
+  private migrationTmpRoot(): string {
+    return path.join(this.miraHome, "browser", "migration-tmp");
+  }
+
+  private pendingStorageHydrationPath(profileId: string): string {
+    return path.join(this.profilesRoot(), profileId, "pending-storage-hydration.json");
+  }
+
+  readPendingStorageHydration(profileId: string): Record<string, StoredOriginStorage> {
+    const file = this.pendingStorageHydrationPath(profileId);
+    if (!fs.existsSync(file)) return {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const out: Record<string, StoredOriginStorage> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+        const entry = v as StoredOriginStorage;
+        if (typeof entry.origin !== "string" || !/^https?:\/\//i.test(entry.origin)) continue;
+        const ls =
+          entry.localStorage && typeof entry.localStorage === "object" ? entry.localStorage : {};
+        const ss =
+          entry.sessionStorage && typeof entry.sessionStorage === "object"
+            ? entry.sessionStorage
+            : undefined;
+        if (Object.keys(ls).length === 0 && (!ss || Object.keys(ss).length === 0)) continue;
+        out[k] = {
+          origin: entry.origin,
+          localStorage: ls,
+          ...(ss && Object.keys(ss).length > 0 ? { sessionStorage: ss } : {}),
+        };
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  private writePendingStorageHydration(
+    profileId: string,
+    map: Record<string, StoredOriginStorage>,
+  ): void {
+    const file = this.pendingStorageHydrationPath(profileId);
+    const dir = path.dirname(file);
+    if (!fs.existsSync(dir)) return;
+    const entries = Object.entries(map);
+    if (entries.length === 0) {
+      fs.rmSync(file, { force: true });
+      return;
+    }
+    fs.chmodSync(dir, 0o700);
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(map, null, 2), { encoding: "utf8", mode: 0o600 });
+    try {
+      fs.chmodSync(tmp, 0o600);
+    } catch {
+      // ignore on platforms without chmod
+    }
+    fs.renameSync(tmp, file);
+  }
+
+  private buildPendingHydrationPayload(profileId: string): {
+    readonly script?: string;
+    readonly origins: readonly string[];
+  } {
+    const entries = Object.values(this.readPendingStorageHydration(profileId));
+    if (entries.length === 0) {
+      return { origins: [] };
+    }
+    return {
+      script: buildMigrationHydrationScript(entries),
+      origins: entries.map((e) => e.origin),
+    };
+  }
+
+  markMigrationOriginApplied(
+    profileId: string,
+    origin: string,
+  ): { readonly script?: string; readonly origins: readonly string[] } {
+    const map = this.readPendingStorageHydration(profileId);
+    if (origin in map) {
+      delete map[origin];
+      this.writePendingStorageHydration(profileId, map);
+    }
+    const updated = this.buildPendingHydrationPayload(profileId);
+    const proc = this.namedProcesses.get(profileId);
+    if (proc) {
+      proc.storageHydrationScript = updated.script;
+      proc.pendingHydrationOrigins = updated.origins;
+    }
+    return updated;
+  }
+
+  async sweepStaleMigrationCopies(): Promise<number> {
+    const root = this.migrationTmpRoot();
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(root, { withFileTypes: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return 0;
+      return 0;
+    }
+    await fs.promises.chmod(root, 0o700).catch(() => {});
+    let removed = 0;
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const entryPath = path.join(root, entry.name);
+      const ownerPath = path.join(entryPath, MIGRATION_TMP_OWNER_FILE);
+      let shouldRemove = false;
+      try {
+        const raw = JSON.parse(await fs.promises.readFile(ownerPath, "utf8")) as {
+          pid?: unknown;
+        };
+        if (typeof raw?.pid === "number" && Number.isInteger(raw.pid) && raw.pid > 0) {
+          if (raw.pid !== process.pid && !isPidAlive(raw.pid)) {
+            shouldRemove = true;
+          }
+        }
+      } catch {
+        // Missing or corrupt owner file: remove only once past the creation grace window.
+        try {
+          const st = await fs.promises.stat(entryPath);
+          if (Date.now() - st.mtimeMs > MIGRATION_TMP_ORPHAN_GRACE_MS) {
+            shouldRemove = true;
+          }
+        } catch {
+          shouldRemove = false;
+        }
+      }
+      if (shouldRemove) {
+        await fs.promises.rm(entryPath, { recursive: true, force: true }).catch(() => {});
+        removed++;
+      }
+    }
+    return removed;
   }
 
   private pendingEmbeddedClearsPath(): string {
@@ -956,7 +1256,7 @@ export class ProfileManager {
     this.options.onProfilesChanged?.();
   }
 
-  async clearProfile(nameOrId: string, projectCwd?: string): Promise<void> {
+  async clearProfile(nameOrId: string, projectCwd?: string): Promise<ProfileClearResult> {
     const meta = this.findStoredProfile(nameOrId, projectCwd);
     if (!meta) {
       throw new Error(`Browser profile "${nameOrId}" not found.`);
@@ -964,11 +1264,13 @@ export class ProfileManager {
     if (this.leases.has(meta.id)) {
       throw new Error(`Profile "${meta.name}" is currently in use; release or close its tabs before clearing.`);
     }
+    this.activeMigrationControllers.get(meta.id)?.abort();
     await this.stopNamedProcess(meta.id);
     const userDataDir = path.join(this.profilesRoot(), meta.id, "user-data");
     fs.rmSync(userDataDir, { recursive: true, force: true });
     fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
     fs.rmSync(path.join(this.profilesRoot(), meta.id, "storage-cache.json"), { force: true });
+    fs.rmSync(this.pendingStorageHydrationPath(meta.id), { force: true });
     meta.boundOrigins = [];
     meta.lastUsedAt = Date.now();
     delete meta.embeddedMigratedAt;
@@ -976,13 +1278,22 @@ export class ProfileManager {
     delete meta.signInRequired;
     this.writeMeta(meta);
     this.enqueuePendingEmbeddedClear(meta.id);
-    if (this.resolveEmbeddedHost()) {
-      await this.flushPendingEmbeddedClears(meta.id);
+    let embeddedCleared = false;
+    try {
+      if (this.resolveEmbeddedHost()) {
+        await this.flushPendingEmbeddedClears(meta.id);
+        embeddedCleared = true;
+      }
+    } finally {
+      this.options.onProfilesChanged?.();
     }
-    this.options.onProfilesChanged?.();
+    return {
+      embeddedCleared,
+      pendingEmbeddedClear: this.readPendingEmbeddedClears().has(meta.id),
+    };
   }
 
-  async deleteProfile(nameOrId: string, projectCwd?: string): Promise<void> {
+  async deleteProfile(nameOrId: string, projectCwd?: string): Promise<ProfileClearResult> {
     const meta = this.findStoredProfile(nameOrId, projectCwd);
     if (!meta) {
       throw new Error(`Browser profile "${nameOrId}" not found.`);
@@ -990,14 +1301,24 @@ export class ProfileManager {
     if (this.leases.has(meta.id)) {
       throw new Error(`Profile "${meta.name}" is currently in use and cannot be deleted.`);
     }
+    this.activeMigrationControllers.get(meta.id)?.abort();
     await this.stopNamedProcess(meta.id);
     fs.rmSync(path.join(this.profilesRoot(), meta.id), { recursive: true, force: true });
     fs.rmSync(this.snapshotsRoot(meta.id), { recursive: true, force: true });
     this.enqueuePendingEmbeddedClear(meta.id);
-    if (this.resolveEmbeddedHost()) {
-      await this.flushPendingEmbeddedClears(meta.id);
+    let embeddedCleared = false;
+    try {
+      if (this.resolveEmbeddedHost()) {
+        await this.flushPendingEmbeddedClears(meta.id);
+        embeddedCleared = true;
+      }
+    } finally {
+      this.options.onProfilesChanged?.();
     }
-    this.options.onProfilesChanged?.();
+    return {
+      embeddedCleared,
+      pendingEmbeddedClear: this.readPendingEmbeddedClears().has(meta.id),
+    };
   }
 
   recordOriginStorageCache(
@@ -1235,7 +1556,9 @@ export class ProfileManager {
   private async extractExternalStateFromCopy(
     meta: StoredProfileMeta,
     userDataDir: string,
+    signal: AbortSignal,
   ): Promise<{ cookies: StoredCookieEntry[]; origins: StoredOriginStorage[] }> {
+    throwIfAborted(signal);
     const installed = meta.engine === "chrome" ? this.resolveHeadedBinary() : undefined;
     const binary =
       installed ?? this.options.getBinary?.() ?? resolvePreferredBrowserBinary(this.miraHome).binary;
@@ -1243,11 +1566,40 @@ export class ProfileManager {
       throw new Error("No external browser binary available for sign-in migration.");
     }
 
-    const tmpCopyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mira-profile-migrate-"));
+    const tmpBase = this.migrationTmpRoot();
+    await fs.promises.mkdir(tmpBase, { recursive: true, mode: 0o700 });
+    await fs.promises.chmod(tmpBase, 0o700).catch(() => {});
+    const tmpCopyRoot = path.join(
+      tmpBase,
+      `mig-${meta.id}-${process.pid}-${randomUUID().slice(0, 8)}`,
+    );
+    await fs.promises.mkdir(tmpCopyRoot, { recursive: true, mode: 0o700 });
+    await fs.promises.chmod(tmpCopyRoot, 0o700).catch(() => {});
+    const ownerPath = path.join(tmpCopyRoot, MIGRATION_TMP_OWNER_FILE);
+    await fs.promises.writeFile(
+      ownerPath,
+      JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+      { encoding: "utf8", mode: 0o600 },
+    );
+    await fs.promises.chmod(ownerPath, 0o600).catch(() => {});
+
     const tmpUserDataDir = path.join(tmpCopyRoot, "user-data");
     let conn: CdpPipeConnection | null = null;
+    let closingPromise: Promise<void> | null = null;
+    const closeConn = (): Promise<void> => {
+      if (conn && !closingPromise) {
+        closingPromise = conn.close().catch(() => {});
+      }
+      return closingPromise ?? Promise.resolve();
+    };
+    const onAbort = () => {
+      void closeConn();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+
     try {
-      copyUserDataForMigration(userDataDir, tmpUserDataDir);
+      await copyUserDataForMigrationAsync(userDataDir, tmpUserDataDir, signal);
+      throwIfAborted(signal);
       conn = new CdpPipeConnection({
         binary,
         userDataDir: tmpUserDataDir,
@@ -1255,8 +1607,16 @@ export class ProfileManager {
         proxyBypassList: "<-loopback>",
         headless: true,
       });
+      if (signal.aborted) {
+        await closeConn();
+        throw new Error("Migration aborted.");
+      }
 
-      const cookieRes = await conn.send<{ cookies?: StoredCookieEntry[] }>("Storage.getCookies", {});
+      const cookieRes = await raceAbort(
+        conn.send<{ cookies?: StoredCookieEntry[] }>("Storage.getCookies", {}),
+        signal,
+      );
+      throwIfAborted(signal);
       const cookies: StoredCookieEntry[] = (cookieRes.cookies ?? []).map((c) => {
         const isSession =
           typeof c.session === "boolean"
@@ -1280,28 +1640,38 @@ export class ProfileManager {
       const missingBoundOrigins = (meta.boundOrigins ?? []).filter(
         (o) => /^https?:\/\//i.test(o) && !originsMap.has(o),
       );
-      if (missingBoundOrigins.length > 0) {
+      if (missingBoundOrigins.length > 0 && !signal.aborted) {
         let tempTargetId: string | undefined;
         try {
-          tempTargetId = await createPageTarget(conn, { headed: false });
-          const att = await conn.send<{ sessionId: string }>("Target.attachToTarget", {
-            targetId: tempTargetId,
-            flatten: true,
-          });
-          await conn
-            .send("DOMStorage.enable", {}, { sessionId: att.sessionId, timeoutMs: 2_500 })
-            .catch(() => {});
+          tempTargetId = await raceAbort(createPageTarget(conn, { headed: false }), signal);
+          const att = await raceAbort(
+            conn.send<{ sessionId: string }>("Target.attachToTarget", {
+              targetId: tempTargetId,
+              flatten: true,
+            }),
+            signal,
+          );
+          await raceAbort(
+            conn
+              .send("DOMStorage.enable", {}, { sessionId: att.sessionId, timeoutMs: 2_500 })
+              .catch(() => {}),
+            signal,
+          );
           for (const secOrigin of missingBoundOrigins) {
+            if (signal.aborted) break;
             try {
-              const domRes = await conn.send<{ entries?: Array<[string, string]> }>(
-                "DOMStorage.getDOMStorageItems",
-                {
-                  storageId: {
-                    securityOrigin: secOrigin,
-                    isLocalStorage: true,
+              const domRes = await raceAbort(
+                conn.send<{ entries?: Array<[string, string]> }>(
+                  "DOMStorage.getDOMStorageItems",
+                  {
+                    storageId: {
+                      securityOrigin: secOrigin,
+                      isLocalStorage: true,
+                    },
                   },
-                },
-                { sessionId: att.sessionId, timeoutMs: 2_500 },
+                  { sessionId: att.sessionId, timeoutMs: 2_500 },
+                ),
+                signal,
               );
               const ls: Record<string, string> = {};
               for (const pair of domRes.entries ?? []) {
@@ -1316,24 +1686,26 @@ export class ProfileManager {
               // ignore origin without persisted DOMStorage
             }
           }
-          await conn
-            .send("Target.detachFromTarget", { sessionId: att.sessionId })
-            .catch(() => {});
+          if (!signal.aborted) {
+            await conn
+              .send("Target.detachFromTarget", { sessionId: att.sessionId })
+              .catch(() => {});
+          }
         } catch {
           // DOMStorage extraction is best-effort
         } finally {
-          if (tempTargetId) {
+          if (tempTargetId && conn.isConnected()) {
             await conn.send("Target.closeTarget", { targetId: tempTargetId }).catch(() => {});
           }
         }
       }
 
+      throwIfAborted(signal);
       return { cookies, origins: [...originsMap.values()] };
     } finally {
-      if (conn) {
-        await conn.close().catch(() => {});
-      }
-      fs.rmSync(tmpCopyRoot, { recursive: true, force: true });
+      signal.removeEventListener("abort", onAbort);
+      await closeConn();
+      await fs.promises.rm(tmpCopyRoot, { recursive: true, force: true }).catch(() => {});
     }
   }
 
@@ -1341,25 +1713,35 @@ export class ProfileManager {
     meta: StoredProfileMeta,
     conn: CdpConnection,
     browserContextId: string,
-  ): Promise<string | undefined> {
+  ): Promise<void> {
     if (meta.embeddedMigratedAt !== undefined || meta.embeddedMigrationFailed) {
-      return undefined;
+      return;
     }
     if (!this.hasExternalProfileData(meta)) {
-      return undefined;
+      return;
+    }
+    if (!conn.isConnected()) {
+      throw new Error("Embedded browser host disconnected before migration.");
     }
 
     const userDataDir = path.join(this.profilesRoot(), meta.id, "user-data");
     const hasCookiesDb = Boolean(this.findExternalCookiesDb(userDataDir));
+    const abortController = new AbortController();
+    this.activeMigrationControllers.set(meta.id, abortController);
+    const unsubClose = conn.onClose(() => abortController.abort());
 
-    const runMigration = async (): Promise<string | undefined> => {
+    const runMigration = async (signal: AbortSignal): Promise<void> => {
       let cookies: StoredCookieEntry[] = [];
       let origins: StoredOriginStorage[] = [...this.readOriginStorageCache(meta.id).values()];
 
       if (hasCookiesDb) {
-        const extracted = await this.extractExternalStateFromCopy(meta, userDataDir);
+        const extracted = await this.extractExternalStateFromCopy(meta, userDataDir, signal);
         cookies = extracted.cookies;
         origins = extracted.origins;
+      }
+
+      if (signal.aborted || !conn.isConnected() || !this.profileExists(meta.id)) {
+        return;
       }
 
       if (cookies.length > 0) {
@@ -1381,13 +1763,16 @@ export class ProfileManager {
             ...(c.sameSite ? { sameSite: c.sameSite } : {}),
           };
         });
-        const applyRes = await conn.send<{ applied?: number; failed?: number }>(
-          "Storage.setCookies",
-          {
+        const applyRes = await raceAbort(
+          conn.send<{ applied?: number; failed?: number }>("Storage.setCookies", {
             browserContextId,
             cookies: payload,
-          },
+          }),
+          signal,
         );
+        if (signal.aborted || !conn.isConnected() || !this.profileExists(meta.id)) {
+          return;
+        }
         if (
           typeof applyRes.applied === "number" &&
           applyRes.applied === 0 &&
@@ -1402,36 +1787,73 @@ export class ProfileManager {
         }
       }
 
+      if (signal.aborted || !conn.isConnected() || !this.profileExists(meta.id)) {
+        return;
+      }
+
+      const pendingMap: Record<string, StoredOriginStorage> = {};
+      for (const item of origins) {
+        if (!/^https?:\/\//i.test(item.origin)) continue;
+        const hasLs = item.localStorage && Object.keys(item.localStorage).length > 0;
+        const hasSs = item.sessionStorage && Object.keys(item.sessionStorage).length > 0;
+        if (!hasLs && !hasSs) continue;
+        pendingMap[item.origin] = {
+          origin: item.origin,
+          localStorage: item.localStorage,
+          ...(hasSs ? { sessionStorage: item.sessionStorage } : {}),
+        };
+      }
+      this.writePendingStorageHydration(meta.id, pendingMap);
+
       meta.embeddedMigratedAt = Date.now();
       delete meta.embeddedMigrationFailed;
       delete meta.signInRequired;
       this.writeMeta(meta);
       this.options.onProfilesChanged?.();
-      return buildMigrationHydrationScript(origins);
     };
+
+    const migrationPromise = runMigration(abortController.signal);
+    const cleanupTrack = migrationPromise.then(
+      () => {},
+      () => {},
+    );
+    this.activeMigrationCleanups.add(cleanupTrack);
+    void cleanupTrack.finally(() => {
+      this.activeMigrationCleanups.delete(cleanupTrack);
+    });
 
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await Promise.race([
-        runMigration(),
+      await Promise.race([
+        migrationPromise,
         new Promise<never>((_resolve, reject) => {
-          timeoutTimer = setTimeout(
-            () => reject(new Error(`Migration timed out after ${this.migrationTimeoutMs}ms`)),
-            this.migrationTimeoutMs,
-          );
+          timeoutTimer = setTimeout(() => {
+            abortController.abort();
+            reject(new Error(`Migration timed out after ${this.migrationTimeoutMs}ms`));
+          }, this.migrationTimeoutMs);
           timeoutTimer.unref?.();
         }),
       ]);
-    } catch {
+    } catch (err) {
+      abortController.abort();
+      if (!conn.isConnected()) {
+        throw err;
+      }
+      if (!this.profileExists(meta.id)) {
+        return;
+      }
       // Never log raw errors that could potentially contain cookie details.
       console.warn(`[browser] external sign-in migration failed for profile ${meta.id}`);
       meta.embeddedMigrationFailed = true;
       meta.signInRequired = true;
       this.writeMeta(meta);
       this.options.onProfilesChanged?.();
-      return undefined;
     } finally {
       if (timeoutTimer) clearTimeout(timeoutTimer);
+      unsubClose();
+      if (this.activeMigrationControllers.get(meta.id) === abortController) {
+        this.activeMigrationControllers.delete(meta.id);
+      }
     }
   }
 
@@ -1454,42 +1876,58 @@ export class ProfileManager {
       },
     );
 
-    const storageHydrationScript = await this.migrateExternalDataToEmbedded(
-      meta,
-      host,
-      browserContextId,
-    );
+    let procRec: RunningProfileProcess | undefined;
+    try {
+      await this.migrateExternalDataToEmbedded(meta, host, browserContextId);
+      const pendingHydration = this.buildPendingHydrationPayload(meta.id);
 
-    const procRec: RunningProfileProcess = {
-      profileId: meta.id,
-      connection: host,
-      contextId,
-      browserContextId,
-      embedded: true,
-      host: "embedded",
-      meta,
-      proxyUrl,
-      headed: false,
-      ...(storageHydrationScript ? { storageHydrationScript } : {}),
-      lastActiveAt: Date.now(),
-      idleTimer: null,
-    };
-    this.namedProcesses.set(meta.id, procRec);
+      const rec: RunningProfileProcess = {
+        profileId: meta.id,
+        connection: host,
+        contextId,
+        browserContextId,
+        embedded: true,
+        host: "embedded",
+        meta,
+        proxyUrl,
+        headed: false,
+        ...(pendingHydration.script ? { storageHydrationScript: pendingHydration.script } : {}),
+        ...(pendingHydration.origins.length > 0
+          ? { pendingHydrationOrigins: pendingHydration.origins }
+          : {}),
+        lastActiveAt: Date.now(),
+        idleTimer: null,
+      };
+      procRec = rec;
+      this.namedProcesses.set(meta.id, rec);
 
-    procRec.unsubClose = host.onClose(() => {
-      if (procRec.replacing) return;
-      if (this.namedProcesses.get(meta.id) === procRec) {
+      rec.unsubClose = host.onClose(() => {
+        if (rec.replacing) return;
+        if (this.namedProcesses.get(meta.id) === rec) {
+          if (rec.idleTimer) clearTimeout(rec.idleTimer);
+          this.namedProcesses.delete(meta.id);
+        }
+        if (this.options.shouldHoldProfileOnDisconnect?.(meta.id)) {
+          this.options.onProfilesChanged?.();
+          return;
+        }
+        void this.options.egressProxy.releaseContextProxy(contextId);
+        this.releaseLeaseByProfileId(meta.id);
+        this.options.onProfilesChanged?.();
+      });
+    } catch (err) {
+      if (procRec && this.namedProcesses.get(meta.id) === procRec) {
+        procRec.unsubClose?.();
         if (procRec.idleTimer) clearTimeout(procRec.idleTimer);
         this.namedProcesses.delete(meta.id);
       }
-      if (this.options.shouldHoldProfileOnDisconnect?.(meta.id)) {
-        this.options.onProfilesChanged?.();
-        return;
+      if (host.isConnected()) {
+        await host
+          .send("Target.disposeBrowserContext", { browserContextId })
+          .catch(() => {});
       }
-      void this.options.egressProxy.releaseContextProxy(contextId);
-      this.releaseLeaseByProfileId(meta.id);
-      this.options.onProfilesChanged?.();
-    });
+      throw err;
+    }
 
     this.options.onProfilesChanged?.();
     return procRec;
@@ -1927,6 +2365,9 @@ export class ProfileManager {
         ...(procRec.headed ? { headed: true } : {}),
         ...(procRec.storageHydrationScript
           ? { storageHydrationScript: procRec.storageHydrationScript }
+          : {}),
+        ...(procRec.pendingHydrationOrigins && procRec.pendingHydrationOrigins.length > 0
+          ? { pendingHydrationOrigins: procRec.pendingHydrationOrigins }
           : {}),
         ...(!procRec.embedded && meta.engine === "chrome" && this.resolveHeadedBinary()
           ? { canOpenWindow: true }
@@ -2485,6 +2926,12 @@ export class ProfileManager {
   }
 
   async disposeAll(): Promise<void> {
+    for (const ctrl of this.activeMigrationControllers.values()) {
+      ctrl.abort();
+    }
+    if (this.activeMigrationCleanups.size > 0) {
+      await Promise.allSettled([...this.activeMigrationCleanups]);
+    }
     for (const profileId of [...this.leases.keys()]) {
       this.releaseLeaseByProfileId(profileId);
     }

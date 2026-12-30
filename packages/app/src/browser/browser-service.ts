@@ -77,6 +77,7 @@ import { SiteApprovals, type SiteAnswer, type SiteRequest } from "./site-approva
 import { BrowserHostRegistry } from "./browser-host-bridge.ts";
 import {
   type AcquiredBrowserContext,
+  type ProfileClearResult,
   ProfileManager,
   readProjectBrowserYaml,
   WINDOW_IDLE_MS,
@@ -1296,6 +1297,44 @@ export class BrowserService {
   }
 
   /**
+   * Navigates a popup / new-window request in the same tab for http(s) URLs,
+   * applying rule checks and egress cache hygiene without resetting taint or
+   * isolating a page-initiated navigation into an untainted context.
+   */
+  private async navigatePopupInPlace(tab: ManagedTab, url: string): Promise<void> {
+    if (!/^https?:\/\//i.test(url)) return;
+    if (this.tabs.get(tab.id) !== tab || tab.moving || !tab.acquired.connection.isConnected()) {
+      return;
+    }
+    const ctxKey = tab.acquired.contextKey;
+    this.egressProxy.activateContextNavigation(ctxKey);
+    const revoked = this.egressProxy.enforceRules(ctxKey);
+    if (revoked > 0) {
+      this.markContextCacheDirty(ctxKey);
+    }
+    await this.ensureTabCacheFresh(tab);
+    if (this.tabs.get(tab.id) !== tab || tab.moving || !tab.acquired.connection.isConnected()) {
+      return;
+    }
+    if (this.isUrlDeniedByRule(url, tab.projectCwd)) {
+      const reason = "Blocked by browser rule";
+      tab.controller.recordEgressBlock({ url, reason, category: "rule_deny" });
+      this.publishWatchEvent({
+        kind: "blocked",
+        category: "rule_deny",
+        url: scrubSensitiveUrl(url),
+        reason,
+      });
+      return;
+    }
+    await tab.acquired.connection.send(
+      "Page.navigate",
+      { url },
+      { sessionId: tab.controller.cdpSessionId },
+    );
+  }
+
+  /**
    * A popup would open in front of the page inside the same window and freeze its
    * live view, so headed tabs follow the link in place instead.
    */
@@ -1319,9 +1358,7 @@ export class BrowserService {
     );
     if (!popup) return;
     await conn.send("Target.closeTarget", { targetId: popup.targetId });
-    if (/^https?:\/\//i.test(url)) {
-      await conn.send("Page.navigate", { url }, { sessionId: tab.controller.cdpSessionId });
-    }
+    await this.navigatePopupInPlace(tab, url);
   }
 
   private resolveTargetTabForSession(
@@ -1716,6 +1753,21 @@ export class BrowserService {
       downloadsDir: this.profiles.downloadsDir(sessionId ?? tabId),
       screenshotDir: path.join(this.miraHome, "browser", "screenshots"),
       storageHydrationScript: acquired.storageHydrationScript,
+      pendingHydrationOrigins: acquired.pendingHydrationOrigins,
+      onOriginHydrated: (origin) => {
+        const profileId = this.tabs.get(tabId)?.acquired.profileId ?? acquired.profileId;
+        if (!profileId) return;
+        const updated = this.profiles.markMigrationOriginApplied(profileId, origin);
+        for (const sibling of this.tabs.values()) {
+          if (sibling.acquired.profileId !== profileId) continue;
+          sibling.acquired = {
+            ...sibling.acquired,
+            storageHydrationScript: updated.script,
+            pendingHydrationOrigins: updated.origins,
+          };
+          void sibling.controller.updateStorageHydration(updated.script, updated.origins);
+        }
+      },
       onDetached: () => {
         const m = this.tabs.get(tabId);
         if (!m || m.moving) return;
@@ -1723,7 +1775,15 @@ export class BrowserService {
       },
       onWindowOpen: (popupUrl) => {
         const m = this.tabs.get(tabId);
-        if (m?.acquired.canOpenWindow) void this.followPopupInPlace(m, popupUrl).catch(() => {});
+        if (!m || !/^https?:\/\//i.test(popupUrl)) return;
+        if (m.acquired.canOpenWindow) {
+          void this.followPopupInPlace(m, popupUrl).catch(() => {});
+        } else if (
+          m.acquired.connection.supportsNativeView ||
+          m.acquired.connection.supportsPersistentContexts
+        ) {
+          void this.navigatePopupInPlace(m, popupUrl).catch(() => {});
+        }
       },
       onChallengeStarted: () => void this.openWindowForViewer(tabId).catch(() => {}),
       onChallengeCleared: () => {
@@ -1935,6 +1995,7 @@ export class BrowserService {
       readonly embedded: boolean;
       readonly headed: boolean;
       readonly storageHydrationScript?: string;
+      readonly pendingHydrationOrigins?: readonly string[];
     },
   ): Promise<void> {
     for (const { tab, url, viewport, prevAcquired } of snapshots) {
@@ -1948,6 +2009,7 @@ export class BrowserService {
         headed: proc.headed,
         canOpenWindow: !proc.embedded && prevAcquired.canOpenWindow,
         storageHydrationScript: proc.storageHydrationScript,
+        pendingHydrationOrigins: proc.pendingHydrationOrigins,
       };
       const page = await this.attachPage(tab.id, nextAcquired, tab.ownerSessionId);
       await page.controller.applyViewport(viewport);
@@ -2741,11 +2803,11 @@ export class BrowserService {
     return this.profiles.renameProfile(currentName, newName, projectCwd);
   }
 
-  clearProfile(nameOrId: string, projectCwd?: string): Promise<void> {
+  clearProfile(nameOrId: string, projectCwd?: string): Promise<ProfileClearResult> {
     return this.profiles.clearProfile(nameOrId, projectCwd);
   }
 
-  deleteProfile(nameOrId: string, projectCwd?: string): Promise<void> {
+  deleteProfile(nameOrId: string, projectCwd?: string): Promise<ProfileClearResult> {
     return this.profiles.deleteProfile(nameOrId, projectCwd);
   }
 

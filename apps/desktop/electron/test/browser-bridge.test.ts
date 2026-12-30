@@ -313,6 +313,11 @@ vi.mock("electron", () => ({
           list.push(fn);
           rec.listeners.set(event, list);
         },
+        removeListener: (event: string, fn: Handler) => {
+          const list = rec.listeners.get(event) ?? [];
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
       };
     },
   },
@@ -599,6 +604,104 @@ describe("ElectronCdpBridge", () => {
     await expect(bridge.handleCommand("Runtime.evaluate", {}, "missing")).rejects.toThrow(
       /Unsupported CDP command or unknown sessionId/,
     );
+  });
+
+  it("keeps a single active will-download listener per Session across reopen and removes it on dispose", async () => {
+    const { browserContextId: ctx1 } = (await bridge.handleCommand("Target.createBrowserContext", {
+      persistentKey: "prof_dl",
+      proxyServer: "http://127.0.0.1:9201",
+    })) as { browserContextId: string };
+    const ses = fakeSessions.get("persist:mira-browser-profile-prof_dl")!;
+
+    await bridge.handleCommand("Browser.setDownloadBehavior", {
+      browserContextId: ctx1,
+      behavior: "deny",
+      downloadPath: "/tmp/dl-old",
+      eventsEnabled: true,
+    });
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(1);
+
+    // Calling setDownloadBehavior repeatedly on the same context must not pile up listeners.
+    await bridge.handleCommand("Browser.setDownloadBehavior", {
+      browserContextId: ctx1,
+      behavior: "deny",
+      downloadPath: "/tmp/dl-old-2",
+      eventsEnabled: true,
+    });
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(1);
+
+    // Disposing the context removes the listener completely so nothing acts after dispose.
+    await bridge.handleCommand("Target.disposeBrowserContext", { browserContextId: ctx1 });
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(0);
+
+    // Reopening the profile with allow settings must not be canceled by old settings or duplicate events.
+    const { browserContextId: ctx2 } = (await bridge.handleCommand("Target.createBrowserContext", {
+      persistentKey: "prof_dl",
+      proxyServer: "http://127.0.0.1:9202",
+    })) as { browserContextId: string };
+    await bridge.handleCommand("Browser.setDownloadBehavior", {
+      browserContextId: ctx2,
+      behavior: "allow",
+      downloadPath: "/tmp/dl-new",
+      eventsEnabled: true,
+    });
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(1);
+
+    let canceled = false;
+    let savedTo = "";
+    let doneHandler: Handler | undefined;
+    const item = {
+      getFilename: () => "report.pdf",
+      getURL: () => "https://example.com/report.pdf",
+      setSavePath: (p: string) => {
+        savedTo = p;
+      },
+      getSavePath: () => savedTo,
+      getTotalBytes: () => 42,
+      getReceivedBytes: () => 42,
+      cancel: () => {
+        canceled = true;
+      },
+      on: (ev: string, fn: Handler) => {
+        if (ev === "done") doneHandler = fn;
+      },
+    };
+    emitted.length = 0;
+    for (const fn of [...(ses.listeners.get("will-download") ?? [])]) fn({}, item);
+    expect(canceled).toBe(false);
+    expect(savedTo).toBe("/tmp/dl-new/report.pdf");
+    expect(emitted.filter((e) => e.method === "Browser.downloadWillBegin")).toHaveLength(1);
+
+    doneHandler?.({}, "completed");
+    expect(emitted.filter((e) => e.method === "Browser.downloadProgress")).toHaveLength(1);
+
+    // Overlapping second context on the same session updates the single handler to the new context.
+    const { browserContextId: ctx3 } = (await bridge.handleCommand("Target.createBrowserContext", {
+      persistentKey: "prof_dl",
+      proxyServer: "http://127.0.0.1:9203",
+    })) as { browserContextId: string };
+    await bridge.handleCommand("Browser.setDownloadBehavior", {
+      browserContextId: ctx3,
+      behavior: "allow",
+      downloadPath: "/tmp/dl-ctx3",
+      eventsEnabled: false,
+    });
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(1);
+    // Disposing the older ctx2 must NOT remove ctx3's handler.
+    await bridge.handleCommand("Target.disposeBrowserContext", { browserContextId: ctx2 });
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(1);
+
+    let savedCtx3 = "";
+    emitted.length = 0;
+    for (const fn of [...(ses.listeners.get("will-download") ?? [])]) {
+      fn({}, { ...item, setSavePath: (p: string) => { savedCtx3 = p; }, getSavePath: () => savedCtx3 });
+    }
+    expect(savedCtx3).toBe("/tmp/dl-ctx3/report.pdf");
+    expect(emitted).toHaveLength(0);
+
+    // Disposing the bridge removes all remaining download listeners.
+    await bridge.dispose();
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(0);
   });
 
   it("isolates persistent contexts per profile, validates keys, rejects unknown context ids, and fails closed on proxy", async () => {

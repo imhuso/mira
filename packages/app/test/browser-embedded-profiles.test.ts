@@ -10,6 +10,8 @@ import {
   CoreCommandRegistry,
   type BrowserHostSocketLike,
 } from "../src/index.ts";
+import { BROWSER_PROFILES_UPDATED_TOPIC } from "@mira/ui-api";
+import { spawn } from "node:child_process";
 import { isCommandAllowedForCaller } from "../src/devices/remote-scopes.ts";
 import { registerBrowserRpcCommands } from "../src/rpc/browser-rpc.ts";
 
@@ -32,11 +34,14 @@ class FakeHostSocket implements BrowserHostSocketLike {
 
 interface FakeEmbeddedHostHandle {
   readonly sock: FakeHostSocket;
-  readonly commands: Array<{ method: string; params: Record<string, unknown> }>;
+  readonly sess: ReturnType<BrowserService["browserHost"]["attachSocket"]>;
+  readonly commands: Array<{ method: string; params: Record<string, unknown>; sessionId?: string }>;
   readonly createdContexts: Array<{ id: string; persistentKey?: string; proxyServer?: string }>;
   readonly clearedKeys: string[];
   readonly disposedContexts: string[];
   readonly setCookieBatches: Array<{ browserContextId?: string; cookies: Array<Record<string, unknown>> }>;
+  readonly addedScripts: Array<{ identifier: string; source: string; sessionId?: string }>;
+  readonly removedScripts: string[];
   browserCloseCalls: number;
   cookieStoreByCtx: Map<string, Array<Record<string, unknown>>>;
 }
@@ -47,6 +52,7 @@ async function attachFakeHost(
     readonly capabilities?: { readonly nativeView: boolean; readonly persistentContexts: boolean };
     readonly omitCapabilities?: boolean;
     readonly failProxyOnCreate?: boolean;
+    readonly failClearPersistent?: boolean;
     readonly cookieApplyMode?: "all" | "partial" | "fail-all";
     readonly onCommand?: (method: string, params: Record<string, unknown>) => Record<string, unknown> | undefined;
   },
@@ -66,20 +72,26 @@ async function attachFakeHost(
   let ctxSeq = 0;
   let tgtSeq = 0;
   let sidSeq = 0;
+  let scriptSeq = 0;
   const commands: FakeEmbeddedHostHandle["commands"] = [];
   const createdContexts: FakeEmbeddedHostHandle["createdContexts"] = [];
   const clearedKeys: string[] = [];
   const disposedContexts: string[] = [];
   const setCookieBatches: FakeEmbeddedHostHandle["setCookieBatches"] = [];
+  const addedScripts: FakeEmbeddedHostHandle["addedScripts"] = [];
+  const removedScripts: string[] = [];
   const cookieStoreByCtx = new Map<string, Array<Record<string, unknown>>>();
 
   const handle: FakeEmbeddedHostHandle = {
     sock,
+    sess,
     commands,
     createdContexts,
     clearedKeys,
     disposedContexts,
     setCookieBatches,
+    addedScripts,
+    removedScripts,
     browserCloseCalls: 0,
     cookieStoreByCtx,
   };
@@ -95,7 +107,11 @@ async function attachFakeHost(
     };
     if (typeof msg.id !== "number" || !msg.method) return;
     const params = msg.params ?? {};
-    commands.push({ method: msg.method, params });
+    commands.push({
+      method: msg.method,
+      params,
+      ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+    });
 
     const reply = (result: Record<string, unknown>) =>
       queueMicrotask(() => void sess.onMessage(JSON.stringify({ id: msg.id, result })));
@@ -136,8 +152,27 @@ async function attachFakeHost(
       return;
     }
     if (msg.method === "Mira.clearPersistentContext") {
+      if (options?.failClearPersistent) {
+        replyErr("Failed to clear persistent context");
+        return;
+      }
       clearedKeys.push(String(params.persistentKey ?? ""));
       reply({ cleared: true });
+      return;
+    }
+    if (msg.method === "Page.addScriptToEvaluateOnNewDocument") {
+      const identifier = `script-${++scriptSeq}`;
+      addedScripts.push({
+        identifier,
+        source: String(params.source ?? ""),
+        ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+      });
+      reply({ identifier });
+      return;
+    }
+    if (msg.method === "Page.removeScriptToEvaluateOnNewDocument") {
+      removedScripts.push(String(params.identifier ?? ""));
+      reply({});
       return;
     }
     if (msg.method === "Target.createTarget") {
@@ -217,13 +252,44 @@ function writeFakePipeChromeBinary(
     readonly name?: string;
     readonly cookies?: readonly Record<string, unknown>[];
     readonly delayCookiesMs?: number;
+    readonly pidFile?: string;
+    readonly inspectFile?: string;
   },
 ): string {
   const binPath = path.join(dir, options?.name ?? "fake-pipe-chrome");
   const cookiesJson = JSON.stringify(options?.cookies ?? []);
   const delayMs = options?.delayCookiesMs ?? 0;
+  const pidFileJson = JSON.stringify(options?.pidFile ?? "");
+  const inspectFileJson = JSON.stringify(options?.inspectFile ?? "");
   const script = `#!/usr/bin/env node
 const fs = require("node:fs");
+const path = require("node:path");
+const pidFile = ${pidFileJson};
+if (pidFile) fs.writeFileSync(pidFile, String(process.pid), "utf8");
+const inspectFile = ${inspectFileJson};
+if (inspectFile) {
+  const arg = process.argv.find((a) => a.startsWith("--user-data-dir="));
+  const userDataDir = arg ? arg.slice("--user-data-dir=".length) : "";
+  const files = [];
+  function walk(cur) {
+    if (!fs.existsSync(cur)) return;
+    for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+      const full = path.join(cur, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else files.push(path.relative(userDataDir, full).replace(/\\\\/g, "/"));
+    }
+  }
+  walk(userDataDir);
+  const rootStat = fs.statSync(path.dirname(userDataDir));
+  const cookiesPath = path.join(userDataDir, "Default", "Network", "Cookies");
+  const cookiesMode = fs.existsSync(cookiesPath) ? (fs.statSync(cookiesPath).mode & 0o777) : null;
+  fs.writeFileSync(inspectFile, JSON.stringify({
+    userDataDir,
+    copyRootMode: rootStat.mode & 0o777,
+    cookiesMode,
+    files: files.sort(),
+  }), "utf8");
+}
 const readStream = fs.createReadStream(null, { fd: 3 });
 const writeStream = fs.createWriteStream(null, { fd: 4 });
 let buf = Buffer.alloc(0);
@@ -740,5 +806,469 @@ describe("Embedded persistent browser profiles", () => {
       { kind: "local" },
     )) as { profile: { hostPreference: string } };
     expect(res.profile.hostPreference).toBe("external");
+  });
+
+  it("follows http(s) windowOpen popups in place on embedded tabs under access rules without double navigation", async () => {
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+    });
+    services.push(svc);
+    const host = await attachFakeHost(svc, {
+      capabilities: { nativeView: false, persistentContexts: true },
+    });
+    fs.mkdirSync(path.join(projectDir, ".mira"), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectDir, ".mira", "browser.yml"),
+      'rules:\n  - pattern: "blocked.example.com"\n    policy: deny\n',
+      "utf8",
+    );
+
+    await svc.createProfile({ name: "oauth", scope: "project", projectCwd: projectDir });
+    const opened = await svc.openTab({
+      url: "https://app.example.com/",
+      profileSpec: "oauth",
+      projectCwd: projectDir,
+    });
+    const sessionId = host.commands.find((c) => c.method === "Page.navigate")!.sessionId!;
+    const navCountBefore = host.commands.filter((c) => c.method === "Page.navigate").length;
+
+    // 1. Non-http(s) URL is ignored
+    await host.sess.onMessage(
+      JSON.stringify({
+        method: "Page.windowOpen",
+        params: { url: "javascript:alert(1)" },
+        sessionId,
+      }),
+    );
+    await sleep(30);
+    expect(host.commands.filter((c) => c.method === "Page.navigate")).toHaveLength(navCountBefore);
+
+    // 2. Denied URL is blocked without navigating
+    await host.sess.onMessage(
+      JSON.stringify({
+        method: "Page.windowOpen",
+        params: { url: "https://blocked.example.com/login" },
+        sessionId,
+      }),
+    );
+    await sleep(30);
+    expect(host.commands.filter((c) => c.method === "Page.navigate")).toHaveLength(navCountBefore);
+
+    // 3. Allowed https URL navigates once in place without Target.getTargets popup lookup
+    await host.sess.onMessage(
+      JSON.stringify({
+        method: "Page.windowOpen",
+        params: { url: "https://sso.example.com/auth" },
+        sessionId,
+      }),
+    );
+    for (let i = 0; i < 20; i++) {
+      if (host.commands.filter((c) => c.method === "Page.navigate").length > navCountBefore) break;
+      await sleep(10);
+    }
+    const navsAfter = host.commands.filter((c) => c.method === "Page.navigate");
+    expect(navsAfter).toHaveLength(navCountBefore + 1);
+    expect(navsAfter.at(-1)!.params).toEqual({ url: "https://sso.example.com/auth" });
+    expect(host.commands.filter((c) => c.method === "Target.getTargets")).toHaveLength(0);
+    expect(opened.tab.host).toBe("embedded");
+  });
+
+  it("aborts migration on timeout and host disconnect, closes temporary browser, and never writes stale cookies later", async () => {
+    const pidFile = path.join(tmpDir, "timeout-chrome.pid");
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+      migrationTimeoutMs: 80,
+      getBinary: () =>
+        writeFakePipeChromeBinary(tmpDir, {
+          name: "timeout-chrome",
+          cookies: [{ name: "old", value: "stale", domain: "example.com", path: "/" }],
+          delayCookiesMs: 400,
+          pidFile,
+        }),
+    });
+    services.push(svc);
+    const host = await attachFakeHost(svc, {
+      capabilities: { nativeView: true, persistentContexts: true },
+    });
+
+    const prof = await svc.createProfile({ name: "slow", scope: "project", projectCwd: projectDir });
+    const cookiesDb = path.join(miraHome, "browser", "profiles", prof.id, "user-data", "Default", "Cookies");
+    fs.mkdirSync(path.dirname(cookiesDb), { recursive: true });
+    fs.writeFileSync(cookiesDb, "sqlite-data", "utf8");
+
+    const tab = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "slow",
+      projectCwd: projectDir,
+    });
+    expect(tab.tab.host).toBe("embedded");
+    expect(
+      svc.listProfiles({ projectCwd: projectDir }).find((p) => p.id === prof.id)?.signInRequired,
+    ).toBe(true);
+
+    // Wait past delayed cookie response and verify nothing was written later.
+    await sleep(600);
+    expect(host.setCookieBatches).toHaveLength(0);
+    const meta = JSON.parse(
+      fs.readFileSync(path.join(miraHome, "browser", "profiles", prof.id, "meta.json"), "utf8"),
+    ) as { embeddedMigratedAt?: number; embeddedMigrationFailed?: boolean };
+    expect(meta.embeddedMigratedAt).toBeUndefined();
+    expect(meta.embeddedMigrationFailed).toBe(true);
+
+    // Temporary browser must have exited
+    if (fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, "utf8"));
+      let alive = true;
+      for (let i = 0; i < 60 && alive; i++) {
+        try {
+          process.kill(pid, 0);
+          await sleep(100);
+        } catch {
+          alive = false;
+        }
+      }
+      expect(alive).toBe(false);
+    }
+
+    // Disconnect mid-migration leaves metadata clean and aborts temp browser
+    const discPidFile = path.join(tmpDir, "disc-chrome.pid");
+    const svc2 = new BrowserService({
+      kernel: createKernel(),
+      miraHome: path.join(tmpDir, "mira-home-2"),
+      migrationTimeoutMs: 5_000,
+      getBinary: () =>
+        writeFakePipeChromeBinary(tmpDir, {
+          name: "disc-chrome",
+          cookies: [{ name: "old", value: "stale", domain: "example.com", path: "/" }],
+          delayCookiesMs: 600,
+          pidFile: discPidFile,
+        }),
+    });
+    services.push(svc2);
+    const host2 = await attachFakeHost(svc2, {
+      capabilities: { nativeView: true, persistentContexts: true },
+    });
+    const prof2 = await svc2.createProfile({ name: "disc", scope: "project", projectCwd: projectDir });
+    const cookiesDb2 = path.join(tmpDir, "mira-home-2", "browser", "profiles", prof2.id, "user-data", "Default", "Cookies");
+    fs.mkdirSync(path.dirname(cookiesDb2), { recursive: true });
+    fs.writeFileSync(cookiesDb2, "sqlite-data", "utf8");
+
+    const openPromise = svc2.openTab({
+      url: "about:blank",
+      profileSpec: "disc",
+      projectCwd: projectDir,
+    });
+    for (let i = 0; i < 30 && !fs.existsSync(discPidFile); i++) {
+      await sleep(15);
+    }
+    host2.sock.close();
+    await openPromise.catch(() => {});
+    await sleep(200);
+    const meta2 = JSON.parse(
+      fs.readFileSync(path.join(tmpDir, "mira-home-2", "browser", "profiles", prof2.id, "meta.json"), "utf8"),
+    ) as { embeddedMigratedAt?: number; embeddedMigrationFailed?: boolean; signInRequired?: boolean };
+    expect(meta2.embeddedMigratedAt).toBeUndefined();
+    expect(meta2.embeddedMigrationFailed).toBeUndefined();
+    expect(meta2.signInRequired).toBeUndefined();
+    expect(host2.setCookieBatches).toHaveLength(0);
+    if (fs.existsSync(discPidFile)) {
+      const pid = Number(fs.readFileSync(discPidFile, "utf8"));
+      let alive = true;
+      for (let i = 0; i < 60 && alive; i++) {
+        try {
+          process.kill(pid, 0);
+          await sleep(100);
+        } catch {
+          alive = false;
+        }
+      }
+      expect(alive).toBe(false);
+    }
+  });
+
+  it("selectively copies cookies with SQLite sidecars, key metadata, and localStorage into owner-only Mira dir and sweeps only dead leftovers", async () => {
+    const inspectFile = path.join(tmpDir, "inspect.json");
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+      getBinary: () =>
+        writeFakePipeChromeBinary(tmpDir, {
+          name: "inspect-chrome",
+          cookies: [{ name: "sid", value: "v", domain: "example.com", path: "/" }],
+          inspectFile,
+        }),
+    });
+    services.push(svc);
+    await attachFakeHost(svc, {
+      capabilities: { nativeView: true, persistentContexts: true },
+    });
+
+    const prof = await svc.createProfile({ name: "copy", scope: "project", projectCwd: projectDir });
+    const ud = path.join(miraHome, "browser", "profiles", prof.id, "user-data");
+    const write = (rel: string, data: string) => {
+      const p = path.join(ud, rel);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, data, "utf8");
+    };
+    write("Local State", JSON.stringify({ os_crypt: { encrypted_key: "abc" } }));
+    write("Default/Network/Cookies", "cookies-db");
+    write("Default/Network/Cookies-wal", "wal");
+    write("Default/Network/Cookies-shm", "shm");
+    write("Default/Network/Cookies-journal", "journal");
+    write("Default/Local Storage/leveldb/000001.ldb", "ldb");
+    write("Default/Local Storage/leveldb/LOCK", "lock");
+    write("Default/IndexedDB/big.bin", "skip-me");
+    write("Default/Extensions/ext.bin", "skip-me");
+    write("Default/Cache/huge.bin", "skip-me");
+
+    await svc.openTab({ url: "about:blank", profileSpec: "copy", projectCwd: projectDir });
+
+    const info = JSON.parse(fs.readFileSync(inspectFile, "utf8")) as {
+      userDataDir: string;
+      copyRootMode: number;
+      cookiesMode: number | null;
+      files: string[];
+    };
+    const migTmpRoot = path.join(miraHome, "browser", "migration-tmp");
+    expect(info.userDataDir.startsWith(migTmpRoot)).toBe(true);
+    if (process.platform !== "win32") {
+      expect(info.copyRootMode).toBe(0o700);
+      expect(info.cookiesMode).toBe(0o600);
+    }
+    expect(info.files).toContain("Local State");
+    expect(info.files).toContain("Default/Network/Cookies");
+    expect(info.files).toContain("Default/Network/Cookies-wal");
+    expect(info.files).toContain("Default/Network/Cookies-shm");
+    expect(info.files).toContain("Default/Network/Cookies-journal");
+    expect(info.files).toContain("Default/Local Storage/leveldb/000001.ldb");
+    expect(info.files).not.toContain("Default/Local Storage/leveldb/LOCK");
+    expect(info.files).not.toContain("Default/IndexedDB/big.bin");
+    expect(info.files).not.toContain("Default/Extensions/ext.bin");
+    expect(info.files).not.toContain("Default/Cache/huge.bin");
+    // Copy must be cleaned up after completion
+    expect(fs.readdirSync(migTmpRoot)).toEqual([]);
+
+    // Startup sweep removes dead-PID and old-orphan leftovers without touching live processes
+    const deadChild = spawn(process.execPath, ["-e", "process.exit(0)"]);
+    await new Promise<void>((r) => deadChild.once("exit", () => r()));
+    const liveChild = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+    try {
+      const deadDir = path.join(migTmpRoot, "mig-dead");
+      const liveDir = path.join(migTmpRoot, "mig-live");
+      const freshOrphan = path.join(migTmpRoot, "mig-fresh-orphan");
+      const oldOrphan = path.join(migTmpRoot, "mig-old-orphan");
+      for (const d of [deadDir, liveDir, freshOrphan, oldOrphan]) {
+        fs.mkdirSync(d, { recursive: true });
+      }
+      fs.writeFileSync(path.join(deadDir, ".owner.json"), JSON.stringify({ pid: deadChild.pid }));
+      fs.writeFileSync(path.join(liveDir, ".owner.json"), JSON.stringify({ pid: liveChild.pid }));
+      const oldTime = new Date(Date.now() - 120_000);
+      fs.utimesSync(oldOrphan, oldTime, oldTime);
+
+      const swept = await svc.profiles.sweepStaleMigrationCopies();
+      expect(swept).toBe(2);
+      expect(fs.existsSync(deadDir)).toBe(false);
+      expect(fs.existsSync(oldOrphan)).toBe(false);
+      expect(fs.existsSync(liveDir)).toBe(true);
+      expect(fs.existsSync(freshOrphan)).toBe(true);
+    } finally {
+      liveChild.kill("SIGKILL");
+    }
+
+    // Symlinked Cookies DB must fail migration instead of silently succeeding
+    const symProf = await svc.createProfile({ name: "sym", scope: "project", projectCwd: projectDir });
+    const symCookies = path.join(miraHome, "browser", "profiles", symProf.id, "user-data", "Default", "Cookies");
+    const targetFile = path.join(tmpDir, "outside-cookies");
+    fs.writeFileSync(targetFile, "secret", "utf8");
+    fs.mkdirSync(path.dirname(symCookies), { recursive: true });
+    fs.symlinkSync(targetFile, symCookies);
+    svc.profiles.recordOriginStorageCache(symProf.id, {
+      origin: "https://sym.example.com",
+      localStorage: { k: "v" },
+    });
+    await svc.openTab({ url: "about:blank", profileSpec: "sym", projectCwd: projectDir });
+    const symMeta = svc.listProfiles({ projectCwd: projectDir }).find((p) => p.id === symProf.id);
+    expect(symMeta?.signInRequired).toBe(true);
+  });
+
+  it("persists pending localStorage hydration across sessions per origin and never restores after visit or clear", async () => {
+    const svc = new BrowserService({
+      kernel: createKernel(),
+      miraHome,
+    });
+    services.push(svc);
+    const host = await attachFakeHost(svc, {
+      capabilities: { nativeView: true, persistentContexts: true },
+    });
+
+    const prof = await svc.createProfile({ name: "ls", scope: "project", projectCwd: projectDir });
+    svc.profiles.recordOriginStorageCache(prof.id, {
+      origin: "https://site-a.example.com",
+      localStorage: { token: "tok-a", theme: "dark" },
+    });
+    svc.profiles.recordOriginStorageCache(prof.id, {
+      origin: "https://site-b.example.com",
+      localStorage: { token: "tok-b" },
+    });
+
+    const pendingFile = path.join(
+      miraHome,
+      "browser",
+      "profiles",
+      prof.id,
+      "pending-storage-hydration.json",
+    );
+
+    // Session 1: both origins registered and persisted owner-only
+    const tab1 = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "ls",
+      projectCwd: projectDir,
+    });
+    expect(fs.existsSync(pendingFile)).toBe(true);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(pendingFile).mode & 0o777).toBe(0o600);
+    }
+    expect(host.addedScripts).toHaveLength(1);
+    const script1 = host.addedScripts[0]!;
+    expect(script1.source).toContain("https://site-a.example.com");
+    expect(script1.source).toContain("https://site-b.example.com");
+
+    // Verify script never overwrites newer embedded localStorage values
+    const store = new Map<string, string>([["token", "newer-token"]]);
+    const fakeLs = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+    };
+    const runHydration = new Function("location", "localStorage", "sessionStorage", script1.source);
+    runHydration({ origin: "https://site-a.example.com" }, fakeLs, fakeLs);
+    expect(store.get("token")).toBe("newer-token");
+    expect(store.get("theme")).toBe("dark");
+
+    // Navigating to site-a marks only site-a applied and replaces the active script
+    await host.sess.onMessage(
+      JSON.stringify({
+        method: "Page.frameNavigated",
+        params: { frame: { url: "https://site-a.example.com/home" } },
+        sessionId: script1.sessionId,
+      }),
+    );
+    await sleep(30);
+    expect(Object.keys(svc.profiles.readPendingStorageHydration(prof.id))).toEqual([
+      "https://site-b.example.com",
+    ]);
+    expect(host.removedScripts).toContain(script1.identifier);
+    expect(host.addedScripts.at(-1)!.source).not.toContain("https://site-a.example.com");
+    expect(host.addedScripts.at(-1)!.source).toContain("https://site-b.example.com");
+
+    // Session 2 (after embeddedMigratedAt is already set): site-b is still hydrated, site-a is not
+    await svc.closeTab(tab1.tab.id);
+    await svc.setProfileHostPreference("ls", "external", projectDir);
+    await svc.setProfileHostPreference("ls", "auto", projectDir);
+    host.addedScripts.length = 0;
+    const tab2 = await svc.openTab({
+      url: "about:blank",
+      profileSpec: "ls",
+      projectCwd: projectDir,
+    });
+    expect(host.addedScripts).toHaveLength(1);
+    const script2 = host.addedScripts[0]!;
+    expect(script2.source).not.toContain("https://site-a.example.com");
+    expect(script2.source).toContain("https://site-b.example.com");
+
+    // Navigating to site-b deletes pending-storage-hydration.json completely
+    await host.sess.onMessage(
+      JSON.stringify({
+        method: "Page.frameNavigated",
+        params: { frame: { url: "https://site-b.example.com/app" } },
+        sessionId: script2.sessionId,
+      }),
+    );
+    await sleep(30);
+    expect(fs.existsSync(pendingFile)).toBe(false);
+    await svc.closeTab(tab2.tab.id);
+
+    // clearProfile removes any leftover pending hydration file so cleared data never comes back
+    svc.profiles.recordOriginStorageCache(prof.id, {
+      origin: "https://site-c.example.com",
+      localStorage: { token: "tok-c" },
+    });
+    fs.writeFileSync(
+      pendingFile,
+      JSON.stringify({
+        "https://site-c.example.com": {
+          origin: "https://site-c.example.com",
+          localStorage: { token: "tok-c" },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    await svc.clearProfile("ls", projectDir);
+    expect(fs.existsSync(pendingFile)).toBe(false);
+  });
+
+  it("notifies listeners, keeps pending record, and rejects when embedded clear/delete fails; disposes context if launch fails", async () => {
+    const kernel = createKernel();
+    const svc = new BrowserService({
+      kernel,
+      miraHome,
+    });
+    services.push(svc);
+
+    let profileEvents = 0;
+    kernel.events.on(BROWSER_PROFILES_UPDATED_TOPIC, () => {
+      profileEvents++;
+    });
+
+    const p1 = await svc.createProfile({ name: "c1", scope: "project", projectCwd: projectDir });
+    const p2 = await svc.createProfile({ name: "d1", scope: "project", projectCwd: projectDir });
+
+    const failHost = await attachFakeHost(svc, {
+      capabilities: { nativeView: true, persistentContexts: true },
+      failClearPersistent: true,
+    });
+
+    profileEvents = 0;
+    await expect(svc.clearProfile("c1", projectDir)).rejects.toThrow(/Failed to clear/);
+    expect(profileEvents).toBeGreaterThan(0);
+    expect(svc.profiles.readPendingEmbeddedClears().has(p1.id)).toBe(true);
+
+    profileEvents = 0;
+    await expect(svc.deleteProfile("d1", projectDir)).rejects.toThrow(/Failed to clear/);
+    expect(profileEvents).toBeGreaterThan(0);
+    expect(svc.profiles.readPendingEmbeddedClears().has(p2.id)).toBe(true);
+    failHost.sock.close();
+
+    // Disconnected clear/delete report accurate pending result
+    const p3 = await svc.createProfile({ name: "q1", scope: "project", projectCwd: projectDir });
+    const queued = await svc.clearProfile("q1", projectDir);
+    expect(queued).toEqual({ embeddedCleared: false, pendingEmbeddedClear: true });
+    expect(svc.profiles.readPendingEmbeddedClears().has(p3.id)).toBe(true);
+
+    // If anything throws between Target.createBrowserContext and registering the process, dispose the context
+    const goodHost = await attachFakeHost(svc, {
+      capabilities: { nativeView: true, persistentContexts: true },
+    });
+    const activeConn = svc.browserHost.getActiveConnection()!;
+    const origOnClose = activeConn.onClose.bind(activeConn);
+    let throwOnce = true;
+    activeConn.onClose = (fn) => {
+      if (throwOnce) {
+        throwOnce = false;
+        throw new Error("onClose registration failed");
+      }
+      return origOnClose(fn);
+    };
+
+    const p4 = await svc.createProfile({ name: "leak", scope: "project", projectCwd: projectDir });
+    await expect(
+      svc.openTab({ url: "about:blank", profileSpec: "leak", projectCwd: projectDir }),
+    ).rejects.toThrow(/onClose registration failed/);
+    expect(goodHost.createdContexts.map((c) => c.persistentKey)).toContain(p4.id);
+    const leakedCtxId = goodHost.createdContexts.find((c) => c.persistentKey === p4.id)!.id;
+    expect(goodHost.disposedContexts).toContain(leakedCtxId);
+    expect(svc.listProfiles({ projectCwd: projectDir }).find((p) => p.id === p4.id)?.processRunning).toBe(false);
   });
 });

@@ -63,6 +63,7 @@ export {
   encodeBrowserFramePacket,
 } from "./frame-hub.ts";
 export {
+  type ProfileClearResult,
   ProfileManager,
   type ProjectBrowserYamlConfig,
   readProjectBrowserYaml,
