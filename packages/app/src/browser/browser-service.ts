@@ -1470,7 +1470,7 @@ export class BrowserService {
     readonly profileName: string;
     readonly url?: string;
     readonly projectCwd?: string;
-  }): Promise<{ readonly tab: BrowserTabView; readonly snapshot: PageSnapshotOutput }> {
+  }): Promise<{ readonly tab: BrowserTabView }> {
     const profileView = this.profiles
       .listProfiles({ projectCwd: input.projectCwd })
       .find((p) => p.name.toLowerCase() === input.profileName.trim().toLowerCase());
@@ -1485,13 +1485,45 @@ export class BrowserService {
       });
     }
 
-    const startUrl = input.url?.trim() || profileView?.startUrl || "https://example.com";
-    return this.openTab({
-      url: startUrl,
-      profileSpec: input.profileName,
-      controlState: "manual",
-      projectCwd: input.projectCwd,
-    });
+    const requestedUrl = input.url?.trim();
+    // The user's own tab holds the profile lease, so opening a second one would be refused.
+    const held = [...this.tabs.values()]
+      .filter(
+        (t) =>
+          t.controlState === "manual" &&
+          t.acquired.contextKind === "named" &&
+          t.acquired.profileId !== undefined &&
+          t.acquired.profileId === profileView?.id,
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    const tabId =
+      held?.id ??
+      (
+        await this.openTab({
+          url: "about:blank",
+          profileSpec: input.profileName,
+          controlState: "manual",
+          projectCwd: input.projectCwd,
+        })
+      ).tab.id;
+    const tab = this.tabs.get(tabId);
+    if (!tab) throw new Error(`Browser tab "${tabId}" was closed.`);
+
+    const url = requestedUrl || (held ? undefined : profileView?.startUrl);
+    if (url) {
+      if (!/^https?:\/\//i.test(url)) {
+        throw new Error("Browser open requires an http:// or https:// URL.");
+      }
+      // An unreachable page still leaves a usable tab: the user can retry or go elsewhere.
+      await this.navigateManagedTab(tab, url).catch((err: unknown) => {
+        console.warn("[browser] sign-in page failed to load:", err);
+      });
+      tab.activeStep = undefined;
+      tab.updatedAt = Date.now();
+      this.publishTabsUpdated();
+      this.frameHub.nudgeTabFrame(tab.id);
+    }
+    return { tab: this.toTabView(tab) };
   }
 
   async pauseTabForHuman(
