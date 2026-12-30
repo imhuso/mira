@@ -1589,4 +1589,37 @@ describe("FlowEngine", () => {
     expect(hDispose.periodicActive).toBe(0);
     expect(hDispose.dispatched).toHaveLength(0);
   });
+
+  it("normalizes trailing slashes in list() cwd filter without matching root to non-root paths", async () => {
+    const h = createHarness();
+    h.triggers.push({
+      id: "t.cwd",
+      title: "CWD",
+      description: "CWD",
+      paramsSchema: { type: "object", properties: {} },
+    });
+    h.commands.push({
+      id: "act.cwd",
+      automationAction: true,
+      inputSchema: { type: "object", properties: {} },
+    });
+
+    const repoRule = await h.engine.create({
+      on: "t.cwd",
+      do: [{ command: "act.cwd" }],
+      scope: { cwd: "/repo" },
+    });
+    const rootRule = await h.engine.create({
+      on: "t.cwd",
+      do: [{ command: "act.cwd" }],
+      scope: { cwd: "/" },
+    });
+
+    const matchedRepo = await h.engine.list({ cwd: "/repo///" });
+    expect(matchedRepo.map((r) => r.id)).toEqual([repoRule.id]);
+
+    const matchedNotRoot = await h.engine.list({ cwd: "/repo" });
+    expect(matchedNotRoot.map((r) => r.id)).not.toContain(rootRule.id);
+    h.engine.dispose();
+  });
 });

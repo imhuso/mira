@@ -91,7 +91,11 @@ class RuleValidationError extends Error {
 
 function normalizeCwd(cwd: string | undefined): string | undefined {
   if (!cwd) return undefined;
-  return cwd.replace(/\/+$/, "") || cwd;
+  let end = cwd.length;
+  while (end > 0 && cwd.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return end === 0 ? cwd : cwd.slice(0, end);
 }
 
 function extractConditionParams(
