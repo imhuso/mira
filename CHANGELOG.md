@@ -19,6 +19,7 @@ This is the first public version of Mira. Changes made before it are not listed.
 
 ### Changed
 
+- Tool steps: tools such as `run_command`, `list_dir` and `write_to_file` show a readable name in the interface language instead of their internal name.
 - Background reports: a finished command shows its result, output and duration, with the command itself folded away. Reports of the same command are grouped. Notices about the browser, Issues, contracts, decisions, proposals and worktrees follow the interface language.
 - Plugin settings: each field is saved on its own, so saving one keeps unsaved text in the others. Enter saves and Esc undoes. A stored key is never shown, only that it is set.
 - Plugins: `readme` is now an English string, with other languages in `locales`. A plugin that still uses `{ zh, en }` loads, but its guide is not shown.
