@@ -25,6 +25,7 @@ import {
 } from "../lib/fonts.ts";
 import { invoke, isDesktopShell } from "../lib/shell/index.ts";
 import { SETTINGS_STORAGE_KEY } from "../lib/settings-storage-key.ts";
+import { applyColorTheme } from "../lib/skins.ts";
 import {
   DEFAULT_COLOR_THEME,
   DEFAULT_THEME_MODE,
@@ -352,7 +353,7 @@ export function applyThemeToDocument(
   root.classList.remove("dark", "light");
   root.classList.add(resolved);
   if (colorTheme) {
-    root.dataset.theme = colorTheme;
+    applyColorTheme(root, colorTheme, resolved);
   } else if (!root.dataset.theme) {
     root.dataset.theme = DEFAULT_COLOR_THEME;
   }

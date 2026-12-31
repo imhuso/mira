@@ -45,6 +45,7 @@ import {
 import { desktopNotifications } from "../../lib/notifications.ts";
 import { stripSubagentPromptBoilerplate } from "../../lib/prompt-display.ts";
 import { isColorThemeId, isThemeMode } from "../../lib/themes.ts";
+import { useSkinStore } from "../skin-store.ts";
 import { parseModelRefString } from "../../lib/turn-metrics.ts";
 import { useKeybindingsStore } from "../keybindings-store.ts";
 import { usePluginAppsStore } from "../plugin-apps-store.ts";
@@ -131,6 +132,11 @@ export function createUiEventHandler(
         usePluginAppsStore.getState().handleViewUpdated();
         void useContentRenderStore.getState().fetchDescriptors();
         void useToolMetadataStore.getState().fetchTools();
+        return;
+      }
+
+      if (uiEvent.topic === "theme.updated") {
+        void useSkinStore.getState().fetchSkins();
         return;
       }
 

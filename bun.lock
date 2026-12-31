@@ -254,6 +254,7 @@
         "@mira/plugin-models-pi": "workspace:*",
         "@mira/plugin-privacy-model": "workspace:*",
         "@mira/plugin-privacy-rules": "workspace:*",
+        "@mira/plugin-skins-local": "workspace:*",
         "@mira/plugin-task-flow": "workspace:*",
         "@mira/plugin-web-search": "workspace:*",
         "@mira/plugin-word-completion": "workspace:*",
@@ -345,6 +346,15 @@
       "dependencies": {
         "@mira/kernel": "workspace:*",
         "@mira/privacy-api": "workspace:*",
+        "zod": "^4.0.0",
+      },
+    },
+    "plugins/skins-local": {
+      "name": "@mira/plugin-skins-local",
+      "version": "0.1.0",
+      "dependencies": {
+        "@mira/kernel": "workspace:*",
+        "@mira/ui-api": "workspace:*",
         "zod": "^4.0.0",
       },
     },
@@ -698,6 +708,8 @@
     "@mira/plugin-privacy-model": ["@mira/plugin-privacy-model@workspace:plugins/privacy-model"],
 
     "@mira/plugin-privacy-rules": ["@mira/plugin-privacy-rules@workspace:plugins/privacy-rules"],
+
+    "@mira/plugin-skins-local": ["@mira/plugin-skins-local@workspace:plugins/skins-local"],
 
     "@mira/plugin-task-flow": ["@mira/plugin-task-flow@workspace:plugins/task-flow"],
 

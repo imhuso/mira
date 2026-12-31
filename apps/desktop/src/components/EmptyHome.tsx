@@ -19,8 +19,8 @@ import { useProjectsStore } from "../store/projects-store.ts";
 import { getCoreClient, useSessionStore } from "../store/session-store.ts";
 import { useSettingsStore } from "../store/settings-store.ts";
 import { toast } from "../store/toast-store.ts";
+import { HomeFigure } from "./skin/SkinFigure.tsx";
 import { Button } from "./ui/button.tsx";
-import { MiraLogo } from "./ui/mira-logo.tsx";
 import { Kbd } from "./ui/tooltip.tsx";
 
 /** Rounded icon tile that anchors disconnected / onboarding states (max 32x32). */
@@ -227,7 +227,7 @@ export const EmptyHome = memo(function EmptyHome({
   } else if (secretary) {
     body = (
       <div className="mx-auto flex w-full max-w-[440px] flex-col items-center px-6 text-center select-none">
-        <MiraLogo className="mb-3 size-8 shrink-0" />
+        <HomeFigure />
         <h1 className="text-[19px] font-medium leading-7 tracking-[-0.02em] text-[var(--fg)]">
           {t("secretary.emptyTitle")}
         </h1>
@@ -239,7 +239,7 @@ export const EmptyHome = memo(function EmptyHome({
   } else if (!hasActiveProject) {
     body = (
       <div className="mx-auto flex w-full max-w-[440px] flex-col items-center px-6 text-center">
-        <MiraLogo className="mb-3 size-8 shrink-0" />
+        <HomeFigure />
         <h1 className="text-[19px] font-medium leading-7 tracking-[-0.02em] text-[var(--fg)]">
           {t("home.noProjectTitle")}
         </h1>
@@ -268,7 +268,7 @@ export const EmptyHome = memo(function EmptyHome({
   } else {
     body = (
       <div className="mx-auto flex w-full max-w-[840px] flex-col items-center px-6 text-center select-none">
-        <MiraLogo className="mb-3 size-8 shrink-0" />
+        <HomeFigure />
         <h1 className="text-[19px] font-medium leading-7 tracking-[-0.018em] text-[var(--fg)]">
           {t("stream.emptyTitle")}
         </h1>

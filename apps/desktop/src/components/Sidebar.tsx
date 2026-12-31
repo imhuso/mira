@@ -1,4 +1,5 @@
 import { comparePinnedOrder, secretaryAttentionCount } from "@mira/ui-api";
+import { useSkinBackground } from "./skin/use-skin-background.ts";
 import {
   ArrowDownAZ,
   ArrowUpDown,
@@ -1466,14 +1467,16 @@ export const Sidebar = memo(function Sidebar({
   const compact = useLayoutMode() === "compact";
   const coarse = useIsCoarsePointer();
   const hiddenCollapsed = collapsed && !compact;
+  const background = useSkinBackground("sidebar.background");
 
   return (
     <aside
-      style={{ width: compact ? "100%" : collapsed ? 0 : width }}
+      style={{ ...background, width: compact ? "100%" : collapsed ? 0 : width }}
       aria-hidden={hiddenCollapsed || undefined}
       inert={hiddenCollapsed || undefined}
       className={cn(
         "flex h-full shrink-0 flex-col overflow-hidden bg-[var(--bg-sidebar)] select-none",
+        background && "skin-background",
         isDragging
           ? "transition-opacity duration-[120ms]"
           : "transition-[width,opacity] duration-[180ms] ease-[cubic-bezier(0.2,0,0,1)]",

@@ -107,6 +107,7 @@ const KNOWN_BUILTIN_IDS = new Set([
   "github-issues",
   "ecosystem-discovery",
   "word-completion",
+  "skins-local",
 ]);
 
 export type PluginTranslateFn = TFunction;

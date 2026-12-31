@@ -35,6 +35,7 @@ import {
 import { registerCoreSettingsBridge } from "./settings-store.ts";
 import { createCoreSettingsSync } from "./core-settings-sync.ts";
 import { setContentRenderCoreClientGetter } from "./content-render-store.ts";
+import { setSkinCoreClientGetter } from "./skin-store.ts";
 import { setKeybindingsCoreClientGetter } from "./keybindings-store.ts";
 import { setPluginAppsCoreClientGetter } from "./plugin-apps-store.ts";
 import { setToolMetadataCoreClientGetter } from "./tool-metadata-store.ts";
@@ -182,6 +183,7 @@ setPerfCoreClientGetter(() => client);
 setDebugLogCoreClientGetter(() => client);
 setPluginAppsCoreClientGetter(() => client);
 setContentRenderCoreClientGetter(() => client);
+setSkinCoreClientGetter(() => client);
 setToolMetadataCoreClientGetter(() => client);
 setKeybindingsCoreClientGetter(() => client);
 let connectInFlight: Promise<void> | null = null;

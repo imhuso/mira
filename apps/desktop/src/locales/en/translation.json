@@ -2989,7 +2989,8 @@
       "themeDark": "Dark",
       "themeLight": "Light",
       "colorThemeLabel": "Color Theme",
-      "colorThemeHint": "Choose a built-in palette, finely calibrated for both light and dark modes.",
+      "colorThemeUnavailable": "Skin unavailable",
+      "colorThemeHint": "Choose a built-in palette, or a skin provided by a plugin.",
       "themes": {
         "graphite": {
           "label": "Graphite",

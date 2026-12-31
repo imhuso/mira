@@ -68,7 +68,7 @@ import {
   getSessionAgentName,
   resolveParentSessionTitle,
 } from "../lib/session-switcher-search.ts";
-import { DESKTOP_THEME_PRESETS } from "../lib/themes.ts";
+import { useThemeChoices } from "./skin/use-theme-choices.ts";
 import { Dialog } from "./ui/dialog.tsx";
 import { openHostingFlow, useAllowedHostingModes } from "./hosting/entry/hosting-entry-store.ts";
 import {
@@ -218,6 +218,7 @@ export function CommandPalette({
 
   const theme = useSettingsStore((s) => s.theme);
   const colorTheme = useSettingsStore((s) => s.colorTheme);
+  const themeChoices = useThemeChoices();
   const fontFamily = useSettingsStore((s) => s.fontFamily);
   const sidebarCollapsed = useSettingsStore((s) => s.sidebarCollapsed);
   const streamDetailed = useSessionDetailed(activeSessionId ?? "");
@@ -1463,7 +1464,7 @@ export function CommandPalette({
                 heading={t("palette.groups.themes")}
                 className={GROUP_HEADING_CLASS}
               >
-                {DESKTOP_THEME_PRESETS.map((preset) => {
+                {themeChoices.map((preset) => {
                   const active = preset.id === colorTheme;
                   const sw =
                     resolveEffectiveTheme(theme) === "light"
@@ -1472,7 +1473,7 @@ export function CommandPalette({
                   return (
                     <Command.Item
                       key={preset.id}
-                      value={`theme preset 主题 配色 ${preset.id} ${t(preset.labelKey)} ${t(preset.descKey)}`}
+                      value={`theme preset 主题 配色 ${preset.id} ${preset.label} ${preset.description}`}
                       onSelect={() =>
                         closeAndRun(() =>
                           updateSettings({ colorTheme: preset.id }),
@@ -1485,9 +1486,9 @@ export function CommandPalette({
                           className="size-4 shrink-0 text-[var(--fg-muted)]"
                           strokeWidth={1.5}
                         />
-                        <span className="truncate">{t(preset.labelKey)}</span>
+                        <span className="truncate">{preset.label}</span>
                         <span className="truncate text-[12px] font-normal text-[var(--fg-subtle)]">
-                          {t(preset.descKey)}
+                          {preset.description}
                         </span>
                       </span>
                       <span className="flex shrink-0 items-center gap-2">

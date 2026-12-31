@@ -2989,7 +2989,8 @@
       "themeDark": "深色",
       "themeLight": "浅色",
       "colorThemeLabel": "主题配色",
-      "colorThemeHint": "选择内置色彩风格，每套主题均针对浅色与深色模式精细调校。",
+      "colorThemeUnavailable": "皮肤不可用",
+      "colorThemeHint": "选择内置配色，或插件提供的皮肤。",
       "themes": {
         "graphite": {
           "label": "石墨",

@@ -1,0 +1,78 @@
+import { createKernel } from "@mira/kernel";
+import { UI_SKIN_CONTRIBUTION_POINT, type SkinContribution } from "@mira/ui-api";
+import { describe, expect, it, vi } from "vitest";
+import { isCommandAllowedForCaller } from "../src/devices/remote-scopes.ts";
+import { parseSkinManifest, SkinService } from "../src/skin-service.ts";
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const base = { schema: 1, id: "test.forest", name: "Forest", extends: "sage" };
+const background = (image: string) => ({
+  ...base,
+  slots: { "window.background": { light: image } },
+});
+
+describe("skins over a remote connection", () => {
+  it("can be read but not created or reloaded by a paired device", () => {
+    const caller = { kind: "remote-chat", deviceId: "d1", scopes: "operate" } as const;
+    const allowed = (command: string) => isCommandAllowedForCaller(command, caller, "operate");
+    expect(["theme.list", "theme.asset"].map(allowed)).toEqual([true, true]);
+    expect(["skin.create", "skin.reload"].map(allowed)).toEqual([false, false]);
+  });
+});
+
+describe("skin manifest", () => {
+  it.each([
+    ["an ID without a namespace", { ...base, id: "nord" }],
+    ["an unknown base theme", { ...base, extends: "test.other" }],
+    ["an unknown field", { ...base, css: "body{}" }],
+    ["a status color", { ...base, colors: { light: { danger: "#00ff00" } } }],
+    ["CSS in a color", { ...base, colors: { light: { brand: "url(https://x.test)" } } }],
+    ["unreadable text", { ...base, colors: { light: { fg: "#eeeeee", bg: "#ffffff" } } }],
+    ["a text color without its background", { ...base, colors: { light: { fg: "#000000" } } }],
+    ["a parent path", background("../secret.png")],
+    ["an absolute path", background("/etc/secret.png")],
+    ["a remote image", background("https://x.test/a.png")],
+    ["an SVG", background("a.svg")],
+  ])("rejects %s", (_name, manifest) => {
+    expect(() => parseSkinManifest(manifest)).toThrow(/Invalid skin/);
+  });
+});
+
+describe("SkinService", () => {
+  const add = (
+    kernel: ReturnType<typeof createKernel>,
+    manifest: unknown,
+    bytes: Uint8Array = PNG,
+  ) =>
+    kernel.contributions.add<SkinContribution>(
+      UI_SKIN_CONTRIBUTION_POINT,
+      { manifest, readAsset: () => bytes },
+      "test",
+    );
+
+  it("skips an invalid skin, keeps the others and follows removal", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const kernel = createKernel();
+    const service = new SkinService(kernel);
+    add(kernel, { ...base, id: "bad" });
+    const remove = add(kernel, base);
+    expect(service.list().map((s) => s.manifest.id)).toEqual(["test.forest"]);
+    expect(service.has("test.forest")).toBe(true);
+    remove();
+    expect(service.has("test.forest")).toBe(false);
+    expect(service.has("nord")).toBe(true);
+    warn.mockRestore();
+  });
+
+  it("serves only declared files that really are images", async () => {
+    const kernel = createKernel();
+    const service = new SkinService(kernel);
+    add(kernel, background("a.png"));
+    add(kernel, { ...background("a.png"), id: "test.fake" }, new TextEncoder().encode("<html>"));
+    add(kernel, { ...background("a.png"), id: "test.big" }, new Uint8Array(4 * 1024 * 1024 + 1));
+    expect((await service.asset("test.forest", "a.png")).dataUrl).toMatch(/^data:image\/png;base64,/);
+    await expect(service.asset("test.forest", "b.png")).rejects.toThrow(/not found/);
+    await expect(service.asset("test.fake", "a.png")).rejects.toThrow(/not a PNG/);
+    await expect(service.asset("test.big", "a.png")).rejects.toThrow(/larger than/);
+  });
+});

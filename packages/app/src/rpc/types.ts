@@ -37,6 +37,7 @@ import type { DaemonService } from "../daemon/daemon-service.ts";
 import type { UpdateService } from "../update/update-service.ts";
 import type { DeviceService } from "../devices/device-service.ts";
 import type { ComposerCompletionService } from "../composer-completion-service.ts";
+import type { SkinService } from "../skin-service.ts";
 import type { PromptHistoryService } from "../prompt-history-service.ts";
 import type { RemoteControlService } from "../remote-control/remote-control-service.ts";
 import type { SecretaryService } from "../secretary/secretary-service.ts";
@@ -179,6 +180,7 @@ export interface RpcContext {
   readonly keybindings: KeybindingRegistry;
   readonly promptHistory: PromptHistoryService;
   readonly composerCompletion: ComposerCompletionService;
+  readonly skins: SkinService;
   readonly slashCommands: SlashCommandRegistry;
   readonly unattended: UnattendedService;
   readonly pluginWatcher: PluginUpdateWatcher;

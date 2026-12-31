@@ -1583,6 +1583,103 @@ svg g.status-arc-spin {
   contain: layout style;
 }
 
+/* Skins. The background color always covers part of the image, so text stays readable. */
+/* Pushed pages of narrow layouts stay opaque against each other, so each paints the skin itself. */
+.skin-background,
+.skin-background .ui-nav-page {
+  --skin-image: var(--skin-dark);
+  --skin-cover: color-mix(in srgb, var(--bg) var(--skin-dim), transparent);
+  background-image: linear-gradient(var(--skin-cover), var(--skin-cover)), var(--skin-image);
+  background-position: center;
+  background-repeat: no-repeat, var(--skin-repeat);
+  background-size: 100% 100%, var(--skin-size);
+}
+
+aside.skin-background {
+  --skin-cover: color-mix(in srgb, var(--bg-sidebar) var(--skin-dim), transparent);
+}
+
+html.light .skin-background,
+html.light .skin-background .ui-nav-page {
+  --skin-image: var(--skin-light);
+}
+
+.skin-background .skin-through {
+  background-color: transparent;
+}
+
+@media (max-height: 700px) {
+  .skin-home-figure {
+    zoom: 0.5;
+  }
+}
+
+.skin-character {
+  transition: transform 120ms ease-out;
+}
+
+.skin-character:hover {
+  transform: translateY(-2px);
+}
+
+.skin-motion {
+  transform-origin: 50% 100%;
+}
+
+.skin-motion[data-motion="squash"] {
+  animation: skin-squash 260ms ease-out;
+}
+
+.skin-motion[data-motion="hop"] {
+  animation: skin-hop 320ms ease-out;
+}
+
+.skin-motion[data-motion="cheer"] {
+  animation: skin-hop 320ms ease-out 2;
+}
+
+@keyframes skin-squash {
+  40% {
+    transform: scale(1.08, 0.9);
+  }
+  70% {
+    transform: scale(0.97, 1.03);
+  }
+}
+
+@keyframes skin-hop {
+  45% {
+    transform: translateY(-6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skin-character,
+  .skin-character:hover {
+    transform: none;
+    transition: none;
+  }
+
+  .skin-motion {
+    animation: none !important;
+  }
+}
+
+@keyframes skin-figure {
+  from {
+    background-position: 0% 0;
+  }
+  to {
+    background-position: 100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skin-figure {
+    animation: none !important;
+  }
+}
+
 .mira-thread-gutter {
   padding-inline: 16px;
 }

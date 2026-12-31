@@ -18,6 +18,7 @@
     "plugins/issue-local/test/**/*.ts",
     "plugins/memory-file/test/**/*.ts",
     "plugins/privacy-rules/test/**/*.ts",
+    "plugins/skins-local/test/**/*.ts",
     "plugins/web-search/test/**/*.ts",
     "plugins/word-completion/test/**/*.ts"
   ],

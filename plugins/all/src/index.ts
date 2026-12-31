@@ -7,6 +7,7 @@ import { modelsCustomPlugin } from "@mira/plugin-models-custom";
 import { modelsPiPlugin } from "@mira/plugin-models-pi";
 import { privacyModelPlugin } from "@mira/plugin-privacy-model";
 import { privacyRulesPlugin } from "@mira/plugin-privacy-rules";
+import { skinsLocalPlugin } from "@mira/plugin-skins-local";
 import { taskFlowPlugin } from "@mira/plugin-task-flow";
 import { ecosystemDiscoveryPlugin } from "@mira/plugin-ecosystem-discovery";
 import { webSearchPlugin } from "@mira/plugin-web-search";
@@ -30,6 +31,7 @@ export const builtinPlugins: readonly PluginManifest[] = [
   issueBoardPlugin,
   taskFlowPlugin,
   wordCompletionPlugin,
+  skinsLocalPlugin,
 ];
 
 export { runPrivacyModelWorker } from "@mira/plugin-privacy-model";

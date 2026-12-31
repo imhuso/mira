@@ -2,12 +2,12 @@ import { Check, ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
 import {
-  DESKTOP_THEME_PRESETS,
   type ColorThemeId,
-  type DesktopThemePreset,
   type ThemeMode,
 } from "../../lib/themes.ts";
+import { useThemeChoices, type ThemeChoice } from "../skin/use-theme-choices.ts";
 import { resolveEffectiveTheme } from "../../store/settings-store.ts";
+import { useSkinStore } from "../../store/skin-store.ts";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
 
 export interface ThemePresetGridProps {
@@ -20,7 +20,7 @@ function MiniThemeChip({
   preset,
   effectiveMode,
 }: {
-  readonly preset: DesktopThemePreset;
+  readonly preset: ThemeChoice;
   readonly effectiveMode: "light" | "dark";
 }) {
   const sw = effectiveMode === "light" ? preset.light : preset.dark;
@@ -52,7 +52,7 @@ function MiniWindowPreview({
   preset,
   effectiveMode,
 }: {
-  readonly preset: DesktopThemePreset;
+  readonly preset: ThemeChoice;
   readonly effectiveMode: "light" | "dark";
 }) {
   const sw = effectiveMode === "light" ? preset.light : preset.dark;
@@ -133,15 +133,16 @@ export function ThemePresetGrid({
   onChange,
 }: ThemePresetGridProps) {
   const { t } = useTranslation();
+  const choices = useThemeChoices();
   const effectiveMode = resolveEffectiveTheme(mode);
 
   return (
     <div
       role="radiogroup"
       aria-label={t("settings.general.colorThemeLabel")}
-      className="grid grid-cols-3 gap-2"
+      className="grid max-h-[min(420px,60vh)] grid-cols-3 gap-2 overflow-y-auto"
     >
-      {DESKTOP_THEME_PRESETS.map((preset) => {
+      {choices.map((preset) => {
         const active = preset.id === value;
         return (
           <button
@@ -161,10 +162,10 @@ export function ThemePresetGrid({
             <div className="flex min-w-0 items-center justify-between gap-1 px-0.5">
               <div className="min-w-0">
                 <div className="truncate text-[12px] font-medium leading-4 text-[var(--fg)]">
-                  {t(preset.labelKey)}
+                  {preset.label}
                 </div>
                 <div className="truncate text-[10.5px] leading-3.5 text-[var(--fg-subtle)]">
-                  {t(preset.descKey)}
+                  {preset.description}
                 </div>
               </div>
               <span
@@ -187,9 +188,9 @@ export function ThemePresetGrid({
 }
 
 /**
- * Compact settings-row trigger + floating 3×3 theme preview popover.
+ * Compact settings-row trigger + floating theme preview popover.
  * Keeps Settings → General concise while preserving instant visual preview
- * across all built-in dual-mode color themes.
+ * across the built-in color themes and available skins.
  */
 export function ThemePresetPicker({
   value,
@@ -197,10 +198,14 @@ export function ThemePresetPicker({
   onChange,
 }: ThemePresetGridProps) {
   const { t } = useTranslation();
+  const choices = useThemeChoices();
   const effectiveMode = resolveEffectiveTheme(mode);
-  const activePreset =
-    DESKTOP_THEME_PRESETS.find((p) => p.id === value) ??
-    DESKTOP_THEME_PRESETS[0]!;
+  const skinsLoaded = useSkinStore((s) => s.loaded);
+  const selected = choices.find((p) => p.id === value);
+  // A selected skin that is gone shows the default colors; say so instead of naming them.
+  const activePreset = selected ?? choices[0]!;
+  const label =
+    !selected && skinsLoaded ? t("settings.general.colorThemeUnavailable") : activePreset.label;
 
   return (
     <Popover>
@@ -215,9 +220,7 @@ export function ThemePresetPicker({
               preset={activePreset}
               effectiveMode={effectiveMode}
             />
-            <span className="truncate font-medium">
-              {t(activePreset.labelKey)}
-            </span>
+            <span className="truncate font-medium">{label}</span>
           </span>
           <ChevronDown
             className="size-3.5 shrink-0 text-[var(--fg-subtle)] transition-transform duration-[120ms] group-data-[state=open]:rotate-180"
