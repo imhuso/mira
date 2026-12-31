@@ -388,4 +388,90 @@ describe("MCP OAuth Mira client identity", () => {
     });
     expect(bearerEntry?.config).not.toHaveProperty("oauth");
   });
+
+  it("locks refreshes per server so a stalled server does not block another server while serializing same-server refreshes", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-mcp-lock-"));
+    tempDirs.push(tmpDir);
+    const store = new PiMcpCredentialStore(tmpDir);
+    const serverAUrl = "https://a.example.com/mcp";
+    const serverBUrl = "https://b.example.com/mcp";
+    const serverA = store.forServer("server-a", serverAUrl);
+    const serverB = store.forServer("server-b", serverBUrl);
+
+    const events: string[] = [];
+    let releaseA1!: () => void;
+    let markA1Started!: () => void;
+    const a1Started = new Promise<void>((resolve) => {
+      markA1Started = resolve;
+    });
+    const a1Gate = new Promise<void>((resolve) => {
+      releaseA1 = resolve;
+    });
+    let a1Finished = false;
+
+    const refreshA1 = serverA.withRefreshLock(async () => {
+      events.push("a1:start");
+      markA1Started();
+      await a1Gate;
+      await serverA.save({
+        serverUrl: serverAUrl,
+        tokens: { access_token: "token-a1", token_type: "Bearer" },
+      });
+      a1Finished = true;
+      events.push("a1:end");
+    });
+
+    await a1Started;
+
+    // A second refresh on server A must wait for a1 to finish.
+    const refreshA2 = serverA.withRefreshLock(async () => {
+      events.push("a2:start");
+      expect(a1Finished).toBe(true);
+      await serverA.save({
+        serverUrl: serverAUrl,
+        tokens: { access_token: "token-a2", token_type: "Bearer" },
+      });
+      events.push("a2:end");
+    });
+
+    // Server B must complete while server A's first refresh is still blocked.
+    const refreshB = serverB.withRefreshLock(async () => {
+      events.push("b:start");
+      await serverB.save({
+        serverUrl: serverBUrl,
+        tokens: { access_token: "token-b", token_type: "Bearer" },
+      });
+      events.push("b:end");
+    });
+
+    let bTimeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        refreshB,
+        new Promise<never>((_, reject) => {
+          bTimeout = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  "server B refresh was blocked by server A's in-flight refresh",
+                ),
+              ),
+            1_000,
+          );
+        }),
+      ]);
+      expect(a1Finished).toBe(false);
+      expect(events).not.toContain("a2:start");
+    } finally {
+      if (bTimeout) clearTimeout(bTimeout);
+      releaseA1();
+    }
+
+    await Promise.all([refreshA1, refreshA2]);
+
+    expect(events.indexOf("b:end")).toBeLessThan(events.indexOf("a1:end"));
+    expect(events.indexOf("a1:end")).toBeLessThan(events.indexOf("a2:start"));
+    expect(store.tokens("server-a", serverAUrl)?.access_token).toBe("token-a2");
+    expect(store.tokens("server-b", serverBUrl)?.access_token).toBe("token-b");
+  });
 });

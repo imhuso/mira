@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -313,7 +313,7 @@ function registerPackagedProtocol(): void {
   const distRoot = resolveDesktopDistDir();
   const realDistRoot = fs.existsSync(distRoot) ? fs.realpathSync(distRoot) : distRoot;
 
-  protocol.handle(PACKAGED_SCHEME, (request) => {
+  protocol.handle(PACKAGED_SCHEME, async (request) => {
     if (legacySeedActive) {
       try {
         const parsed = new URL(request.url);
@@ -344,7 +344,12 @@ function registerPackagedProtocol(): void {
     }
 
     const contentType = MIME_TYPES[resolved.ext] ?? "application/octet-stream";
-    const data = fs.readFileSync(resolved.filePath);
+    let data: Buffer<ArrayBuffer>;
+    try {
+      data = await fs.promises.readFile(resolved.filePath);
+    } catch {
+      return new Response("Not Found", { status: 404 });
+    }
     const headers: Record<string, string> = {
       "content-type": contentType,
       "cache-control":
@@ -837,20 +842,42 @@ function spawnDetached(command: string, args: readonly string[]): void {
   });
 }
 
+function convertBinaryPlistToXml(buf: Buffer): Promise<string> {
+  return new Promise((resolve) => {
+    const child = execFile(
+      "/usr/bin/plutil",
+      ["-convert", "xml1", "-o", "-", "-"],
+      { timeout: 1_000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8" },
+      (err, stdout) => {
+        if (err || typeof stdout !== "string") {
+          resolve("");
+          return;
+        }
+        resolve(stdout);
+      },
+    );
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(buf);
+  });
+}
+
 async function readClipboardFiles(): Promise<string[]> {
   if (process.platform !== "darwin") {
     return [];
   }
   const paths: string[] = [];
   const seen = new Set<string>();
-  const addIfExists = (candidate: string) => {
+  const addIfExists = async (candidate: string) => {
     const trimmed = candidate.trim();
     if (!trimmed || seen.has(trimmed)) {
       return;
     }
-    if (fs.existsSync(trimmed)) {
+    try {
+      await fs.promises.access(trimmed);
       seen.add(trimmed);
       paths.push(trimmed);
+    } catch {
+      // Ignore missing/inaccessible paths.
     }
   };
 
@@ -868,19 +895,13 @@ async function readClipboardFiles(): Promise<string[]> {
           const buf = Buffer.from(await (blob as Blob).arrayBuffer());
           let xml = "";
           if (buf.subarray(0, 6).toString("ascii") === "bplist") {
-            const converted = spawnSync("/usr/bin/plutil", ["-convert", "xml1", "-o", "-", "-"], {
-              input: buf,
-              timeout: 1_000,
-            });
-            if (converted.status === 0 && converted.stdout) {
-              xml = converted.stdout.toString("utf8");
-            }
+            xml = await convertBinaryPlistToXml(buf);
           } else {
             xml = buf.toString("utf8");
           }
           if (xml) {
             for (const p of parsePlistFilePaths(xml)) {
-              addIfExists(p);
+              await addIfExists(p);
             }
           }
         }
@@ -902,7 +923,7 @@ async function readClipboardFiles(): Promise<string[]> {
                 if (!line.trim() || line.trim().startsWith("#")) continue;
                 const parsed = parseFileUrlToPath(line);
                 if (parsed) {
-                  addIfExists(parsed);
+                  await addIfExists(parsed);
                 }
               }
             }
@@ -989,13 +1010,13 @@ function sendNativeNotification(req: NativeNotificationRequest): boolean {
   return false;
 }
 
-function classifyDroppedPaths(rawPaths: readonly string[]): ClassifiedPaths {
+async function classifyDroppedPaths(rawPaths: readonly string[]): Promise<ClassifiedPaths> {
   const directories: string[] = [];
   const files: string[] = [];
   for (const raw of rawPaths) {
     if (typeof raw !== "string") continue;
     try {
-      const st = fs.statSync(raw);
+      const st = await fs.promises.stat(raw);
       if (st.isDirectory()) {
         directories.push(raw);
       } else if (st.isFile()) {
@@ -1008,12 +1029,12 @@ function classifyDroppedPaths(rawPaths: readonly string[]): ClassifiedPaths {
   return { directories, files };
 }
 
-function filterDirectories(rawPaths: readonly string[]): string[] {
+async function filterDirectories(rawPaths: readonly string[]): Promise<string[]> {
   const out: string[] = [];
   for (const raw of rawPaths) {
     if (typeof raw !== "string") continue;
     try {
-      if (fs.statSync(raw).isDirectory()) {
+      if ((await fs.promises.stat(raw)).isDirectory()) {
         out.push(raw);
       }
     } catch {
@@ -1264,10 +1285,10 @@ function registerIpcHandlers(): void {
           return await readClipboardFiles();
 
         case "classify_dropped_paths":
-          return classifyDroppedPaths(ensureStringArray(args.paths));
+          return await classifyDroppedPaths(ensureStringArray(args.paths));
 
         case "filter_directories":
-          return filterDirectories(ensureStringArray(args.paths));
+          return await filterDirectories(ensureStringArray(args.paths));
 
         case "reveal_path": {
           const rawPath = typeof args.path === "string" ? args.path : "";

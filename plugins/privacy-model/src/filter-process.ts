@@ -14,6 +14,16 @@ interface Pending {
   readonly text: Buffer;
   readonly resolve: (spans: readonly ModelSpan[]) => void;
   readonly reject: (err: Error) => void;
+  aborted: boolean;
+  cleanup?: () => void;
+}
+
+function abortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) return reason;
+  const err = new Error(typeof reason === "string" ? reason : "The operation was aborted.");
+  err.name = "AbortError";
+  return err;
 }
 
 interface Running {
@@ -42,7 +52,7 @@ export class FilterProcess {
     const spans: ModelSpan[] = [];
     for (const { start, end } of pieces(text)) {
       signal?.throwIfAborted();
-      for (const span of await this.ask(text.slice(start, end))) {
+      for (const span of await this.ask(text.slice(start, end), signal)) {
         spans.push({ ...span, start: span.start + start, end: span.end + start });
       }
     }
@@ -55,19 +65,40 @@ export class FilterProcess {
     this.running = undefined;
     const { queue } = this;
     this.queue = [];
-    for (const pending of queue) pending.reject(new Error(reason));
+    for (const pending of queue) {
+      pending.cleanup?.();
+      if (!pending.aborted) pending.reject(new Error(reason));
+    }
   }
 
-  private ask(piece: string): Promise<readonly ModelSpan[]> {
+  private ask(piece: string, signal?: AbortSignal): Promise<readonly ModelSpan[]> {
+    if (signal?.aborted) {
+      return Promise.reject(abortError(signal));
+    }
     const running = (this.running ??= this.start());
     const text = Buffer.from(piece, "utf8");
     const header = Buffer.alloc(8);
     header.writeUInt32LE(1, 0);
     header.writeUInt32LE(text.length, 4);
     return new Promise((resolve, reject) => {
-      this.queue.push({ text, resolve, reject });
+      const pending: Pending = { text, resolve, reject, aborted: false };
+      if (signal) {
+        const onAbort = () => {
+          if (pending.aborted) return;
+          pending.aborted = true;
+          pending.cleanup = undefined;
+          reject(abortError(signal));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        pending.cleanup = () => signal.removeEventListener("abort", onAbort);
+      }
+      this.queue.push(pending);
       if (this.queue.length === 1) this.arm(running);
-      running.child.stdin!.write(Buffer.concat([header, text]));
+      try {
+        running.child.stdin!.write(Buffer.concat([header, text]));
+      } catch (err) {
+        this.stop(err instanceof Error ? err.message : String(err));
+      }
     });
   }
 
@@ -81,6 +112,7 @@ export class FilterProcess {
     }
     const limit = running.loaded ? REPLY_TIMEOUT_MS : LOAD_TIMEOUT_MS;
     this.timer = setTimeout(() => this.stop("model did not answer in time"), limit);
+    this.timer.unref();
   }
 
   private start(): Running {
@@ -108,8 +140,14 @@ export class FilterProcess {
     if (!running.loaded) {
       const newline = running.received.indexOf(10);
       if (newline < 0) return;
-      const hello = JSON.parse(running.received.toString("utf8", 0, newline)) as { error?: string };
-      if (hello.error) {
+      let hello: { error?: string };
+      try {
+        hello = JSON.parse(running.received.toString("utf8", 0, newline)) as { error?: string };
+      } catch {
+        this.stop("model returned invalid handshake");
+        return;
+      }
+      if (hello?.error) {
         this.stop(hello.error);
         return;
       }
@@ -122,7 +160,9 @@ export class FilterProcess {
       if (!reply) return;
       running.received = running.received.subarray(reply.size);
       const pending = this.queue.shift()!;
+      pending.cleanup?.();
       this.arm(running);
+      if (pending.aborted) continue;
       if (reply.error !== undefined) pending.reject(new Error(reply.error));
       else pending.resolve(reply.spans);
     }

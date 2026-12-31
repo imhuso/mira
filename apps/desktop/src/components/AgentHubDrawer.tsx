@@ -51,7 +51,6 @@ import {
   isAgentStalled,
   isDismissibleFailedAgent,
   isUserAttention,
-  useAgentAttentionMap,
   useAgentHubStore,
   type AgentHubFilter,
   type AgentRecordView,
@@ -130,7 +129,31 @@ const EMPTY_AGENTS: readonly AgentRecordView[] = [];
 const EMPTY_ALERTS: readonly import("../store/agent-hub-store.ts").TeamAlertView[] = [];
 const EMPTY_RUNS: readonly TeamRunView[] = [];
 const EMPTY_ACTIVITY: Readonly<Record<string, import("../store/agent-hub-store.ts").AgentActivityEntry>> = {};
-
+const EMPTY_AGENT_BY_CHILD: Readonly<Record<string, AgentRecordView>> = {};
+const EMPTY_ROLE_LABELS: Readonly<
+  Record<
+    string,
+    {
+      readonly name: string;
+      readonly label?: string;
+      readonly labels?: Readonly<Record<string, string>>;
+    }
+  >
+> = {};
+const EMPTY_BATCH_BY_SESSION: Readonly<
+  Record<string, import("../store/agent-hub-store.ts").TeamBatchInfoView>
+> = {};
+const EMPTY_PLAN_BY_SESSION: ReturnType<
+  typeof useAgentHubStore.getState
+>["planBySession"] = {};
+const EMPTY_ATTENTION_MAP: ReadonlyMap<
+  string,
+  import("@mira/ui-api").AgentAttention
+> = new Map();
+const EMPTY_SESSIONS_BY_ID: Readonly<
+  Record<string, import("../store/session-store.ts").SessionSummary>
+> = {};
+const EMPTY_SESSION_TITLES: Readonly<Record<string, string>> = {};
 const EMPTY_APPROVALS: Readonly<Record<string, readonly ApprovalItem[]>> = {};
 
 const AVATAR_COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c6)"] as const;
@@ -175,19 +198,29 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
   const setFilter = useAgentHubStore((s) => s.setHubFilter);
   const requestedScope = useAgentHubStore((s) => s.hubScope);
   const setHubScope = useAgentHubStore((s) => s.setHubScope);
-  const globalAttentionCount = useAgentHubStore((s) => s.attentionAgentsCount);
-  const agentByChildSession = useAgentHubStore((s) => s.agentByChildSession);
+  const globalAttentionCount = useAgentHubStore((s) =>
+    s.hubOpen ? s.attentionAgentsCount : 0,
+  );
+  const agentByChildSession = useAgentHubStore((s) =>
+    s.hubOpen ? s.agentByChildSession : EMPTY_AGENT_BY_CHILD,
+  );
   const agents = useAgentHubStore((s) => (s.hubOpen ? s.agents : EMPTY_AGENTS));
   const activityByAgentId = useAgentHubStore((s) =>
     s.hubOpen ? s.activityByAgentId : EMPTY_ACTIVITY,
   );
   const alerts = useAgentHubStore((s) => (s.hubOpen ? s.alerts : EMPTY_ALERTS));
   const teamRuns = useAgentHubStore((s) => (s.hubOpen ? s.teamRuns : EMPTY_RUNS));
-  const roleLabels = useAgentHubStore((s) => s.roleLabels);
-  const batchBySession = useAgentHubStore((s) => s.batchBySession);
-  const planBySession = useAgentHubStore((s) => s.planBySession);
+  const roleLabels = useAgentHubStore((s) =>
+    s.hubOpen ? s.roleLabels : EMPTY_ROLE_LABELS,
+  );
+  const batchBySession = useAgentHubStore((s) =>
+    s.hubOpen ? s.batchBySession : EMPTY_BATCH_BY_SESSION,
+  );
+  const planBySession = useAgentHubStore((s) =>
+    s.hubOpen ? s.planBySession : EMPTY_PLAN_BY_SESSION,
+  );
   const shortcut = useKeybindingsStore((s) => s.bindings.agentHub);
-  const loading = useAgentHubStore((s) => s.loading);
+  const loading = useAgentHubStore((s) => (s.hubOpen ? s.loading : false));
   const refreshAll = useAgentHubStore((s) => s.refreshAll);
   const sendMessage = useAgentHubStore((s) => s.sendMessage);
   const spawnFollowUpAgent = useAgentHubStore((s) => s.spawnFollowUpAgent);
@@ -198,7 +231,9 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
   const killAgent = useAgentHubStore((s) => s.killAgent);
   const redispatchAgent = useAgentHubStore((s) => s.redispatchAgent);
   const tellLeadAgent = useAgentHubStore((s) => s.tellLeadAgent);
-  const attentionById = useAgentAttentionMap();
+  const attentionById = useAgentHubStore((s) =>
+    s.hubOpen ? s.attentionByAgentId : EMPTY_ATTENTION_MAP,
+  );
   const applyIsolation = useAgentHubStore((s) => s.applyIsolation);
   const discardIsolation = useAgentHubStore((s) => s.discardIsolation);
   const passGate = useAgentHubStore((s) => s.passGate);
@@ -206,9 +241,15 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
   const abortTeamRun = useAgentHubStore((s) => s.abortTeamRun);
   const startTeamRun = useAgentHubStore((s) => s.startTeamRun);
 
-  const sessionsById = useSessionStore((s) => s.sessionsById);
-  const sessionTitles = useSessionStore((s) => s.sessionTitles);
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const sessionsById = useSessionStore((s) =>
+    hubOpen ? s.sessionsById : EMPTY_SESSIONS_BY_ID,
+  );
+  const sessionTitles = useSessionStore((s) =>
+    hubOpen ? s.sessionTitles : EMPTY_SESSION_TITLES,
+  );
+  const activeSessionId = useSessionStore((s) =>
+    hubOpen ? s.activeSessionId : null,
+  );
   const selectSession = useSessionStore((s) => s.selectSession);
   const layoutMode = useLayoutMode();
   const compact = layoutMode === "compact";
@@ -216,7 +257,7 @@ export const AgentHubDrawer = memo(function AgentHubDrawer() {
   const approvalsBySession = useSessionStore((s) =>
     hubOpen ? s.approvalsBySession : EMPTY_APPROVALS,
   );
-  const storeCwd = useSessionStore((s) => s.cwd);
+  const storeCwd = useSessionStore((s) => (hubOpen ? s.cwd : ""));
   const activeProject = useEffectiveActiveProject();
 
   const effectiveCwd =

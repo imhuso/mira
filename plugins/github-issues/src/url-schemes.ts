@@ -17,6 +17,18 @@ export interface GithubUrlSchemeDeps {
   readonly fetchImpl: typeof fetch;
 }
 
+function isValidGithubSegment(segment: string): boolean {
+  if (
+    !segment ||
+    segment === "." ||
+    segment === ".." ||
+    segment.startsWith("-")
+  ) {
+    return false;
+  }
+  return /^[A-Za-z0-9_.-]+$/.test(segment);
+}
+
 function parseRepoAndNumber(
   rest: string,
   resolveRepoForCwd: GithubUrlSchemeDeps["resolveRepoForCwd"],
@@ -32,11 +44,16 @@ function parseRepoAndNumber(
   const explicitMatch =
     /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(\d+)(?:\/(.*))?$/.exec(cleaned);
   if (explicitMatch) {
+    const owner = explicitMatch[1]!;
+    const repo = explicitMatch[2]!;
+    if (!isValidGithubSegment(owner) || !isValidGithubSegment(repo)) {
+      return null;
+    }
     const num = Number.parseInt(explicitMatch[3]!, 10);
     if (!Number.isSafeInteger(num) || num <= 0) return null;
     return {
-      owner: explicitMatch[1]!,
-      repo: explicitMatch[2]!,
+      owner,
+      repo,
       number: num,
       subPath: (explicitMatch[4] ?? "").trim().toLowerCase(),
     };

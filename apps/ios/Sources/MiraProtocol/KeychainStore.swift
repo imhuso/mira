@@ -31,19 +31,23 @@ public struct PairedCoreProfile: Codable, Sendable, Equatable, Identifiable {
         self.lastConnectedAt = lastConnectedAt
     }
 
-    public var wsURL: URL {
+    /// A stored host that cannot form a URL falls back to loopback instead of crashing.
+    private func makeURL(scheme: String, suffix: String) -> URL {
         let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
-        return URL(string: "ws://\(formattedHost):\(port)/ws")!
+        return URL(string: "\(scheme)://\(formattedHost):\(port)\(suffix)")
+            ?? URL(string: "\(scheme)://127.0.0.1\(suffix)")!
+    }
+
+    public var wsURL: URL {
+        makeURL(scheme: "ws", suffix: "/ws")
     }
 
     public var httpBaseURL: URL {
-        let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
-        return URL(string: "http://\(formattedHost):\(port)")!
+        makeURL(scheme: "http", suffix: "")
     }
 
     public var appURL: URL {
-        let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
-        return URL(string: "http://\(formattedHost):\(port)/app/?client=ios")!
+        makeURL(scheme: "http", suffix: "/app/?client=ios")
     }
 }
 

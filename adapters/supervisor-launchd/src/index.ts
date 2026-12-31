@@ -47,6 +47,10 @@ export interface LaunchdSupervisorOptions {
   readonly runLaunchctl?: LaunchctlRunner;
   /** Optional injectable detached shell runner for unit testing. */
   readonly runDetachedShell?: DetachedShellRunner;
+  /** Optional override for bounded `launchctl bootstrap` retry attempts. */
+  readonly bootstrapAttempts?: number;
+  /** Optional override for delay (ms) between `launchctl bootstrap` retries. */
+  readonly bootstrapRetryMs?: number;
 }
 
 function escapeXml(raw: string): string {
@@ -266,6 +270,7 @@ function defaultRunDetachedShell(script: string): void {
     detached: true,
     stdio: "ignore",
   });
+  child.on("error", () => {});
   child.unref();
 }
 
@@ -288,6 +293,8 @@ export class LaunchdSupervisor implements ServiceSupervisor {
   private readonly explicitPath?: string;
   private readonly runLaunchctl: LaunchctlRunner;
   private readonly runDetachedShell: DetachedShellRunner;
+  private readonly bootstrapAttempts: number;
+  private readonly bootstrapRetryMs: number;
 
   constructor(options: LaunchdSupervisorOptions = {}) {
     const platform = options.platform ?? process.platform;
@@ -301,6 +308,28 @@ export class LaunchdSupervisor implements ServiceSupervisor {
     this.explicitPath = options.resolvedPath;
     this.runLaunchctl = options.runLaunchctl ?? defaultRunLaunchctl;
     this.runDetachedShell = options.runDetachedShell ?? defaultRunDetachedShell;
+    this.bootstrapAttempts = Math.max(
+      1,
+      Math.floor(options.bootstrapAttempts ?? BOOTSTRAP_ATTEMPTS),
+    );
+    this.bootstrapRetryMs = Math.max(
+      0,
+      Math.floor(options.bootstrapRetryMs ?? BOOTSTRAP_RETRY_MS),
+    );
+  }
+
+  private async bootstrapWithRetry(plistPath: string): Promise<LaunchctlExecResult> {
+    let lastRes: LaunchctlExecResult = { code: 1, stdout: "", stderr: "" };
+    for (let attempt = 0; attempt < this.bootstrapAttempts; attempt++) {
+      lastRes = await this.runLaunchctl(["bootstrap", this.domain, plistPath]);
+      if (lastRes.code === 0) {
+        return lastRes;
+      }
+      if (attempt + 1 < this.bootstrapAttempts && this.bootstrapRetryMs > 0) {
+        await sleep(this.bootstrapRetryMs);
+      }
+    }
+    return lastRes;
   }
 
   private get domain(): string {
@@ -380,13 +409,9 @@ export class LaunchdSupervisor implements ServiceSupervisor {
     fs.renameSync(tmpPath, this.manifestPath);
 
     if (options.start !== false) {
-      // Unload any stale definition first, then bootstrap and kickstart immediately.
+      // Unload any stale definition first, then bootstrap (with bounded retry while old process exits) and kickstart immediately.
       await this.runLaunchctl(["bootout", this.serviceTarget]);
-      const bootRes = await this.runLaunchctl([
-        "bootstrap",
-        this.domain,
-        this.manifestPath,
-      ]);
+      const bootRes = await this.bootstrapWithRetry(this.manifestPath);
       if (bootRes.code !== 0) {
         const current = await this.runLaunchctl(["print", this.serviceTarget]);
         if (current.code !== 0) {
@@ -461,16 +486,9 @@ export class LaunchdSupervisor implements ServiceSupervisor {
 
     if (options.reloadManifest) {
       await this.runLaunchctl(["bootout", this.serviceTarget]);
-      for (let attempt = 0; attempt < BOOTSTRAP_ATTEMPTS; attempt++) {
-        const res = await this.runLaunchctl([
-          "bootstrap",
-          this.domain,
-          this.manifestPath,
-        ]);
-        if (res.code === 0) {
-          return;
-        }
-        await sleep(BOOTSTRAP_RETRY_MS);
+      const bootRes = await this.bootstrapWithRetry(this.manifestPath);
+      if (bootRes.code === 0) {
+        return;
       }
     }
     const args =
@@ -543,7 +561,12 @@ ${envXml}
 `;
     fs.writeFileSync(plistPath, xml, { encoding: "utf8", mode: 0o600 });
     await this.runLaunchctl(["bootout", watchdogTarget]);
-    await this.runLaunchctl(["bootstrap", this.domain, plistPath]);
+    const bootRes = await this.bootstrapWithRetry(plistPath);
+    if (bootRes.code !== 0) {
+      throw new Error(
+        `launchctl bootstrap failed for upgrade watchdog (exit ${bootRes.code}): ${(bootRes.stderr || bootRes.stdout).trim()}`,
+      );
+    }
   }
 }
 

@@ -7270,6 +7270,8 @@ export function createGithubIssuesPlugin(
         disposers.length = 0;
         streamTextBuffer.clear();
         lastSessionStatus.clear();
+        tokenProvider = undefined;
+        githubClient.reset();
       });
 
       const page: PluginPageContribution = {
@@ -12346,12 +12348,13 @@ export function createGithubIssuesPlugin(
           return (await getEffectivePolicy(repo.slug)).deliveryTarget;
         },
         async verifyMergeGateApproval({ repo, prNumber, checkoutDir, sessionId }) {
-          const guidance = ctx.t("guard.mergeGateBlockGuidance");
+          // Hook rejection reasons are model-facing and must stay single-source English.
+          const guidance = defaultTranslate("guard.mergeGateBlockGuidance");
           if (!app.changeGate) {
             return {
               allow: false,
               ruleId: "delivery-target.auto.no-service",
-              reason: ctx.t("guard.auto.noService", { guidance }),
+              reason: defaultTranslate("guard.auto.noService", { guidance }),
             };
           }
           const headInfo = await fetchPrHeadInfo(repo, prNumber, checkoutDir);
@@ -12359,7 +12362,7 @@ export function createGithubIssuesPlugin(
             return {
               allow: false,
               ruleId: "delivery-target.auto.no-head-sha",
-              reason: ctx.t("guard.auto.noHeadSha", { guidance }),
+              reason: defaultTranslate("guard.auto.noHeadSha", { guidance }),
             };
           }
           const key = `github:${repo.slug}#${headInfo.prNumber}`;
@@ -12375,7 +12378,9 @@ export function createGithubIssuesPlugin(
               return {
                 allow: false,
                 ruleId: "delivery-target.auto.head-changed",
-                reason: ctx.t("guard.auto.headChanged", { prNumber: headInfo.prNumber }),
+                reason: defaultTranslate("guard.auto.headChanged", {
+                  prNumber: headInfo.prNumber,
+                }),
               };
             }
             verdict = await app.changeGate.evaluate(subject);
@@ -12398,7 +12403,9 @@ export function createGithubIssuesPlugin(
               return {
                 allow: false,
                 ruleId: "delivery-target.rigor.unavailable",
-                reason: ctx.t("guard.auto.rigorUnavailable", { prNumber: headInfo.prNumber }),
+                reason: defaultTranslate("guard.auto.rigorUnavailable", {
+                  prNumber: headInfo.prNumber,
+                }),
               };
             }
             const rigor = await app.team.checkMergeReadiness({
@@ -12415,20 +12422,22 @@ export function createGithubIssuesPlugin(
                 ruleId: "delivery-target.rigor.missing",
                 reason:
                   rigor.blockedReason ??
-                  ctx.t("guard.auto.rigorMissing", { prNumber: headInfo.prNumber }),
+                  defaultTranslate("guard.auto.rigorMissing", {
+                    prNumber: headInfo.prNumber,
+                  }),
               };
             }
           }
           if (verdict.allowed) {
             return { allow: true };
           }
-          const rules = describeFailedFindings(verdict, ctx.t);
+          const rules = describeFailedFindings(verdict, defaultTranslate);
           return {
             allow: false,
             ruleId: "delivery-target.auto.high-risk",
-            reason: ctx.t("guard.auto.highRisk", {
+            reason: defaultTranslate("guard.auto.highRisk", {
               prNumber: headInfo.prNumber,
-              rules: rules.join(ctx.t("common.semicolon")),
+              rules: rules.join(defaultTranslate("common.semicolon")),
               guidance,
             }),
           };

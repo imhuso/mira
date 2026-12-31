@@ -24,7 +24,10 @@ import {
 } from "../lib/agent-queue.ts";
 import type { AgentModelSwitchView, AgentTerminationView } from "../lib/agent-reasons.ts";
 import type { HeavyTaskWaitInfo } from "../lib/heavy-wait.ts";
+import { formatUserError } from "../lib/humanize-error.ts";
 import { getCoreClient, useSessionStore } from "./session-store.ts";
+
+let refreshAllSeq = 0;
 
 export type AgentStatusView =
   | "queued"
@@ -1227,6 +1230,7 @@ export const useAgentHubStore = create<AgentHubState>((set, get) => ({
   setHubScope: (hubScope) => set({ hubScope }),
 
   async refreshAll(activeSessionId, cwd) {
+    const seq = ++refreshAllSeq;
     set({ loading: true, error: null });
     try {
       const client = getCoreClient();
@@ -1271,6 +1275,15 @@ export const useAgentHubStore = create<AgentHubState>((set, get) => ({
           })
           .catch(() => ({ binding: "Alt+A" })),
       ]);
+
+      // A newer refresh owns the global lists, but team state is keyed by session
+      // and the newer call may name another session or none.
+      if (seq !== refreshAllSeq) {
+        if (activeSessionId) {
+          await get().fetchSessionTeamState(activeSessionId, cwd);
+        }
+        return;
+      }
 
       const roleLabels: Record<
         string,
@@ -1333,9 +1346,12 @@ export const useAgentHubStore = create<AgentHubState>((set, get) => ({
         await get().fetchSessionTeamState(activeSessionId, cwd);
       }
     } catch (err) {
+      if (seq !== refreshAllSeq) {
+        return;
+      }
       set({
         loading: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: formatUserError(err),
       });
     }
   },

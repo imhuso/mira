@@ -147,6 +147,65 @@ export function decodeEventPayloadJson(raw: unknown): string {
     : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8");
 }
 
+const SQLITE_BUSY_TIMEOUT_MS = 5000;
+const WAL_MODE_BACKOFF_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function isSqliteBusyError(err: unknown): boolean {
+  if (err && typeof err === "object") {
+    const code = "code" in err ? (err as { code?: unknown }).code : undefined;
+    if (typeof code === "string") {
+      const baseCode = code.split("_").slice(0, 2).join("_");
+      if (baseCode === "SQLITE_BUSY" || baseCode === "SQLITE_LOCKED") {
+        return true;
+      }
+    }
+    const errcode =
+      "errcode" in err ? (err as { errcode?: unknown }).errcode : undefined;
+    if (typeof errcode === "number") {
+      const base = errcode & 0xff;
+      if (base === 5 || base === 6) {
+        return true;
+      }
+    }
+  }
+  return /database is locked|database is busy/i.test(formatMigrationError(err));
+}
+
+function enableWalJournalMode(db: LowLevelDatabase): void {
+  // SQLite acquires SHARED before upgrading to RESERVED/EXCLUSIVE during
+  // `PRAGMA journal_mode = WAL`. When two connections switch at once, SQLite
+  // returns SQLITE_BUSY immediately (skipping busy_timeout) to break the
+  // deadlock. Re-check `journal_mode` and retry only that lock-upgrade error
+  // within a single busy-timeout budget.
+  const deadline = Date.now() + SQLITE_BUSY_TIMEOUT_MS;
+  let delayMs = 15;
+  while (true) {
+    const current = String(
+      db.prepare("PRAGMA journal_mode").get()?.journal_mode ?? "",
+    ).toLowerCase();
+    if (current === "wal") {
+      return;
+    }
+    try {
+      db.exec("PRAGMA journal_mode = WAL;");
+      return;
+    } catch (err) {
+      if (!isSqliteBusyError(err) || Date.now() >= deadline) {
+        throw err;
+      }
+      const remaining = Math.max(1, deadline - Date.now());
+      const jitter = Math.floor(Math.random() * 15);
+      Atomics.wait(
+        WAL_MODE_BACKOFF_BUFFER,
+        0,
+        0,
+        Math.min(remaining, delayMs + jitter),
+      );
+      delayMs = Math.min(delayMs * 2, 150);
+    }
+  }
+}
+
 /** Refuses a database whose data this build cannot read, before anything is changed in it. */
 function assertReadableStore(db: LowLevelDatabase, filename: string): void {
   const hasMeta = db
@@ -226,6 +285,9 @@ function openLowLevelDatabase(filename: string): LowLevelDatabase {
       prepare: (sql) => {
         const cached = stmtCache.get(sql);
         if (cached) {
+          // Refresh insertion order for LRU eviction.
+          stmtCache.delete(sql);
+          stmtCache.set(sql, cached);
           return cached.wrapped;
         }
         // Use `db.prepare` instead of `db.query` so dynamic SQL statements are not
@@ -238,6 +300,8 @@ function openLowLevelDatabase(filename: string): LowLevelDatabase {
         };
         if (stmtCache.size >= 256) {
           const oldest = stmtCache.keys().next().value;
+          // Drop from cache without finalizing because callers may still hold
+          // the wrapped statement in long-lived fields (e.g. store constructors).
           if (oldest !== undefined) stmtCache.delete(oldest);
         }
         stmtCache.set(sql, { raw: stmt, wrapped });
@@ -558,7 +622,6 @@ class SqliteEventLog implements EventLog {
   private readonly insertStmt: LowLevelStatement;
   private readonly deleteFromSeqStmt: LowLevelStatement;
   private readonly nonEmptyStreamsStmt: LowLevelStatement;
-  private readonly readStmtCache = new Map<string, LowLevelStatement>();
   private readonly onUsageEventInserted?: (row: {
     readonly seq: number;
     readonly id: string;
@@ -779,11 +842,7 @@ class SqliteEventLog implements EventLog {
       params.push(Math.floor(query.limit));
     }
 
-    let stmt = this.readStmtCache.get(sql);
-    if (!stmt) {
-      stmt = this.db.prepare(sql);
-      this.readStmtCache.set(sql, stmt);
-    }
+    const stmt = this.db.prepare(sql);
     const rows = stmt.all(...params);
     return rows.map((r) => {
       const streamId =
@@ -955,7 +1014,7 @@ class SqliteInboxStore implements InboxStore {
       }
       this.db.exec("COMMIT");
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      safeRollbackTransaction(this.db);
       throw err;
     }
     return updated;
@@ -975,7 +1034,7 @@ class SqliteInboxStore implements InboxStore {
       }
       this.db.exec("COMMIT");
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      safeRollbackTransaction(this.db);
       throw err;
     }
     return removed;
@@ -994,7 +1053,7 @@ class SqliteInboxStore implements InboxStore {
       }
       this.db.exec("COMMIT");
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      safeRollbackTransaction(this.db);
       throw err;
     }
   }
@@ -1693,29 +1752,31 @@ class SqliteSessionSearchStore implements SessionSearchStore {
       typeof doc.lastIndexedSeq === "number" && Number.isFinite(doc.lastIndexedSeq)
         ? Math.max(0, Math.floor(doc.lastIndexedSeq))
         : 0;
-    const prevRow = this.getDocMetaStmt.get(doc.sessionId);
-    const prevRowId =
-      prevRow && typeof prevRow.rowid === "number" ? prevRow.rowid : undefined;
-    // Fast path: when indexed text columns (`title`, `recap`, `content`, `cwd`)
-    // are unchanged, skip DELETE + full re-tokenization across dual FTS5 + trigram tables.
-    if (
-      prevRowId !== undefined &&
-      prevRow?.title === doc.title &&
-      prevRow?.recap === doc.recap &&
-      prevRow?.content === doc.content &&
-      prevRow?.cwd === doc.cwd
-    ) {
-      this.touchDocMetaStmt.run(
-        doc.projectCwd ?? null,
-        doc.updatedAt,
-        lastIndexedSeq,
-        doc.sessionId,
-      );
-      return;
-    }
 
-    this.db.exec("BEGIN");
+    this.db.exec("BEGIN IMMEDIATE");
     try {
+      const prevRow = this.getDocMetaStmt.get(doc.sessionId);
+      const prevRowId =
+        prevRow && typeof prevRow.rowid === "number" ? prevRow.rowid : undefined;
+      // Fast path: when indexed text columns (`title`, `recap`, `content`, `cwd`)
+      // are unchanged, skip DELETE + full re-tokenization across dual FTS5 + trigram tables.
+      if (
+        prevRowId !== undefined &&
+        prevRow?.title === doc.title &&
+        prevRow?.recap === doc.recap &&
+        prevRow?.content === doc.content &&
+        prevRow?.cwd === doc.cwd
+      ) {
+        this.touchDocMetaStmt.run(
+          doc.projectCwd ?? null,
+          doc.updatedAt,
+          lastIndexedSeq,
+          doc.sessionId,
+        );
+        this.db.exec("COMMIT");
+        return;
+      }
+
       if (prevRowId !== undefined && prevRow) {
         const prevTitle = String(prevRow.title ?? "");
         const prevRecap = String(prevRow.recap ?? "");
@@ -1784,47 +1845,70 @@ class SqliteSessionSearchStore implements SessionSearchStore {
       }
       this.db.exec("COMMIT");
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      safeRollbackTransaction(this.db);
+      throw err;
+    }
+  }
+
+  private removeOneInTransaction(sessionId: string): boolean {
+    const prevRow = this.getDocMetaStmt.get(sessionId);
+    const prevRowId =
+      prevRow && typeof prevRow.rowid === "number" ? prevRow.rowid : undefined;
+    if (prevRowId !== undefined && prevRow) {
+      const prevTitle = String(prevRow.title ?? "");
+      const prevRecap = String(prevRow.recap ?? "");
+      const prevContent = String(prevRow.content ?? "");
+      const prevCwd = String(prevRow.cwd ?? "");
+      if (this.ftsEnabled && this.deleteFtsExternalStmt) {
+        this.deleteFtsExternalStmt.run(
+          prevRowId,
+          sessionId,
+          prevTitle,
+          prevRecap,
+          prevContent,
+          prevCwd,
+        );
+      }
+      if (this.trigramEnabled && this.deleteTrigramExternalStmt) {
+        this.deleteTrigramExternalStmt.run(
+          prevRowId,
+          sessionId,
+          prevTitle,
+          prevRecap,
+          prevCwd,
+        );
+      }
+    }
+    const res = this.deleteDocStmt.run(sessionId);
+    return res.changes > 0;
+  }
+
+  removeManySync(sessionIds: readonly string[]): number {
+    if (sessionIds.length === 0) return 0;
+    let removed = 0;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const sessionId of sessionIds) {
+        if (this.removeOneInTransaction(sessionId)) {
+          removed += 1;
+        }
+      }
+      this.db.exec("COMMIT");
+      return removed;
+    } catch (err) {
+      safeRollbackTransaction(this.db);
       throw err;
     }
   }
 
   async remove(sessionId: string): Promise<boolean> {
-    const prevRow = this.getDocMetaStmt.get(sessionId);
-    const prevRowId =
-      prevRow && typeof prevRow.rowid === "number" ? prevRow.rowid : undefined;
-    this.db.exec("BEGIN");
+    this.db.exec("BEGIN IMMEDIATE");
     try {
-      if (prevRowId !== undefined && prevRow) {
-        const prevTitle = String(prevRow.title ?? "");
-        const prevRecap = String(prevRow.recap ?? "");
-        const prevContent = String(prevRow.content ?? "");
-        const prevCwd = String(prevRow.cwd ?? "");
-        if (this.ftsEnabled && this.deleteFtsExternalStmt) {
-          this.deleteFtsExternalStmt.run(
-            prevRowId,
-            sessionId,
-            prevTitle,
-            prevRecap,
-            prevContent,
-            prevCwd,
-          );
-        }
-        if (this.trigramEnabled && this.deleteTrigramExternalStmt) {
-          this.deleteTrigramExternalStmt.run(
-            prevRowId,
-            sessionId,
-            prevTitle,
-            prevRecap,
-            prevCwd,
-          );
-        }
-      }
-      const res = this.deleteDocStmt.run(sessionId);
+      const removed = this.removeOneInTransaction(sessionId);
       this.db.exec("COMMIT");
-      return res.changes > 0;
+      return removed;
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      safeRollbackTransaction(this.db);
       throw err;
     }
   }
@@ -3173,7 +3257,7 @@ class SqliteAutomationStore implements AutomationStore {
       this.db.exec("COMMIT");
       return res.changes > 0;
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      safeRollbackTransaction(this.db);
       throw err;
     }
   }
@@ -4646,23 +4730,31 @@ class SqliteAutopilotStore implements AutopilotStore {
   async appendEvent(
     input: Omit<AutopilotEventRecord, "seq">,
   ): Promise<AutopilotEventRecord> {
-    const nextSeq = (await this.latestEventSeq(input.cwd)) + 1;
-    this.insertEventStmt.run(
-      input.cwd,
-      nextSeq,
-      input.kind,
-      input.actionable ? 1 : 0,
-      input.batch,
-      input.issueId ?? null,
-      input.sessionId ?? null,
-      input.title ?? null,
-      input.payload ? JSON.stringify(input.payload) : null,
-      input.createdAt,
-    );
-    return {
-      seq: nextSeq,
-      ...input,
-    };
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.latestEventSeqStmt.get(input.cwd);
+      const nextSeq = Number(row?.max_seq ?? 0) + 1;
+      this.insertEventStmt.run(
+        input.cwd,
+        nextSeq,
+        input.kind,
+        input.actionable ? 1 : 0,
+        input.batch,
+        input.issueId ?? null,
+        input.sessionId ?? null,
+        input.title ?? null,
+        input.payload ? JSON.stringify(input.payload) : null,
+        input.createdAt,
+      );
+      this.db.exec("COMMIT");
+      return {
+        seq: nextSeq,
+        ...input,
+      };
+    } catch (err) {
+      safeRollbackTransaction(this.db);
+      throw err;
+    }
   }
 
   async listEvents(
@@ -4713,9 +4805,13 @@ export class SqliteStore implements Store {
     this.filename = options.filename ?? defaultMiraSqlitePath();
     this.db = openLowLevelDatabase(this.filename);
     try {
+      // Set busy_timeout before assertReadableStore() so the very first read
+      // waits instead of failing immediately with SQLITE_BUSY when another
+      // process holds a lock. busy_timeout is connection-local and never writes
+      // to the database, so unreadable stores are still refused untouched.
+      this.db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};`);
       assertReadableStore(this.db, this.filename);
       this.db.exec(`
-      PRAGMA busy_timeout = 5000;
       PRAGMA synchronous = NORMAL;
       PRAGMA foreign_keys = ON;
       PRAGMA cache_size = -16384;
@@ -4730,12 +4826,7 @@ export class SqliteStore implements Store {
         this.db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
       }
       if (this.filename !== ":memory:") {
-        const journalMode = String(
-          this.db.prepare("PRAGMA journal_mode").get()?.journal_mode ?? "",
-        ).toLowerCase();
-        if (journalMode !== "wal") {
-          this.db.exec("PRAGMA journal_mode = WAL;");
-        }
+        enableWalJournalMode(this.db);
       }
       this.db.exec(`
       CREATE TABLE IF NOT EXISTS kv_entries (
@@ -4985,6 +5076,9 @@ export class SqliteStore implements Store {
       CREATE INDEX IF NOT EXISTS idx_automation_seen_auto
         ON automation_seen (automation_id, first_seen_at DESC);
 
+      CREATE INDEX IF NOT EXISTS idx_automation_seen_first_seen_at
+        ON automation_seen (first_seen_at);
+
       CREATE TABLE IF NOT EXISTS devices (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -5044,6 +5138,9 @@ export class SqliteStore implements Store {
         created_at INTEGER NOT NULL
       );
 
+      CREATE INDEX IF NOT EXISTS idx_secretary_grants_secretary_created
+        ON secretary_grants (secretary_id, created_at);
+
       CREATE TABLE IF NOT EXISTS secretary_notes (
         id TEXT PRIMARY KEY,
         secretary_id TEXT NOT NULL,
@@ -5054,6 +5151,9 @@ export class SqliteStore implements Store {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE INDEX IF NOT EXISTS idx_secretary_notes_secretary_created
+        ON secretary_notes (secretary_id, created_at);
 
       CREATE TABLE IF NOT EXISTS secretary_audit (
         id TEXT PRIMARY KEY,
@@ -5068,6 +5168,9 @@ export class SqliteStore implements Store {
 
       CREATE INDEX IF NOT EXISTS idx_secretary_audit_created
         ON secretary_audit (secretary_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_secretary_audit_created_at
+        ON secretary_audit (created_at);
 
       CREATE TABLE IF NOT EXISTS autopilot_runs (
         cwd TEXT PRIMARY KEY,
@@ -5130,6 +5233,9 @@ export class SqliteStore implements Store {
 
       CREATE INDEX IF NOT EXISTS idx_autopilot_events_cwd_actionable
         ON autopilot_events (cwd, actionable, seq);
+
+      CREATE INDEX IF NOT EXISTS idx_autopilot_events_created_at
+        ON autopilot_events (created_at);
       ${USAGE_TABLES_DDL}
     `);
 
@@ -5297,6 +5403,8 @@ export class SqliteStore implements Store {
         }
       };
 
+      const searchDocsToRemove: string[] = [];
+
       if (subagentSessionsRule.enabled && !usageBackfillPending) {
         // Collect child_session_id values of expired terminal agents before deleting them
         // so their `session:<childId>` KV summary, usage snapshot, and FTS docs are
@@ -5317,17 +5425,8 @@ export class SqliteStore implements Store {
           )
           .filter(Boolean);
 
-        const r2 = this.db
-          .prepare(
-            `DELETE FROM agents
-             WHERE status IN ('expired', 'failed', 'killed', 'aborted', 'idle')
-               AND COALESCE(ended_at, last_activity_at, started_at) < ?`,
-          )
-          .run(agentsCutoff);
-        agentsDeleted = Number(r2.changes ?? 0);
-
-        if (staleAgentChildren.length > 0) {
-          const isProtectedArchivedChildStmt = !subagentTranscriptsRule.enabled
+        const isProtectedArchivedChildStmt =
+          staleAgentChildren.length > 0 && !subagentTranscriptsRule.enabled
             ? this.db.prepare(
                 `SELECT 1
                  FROM kv_entries
@@ -5337,6 +5436,18 @@ export class SqliteStore implements Store {
                    AND EXISTS (SELECT 1 FROM event_log e WHERE e.stream_id = ?)`,
               )
             : undefined;
+
+        this.db.exec("BEGIN IMMEDIATE");
+        try {
+          const r2 = this.db
+            .prepare(
+              `DELETE FROM agents
+               WHERE status IN ('expired', 'failed', 'killed', 'aborted', 'idle')
+                 AND COALESCE(ended_at, last_activity_at, started_at) < ?`,
+            )
+            .run(agentsCutoff);
+          agentsDeleted = Number(r2.changes ?? 0);
+
           for (const cid of staleAgentChildren) {
             if (isProtectedArchivedChildStmt?.get(`session:${cid}`, cid)) {
               // Preserve the archived child's KV summary while `subagentTranscripts`
@@ -5350,59 +5461,57 @@ export class SqliteStore implements Store {
               this.usageStore.markSessionDeleted(cid, nowMs);
             }
             deleteSessionAuxKv(cid);
-            void this.sessionSearch.remove(cid).catch(() => false);
+            searchDocsToRemove.push(cid);
           }
-        }
 
-        // Also clean up historical leaked subagent child KV summaries (>24h old) whose
-        // `agents` row was previously pruned or whose parent session no longer exists.
-        // When `subagentTranscripts` is disabled, skip archived child summaries that
-        // still own `event_log` rows so those transcripts are never swept as orphans.
-        const orphanChildSql = subagentTranscriptsRule.enabled
-          ? `SELECT substr(key, 9) AS sid
-             FROM kv_entries
-             WHERE key >= 'session:' AND key < 'session;'
-               AND updated_at < ?
-               AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
-               AND (
-                 NOT EXISTS (
-                   SELECT 1 FROM kv_entries p
-                   WHERE p.key = 'session:' || json_extract(kv_entries.value_json, '$.parentSessionId')
+          // Also clean up historical leaked subagent child KV summaries (>24h old) whose
+          // `agents` row was previously pruned or whose parent session no longer exists.
+          // When `subagentTranscripts` is disabled, skip archived child summaries that
+          // still own `event_log` rows so those transcripts are never swept as orphans.
+          const orphanChildSql = subagentTranscriptsRule.enabled
+            ? `SELECT substr(key, 9) AS sid
+               FROM kv_entries
+               WHERE key >= 'session:' AND key < 'session;'
+                 AND updated_at < ?
+                 AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+                 AND (
+                   NOT EXISTS (
+                     SELECT 1 FROM kv_entries p
+                     WHERE p.key = 'session:' || json_extract(kv_entries.value_json, '$.parentSessionId')
+                   )
+                   OR NOT EXISTS (
+                     SELECT 1 FROM agents a
+                     WHERE a.child_session_id = substr(kv_entries.key, 9)
+                   )
+                 )`
+            : `SELECT substr(key, 9) AS sid
+               FROM kv_entries
+               WHERE key >= 'session:' AND key < 'session;'
+                 AND updated_at < ?
+                 AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
+                 AND NOT (
+                   json_extract(value_json, '$.archived') = 1
+                   AND EXISTS (
+                     SELECT 1 FROM event_log e
+                     WHERE e.stream_id = substr(kv_entries.key, 9)
+                   )
                  )
-                 OR NOT EXISTS (
-                   SELECT 1 FROM agents a
-                   WHERE a.child_session_id = substr(kv_entries.key, 9)
-                 )
-               )`
-          : `SELECT substr(key, 9) AS sid
-             FROM kv_entries
-             WHERE key >= 'session:' AND key < 'session;'
-               AND updated_at < ?
-               AND json_extract(value_json, '$.parentSessionId') IS NOT NULL
-               AND NOT (
-                 json_extract(value_json, '$.archived') = 1
-                 AND EXISTS (
-                   SELECT 1 FROM event_log e
-                   WHERE e.stream_id = substr(kv_entries.key, 9)
-                 )
-               )
-               AND (
-                 NOT EXISTS (
-                   SELECT 1 FROM kv_entries p
-                   WHERE p.key = 'session:' || json_extract(kv_entries.value_json, '$.parentSessionId')
-                 )
-                 OR NOT EXISTS (
-                   SELECT 1 FROM agents a
-                   WHERE a.child_session_id = substr(kv_entries.key, 9)
-                 )
-               )`;
-        const orphanChildRows = this.db
-          .prepare(orphanChildSql)
-          .all(orphanCutoff)
-          .map((row) => (typeof row.sid === "string" ? row.sid : ""))
-          .filter(Boolean);
+                 AND (
+                   NOT EXISTS (
+                     SELECT 1 FROM kv_entries p
+                     WHERE p.key = 'session:' || json_extract(kv_entries.value_json, '$.parentSessionId')
+                   )
+                   OR NOT EXISTS (
+                     SELECT 1 FROM agents a
+                     WHERE a.child_session_id = substr(kv_entries.key, 9)
+                   )
+                 )`;
+          const orphanChildRows = this.db
+            .prepare(orphanChildSql)
+            .all(orphanCutoff)
+            .map((row) => (typeof row.sid === "string" ? row.sid : ""))
+            .filter(Boolean);
 
-        if (orphanChildRows.length > 0) {
           for (const cid of orphanChildRows) {
             if (delKvStmt.run(`session:${cid}`).changes > 0) {
               kvMutated = true;
@@ -5410,9 +5519,21 @@ export class SqliteStore implements Store {
               this.usageStore.markSessionDeleted(cid, nowMs);
             }
             deleteSessionAuxKv(cid);
-            void this.sessionSearch.remove(cid).catch(() => false);
+            searchDocsToRemove.push(cid);
           }
+
+          this.db.exec("COMMIT");
+        } catch (err) {
+          safeRollbackTransaction(this.db);
+          throw err;
         }
+      }
+
+      if (
+        searchDocsToRemove.length > 0 &&
+        this.sessionSearch instanceof SqliteSessionSearchStore
+      ) {
+        this.sessionSearch.removeManySync(searchDocsToRemove);
       }
 
       if (subagentTranscriptsRule.enabled && !usageBackfillPending) {
@@ -5440,10 +5561,17 @@ export class SqliteStore implements Store {
           const delStreamStmt = this.db.prepare(
             "DELETE FROM event_log WHERE stream_id = ?",
           );
-          for (const cid of archivedOldChildRows) {
-            const deleted = Number(delStreamStmt.run(cid).changes ?? 0);
-            orphanEventsDeleted += deleted;
-            subagentTranscriptEventsDeleted += deleted;
+          this.db.exec("BEGIN IMMEDIATE");
+          try {
+            for (const cid of archivedOldChildRows) {
+              const deleted = Number(delStreamStmt.run(cid).changes ?? 0);
+              orphanEventsDeleted += deleted;
+              subagentTranscriptEventsDeleted += deleted;
+            }
+            this.db.exec("COMMIT");
+          } catch (err) {
+            safeRollbackTransaction(this.db);
+            throw err;
           }
         }
       }
@@ -5511,7 +5639,7 @@ export class SqliteStore implements Store {
             return val;
           };
 
-          this.db.exec("BEGIN");
+          this.db.exec("BEGIN IMMEDIATE");
           try {
             for (const rid of archivedOldRootIds) {
               archivedRootEventsPruned += Number(
@@ -5572,12 +5700,9 @@ export class SqliteStore implements Store {
               }
             }
             this.db.exec("COMMIT");
-          } catch {
-            try {
-              this.db.exec("ROLLBACK");
-            } catch {
-              // ignore
-            }
+          } catch (err) {
+            safeRollbackTransaction(this.db);
+            console.warn("[store-sqlite] pruneStaleData archived root tier failed:", err);
           }
         }
       }
@@ -5658,66 +5783,43 @@ export class SqliteStore implements Store {
         }
       }
 
-      // Orphan `event_log` cleanup via DISTINCT stream_id diff (O(sessions) instead of full scan).
-      if (existingSessionIds.size > 0 && !usageBackfillPending) {
-        const distinctStreams = this.db
-          .prepare(
-            "SELECT DISTINCT stream_id FROM event_log WHERE stream_id IS NOT NULL",
-          )
-          .all();
-        const delOrphanStreamStmt = this.db.prepare(
-          "DELETE FROM event_log WHERE stream_id = ? AND timestamp < ?",
-        );
-        for (const row of distinctStreams) {
-          const sid = typeof row.stream_id === "string" ? row.stream_id : "";
-          if (!sid || existingSessionIds.has(sid) || protectedChildIds.has(sid)) {
-            continue;
-          }
-          orphanEventsDeleted += Number(
-            delOrphanStreamStmt.run(sid, orphanCutoff).changes ?? 0,
-          );
-          deleteSessionAuxKv(sid);
-        }
-
-        // Garbage-collect unreferenced blob entries older than 24h.
-        const blobRows = this.db
-          .prepare(
-            `SELECT key
-             FROM kv_entries
-             WHERE ((key >= 'prompt_blob:' AND key < 'prompt_blob;')
-                 OR (key >= 'prefix_snapshot_blob:' AND key < 'prefix_snapshot_blob;'))
-               AND updated_at < ?`,
-          )
-          .all(orphanCutoff);
-        for (const row of blobRows) {
-          const key = typeof row.key === "string" ? row.key : "";
-          if (!key || referencedBlobKeys.has(key)) continue;
-          const ch = Number(delKvStmt.run(key).changes ?? 0);
-          if (ch > 0) {
-            kvMutated = true;
-            staleKvDeleted += ch;
-          }
-        }
-      }
-
-      // Clean up orphan aux KV entries whose session no longer exists (>24h old).
-      if (existingSessionIds.size > 0) {
-        for (const prefix of auxSessionKvPrefixes) {
-          const lastCode = prefix.charCodeAt(prefix.length - 1);
-          const upper = prefix.slice(0, -1) + String.fromCharCode(lastCode + 1);
-          const rows = this.db
+      // Batch orphan stream, blob GC, orphan aux KV, and TTL log deletes in a single transaction.
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        // Orphan `event_log` cleanup via DISTINCT stream_id diff (O(sessions) instead of full scan).
+        if (existingSessionIds.size > 0 && !usageBackfillPending) {
+          const distinctStreams = this.db
             .prepare(
-              `SELECT key FROM kv_entries
-               WHERE key >= ? AND key < ? AND updated_at < ?`,
+              "SELECT DISTINCT stream_id FROM event_log WHERE stream_id IS NOT NULL",
             )
-            .all(prefix, upper, orphanCutoff);
-          for (const row of rows) {
-            const key = typeof row.key === "string" ? row.key : "";
-            if (!key.startsWith(prefix)) continue;
-            const sid = key.slice(prefix.length);
+            .all();
+          const delOrphanStreamStmt = this.db.prepare(
+            "DELETE FROM event_log WHERE stream_id = ? AND timestamp < ?",
+          );
+          for (const row of distinctStreams) {
+            const sid = typeof row.stream_id === "string" ? row.stream_id : "";
             if (!sid || existingSessionIds.has(sid) || protectedChildIds.has(sid)) {
               continue;
             }
+            orphanEventsDeleted += Number(
+              delOrphanStreamStmt.run(sid, orphanCutoff).changes ?? 0,
+            );
+            deleteSessionAuxKv(sid);
+          }
+
+          // Garbage-collect unreferenced blob entries older than 24h.
+          const blobRows = this.db
+            .prepare(
+              `SELECT key
+               FROM kv_entries
+               WHERE ((key >= 'prompt_blob:' AND key < 'prompt_blob;')
+                   OR (key >= 'prefix_snapshot_blob:' AND key < 'prefix_snapshot_blob;'))
+                 AND updated_at < ?`,
+            )
+            .all(orphanCutoff);
+          for (const row of blobRows) {
+            const key = typeof row.key === "string" ? row.key : "";
+            if (!key || referencedBlobKeys.has(key)) continue;
             const ch = Number(delKvStmt.run(key).changes ?? 0);
             if (ch > 0) {
               kvMutated = true;
@@ -5725,75 +5827,102 @@ export class SqliteStore implements Store {
             }
           }
         }
-      }
 
-      if (kvMutated && this.kv instanceof SqliteKvStore) {
-        this.kv.clearCache();
-      }
+        // Clean up orphan aux KV entries whose session no longer exists (>24h old).
+        if (existingSessionIds.size > 0) {
+          for (const prefix of auxSessionKvPrefixes) {
+            const lastCode = prefix.charCodeAt(prefix.length - 1);
+            const upper = prefix.slice(0, -1) + String.fromCharCode(lastCode + 1);
+            const rows = this.db
+              .prepare(
+                `SELECT key FROM kv_entries
+                 WHERE key >= ? AND key < ? AND updated_at < ?`,
+              )
+              .all(prefix, upper, orphanCutoff);
+            for (const row of rows) {
+              const key = typeof row.key === "string" ? row.key : "";
+              if (!key.startsWith(prefix)) continue;
+              const sid = key.slice(prefix.length);
+              if (!sid || existingSessionIds.has(sid) || protectedChildIds.has(sid)) {
+                continue;
+              }
+              const ch = Number(delKvStmt.run(key).changes ?? 0);
+              if (ch > 0) {
+                kvMutated = true;
+                staleKvDeleted += ch;
+              }
+            }
+          }
+        }
 
-      // Retention TTLs for previously unbounded log/audit/tracking tables.
-      staleLogsDeleted += Number(
-        this.db
-          .prepare("DELETE FROM autopilot_events WHERE created_at < ?")
-          .run(log30dCutoff).changes ?? 0,
-      );
-      staleLogsDeleted += Number(
-        this.db
-          .prepare("DELETE FROM secretary_audit WHERE created_at < ?")
-          .run(log30dCutoff).changes ?? 0,
-      );
-      staleLogsDeleted += Number(
-        this.db
-          .prepare(
-            `DELETE FROM secretary_proposals
-             WHERE status != 'pending'
-               AND COALESCE(decided_at, created_at) < ?`,
-          )
-          .run(log30dCutoff).changes ?? 0,
-      );
-      staleLogsDeleted += Number(
-        this.db
-          .prepare(
-            `DELETE FROM secretary_dispatches
-             WHERE status NOT IN ('running', 'needs-user', 'stalled')
-               AND updated_at < ?`,
-          )
-          .run(log30dCutoff).changes ?? 0,
-      );
-      staleLogsDeleted += Number(
-        this.db
-          .prepare("DELETE FROM automation_seen WHERE first_seen_at < ?")
-          .run(seen90dCutoff).changes ?? 0,
-      );
-      staleLogsDeleted += this.usageStore.pruneCountedEvents(seen90dCutoff);
-      staleLogsDeleted += Number(
-        this.db
-          .prepare(
-            `DELETE FROM unattended_ledger
-             WHERE id NOT IN (
-               WITH RECURSIVE kept(id) AS (
-                 SELECT id
-                 FROM unattended_ledger
-                 WHERE resolved = 0
-                   OR COALESCE(resolved_at, created_at) >= ?
-                   OR (kind = 'decision' AND seen_at IS NULL AND COALESCE(decider_kind, 'session') != 'user')
-                   OR (kind = 'decision' AND reverses_id IS NOT NULL AND COALESCE(status, 'active') = 'active' AND delivery_state IN ('pending', 'undelivered'))
-                 UNION
-                 SELECT l.reverses_id
-                 FROM unattended_ledger l
-                 JOIN kept k ON l.id = k.id
-                 WHERE l.reverses_id IS NOT NULL
-                 UNION
-                 SELECT l.reversed_by_id
-                 FROM unattended_ledger l
-                 JOIN kept k ON l.id = k.id
-                 WHERE l.reversed_by_id IS NOT NULL
-               )
-               SELECT id FROM kept
-             )`,
-          )
-          .run(log30dCutoff).changes ?? 0,
-      );
+        // Retention TTLs for previously unbounded log/audit/tracking tables.
+        staleLogsDeleted += Number(
+          this.db
+            .prepare("DELETE FROM autopilot_events WHERE created_at < ?")
+            .run(log30dCutoff).changes ?? 0,
+        );
+        staleLogsDeleted += Number(
+          this.db
+            .prepare("DELETE FROM secretary_audit WHERE created_at < ?")
+            .run(log30dCutoff).changes ?? 0,
+        );
+        staleLogsDeleted += Number(
+          this.db
+            .prepare(
+              `DELETE FROM secretary_proposals
+               WHERE status != 'pending'
+                 AND COALESCE(decided_at, created_at) < ?`,
+            )
+            .run(log30dCutoff).changes ?? 0,
+        );
+        staleLogsDeleted += Number(
+          this.db
+            .prepare(
+              `DELETE FROM secretary_dispatches
+               WHERE status NOT IN ('running', 'needs-user', 'stalled')
+                 AND updated_at < ?`,
+            )
+            .run(log30dCutoff).changes ?? 0,
+        );
+        staleLogsDeleted += Number(
+          this.db
+            .prepare("DELETE FROM automation_seen WHERE first_seen_at < ?")
+            .run(seen90dCutoff).changes ?? 0,
+        );
+        staleLogsDeleted += this.usageStore.pruneCountedEvents(seen90dCutoff);
+        staleLogsDeleted += Number(
+          this.db
+            .prepare(
+              `DELETE FROM unattended_ledger
+               WHERE id NOT IN (
+                 WITH RECURSIVE kept(id) AS (
+                   SELECT id
+                   FROM unattended_ledger
+                   WHERE resolved = 0
+                     OR COALESCE(resolved_at, created_at) >= ?
+                     OR (kind = 'decision' AND seen_at IS NULL AND COALESCE(decider_kind, 'session') != 'user')
+                     OR (kind = 'decision' AND reverses_id IS NOT NULL AND COALESCE(status, 'active') = 'active' AND delivery_state IN ('pending', 'undelivered'))
+                   UNION
+                   SELECT l.reverses_id
+                   FROM unattended_ledger l
+                   JOIN kept k ON l.id = k.id
+                   WHERE l.reverses_id IS NOT NULL
+                   UNION
+                   SELECT l.reversed_by_id
+                   FROM unattended_ledger l
+                   JOIN kept k ON l.id = k.id
+                   WHERE l.reversed_by_id IS NOT NULL
+                 )
+                 SELECT id FROM kept
+               )`,
+            )
+            .run(log30dCutoff).changes ?? 0,
+        );
+        this.db.exec("COMMIT");
+      } catch (err) {
+        safeRollbackTransaction(this.db);
+        throw err;
+      }
 
       const freelistRow = this.db.prepare("PRAGMA freelist_count").get();
       const freelistCount =
@@ -5834,8 +5963,13 @@ export class SqliteStore implements Store {
         this.db.exec("PRAGMA wal_checkpoint(PASSIVE);");
       }
       this.db.exec("PRAGMA optimize;");
-    } catch {
-      // Best-effort maintenance; never fail startup or shutdown
+    } catch (err) {
+      // Best-effort maintenance; never fail startup or shutdown, but surface failures.
+      console.warn("[store-sqlite] pruneStaleData failed:", err);
+    } finally {
+      if (kvMutated && this.kv instanceof SqliteKvStore) {
+        this.kv.clearCache();
+      }
     }
     this.shrinkMemory();
     return {
@@ -5910,7 +6044,7 @@ export class SqliteStore implements Store {
         this.writeMetaNumber("saved_bytes", savedBytes);
         this.db.exec("COMMIT");
       } catch (err) {
-        this.db.exec("ROLLBACK");
+        safeRollbackTransaction(this.db);
         throw err;
       }
       this.db.prepare("PRAGMA incremental_vacuum(256)").all();
@@ -6052,7 +6186,7 @@ export class SqliteStore implements Store {
 }
 
 // Bump whenever a migration below changes; v16 drops redundant indexes and migrates FTS5 to external-content.
-const SCHEMA_USER_VERSION = 26;
+const SCHEMA_USER_VERSION = 27;
 
 const EXPECTED_TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   kv_entries: ["key", "value_json", "updated_at"],
@@ -6484,6 +6618,42 @@ const MIGRATION_INDEXES: readonly MigrationIndexSpec[] = [
     table: "secretary_proposals",
     requiredColumns: ["external_submitter_key", "status", "created_at"],
     sql: "CREATE INDEX IF NOT EXISTS idx_secretary_proposals_external_submitter ON secretary_proposals (external_submitter_key, status, created_at DESC) WHERE external_submitter_key IS NOT NULL",
+  },
+  {
+    name: "idx_autopilot_events_created_at",
+    table: "autopilot_events",
+    requiredColumns: ["created_at"],
+    sql: "CREATE INDEX IF NOT EXISTS idx_autopilot_events_created_at ON autopilot_events (created_at)",
+  },
+  {
+    name: "idx_secretary_audit_created_at",
+    table: "secretary_audit",
+    requiredColumns: ["created_at"],
+    sql: "CREATE INDEX IF NOT EXISTS idx_secretary_audit_created_at ON secretary_audit (created_at)",
+  },
+  {
+    name: "idx_automation_seen_first_seen_at",
+    table: "automation_seen",
+    requiredColumns: ["first_seen_at"],
+    sql: "CREATE INDEX IF NOT EXISTS idx_automation_seen_first_seen_at ON automation_seen (first_seen_at)",
+  },
+  {
+    name: "idx_secretary_notes_secretary_created",
+    table: "secretary_notes",
+    requiredColumns: ["secretary_id", "created_at"],
+    sql: "CREATE INDEX IF NOT EXISTS idx_secretary_notes_secretary_created ON secretary_notes (secretary_id, created_at)",
+  },
+  {
+    name: "idx_secretary_grants_secretary_created",
+    table: "secretary_grants",
+    requiredColumns: ["secretary_id", "created_at"],
+    sql: "CREATE INDEX IF NOT EXISTS idx_secretary_grants_secretary_created ON secretary_grants (secretary_id, created_at)",
+  },
+  {
+    name: "idx_unattended_ledger_delivery_state",
+    table: "unattended_ledger",
+    requiredColumns: ["delivery_state"],
+    sql: "CREATE INDEX IF NOT EXISTS idx_unattended_ledger_delivery_state ON unattended_ledger (delivery_state)",
   },
   ...USAGE_MIGRATION_INDEXES,
 ];
@@ -6932,6 +7102,8 @@ function runSqliteSchemaMigrations(db: LowLevelDatabase, filename: string): void
           DROP INDEX IF EXISTS idx_event_log_type_seq;
           DROP INDEX IF EXISTS idx_devices_token_hash;
           DROP INDEX IF EXISTS idx_autopilot_items_cwd_batch;
+          DROP INDEX IF EXISTS idx_usage_daily_day;
+          DROP INDEX IF EXISTS idx_usage_daily_day_session;
         `);
       });
     }

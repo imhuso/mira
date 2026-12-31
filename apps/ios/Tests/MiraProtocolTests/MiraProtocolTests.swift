@@ -193,6 +193,15 @@ final class MiraProtocolTests: XCTestCase {
             token: "mira_dev_tok_b"
         )
         XCTAssertEqual(profileA.appURL.absoluteString, "http://100.100.1.10:43191/app/?client=ios")
+        let ipv6Profile = PairedCoreProfile(
+            name: "IPv6 Mac",
+            host: "fd7a:115c:a1e0::9a01:64b",
+            port: 43191,
+            fingerprint: "99aabbccddeeff00",
+            deviceId: "dev_3",
+            token: "mira_dev_tok_c"
+        )
+        XCTAssertEqual(ipv6Profile.wsURL.absoluteString, "ws://[fd7a:115c:a1e0::9a01:64b]:43191/ws")
 
         let credStore = InMemoryCredentialStore(
             initial: StoredCredentialsEnvelope(
