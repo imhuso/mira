@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -16,6 +16,7 @@ import {
   type StoredProjectConfig,
 } from "./mira-config.ts";
 import { AppError } from "./errors.ts";
+import { killProcessGroup } from "./process-tree.ts";
 import { trimDashes } from "./trim-dashes.ts";
 import { hardenedGitEnv, markUntrustedWorktree, sessionGitEnv } from "./untrusted-worktree.ts";
 
@@ -38,17 +39,25 @@ export interface GitBranchesResult {
   readonly local: readonly string[];
 }
 
-export type WorktreeRetainReason =
-  | "dirty"
-  | "untracked"
-  | "unpushed"
-  | "running"
-  | "in_use"
-  | "locked"
-  | "not_managed"
-  | "main_checkout"
-  | "broken_metadata"
-  | "remove_failed";
+export const WORKTREE_RETAIN_REASONS = [
+  "dirty",
+  "untracked",
+  "unpushed",
+  "running",
+  "in_use",
+  "locked",
+  "not_managed",
+  "main_checkout",
+  "broken_metadata",
+  "remove_failed",
+] as const;
+
+export type WorktreeRetainReason = (typeof WORKTREE_RETAIN_REASONS)[number];
+
+export interface GitDefaultBranch {
+  readonly ref: string;
+  readonly localName: string;
+}
 
 export interface GitWorktreeEntry {
   readonly path: string;
@@ -111,6 +120,11 @@ export interface GitWorktreeRemoveOptions {
    * since `inspected`, the stale branch-deletion decision is not used.
    */
   readonly verifyCleanBeforeRemove?: boolean;
+  /**
+   * HEAD commit proven to be in a merged PR. With `verifyCleanBeforeRemove`, commits that
+   * look unpushed are accepted only while the freshly read HEAD is exactly this commit.
+   */
+  readonly approvedHeadSha?: string;
   /**
    * Synchronous final safety check invoked after any async preparation and
    * immediately before worktree removal starts, with no `await` in between (S2).
@@ -400,6 +414,58 @@ async function runGit(
         });
       },
     );
+  });
+}
+
+const FETCH_KILL_GRACE_MS = 1_000;
+
+/**
+ * Runs an unattended network git command that can never prompt. Settles with `false` as soon
+ * as `signal` aborts; git and its transport helpers are then terminated in the background,
+ * with SIGTERM first so git removes its own lock files.
+ */
+function runGitNetwork(
+  cwd: string,
+  args: readonly string[],
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const child = spawn("git", ["-C", cwd, ...args], {
+      stdio: "ignore",
+      // Its own group, so ssh / remote helpers die with it and have no terminal to prompt on.
+      detached: process.platform !== "win32",
+      windowsHide: true,
+      env: {
+        ...sessionGitEnv(cwd),
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_ASKPASS: "",
+        SSH_ASKPASS_REQUIRE: "never",
+        GCM_INTERACTIVE: "never",
+      },
+    });
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const kill = (killSignal: NodeJS.Signals) => {
+      if (child.pid === undefined) return;
+      try {
+        killProcessGroup(child.pid, killSignal);
+      } catch {
+        // Already gone.
+      }
+    };
+    const onAbort = () => {
+      kill("SIGTERM");
+      killTimer = setTimeout(() => kill("SIGKILL"), FETCH_KILL_GRACE_MS);
+      resolve(false);
+    };
+    const finish = (ok: boolean) => {
+      signal.removeEventListener("abort", onAbort);
+      clearTimeout(killTimer);
+      resolve(ok);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    child.once("error", () => finish(false));
+    child.once("exit", (code) => finish(code === 0));
   });
 }
 
@@ -2897,6 +2963,42 @@ export class GitService {
     return undefined;
   }
 
+  /**
+   * Fetches origin's default branch into its remote-tracking ref and returns that ref, or
+   * `undefined` when there is no origin or the fetch failed or was aborted. Local branches,
+   * checkouts, tags and `FETCH_HEAD` are left alone.
+   */
+  async refreshOriginDefaultBranch(
+    repoRoot: string,
+    signal: AbortSignal,
+  ): Promise<GitDefaultBranch | undefined> {
+    const { defaultBranch, remoteUrl } =
+      await this.resolveSharedWorktreeInspectContext(repoRoot);
+    if (!defaultBranch || !remoteUrl) return undefined;
+    const { localName } = defaultBranch;
+    const ref = `refs/remotes/origin/${localName}`;
+    const fetched = await runGitNetwork(
+      repoRoot,
+      [
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "maintenance.auto=false",
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        // Ignore configured refspecs: a mirror-style one would also move local branches.
+        "--refmap=",
+        "origin",
+        `+refs/heads/${localName}:${ref}`,
+      ],
+      signal,
+    );
+    return fetched ? { ref, localName } : undefined;
+  }
+
   private async isBranchSafeToDelete(
     repoRoot: string,
     branch: string,
@@ -3302,6 +3404,10 @@ export class GitService {
       }
       if (
         fresh.unpushedCommits > 0 &&
+        !(
+          options.approvedHeadSha !== undefined &&
+          fresh.headSha === options.approvedHeadSha
+        ) &&
         !(await this.isSquashMerged(worktreePath, fresh))
       ) {
         return {

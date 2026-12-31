@@ -4,6 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { createKernel } from "@mira/kernel";
 import type { AgentRuntime, RuntimeEvent } from "@mira/runtime-api";
+import type { Store } from "@mira/store-api";
+import {
+  SESSION_DELIVERY_PR_CHECKER_CONTRIBUTION_POINT,
+  type SessionDeliveryPrChecker,
+} from "@mira/ui-api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CoreRpcRouter,
@@ -126,6 +131,7 @@ function setupHarness(
   configPath: string,
   managedBase: string,
   runtime?: AgentRuntime,
+  store?: Store,
 ) {
   const kernel = createKernel();
   const configStore = new MiraConfigStore(configPath);
@@ -135,6 +141,7 @@ function setupHarness(
   }));
   kernel.services.register("mira.config.store", configStore, "test");
   kernel.services.register("runtime", runtime ?? createStubRuntime(), "test");
+  if (store) kernel.services.register("store", store, "test");
   const git = new GitService(configStore);
   kernel.services.register("git", git, "test");
   const sessions = new SessionService(kernel);
@@ -936,6 +943,410 @@ describe("Worktree cleanup pre-removal re-check (P2-1)", () => {
       await git.drainPendingTrashDeletions();
       await router.dispose();
       await sessions.disposeAll();
+    }
+  });
+});
+
+// Real clones, pushes and fetches: slow when many test files run at once.
+describe("Worktree cleanup after a merge (#205)", { timeout: 60_000 }, () => {
+  const model = { provider: "stub", id: "stub-model" };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function createKvStore(): Store {
+    const kv = new Map<string, unknown>();
+    return {
+      kv: {
+        async get<T>(key: string) {
+          return structuredClone(kv.get(key)) as T | undefined;
+        },
+        async set<T>(key: string, value: T) {
+          kv.set(key, structuredClone(value));
+        },
+        async delete(key: string) {
+          return kv.delete(key);
+        },
+        async list(prefix = "") {
+          return [...kv.keys()].filter((key) => key.startsWith(prefix));
+        },
+      },
+      events: {
+        async append(input) {
+          return { seq: 1, id: "ev", timestamp: 0, ...input };
+        },
+        async deleteFromSeq() {
+          return 0;
+        },
+        async read() {
+          return [];
+        },
+      },
+      async close() {},
+    };
+  }
+
+  function commitFile(cwd: string, file: string): string {
+    fs.writeFileSync(path.join(cwd, file), `${file}\n`, "utf8");
+    runGitSync(cwd, ["add", file]);
+    runGitSync(cwd, ["commit", "-m", file]);
+    return runGitSync(cwd, ["rev-parse", "HEAD"]);
+  }
+
+  function setupMerge(options?: { readonly store?: Store }) {
+    const repo = initRepoWithRemote();
+    const harness = setupHarness(repo.configPath, repo.managedBase, undefined, options?.store);
+
+    const newBranch = async (branch: string) => {
+      const wt = await harness.git.worktreeCreate(repo.repoDir, branch);
+      const file = `${path.basename(branch)}.txt`;
+      commitFile(wt.path, file);
+      const headSha = commitFile(wt.path, `second-${file}`);
+      runGitSync(wt.path, ["push", "-u", "origin", branch]);
+      const session = await harness.sessions.createSession({ cwd: wt.path, model });
+      return { path: wt.path, branch, file, headSha, id: session.id };
+    };
+
+    /** Squash-merges from another clone, then deletes the remote branch. */
+    const squashMerge = (branch: string, options?: { readonly edited?: boolean }) => {
+      const clone = makeTempDir("mira-wt-merger-");
+      runGitSync(clone, ["clone", "--quiet", repo.remoteDir, "."]);
+      runGitSync(clone, ["config", "user.email", "merger@example.com"]);
+      runGitSync(clone, ["config", "user.name", "Merger"]);
+      runGitSync(clone, ["merge", "--squash", `origin/${branch}`]);
+      if (options?.edited) {
+        // The landed content differs, so only the PR can prove the merge.
+        const file = `${path.basename(branch)}.txt`;
+        fs.writeFileSync(path.join(clone, file), "resolved differently\n", "utf8");
+        runGitSync(clone, ["add", file]);
+      }
+      runGitSync(clone, ["commit", "-m", `squash ${branch}`]);
+      runGitSync(clone, ["push", "origin", "main"]);
+      // Also drops the local origin/<branch> ref; origin/main stays stale.
+      runGitSync(repo.repoDir, ["push", "origin", "--delete", branch]);
+      return runGitSync(repo.remoteDir, ["rev-parse", "main"]);
+    };
+
+    const setChecker = (check: SessionDeliveryPrChecker["check"]) =>
+      harness.kernel.contributions.add(
+        SESSION_DELIVERY_PR_CHECKER_CONTRIBUTION_POINT,
+        { id: "test.pr", check } satisfies SessionDeliveryPrChecker,
+        "test",
+      );
+    const archive = (sessionId: string) =>
+      harness.sessions.archiveSession(sessionId, { force: true });
+    const cleanup = async () => {
+      await harness.git.drainPendingTrashDeletions();
+      await harness.router.dispose();
+      await harness.sessions.disposeAll();
+    };
+    return { ...repo, ...harness, newBranch, squashMerge, setChecker, archive, cleanup };
+  }
+
+  function shortenDeadline(ms: number) {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    return vi.spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(ms));
+  }
+
+  function keptLogs(spy: { readonly mock: { readonly calls: readonly unknown[][] } }): string[] {
+    return spy.mock.calls.map(([line]) => String(line)).filter((l) => l.includes("kept worktree"));
+  }
+
+  it("removes a squash-merged worktree although the local origin/<default> is stale", async () => {
+    const h = setupMerge();
+    try {
+      const s = await h.newBranch("feat/stale-default");
+      const remoteMain = h.squashMerge(s.branch);
+      const originMain = () => runGitSync(h.repoDir, ["rev-parse", "origin/main"]);
+      const localMain = runGitSync(h.repoDir, ["rev-parse", "main"]);
+      expect(originMain()).not.toBe(remoteMain);
+      const removeSpy = vi.spyOn(h.git, "worktreeRemove");
+
+      const archived = await h.archive(s.id);
+
+      expect(archived.archived).toBe(true);
+      expect(archived.worktreeRetained).toBeUndefined();
+      expect(fs.existsSync(s.path)).toBe(false);
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+      expect(removeSpy.mock.calls[0]![2]?.approvedHeadSha).toBe(s.headSha);
+      expect(originMain()).toBe(remoteMain);
+      expect(runGitSync(h.repoDir, ["rev-parse", "main"])).toBe(localMain);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("accepts a merged PR only when its head is exactly the local HEAD", async () => {
+    const h = setupMerge();
+    try {
+      const exact = await h.newBranch("feat/pr-exact");
+      const ahead = await h.newBranch("feat/pr-ahead");
+      const unknown = await h.newBranch("feat/pr-no-sha");
+      const open = await h.newBranch("feat/pr-open");
+      for (const s of [exact, ahead, unknown, open]) h.squashMerge(s.branch, { edited: true });
+      commitFile(ahead.path, "late.txt");
+      h.setChecker(async ({ branch }) => ({
+        number: 1,
+        state: branch === open.branch ? "open" : "merged",
+        ...(branch === unknown.branch
+          ? {}
+          : { headSha: [exact, ahead, open].find((s) => s.branch === branch)!.headSha }),
+      }));
+
+      expect((await h.archive(exact.id)).worktreeRetained).toBeUndefined();
+      expect(fs.existsSync(exact.path)).toBe(false);
+      for (const s of [ahead, unknown, open]) {
+        const archived = await h.archive(s.id);
+        expect(archived.archived).toBe(true);
+        expect(archived.worktreeRetained?.reason).toBe("unpushed");
+        expect(fs.existsSync(s.path)).toBe(true);
+      }
+      expect(fs.existsSync(path.join(ahead.path, "late.txt"))).toBe(true);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  for (const change of ["commit", "dirty", "untracked"] as const) {
+    it(`keeps the worktree when a ${change} change appears between the evidence and the removal`, async () => {
+      const h = setupMerge();
+      try {
+        const s = await h.newBranch(`feat/moved-${change}`);
+        h.squashMerge(s.branch);
+        const remove = h.git.worktreeRemove.bind(h.git);
+        vi.spyOn(h.git, "worktreeRemove").mockImplementationOnce(async (...args) => {
+          if (change === "commit") commitFile(s.path, "late.txt");
+          else if (change === "dirty") fs.writeFileSync(path.join(s.path, s.file), "edit\n");
+          else fs.writeFileSync(path.join(s.path, "late.txt"), "new\n");
+          return remove(...args);
+        });
+
+        const archived = await h.archive(s.id);
+
+        expect(archived.worktreeRetained?.reason).toBe(change === "commit" ? "unpushed" : change);
+        expect(fs.existsSync(s.path)).toBe(true);
+      } finally {
+        await h.cleanup();
+      }
+    });
+  }
+
+  it("keeps the worktree and still archives when the fetch or the PR lookup fails", async () => {
+    const h = setupMerge();
+    try {
+      const noFetch = await h.newBranch("feat/fetch-fails");
+      const noLookup = await h.newBranch("feat/lookup-fails");
+      h.squashMerge(noFetch.branch);
+      h.squashMerge(noLookup.branch, { edited: true });
+      h.setChecker(async () => {
+        throw new Error("offline");
+      });
+
+      expect((await h.archive(noLookup.id)).worktreeRetained?.reason).toBe("unpushed");
+
+      runGitSync(h.repoDir, ["update-ref", "refs/remotes/origin/main", "main"]);
+      runGitSync(h.repoDir, ["remote", "set-url", "origin", path.join(h.remoteDir, "missing")]);
+      const archived = await h.archive(noFetch.id);
+      expect(archived.archived).toBe(true);
+      expect(archived.worktreeRetained?.reason).toBe("unpushed");
+      expect(fs.existsSync(noFetch.path)).toBe(true);
+      expect(fs.existsSync(noLookup.path)).toBe(true);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("stops waiting for a PR checker that never resolves", async () => {
+    const h = setupMerge();
+    try {
+      const s = await h.newBranch("feat/hung-checker");
+      h.squashMerge(s.branch, { edited: true });
+      const check = vi.fn(() => new Promise<never>(() => {}));
+      h.setChecker(check);
+      const deadline = shortenDeadline(1_500);
+
+      const archived = await h.archive(s.id);
+
+      expect(deadline).toHaveBeenCalledWith(5_000);
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(archived.archived).toBe(true);
+      expect(archived.worktreeRetained?.reason).toBe("unpushed");
+      expect(fs.existsSync(s.path)).toBe(true);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("kills a fetch that hangs", async () => {
+    const h = setupMerge();
+    try {
+      const s = await h.newBranch("feat/hung-fetch");
+      h.squashMerge(s.branch);
+      const dir = makeTempDir("mira-wt-ssh-");
+      const pidFile = path.join(dir, "pid");
+      const ssh = path.join(dir, "ssh.sh");
+      fs.writeFileSync(ssh, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 60\n`, { mode: 0o755 });
+      runGitSync(h.repoDir, ["config", "core.sshCommand", ssh]);
+      runGitSync(h.repoDir, ["remote", "set-url", "origin", "ssh://git@example.invalid/repo.git"]);
+      shortenDeadline(1_500);
+
+      const archived = await h.archive(s.id);
+
+      expect(archived.archived).toBe(true);
+      expect(archived.worktreeRetained?.reason).toBe("unpushed");
+      const pid = Number(fs.readFileSync(pidFile, "utf8"));
+      await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5_000 });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("retries a retained worktree on the next daily scan without waiting for archivedDays", async () => {
+    const h = setupMerge();
+    try {
+      const retried = await h.newBranch("feat/retry-a");
+      const second = await h.newBranch("feat/retry-b");
+      const unmerged = await h.newBranch("feat/retry-unmerged");
+      h.squashMerge(retried.branch);
+      h.squashMerge(second.branch);
+      runGitSync(h.repoDir, ["push", "origin", "--delete", unmerged.branch]);
+      runGitSync(h.repoDir, ["remote", "set-url", "origin", path.join(h.remoteDir, "missing")]);
+      for (const s of [retried, second, unmerged]) {
+        expect((await h.archive(s.id)).worktreeRetained?.reason).toBe("unpushed");
+      }
+      // Archived without a cleanup attempt, so the normal wait applies.
+      h.configStore.update((cur) => ({ ...cur, worktree: { cleanup: { onArchive: false } } }));
+      runGitSync(h.repoDir, ["remote", "set-url", "origin", h.remoteDir]);
+      const recent = await h.newBranch("feat/retry-recent");
+      await h.archive(recent.id);
+
+      h.configStore.update((cur) => ({
+        ...cur,
+        worktree: { cleanup: { onArchive: true, archivedDays: 0 } },
+      }));
+      await h.sessions.pruneWorktrees({ project: h.repoDir, respectArchivedAge: true });
+      expect(fs.existsSync(retried.path)).toBe(true);
+
+      h.configStore.update((cur) => ({ ...cur, worktree: { cleanup: { archivedDays: 7 } } }));
+      const fetchSpy = vi.spyOn(h.git, "refreshOriginDefaultBranch");
+      for (let scan = 0; scan < 2; scan++) {
+        await h.sessions.pruneWorktrees({ project: h.repoDir, respectArchivedAge: true });
+        expect(fetchSpy).toHaveBeenCalledTimes(scan + 1);
+        for (const s of [retried, second]) {
+          expect(fs.existsSync(s.path)).toBe(false);
+          expect(h.sessions.getSession(s.id)?.worktreeRetained).toBeUndefined();
+        }
+        expect(fs.existsSync(unmerged.path)).toBe(true);
+        expect(h.sessions.getSession(unmerged.id)?.worktreeRetained?.reason).toBe("unpushed");
+        // Being scanned early must not start counting as an attempt.
+        expect(fs.existsSync(recent.path)).toBe(true);
+        expect(h.sessions.getSession(recent.id)?.worktreeRetained).toBeUndefined();
+      }
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("restores the retain reason after a restart and logs it once per change", async () => {
+    const store = createKvStore();
+    const h = setupMerge({ store });
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+    try {
+      const s = await h.newBranch("feat/reason");
+      runGitSync(h.repoDir, ["push", "origin", "--delete", s.branch]);
+      fs.writeFileSync(path.join(s.path, s.file), "edited\n", "utf8");
+      const scan = (sessions: SessionService) =>
+        sessions.pruneWorktrees({ project: h.repoDir, respectArchivedAge: true });
+
+      const retained = (await h.archive(s.id)).worktreeRetained;
+      expect(retained?.reason).toBe("dirty");
+      await scan(h.sessions);
+      expect(keptLogs(debug)).toHaveLength(1);
+      await h.sessions.disposeAll();
+
+      const restarted = setupHarness(h.configPath, h.managedBase, undefined, store);
+      await restarted.sessions.hydrateFromStore();
+      expect(restarted.sessions.getSession(s.id)?.worktreeRetained).toEqual(retained);
+      await scan(restarted.sessions);
+      expect(keptLogs(debug)).toHaveLength(1);
+
+      runGitSync(s.path, ["commit", "-am", "keep the edit"]);
+      await scan(restarted.sessions);
+      expect(restarted.sessions.getSession(s.id)?.worktreeRetained?.reason).toBe("unpushed");
+      expect(keptLogs(debug)).toHaveLength(2);
+      expect(keptLogs(debug)[1]).toContain("unpushed");
+      await restarted.router.dispose();
+      await restarted.sessions.disposeAll();
+
+      const [key] = (await store.kv.list("")).filter((k) => k.endsWith(s.id));
+      const saved = await store.kv.get<Record<string, unknown>>(key!);
+      await store.kv.set(key!, { ...saved, worktreeRetained: { path: s.path, reason: "bogus" } });
+      const invalid = setupHarness(h.configPath, h.managedBase, undefined, store);
+      await invalid.sessions.hydrateFromStore();
+      expect(invalid.sessions.getSession(s.id)?.archived).toBe(true);
+      expect(invalid.sessions.getSession(s.id)?.worktreeRetained).toBeUndefined();
+      await invalid.router.dispose();
+      await invalid.sessions.disposeAll();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  for (const kept of [false, true]) {
+    it(`cleans a worktree shared by a root and its subagents once (${kept ? "kept" : "removed"})`, async () => {
+      const h = setupMerge();
+      const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+      try {
+        const root = await h.newBranch("feat/shared");
+        const ids = [root.id];
+        for (let i = 0; i < 3; i++) {
+          const child = await h.sessions.createSession({
+            cwd: root.path,
+            model,
+            metadata: { parentSessionId: root.id, isSubagent: true },
+          });
+          ids.push(child.id);
+        }
+        for (const id of ids) await h.sessions.updateSession(id, { projectCwd: root.path });
+        if (kept) fs.writeFileSync(path.join(root.path, root.file), "edited\n", "utf8");
+        const removeSpy = vi.spyOn(h.git, "worktreeRemove");
+
+        await h.archive(root.id);
+
+        expect(removeSpy).toHaveBeenCalledTimes(kept ? 0 : 1);
+        expect(fs.existsSync(root.path)).toBe(kept);
+        expect(keptLogs(debug)).toHaveLength(kept ? 1 : 0);
+        for (const id of ids) {
+          const summary = h.sessions.getSession(id);
+          expect(summary?.archived).toBe(true);
+          expect(summary?.worktreeRetained?.reason).toBe(kept ? "dirty" : undefined);
+          if (!kept) {
+            expect(fs.realpathSync(summary!.projectCwd ?? summary!.cwd)).toBe(
+              fs.realpathSync(h.repoDir),
+            );
+          }
+        }
+      } finally {
+        await h.cleanup();
+      }
+    });
+  }
+
+  it("does not report remove_failed when a scan removed the worktree first", async () => {
+    const h = setupMerge();
+    try {
+      const s = await h.newBranch("feat/raced");
+      const remove = h.git.worktreeRemove.bind(h.git);
+      vi.spyOn(h.git, "worktreeRemove").mockImplementationOnce(async (...args) => {
+        await remove(h.repoDir, s.path);
+        return remove(...args);
+      });
+      const archived = await h.archive(s.id);
+      expect(archived.archived).toBe(true);
+      expect(archived.worktreeRetained).toBeUndefined();
+    } finally {
+      await h.cleanup();
     }
   });
 });

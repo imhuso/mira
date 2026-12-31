@@ -1418,11 +1418,28 @@ describe("session move full-context recovery and project ownership", () => {
     ).toBe(true);
 
     // Auto-archive on merged resolves `autoArchiveOnMerged: true` from main repo even after wt is gone.
+    sessions.setSessionOutcome(session.id, {
+      state: "can_close",
+      summary: "finished",
+      source: "reported",
+      updatedAt: Date.now(),
+    });
     const managed = (
       sessions as unknown as {
         sessions: Map<string, unknown>;
       }
     ).sessions.get(session.id);
+    const merged = {
+      sessionId: session.id,
+      target: "worktree",
+      state: "delivered",
+      archivable: true,
+      shared: false,
+      checkedAt: Date.now(),
+      pr: { number: 972, state: "merged" },
+    } as const;
+    // Without its worktree the session has no PR facts left to inspect.
+    vi.spyOn(sessions, "inspectSessionDelivery").mockResolvedValue(merged);
     (
       sessions as unknown as {
         storeSessionDelivery: (
@@ -1438,15 +1455,7 @@ describe("session move full-context recovery and project ownership", () => {
           },
         ) => void;
       }
-    ).storeSessionDelivery(managed, {
-      sessionId: session.id,
-      target: "worktree",
-      state: "delivered",
-      archivable: true,
-      shared: false,
-      checkedAt: Date.now(),
-      pr: { number: 972, state: "merged" },
-    });
+    ).storeSessionDelivery(managed, merged);
     await new Promise((r) => setTimeout(r, 30));
     expect(sessions.getSession(session.id)?.archived).toBe(true);
 
