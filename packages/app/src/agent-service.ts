@@ -460,6 +460,8 @@ export interface SpawnTaskSpec {
   /** Set only by user-issued commands (redispatch); lead tool calls never set it. */
   readonly operatorModel?: boolean;
   readonly isolated?: boolean;
+  /** Run this task read-only (no edits, shell, or write tools), even on a writable role. */
+  readonly readOnly?: boolean;
   /** Optional peer agent names or IDs assigned for review by this agent (`task.tasks[].reviews`). */
   readonly reviews?: readonly string[];
   /** Optional declared capabilities required from the target role (`write | exec | network | browser`). */
@@ -3268,11 +3270,19 @@ export class AgentService {
               `Role "${parentAgent.role}" is not allowed to spawn "${resolved.role.name}" (allowed: ${parentRoleSpawns.join(", ")}).`,
             );
           }
+          const effectiveReadOnly =
+            resolved.role.readOnly ||
+            taskSpec.readOnly === true ||
+            parent?.metadata?.readOnly === true;
           if (declaredCapabilities && declaredCapabilities.length > 0) {
+            const effectiveAllowedToolsForCheck =
+              effectiveReadOnly && resolved.allowedTools
+                ? resolved.allowedTools.filter((t) => READ_ONLY_TOOL_NAMES.includes(t))
+                : resolved.allowedTools;
             const missing = roleMissingCapabilities(
-              resolved.role,
+              { ...resolved.role, readOnly: effectiveReadOnly },
               declaredCapabilities,
-              resolved.allowedTools,
+              effectiveAllowedToolsForCheck,
             );
             if (missing.length > 0) {
               const capableCandidates = findCapableRoles(
@@ -3286,7 +3296,7 @@ export class AgentService {
               );
             }
           }
-          return { taskSpec, assignment, resolved, declaredCapabilities };
+          return { taskSpec, assignment, resolved, declaredCapabilities, effectiveReadOnly };
         } catch (err) {
           throw batchFailure(index, taskSpec.name?.trim(), err);
         }
@@ -3300,7 +3310,9 @@ export class AgentService {
         role.readOnly !== true &&
         role.reviewsPeers !== true &&
         !NON_AUTHOR_UTILITY_ROLES[role.name.toLowerCase()];
-      const batchAuthors = preparedTasks.filter((t) => isAuthorRole(t.resolved.role)).length;
+      const batchAuthors = preparedTasks.filter((t) =>
+        isAuthorRole({ ...t.resolved.role, readOnly: t.effectiveReadOnly }),
+      ).length;
       if (batchAuthors > 0) {
         const activeRoles = await Promise.all(
           [...this.cache.values()]
@@ -3363,7 +3375,7 @@ export class AgentService {
       (r) => r.parentSessionId === input.parentSessionId,
     );
     const batchRoleTaskKeys = new Set<string>();
-    for (const [index, { assignment, resolved, name, declaredCapabilities }] of named.entries()) {
+    for (const [index, { assignment, resolved, name, declaredCapabilities, effectiveReadOnly }] of named.entries()) {
       const normTask = normalizeTaskAssignment(assignment);
       const roleLower = resolved.role.name.trim().toLowerCase();
       const batchKey = `${roleLower}\0${normTask}`;
@@ -3402,7 +3414,7 @@ export class AgentService {
         );
       }
 
-      if (resolved.role.readOnly) {
+      if (effectiveReadOnly) {
         const demanded = detectReadOnlyBriefDemands(assignment);
         if (demanded.length > 0) {
           const capableCandidates = findCapableRoles(
@@ -3541,7 +3553,12 @@ export class AgentService {
     for (const [index, { taskSpec, resolved, name }] of named.entries()) {
       let effectiveResolvedModel = resolved.model;
       let modelSwitch: AgentModelSwitchRecord | undefined;
-      if (resolved.role.reviewsPeers === true && inferVerdictKindForRole(resolved.role.name) === "review") {
+      if (
+        resolved.role.reviewsPeers === true &&
+        taskSpec.readOnly !== true &&
+        parent?.metadata?.readOnly !== true &&
+        inferVerdictKindForRole(resolved.role.name) === "review"
+      ) {
         const batchPeers: AuthorCandidateAgent[] = named
           .filter((_, peerIdx) => peerIdx !== index)
           .map((n) => {
@@ -3550,8 +3567,8 @@ export class AgentService {
               name: n.name,
               role: n.resolved.role.name,
               ...(peerModel ? { model: formatModelRefString(peerModel) } : {}),
-              readOnly: n.resolved.role.readOnly === true,
-              reviewsPeers: n.resolved.role.reviewsPeers === true,
+              readOnly: n.effectiveReadOnly,
+              reviewsPeers: n.resolved.role.reviewsPeers === true && n.taskSpec.readOnly !== true && parent?.metadata?.readOnly !== true,
             };
           });
         const sessionAgents = this.listAgents({ sessionId: rootSessionId });
@@ -3691,7 +3708,7 @@ export class AgentService {
     }
 
     // Phase 2: persist and queue. Nothing below rejects a task.
-    for (const [index, { taskSpec, assignment, resolved, name }] of named.entries()) {
+    for (const [index, { taskSpec, assignment, resolved, name, effectiveReadOnly }] of named.entries()) {
       const effectiveResolvedModel = finalModels[index];
       const modelSwitch = finalModelSwitches[index];
       const roleTeamCfg = this.readTeamConfig(cwd, resolved.role.name);
@@ -3702,18 +3719,22 @@ export class AgentService {
 
       const id = `agent_${crypto.randomUUID().slice(0, 8)}`;
       const now = Date.now();
+      const forcedReadOnly =
+        taskSpec.readOnly === true || parent?.metadata?.readOnly === true;
       const canSpawn =
+        !forcedReadOnly &&
         Boolean(
           resolved.role.spawns &&
             (resolved.role.spawns === "*" || resolved.role.spawns.length > 0),
-        ) && nextDepth < roleTeamCfg.maxDepth;
+        ) &&
+        nextDepth < roleTeamCfg.maxDepth;
 
       // Auto-isolate writable roles by default when team mode is active (regardless of
       // `strictMainCheckout` or external worktree mentions), or when `strictMainCheckout`
       // protects a main checkout in non-team mode, unless `isolated: false` was passed.
       const autoIsolated = shouldAutoIsolateDispatch({
         cwd,
-        readOnly: resolved.role.readOnly,
+        readOnly: effectiveReadOnly,
         ...(taskSpec.isolated !== undefined ? { isolated: taskSpec.isolated } : {}),
         teamModeOn: teamModeOnForSpawn,
         ...(this.configStore ? { configStore: this.configStore } : {}),
@@ -3724,7 +3745,7 @@ export class AgentService {
         ? { ...taskSpec, isolated: true }
         : taskSpec;
 
-      const reviewsPeers = resolved.role.reviewsPeers === true;
+      const reviewsPeers = !forcedReadOnly && resolved.role.reviewsPeers === true;
 
       const pendingSpecObj: PendingSpawnSpec = {
         spec: effectiveSpec,
@@ -3732,12 +3753,12 @@ export class AgentService {
         cwd,
         ...(input.context ? { context: input.context } : {}),
         roleBody: resolved.role.body,
-        readOnly: resolved.role.readOnly,
+        readOnly: effectiveReadOnly,
         ...(reviewsPeers ? { reviewsPeers: true } : {}),
         blocking: resolved.role.blocking,
         askUser: resolved.role.askUser === true,
         canSpawn,
-        ...(resolved.role.spawns !== undefined ? { spawns: resolved.role.spawns } : {}),
+        ...(canSpawn && resolved.role.spawns !== undefined ? { spawns: resolved.role.spawns } : {}),
         ...(effectiveResolvedModel ? { model: effectiveResolvedModel } : {}),
         ...(resolved.modelRoleKey ? { modelRole: resolved.modelRoleKey } : {}),
         ...(resolved.modelLabel ? { modelLabel: resolved.modelLabel } : {}),
@@ -4252,6 +4273,15 @@ export class AgentService {
           ...(record.outputSchema ? { outputSchemaOverride: record.outputSchema } : {}),
         });
         const roleTeamCfg = this.readTeamConfig(cwd, resolved.role.name);
+        const parentReadOnly = parent?.metadata?.readOnly === true;
+        const recoveredReadOnly = resolved.role.readOnly || parentReadOnly;
+        const recoveredCanSpawn =
+          !parentReadOnly &&
+          Boolean(
+            resolved.role.spawns &&
+              (resolved.role.spawns === "*" || resolved.role.spawns.length > 0),
+          ) &&
+          record.depth < roleTeamCfg.maxDepth;
         pending = {
           spec: {
             agent: record.role,
@@ -4262,16 +4292,14 @@ export class AgentService {
           cwd,
           ...(record.context ? { context: record.context } : {}),
           roleBody: resolved.role.body,
-          readOnly: resolved.role.readOnly,
-          ...(resolved.role.reviewsPeers === true ? { reviewsPeers: true } : {}),
+          readOnly: recoveredReadOnly,
+          ...(!parentReadOnly && resolved.role.reviewsPeers === true ? { reviewsPeers: true } : {}),
           blocking: resolved.role.blocking,
           askUser: resolved.role.askUser === true,
-          canSpawn:
-            Boolean(
-              resolved.role.spawns &&
-                (resolved.role.spawns === "*" || resolved.role.spawns.length > 0),
-            ) && record.depth < roleTeamCfg.maxDepth,
-          ...(resolved.role.spawns !== undefined ? { spawns: resolved.role.spawns } : {}),
+          canSpawn: recoveredCanSpawn,
+          ...(recoveredCanSpawn && resolved.role.spawns !== undefined
+            ? { spawns: resolved.role.spawns }
+            : {}),
           ...(resolved.model ? { model: resolved.model } : {}),
           ...(resolved.modelLabel ? { modelLabel: resolved.modelLabel } : {}),
           ...(resolved.modelRoleKey ? { modelRole: resolved.modelRoleKey } : {}),
@@ -4380,6 +4408,15 @@ export class AgentService {
     const collaborationHeader = prompts?.show("team.subagent", effectiveCwd).content;
     const promptLang = prompts?.resolveLanguage();
 
+    const READ_ONLY_STRIPPED_BUILTINS = new Set([
+      "bash",
+      "write",
+      "edit",
+      "ast_edit",
+      "eval",
+      "debug",
+      "browser",
+    ]);
     const effectiveAllowedTools = pending?.allowedTools
       ? pending.readOnly &&
         pending.reviewsPeers &&
@@ -4388,11 +4425,20 @@ export class AgentService {
         : pending.allowedTools
       : undefined;
 
+    const promptAllowedTools =
+      pending?.readOnly && effectiveAllowedTools
+        ? effectiveAllowedTools.filter(
+            (t) =>
+              !READ_ONLY_STRIPPED_BUILTINS.has(t) ||
+              (t === "write" && pending.reviewsPeers),
+          )
+        : effectiveAllowedTools;
+
     const subagentAvailableTools =
-      pending?.readOnly || effectiveAllowedTools
+      pending?.readOnly || promptAllowedTools
         ? Array.from(
             new Set([
-              ...(effectiveAllowedTools ?? READ_ONLY_TOOL_NAMES),
+              ...(promptAllowedTools ?? READ_ONLY_TOOL_NAMES),
               "yield",
               ...(pending?.readOnly && pending?.reviewsPeers ? ["write"] : []),
               ...(pending?.canSpawn ? ["task"] : []),

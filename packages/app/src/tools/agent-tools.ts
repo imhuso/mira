@@ -268,6 +268,11 @@ export function buildTaskToolDefinition(
                 description:
                   "Use isolated git worktree. If omitted in a strictly protected main checkout, writable roles are auto-isolated; pass false to opt out.",
               },
+              readOnly: {
+                type: "boolean",
+                description:
+                  "Run this task read-only (no file edits, shell commands, or write tools), even on a writable role; also skips issue claim checks.",
+              },
               reviews: {
                 type: "array",
                 items: { type: "string" },
@@ -302,6 +307,11 @@ export function buildTaskToolDefinition(
         isolated: {
           type: "boolean",
           description: "Optional default `isolated` setting inherited by entries in `tasks[]`.",
+        },
+        readOnly: {
+          type: "boolean",
+          description:
+            "Optional default `readOnly` setting inherited by entries in `tasks[]` (enforces read-only tools even on writable roles and skips issue claim checks).",
         },
         reviews: {
           type: "array",
@@ -530,6 +540,8 @@ function parseTasksFromArgs(args: Readonly<Record<string, unknown>>): SpawnTaskS
       : undefined;
   const topIsolated =
     typeof args.isolated === "boolean" ? args.isolated : undefined;
+  const topReadOnly =
+    typeof args.readOnly === "boolean" ? args.readOnly : undefined;
   const topReviews = parseReviewsList(args.reviews);
   const topCapabilities =
     args.capabilities !== undefined
@@ -560,6 +572,8 @@ function parseTasksFromArgs(args: Readonly<Record<string, unknown>>): SpawnTaskS
           : topModel;
       const resolvedIsolated =
         typeof item.isolated === "boolean" ? item.isolated : topIsolated;
+      const resolvedReadOnly =
+        typeof item.readOnly === "boolean" ? item.readOnly : topReadOnly;
       const resolvedReviews = parseReviewsList(item.reviews) ?? topReviews;
       const resolvedCapabilities =
         item.capabilities !== undefined
@@ -578,6 +592,7 @@ function parseTasksFromArgs(args: Readonly<Record<string, unknown>>): SpawnTaskS
         ...(resolvedEffort ? { effort: resolvedEffort } : {}),
         ...(resolvedModel ? { model: resolvedModel } : {}),
         ...(resolvedIsolated !== undefined ? { isolated: resolvedIsolated } : {}),
+        ...(resolvedReadOnly !== undefined ? { readOnly: resolvedReadOnly } : {}),
         ...(resolvedReviews ? { reviews: resolvedReviews } : {}),
         ...(resolvedCapabilities && resolvedCapabilities.length > 0
           ? { capabilities: resolvedCapabilities }
@@ -608,6 +623,7 @@ function parseTasksFromArgs(args: Readonly<Record<string, unknown>>): SpawnTaskS
           ? { model: args.model.trim() }
           : {}),
         ...(topIsolated !== undefined ? { isolated: topIsolated } : {}),
+        ...(topReadOnly !== undefined ? { readOnly: topReadOnly } : {}),
         ...(topReviews ? { reviews: topReviews } : {}),
         ...(topCapabilities && topCapabilities.length > 0
           ? { capabilities: topCapabilities }

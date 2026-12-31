@@ -1553,6 +1553,21 @@ export interface UsageStore {
   getOverview(options?: UsageQueryOptions): UsageOverview;
 }
 
+export type ExternalSqliteRow = Readonly<Record<string, unknown>>;
+
+export type ExternalSqliteQueryFn = (
+  sql: string,
+  params?: readonly unknown[],
+) => readonly ExternalSqliteRow[];
+
+export interface ExternalSqliteReader {
+  /**
+   * Opens an external SQLite database file read-only, runs `fn` with a query
+   * helper, and closes the database before returning.
+   */
+  query<T>(dbPath: string, fn: (query: ExternalSqliteQueryFn) => T): T;
+}
+
 export interface Store {
   readonly kv: KvStore;
   readonly events: EventLog;
@@ -1567,6 +1582,8 @@ export interface Store {
   readonly devices?: DeviceStore;
   readonly secretary?: SecretaryStore;
   readonly usage?: UsageStore;
+  /** Optional read-only reader for querying external SQLite databases (e.g. history/ledger imports). */
+  readonly externalSqlite?: ExternalSqliteReader;
   /** Optional background storage hygiene hook for reclaiming expired inbox, terminal agent, and orphan event rows. */
   pruneStaleData?(
     nowMs?: number,

@@ -25,7 +25,7 @@ Mira is designed to be cross-platform. The Windows and Linux builds are early: t
 | Platform | Availability | Package | Notes |
 | --- | --- | --- | --- |
 | macOS 13 or later, Apple silicon | Supported | `.zip` | In-app updates. |
-| Windows x64 | Early build | `.exe` installer | Not code-signed. Update by downloading again. |
+| Windows x64 | Early build | `.exe` installer | Not code-signed. In-app updates verified by SHA-256. |
 | Linux x64, Ubuntu 22.04 or later | Early build | `.AppImage`, `.deb` | Saving API keys needs `secret-tool` and a keyring service. Update by downloading again. |
 | macOS, Intel | No package, not verified | | |
 
@@ -64,7 +64,7 @@ chmod +x Mira-vX.Y.Z-linux-x64.AppImage
 
 AppImage users install `secret-tool` themselves (`libsecret-tools` on Ubuntu). To save API keys, a keyring service such as GNOME Keyring or KWallet must also be running. Without these, Mira keeps keys in memory only, says so, and loses them when it closes.
 
-In-app updates work on Apple silicon Macs only. They come from this repository's GitHub Releases over HTTPS and are checked against the SHA-256 in the release manifest. They are not signed, so their safety depends on the security of the repository. On Windows and Linux, download the new package and install it yourself.
+In-app updates work on Apple silicon Macs and Windows x64. They come from this repository's GitHub Releases over HTTPS and are checked against the SHA-256 in the release manifest. They are not signed, so their safety depends on the security of the repository. On Linux, download the new package and install it yourself.
 
 ### Build from source
 

@@ -1,9 +1,14 @@
 import { execFile, execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Kernel } from "@mira/kernel";
+import type {
+  ExternalSqliteQueryFn,
+  ExternalSqliteReader,
+  ExternalSqliteRow,
+  Store,
+} from "@mira/store-api";
 import type { LayeredConfigService } from "../config/index.ts";
 
 export const RTK_SERVICE_NAME = "rtk";
@@ -74,9 +79,6 @@ export interface RtkCommandSavings {
   readonly savingsPct?: number;
 }
 
-type SqliteRow = Record<string, unknown>;
-type LedgerQuery = (sql: string, params: readonly unknown[]) => SqliteRow[];
-
 /** rtk's tracking database (`[tracking]` in `rtk config`), per platform data dir. */
 export function defaultRtkHistoryDbPath(
   env: NodeJS.ProcessEnv = process.env,
@@ -91,56 +93,11 @@ export function defaultRtkHistoryDbPath(
   return path.join(env.XDG_DATA_HOME ?? path.join(homeDir, ".local", "share"), "rtk", "history.db");
 }
 
-/** Opens rtk's ledger read-only, runs `run`, closes. Returns null when unreadable. */
-function queryRtkLedger<T>(
-  dbPath: string,
-  run: (query: LedgerQuery) => T,
-): T | null {
-  if (!fs.existsSync(dbPath)) return null;
-  const req = createRequire(import.meta.url);
-  try {
-    if ("Bun" in globalThis) {
-      const { Database } = req("bun:sqlite") as {
-        Database: new (
-          f: string,
-          o?: { readonly?: boolean },
-        ) => {
-          query(sql: string): { all(...p: unknown[]): SqliteRow[] };
-          close(): void;
-        };
-      };
-      const db = new Database(dbPath, { readonly: true });
-      try {
-        return run((sql, params) => db.query(sql).all(...params));
-      } finally {
-        db.close();
-      }
-    }
-    const { DatabaseSync } = req("node:sqlite") as {
-      DatabaseSync: new (
-        f: string,
-        o?: { readOnly?: boolean },
-      ) => {
-        prepare(sql: string): { all(...p: unknown[]): SqliteRow[] };
-        close(): void;
-      };
-    };
-    const db = new DatabaseSync(dbPath, { readOnly: true });
-    try {
-      return run((sql, params) => db.prepare(sql).all(...params));
-    } finally {
-      db.close();
-    }
-  } catch {
-    return null;
-  }
-}
-
 function toCount(v: unknown): number {
   return typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0;
 }
 
-function summarizeLedgerRow(row: SqliteRow | undefined): RtkSavingsSummary {
+function summarizeLedgerRow(row: ExternalSqliteRow | undefined): RtkSavingsSummary {
   const inputTokens = toCount(row?.input);
   const savedTokens = toCount(row?.saved);
   return {
@@ -201,6 +158,8 @@ export interface RtkServiceOptions {
   readonly gainCacheTtlMs?: number;
   /** rtk tracking database; defaults to {@link defaultRtkHistoryDbPath}. */
   readonly historyDbPath?: string;
+  /** Optional read-only SQLite reader override; defaults to `store.externalSqlite`. */
+  readonly externalSqlite?: ExternalSqliteReader;
   /** Worktree roots for project savings; defaults to {@link listGitWorktreeRoots}. */
   readonly resolveProjectRoots?: (cwd: string) => readonly string[];
 }
@@ -407,6 +366,7 @@ export class RtkService {
   private readonly homeDir: string;
   private readonly gainCacheTtlMs: number;
   private readonly historyDbPath: string;
+  private readonly externalSqlite?: ExternalSqliteReader;
   private readonly resolveProjectRoots: (cwd: string) => readonly string[];
 
   private probePromise: Promise<BinaryProbeResult> | null = null;
@@ -426,7 +386,29 @@ export class RtkService {
     this.gainCacheTtlMs = options.gainCacheTtlMs ?? DEFAULT_GAIN_CACHE_TTL_MS;
     this.historyDbPath =
       options.historyDbPath ?? defaultRtkHistoryDbPath(this.env, this.homeDir);
+    this.externalSqlite = options.externalSqlite;
     this.resolveProjectRoots = options.resolveProjectRoots ?? listGitWorktreeRoots;
+  }
+
+  private getExternalSqliteReader(): ExternalSqliteReader | undefined {
+    return (
+      this.externalSqlite ??
+      this.kernel?.services.tryGet<Store>("store")?.externalSqlite
+    );
+  }
+
+  /** Opens rtk's ledger read-only, runs `run`, closes. Returns null when absent or unreadable. */
+  private queryRtkLedger<T>(
+    run: (query: ExternalSqliteQueryFn) => T,
+  ): T | null {
+    if (!fs.existsSync(this.historyDbPath)) return null;
+    const reader = this.getExternalSqliteReader();
+    if (!reader) return null;
+    try {
+      return reader.query(this.historyDbPath, run);
+    } catch {
+      return null;
+    }
   }
 
   private getConfigService(): LayeredConfigService | undefined {
@@ -511,7 +493,7 @@ export class RtkService {
     const cacheKey = `project:${path.resolve(projectCwd)}`;
     return this.readCachedGain(cacheKey, forceRefresh, async () => {
       const roots = this.resolveProjectRoots(projectCwd);
-      const fromLedger = queryRtkLedger(this.historyDbPath, (query) => {
+      const fromLedger = this.queryRtkLedger((query) => {
         const where = roots
           .map(() => "(project_path = ? OR project_path LIKE ? ESCAPE '\\')")
           .join(" OR ");
@@ -545,7 +527,7 @@ export class RtkService {
     startedAt: number,
     endedAt: number,
   ): RtkCommandSavings {
-    const row = queryRtkLedger(this.historyDbPath, (query) =>
+    const row = this.queryRtkLedger((query) =>
       query(
         "SELECT COUNT(*) AS commands, SUM(input_tokens) AS input, SUM(saved_tokens) AS saved FROM commands WHERE project_path = ? AND julianday(timestamp) BETWEEN julianday(?) AND julianday(?)",
         [
@@ -583,7 +565,7 @@ export class RtkService {
       const [globalSum, projSum] = await Promise.all([
         this.readCachedGain("global", options?.refresh, async () => {
           const fromLedger = this.useLedgerForGlobalGain
-            ? queryRtkLedger(this.historyDbPath, (query) =>
+            ? this.queryRtkLedger((query) =>
                 summarizeLedgerRow(
                   query(
                     "SELECT COUNT(*) AS commands, SUM(input_tokens) AS input, SUM(output_tokens) AS output, SUM(saved_tokens) AS saved FROM commands",

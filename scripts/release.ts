@@ -19,7 +19,7 @@ import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { assetUrl, createReleaseRequest, findRelease } from "../packages/app/src/update/release-feed.ts";
 import { UPDATE_MANIFEST_ASSET } from "../packages/app/src/update/update-asset.ts";
-import type { UpdateManifest } from "../packages/app/src/update/update-manifest.ts";
+import { resolveManifestPackage, type UpdateManifest } from "../packages/app/src/update/update-manifest.ts";
 import { MIRA_REPOSITORY } from "../packages/ui-api/src/release-version.ts";
 import type { UpdateChannel } from "../packages/ui-api/src/index.ts";
 import {
@@ -199,12 +199,17 @@ async function verify(tag: string): Promise<void> {
   const manifest = await offeredRelease(channel, tag);
   const commit = git(["rev-parse", `${tag}^{commit}`]);
   if (manifest.commit !== commit) throw new Error(`${tag} was built from ${manifest.commit}, not ${commit}`);
-  const res = await fetch(assetUrl(version, manifest.file));
-  if (!res.ok) throw new Error(`Downloading ${manifest.file} failed with status ${res.status}`);
-  const zip = new Uint8Array(await res.arrayBuffer());
-  if (zip.length !== manifest.size || createHash("sha256").update(zip).digest("hex") !== manifest.sha256) {
-    throw new Error(`${manifest.file} does not match its manifest`);
-  }
+  const verifyAsset = async (pkg: { readonly file: string; readonly size: number; readonly sha256: string }) => {
+    const res = await fetch(assetUrl(version, pkg.file));
+    if (!res.ok) throw new Error(`Downloading ${pkg.file} failed with status ${res.status}`);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.length !== pkg.size || createHash("sha256").update(bytes).digest("hex") !== pkg.sha256) {
+      throw new Error(`${pkg.file} does not match its manifest`);
+    }
+  };
+  await verifyAsset(manifest);
+  const winPkg = resolveManifestPackage(manifest, "windows-x64");
+  if (winPkg) await verifyAsset(winPkg);
   console.log(`[release] ${tag} is live: the ${channel} channel offers it and its package matches the manifest.`);
 }
 

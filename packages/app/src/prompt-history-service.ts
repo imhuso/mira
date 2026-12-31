@@ -1,9 +1,9 @@
 import * as fs from "node:fs";
-import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Kernel } from "@mira/kernel";
 import type {
+  ExternalSqliteReader,
   PromptHistoryRecord,
   PromptHistorySearchOptions,
   Store,
@@ -70,6 +70,7 @@ export class PromptHistoryService {
   private readonly kernel: Kernel;
   private readonly configService?: LayeredConfigService;
   private readonly homeDir: string;
+  private readonly externalSqlite?: ExternalSqliteReader;
   private readonly memoryFallback: PromptHistoryRecord[] = [];
   private readonly recordedListeners = new Set<(text: string) => void>();
 
@@ -78,11 +79,13 @@ export class PromptHistoryService {
     options?: {
       readonly configService?: LayeredConfigService;
       readonly homeDir?: string;
+      readonly externalSqlite?: ExternalSqliteReader;
     },
   ) {
     this.kernel = kernel;
     this.configService = options?.configService;
     this.homeDir = options?.homeDir ?? os.homedir();
+    this.externalSqlite = options?.externalSqlite;
   }
 
   /** Called with each prompt the user sends that is kept in the history (not for imports). */
@@ -95,6 +98,10 @@ export class PromptHistoryService {
 
   private getStore(): Store | undefined {
     return this.kernel.services.tryGet<Store>("store");
+  }
+
+  private getExternalSqliteReader(): ExternalSqliteReader | undefined {
+    return this.externalSqlite ?? this.getStore()?.externalSqlite;
   }
 
   private getHistoryConfig(cwd?: string): HistoryConfig {
@@ -251,7 +258,11 @@ export class PromptHistoryService {
     }> = [];
 
     try {
-      rows = readOmpHistorySqliteRows(sourcePath);
+      const reader = this.getExternalSqliteReader();
+      if (!reader) {
+        throw new Error("Read-only SQLite reader is not available");
+      }
+      rows = readOmpHistorySqliteRows(reader, sourcePath);
     } catch (err: unknown) {
       return {
         ok: false,
@@ -305,45 +316,16 @@ export class PromptHistoryService {
   }
 }
 
-function readOmpHistorySqliteRows(dbPath: string): Array<{
+function readOmpHistorySqliteRows(
+  reader: ExternalSqliteReader,
+  dbPath: string,
+): Array<{
   readonly text: string;
   readonly cwd?: string;
   readonly timestamp?: number;
   readonly count?: number;
 }> {
-  const req = createRequire(import.meta.url);
-  let queryAll: (sql: string) => Record<string, unknown>[];
-  let close: () => void;
-
-  if ("Bun" in globalThis) {
-    const bunSqlite = req("bun:sqlite") as {
-      Database: new (
-        filename: string,
-        opts?: { readonly?: boolean },
-      ) => {
-        query(sql: string): { all(): Record<string, unknown>[] };
-        close(): void;
-      };
-    };
-    const db = new bunSqlite.Database(dbPath, { readonly: true });
-    queryAll = (sql) => db.query(sql).all();
-    close = () => db.close();
-  } else {
-    const nodeSqlite = req("node:sqlite") as {
-      DatabaseSync: new (
-        filename: string,
-        opts?: { readOnly?: boolean },
-      ) => {
-        prepare(sql: string): { all(): Record<string, unknown>[] };
-        close(): void;
-      };
-    };
-    const db = new nodeSqlite.DatabaseSync(dbPath, { readOnly: true });
-    queryAll = (sql) => db.prepare(sql).all();
-    close = () => db.close();
-  }
-
-  try {
+  return reader.query(dbPath, (queryAll) => {
     const tables = queryAll(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
     ).map((r) => String(r.name));
@@ -418,7 +400,5 @@ function readOmpHistorySqliteRows(dbPath: string): Array<{
       });
     }
     return out;
-  } finally {
-    close();
-  }
+  });
 }

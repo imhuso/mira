@@ -56,7 +56,6 @@ import {
   registerBuiltinAutomationSources,
   sourceUnavailableMessage,
 } from "./automation-command-source.ts";
-import type { ChannelService } from "./channel-service.ts";
 import { AppError } from "./errors.ts";
 import { createScopedTranslator } from "./i18n/index.ts";
 import automationEn from "./locales/en/automation.json";
@@ -1254,18 +1253,6 @@ export class AutomationService {
         });
       } catch {
         // Best-effort unified notification dispatch
-      }
-    } else if (options.channelId) {
-      const channels = this.kernel.services.tryGet<ChannelService>("channels");
-      if (channels) {
-        try {
-          await channels.send(options.channelId, {
-            text: `[${options.title}] ${options.message}`,
-            lane: "activity",
-          });
-        } catch {
-          // Best-effort channel notification
-        }
       }
     }
   }
@@ -3416,18 +3403,6 @@ export class AutomationService {
       } catch {
         // Best-effort unified notification dispatch
       }
-    } else if (channelId) {
-      const channels = this.kernel.services.tryGet<ChannelService>("channels");
-      if (channels) {
-        try {
-          await channels.send(channelId, {
-            text: `[${auto.name}] ${message}`,
-            lane: "activity",
-          });
-        } catch {
-          // Best-effort channel notification
-        }
-      }
     }
   }
 
@@ -3789,14 +3764,6 @@ export class AutomationService {
             ? { overrideChannels: [automation.action.channel] }
             : {}),
         });
-      } else if (automation.action.channel) {
-        const channels = this.kernel.services.tryGet<ChannelService>("channels");
-        if (channels) {
-          await channels.send(automation.action.channel, {
-            text: renderedMsg,
-            lane: "activity",
-          });
-        }
       }
       return { skipped: false };
     }

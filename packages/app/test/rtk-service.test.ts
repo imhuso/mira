@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createKernel } from "@mira/kernel";
+import type { ExternalSqliteReader, ExternalSqliteRow } from "@mira/store-api";
 import { afterEach, describe, expect, it } from "vitest";
 import { LayeredConfigService } from "../src/config/index.ts";
 import { HookService } from "../src/hook-service.ts";
@@ -276,6 +277,60 @@ describe("RtkService & BashJobManager RTK integration", () => {
     return dbPath;
   }
 
+  function createTestExternalSqliteReader(): ExternalSqliteReader {
+    return {
+      query(dbPath, fn) {
+        const req = createRequire(import.meta.url);
+        if ("Bun" in globalThis) {
+          const { Database } = req("bun:sqlite") as {
+            Database: new (
+              f: string,
+              o?: { readonly?: boolean },
+            ) => {
+              prepare(sql: string): {
+                all(...p: unknown[]): ExternalSqliteRow[];
+                finalize?(): void;
+              };
+              close(): void;
+            };
+          };
+          const db = new Database(dbPath, { readonly: true });
+          try {
+            return fn((sql, params = []) => {
+              const stmt = db.prepare(sql);
+              try {
+                return stmt.all(...params);
+              } finally {
+                try {
+                  stmt.finalize?.();
+                } catch {
+                  // ignore already-finalized statement
+                }
+              }
+            });
+          } finally {
+            db.close();
+          }
+        }
+        const { DatabaseSync } = req("node:sqlite") as {
+          DatabaseSync: new (
+            f: string,
+            o?: { readOnly?: boolean },
+          ) => {
+            prepare(sql: string): { all(...p: unknown[]): ExternalSqliteRow[] };
+            close(): void;
+          };
+        };
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          return fn((sql, params = []) => db.prepare(sql).all(...params));
+        } finally {
+          db.close();
+        }
+      },
+    };
+  }
+
   const supportedRunner: RtkExecRunner = async (_bin, args) =>
     args[0] === "--version"
       ? { code: 0, stdout: "rtk 1.1.0\n", stderr: "" }
@@ -295,6 +350,7 @@ describe("RtkService & BashJobManager RTK integration", () => {
       execRunner: supportedRunner,
       resolveBinaryPath: () => "/opt/homebrew/bin/rtk",
       historyDbPath,
+      externalSqlite: createTestExternalSqliteReader(),
       resolveProjectRoots: () => [repo, "/wt/repo/issue-1"],
     });
     const status = await svc.getStatus({ cwd: repo });
@@ -314,7 +370,10 @@ describe("RtkService & BashJobManager RTK integration", () => {
       [cwd, 1000, 600, "2026-12-08T10:00:01.500+00:00"],
       [cwd, 500, 500, "2026-12-08T09:59:00.000+00:00"], // before the run
     ]);
-    const svc = new RtkService({ historyDbPath });
+    const svc = new RtkService({
+      historyDbPath,
+      externalSqlite: createTestExternalSqliteReader(),
+    });
     expect(svc.readCommandSavings(cwd, start, start + 2_000)).toEqual({
       rewritten: true,
       savedTokens: 600,
@@ -323,5 +382,47 @@ describe("RtkService & BashJobManager RTK integration", () => {
     expect(svc.readCommandSavings(cwd, start + 60_000, start + 61_000)).toEqual({
       rewritten: true,
     });
+  });
+
+  it("matches unreadable-ledger behavior when store and externalSqlite are absent", async () => {
+    const cwd = makeTempDir("mira-rtk-nostore-");
+    const start = Date.parse("2026-12-08T10:00:00.000Z");
+    const historyDbPath = makeLedger([
+      [cwd, 1000, 600, "2026-12-08T10:00:01.500+00:00"],
+    ]);
+    const gainCalls: string[][] = [];
+    const svc = new RtkService({
+      historyDbPath,
+      resolveBinaryPath: () => "/opt/homebrew/bin/rtk",
+      resolveProjectRoots: () => [cwd],
+      execRunner: async (_bin, args) => {
+        gainCalls.push([...args]);
+        if (args[0] === "--version") {
+          return { code: 0, stdout: "rtk 1.1.0\n", stderr: "" };
+        }
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            summary: {
+              total_commands: 1,
+              total_input: 100,
+              total_output: 60,
+              total_saved: 40,
+              avg_savings_pct: 40,
+            },
+          }),
+          stderr: "",
+        };
+      },
+    });
+
+    expect(svc.readCommandSavings(cwd, start, start + 2_000)).toEqual({
+      rewritten: true,
+    });
+    const status = await svc.getStatus({ cwd });
+    expect(status.savings?.savedTokens).toBe(40);
+    expect(status.projectSavings?.savedTokens).toBe(40);
+    expect(gainCalls.some((args) => args[0] === "gain" && args[1] === "--project")).toBe(true);
+    expect(gainCalls.some((args) => args[0] === "gain" && args[1] === "--format")).toBe(true);
   });
 });

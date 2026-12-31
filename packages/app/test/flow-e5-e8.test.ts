@@ -14,6 +14,7 @@ import type {
   CommandUsageRecord,
   EventAppendInput,
   EventQuery,
+  ExternalSqliteRow,
   PromptHistoryRecord,
   SessionSearchDocument,
   Store,
@@ -271,6 +272,57 @@ function createInMemoryStore(): Store {
         return [...cmdUsage.values()].sort(
           (a, b) => b.count - a.count || b.lastUsedAt - a.lastUsedAt,
         );
+      },
+    },
+    externalSqlite: {
+      query(dbPath, fn) {
+        const req = createRequire(import.meta.url);
+        if ("Bun" in globalThis) {
+          const { Database } = req("bun:sqlite") as {
+            Database: new (
+              f: string,
+              o?: { readonly?: boolean },
+            ) => {
+              prepare(sql: string): {
+                all(...p: unknown[]): ExternalSqliteRow[];
+                finalize?(): void;
+              };
+              close(): void;
+            };
+          };
+          const db = new Database(dbPath, { readonly: true });
+          try {
+            return fn((sql, params = []) => {
+              const stmt = db.prepare(sql);
+              try {
+                return stmt.all(...params);
+              } finally {
+                try {
+                  stmt.finalize?.();
+                } catch {
+                  // ignore already-finalized statement
+                }
+              }
+            });
+          } finally {
+            db.close();
+          }
+        }
+        const { DatabaseSync } = req("node:sqlite") as {
+          DatabaseSync: new (
+            f: string,
+            o?: { readOnly?: boolean },
+          ) => {
+            prepare(sql: string): { all(...p: unknown[]): ExternalSqliteRow[] };
+            close(): void;
+          };
+        };
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          return fn((sql, params = []) => db.prepare(sql).all(...params));
+        } finally {
+          db.close();
+        }
       },
     },
     async close() {},
@@ -625,6 +677,24 @@ describe("E5-E8: Flow Parity", () => {
       query: "imported",
     })) as PromptHistoryEntry[];
     expect(afterImport.map((e) => e.text)).toEqual(["imported task one"]);
+
+    // When store / externalSqlite is absent, importFromOmp returns ok: false like an unreadable DB
+    const noStoreKernel = createKernel();
+    const noStoreRouter = new CoreRpcRouter(noStoreKernel);
+    const missingReaderRes = (await noStoreRouter.dispatch("prompt.history.import", {
+      from: "omp",
+      path: ompDbPath,
+    })) as { ok: boolean; imported: number; filtered: number; skipped: number; total: number; error?: string };
+    expect(missingReaderRes).toMatchObject({
+      ok: false,
+      imported: 0,
+      filtered: 0,
+      skipped: 0,
+      total: 0,
+    });
+    expect(missingReaderRes.error).toBe("Read-only SQLite reader is not available");
+    await noStoreRouter.dispose();
+    await noStoreKernel.dispose();
 
     await store.close();
   });
