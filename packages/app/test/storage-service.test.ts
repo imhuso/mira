@@ -2001,7 +2001,7 @@ describe("StorageService core areas, S1-S9, and C1-C11", () => {
     expect(fs.existsSync(tmpFile)).toBe(false);
   });
 
-  it("Item 7: excludes Service Worker caches, treats missing browser service as busy, and treats unreadable/corrupt lease.lock as busy", async () => {
+  it("Item 7: excludes Service Worker caches, treats missing browser service as busy, and treats unreadable/corrupt lease lock as busy", async () => {
     const h = await setupHarness();
     const profDefault = path.join(
       h.miraHome,
@@ -2055,7 +2055,7 @@ describe("StorageService core areas, S1-S9, and C1-C11", () => {
       ]),
     );
 
-    // 3. ProfileManager.isProfileBusy: unreadable/corrupt/invalid lease.lock conservatively returns true
+    // 3. ProfileManager.isProfileBusy: an unreadable/corrupt/invalid lease lock conservatively returns true
     const pm = new ProfileManager({
       miraHome: h.miraHome,
       egressProxy: {} as never,
@@ -2064,12 +2064,18 @@ describe("StorageService core areas, S1-S9, and C1-C11", () => {
     const mkProf = (id: string) => {
       const dir = path.join(profRoot, id);
       fs.mkdirSync(dir, { recursive: true });
-      return path.join(dir, "lease.lock");
+      return path.join(dir, "lock");
     };
 
     // Absent lock -> false
     mkProf("p_idle");
     expect(pm.isProfileBusy("p_idle")).toBe(false);
+
+    // No lease lock, but a live Chrome still holds the user-data dir -> true
+    const userData = path.join(path.dirname(mkProf("p_chrome")), "user-data");
+    fs.mkdirSync(userData);
+    fs.symlinkSync(`host-${process.pid}`, path.join(userData, "SingletonLock"));
+    expect(pm.isProfileBusy("p_chrome")).toBe(true);
 
     // Corrupt JSON lock -> true
     fs.writeFileSync(mkProf("p_corrupt"), "{not-valid-json", "utf8");
@@ -2109,9 +2115,9 @@ describe("StorageService core areas, S1-S9, and C1-C11", () => {
     const preview = await h.storage.preview({ categories: ["browser.cache"] });
     expect(preview.itemCount).toBe(1);
 
-    // Make profile busy between preview and clean (via corrupt/live lease.lock)
+    // Make profile busy between preview and clean (via a corrupt/live lease lock)
     fs.writeFileSync(
-      path.join(h.miraHome, "browser", "profiles", "prof_item8", "lease.lock"),
+      path.join(h.miraHome, "browser", "profiles", "prof_item8", "lock"),
       JSON.stringify({ pid: process.pid }),
       "utf8",
     );
@@ -2494,7 +2500,7 @@ describe("StorageService core areas, S1-S9, and C1-C11", () => {
 
         if (key.endsWith(path.join("Default", "Cache")) && count === 1) {
           fs.writeFileSync(
-            path.join(profDir, "lease.lock"),
+            path.join(profDir, "lock"),
             JSON.stringify({ pid: process.pid }),
             "utf8",
           );

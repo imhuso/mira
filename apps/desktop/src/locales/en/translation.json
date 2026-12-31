@@ -5378,6 +5378,7 @@
     "expand": "Expand task list",
     "markDone": "Mark as done",
     "markPending": "Mark as pending",
+    "paused": "Paused",
     "focusTask": "Focus agent on this task",
     "progressTooltip": "{{done}} of {{total}} completed",
     "progressTooltipWithDropped": "{{done}} of {{total}} completed ({{dropped}} skipped)",

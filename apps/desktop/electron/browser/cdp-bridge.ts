@@ -24,8 +24,48 @@ export function validatePersistentKey(raw: unknown): string {
   return raw;
 }
 
+const INPUT_WARMUP_TIMEOUT_MS = 3_000;
+
+/** Websites get nothing else: built-in pages have no user in front of them to ask. */
+const ALLOWED_PERMISSIONS: Record<string, true> = {
+  fullscreen: true,
+  "clipboard-sanitized-write": true,
+};
+
+/** Electron grants every permission by default, so this runs before a session loads anything. */
+function restrictPermissions(ses: ReturnType<typeof session.fromPartition>): void {
+  ses.setPermissionRequestHandler((_wc, permission, done) => {
+    done(ALLOWED_PERMISSIONS[permission] === true);
+  });
+  ses.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS[permission] === true);
+  ses.setDevicePermissionHandler(() => false);
+}
+
 function persistentPartitionForKey(persistentKey: string): string {
   return `persist:mira-browser-profile-${persistentKey}`;
+}
+
+const MAX_LIVE_POPUPS = 5;
+const MAX_RECENT_POPUPS = 5;
+const POPUP_WINDOW_MS = 10_000;
+
+function isPopupUrl(url: string): boolean {
+  return url === "" || url === "about:blank" || /^https?:\/\//i.test(url);
+}
+
+function pagePreferences(ctx: ContextRecord): Electron.WebPreferences {
+  return {
+    session: ctx.ses,
+    contextIsolation: true,
+    sandbox: true,
+    nodeIntegration: false,
+    nodeIntegrationInSubFrames: false,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    backgroundThrottling: false,
+    // A page going fullscreen must not resize or cover the Mira window.
+    disableHtmlFullscreenWindowResize: true,
+  };
 }
 
 interface ContextRecord {
@@ -62,6 +102,10 @@ interface TargetRecord {
   /** CDP-injected input also raises `input-event`; anything until then is not the user. */
   injectedUntil: number;
   lastUserInputAt: number;
+  /** The client takes over pages this one opens. */
+  allowPopups?: boolean;
+  /** Opened by another page rather than by the client. */
+  readonly popup: boolean;
 }
 
 export type BrowserViewEvent =
@@ -140,6 +184,8 @@ export class ElectronCdpBridge {
   private readonly targets = new Map<string, TargetRecord>();
   private readonly sessionToTarget = new Map<string, string>();
   private readonly childSessionToTarget = new Map<string, string>();
+  /** When each context's recent popups were allowed. */
+  private readonly popupTimes = new Map<string, number[]>();
   private readonly defaultContextId = "default";
   private parkedWindow: BaseWindow | null = null;
   /** Target shown in each shell window (main window and browser pop-out). */
@@ -368,6 +414,7 @@ export class ElectronCdpBridge {
     if (existing) return existing;
     const partition = "persist:mira-browser-default";
     const ses = session.fromPartition(partition);
+    restrictPermissions(ses);
     const rec: ContextRecord = {
       browserContextId: this.defaultContextId,
       partition,
@@ -620,6 +667,7 @@ export class ElectronCdpBridge {
         persistentKey !== undefined
           ? session.fromPartition(partition)
           : session.fromPartition(partition, { cache: false });
+      restrictPermissions(ses);
 
       let proxyApplied = false;
       if (proxyServer) {
@@ -691,6 +739,13 @@ export class ElectronCdpBridge {
 
     if (method === "Target.createTarget") {
       return await this.createTarget(params);
+    }
+
+    if (method === "Target.allowPopups") {
+      const rec = this.targets.get(typeof params.targetId === "string" ? params.targetId : "");
+      if (!rec) throw new Error(`Target not found: ${String(params.targetId)}`);
+      rec.allowPopups = true;
+      return {};
     }
 
     if (method === "Target.attachToTarget") {
@@ -911,23 +966,22 @@ export class ElectronCdpBridge {
       throw new Error(`Target "${rec.targetId}" has been destroyed`);
     }
 
-    // On macOS Electron 45, hidden WebContentsViews drop mouse events after an HTTP
-    // navigation until a compositor surface frame has been committed at least once.
-    if (
-      !childSessionId &&
-      method === "Input.dispatchMouseEvent" &&
-      rec.needsInputWarmup &&
-      !(
-        rec.hostWindow &&
-        !rec.hostWindow.isDestroyed() &&
-        rec.hostWindow.isVisible() &&
-        rec.mountedInMain
-      )
-    ) {
+    // On macOS Electron 45, a view that is not on screen drops mouse events after a navigation
+    // until a compositor frame has been committed. A covered or locked window still reports
+    // `isVisible()`, so every new document is warmed up.
+    if (!childSessionId && method === "Input.dispatchMouseEvent" && rec.needsInputWarmup) {
       rec.needsInputWarmup = false;
-      await wc.debugger
-        .sendCommand("Page.captureScreenshot", { format: "jpeg", quality: 1 })
-        .catch(() => {});
+      // Bounded: the input event that follows has its own timeout and reports the failure.
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        wc.debugger
+          .sendCommand("Page.captureScreenshot", { format: "jpeg", quality: 1 })
+          .catch(() => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, INPUT_WARMUP_TIMEOUT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
     }
     if (!childSessionId && method === "Page.captureScreenshot") {
       rec.needsInputWarmup = false;
@@ -954,30 +1008,89 @@ export class ElectronCdpBridge {
     if (ctx.persistentKey !== undefined && !ctx.proxyApplied) {
       throw new Error("Refusing to create target in persistent context without an applied proxy.");
     }
-    const view = new WebContentsView({
-      webPreferences: {
-        session: ctx.ses,
-        contextIsolation: true,
-        sandbox: true,
-        nodeIntegration: false,
-        nodeIntegrationInSubFrames: false,
-        webSecurity: true,
-        allowRunningInsecureContent: false,
-        backgroundThrottling: false,
-      },
-    });
-    const hostWin = this.ensureParkedWindow();
-    view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
-    hostWin.contentView.addChildView(view);
-
-    const wc = view.webContents;
-    wc.setAudioMuted(true);
-    wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+    const view = new WebContentsView({ webPreferences: pagePreferences(ctx) });
+    const hostWin = this.parkPage(view);
 
     // Electron requires an initial document load before `Page.enable` resolves.
     const initialUrl =
       typeof params.url === "string" && params.url.trim() ? params.url.trim() : "about:blank";
-    await wc.loadURL("about:blank");
+    await view.webContents.loadURL("about:blank");
+    const targetId = await this.registerTarget(ctx, view, hostWin, false);
+    if (initialUrl !== "about:blank") {
+      await view.webContents.loadURL(initialUrl);
+    }
+
+    return { targetId };
+  }
+
+  /** Keeps a new page rendering off screen until a window shows it. */
+  private parkPage(view: WebContentsView): BaseWindow {
+    const hostWin = this.ensureParkedWindow();
+    view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
+    hostWin.contentView.addChildView(view);
+    view.webContents.setAudioMuted(true);
+    view.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+    view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    return hostWin;
+  }
+
+  /**
+   * A page opened by a page becomes another child view in the same session, so it
+   * keeps `window.opener` and goes through the same proxy and permission handlers.
+   */
+  private openPopup(
+    ctx: ContextRecord,
+    opener: TargetRecord,
+    url: string,
+  ): Electron.WindowOpenHandlerResponse {
+    const now = Date.now();
+    const recent = (this.popupTimes.get(ctx.browserContextId) ?? []).filter(
+      (at) => now - at < POPUP_WINDOW_MS,
+    );
+    const live = [...this.targets.values()].filter(
+      (t) => t.popup && t.browserContextId === ctx.browserContextId,
+    ).length;
+    if (!isPopupUrl(url) || live >= MAX_LIVE_POPUPS || recent.length >= MAX_RECENT_POPUPS) {
+      return { action: "deny" };
+    }
+    this.popupTimes.set(ctx.browserContextId, [...recent, now]);
+    return {
+      action: "allow",
+      outlivesOpener: true,
+      overrideBrowserWindowOptions: { webPreferences: pagePreferences(ctx) },
+      createWindow: (options) => {
+        const given =
+          "webContents" in options ? (options.webContents as Electron.WebContents) : undefined;
+        const view = new WebContentsView(
+          given ? { webContents: given } : { webPreferences: pagePreferences(ctx) },
+        );
+        const hostWin = this.parkPage(view);
+        if (!given) void view.webContents.loadURL(url).catch(() => {});
+        void this.registerTarget(ctx, view, hostWin, true)
+          .then(async (targetId) => {
+            if (!opener.cdpSessionId || this.targets.get(opener.targetId) !== opener) {
+              await this.closeTarget(targetId);
+              return;
+            }
+            this.options.emitEvent({
+              method: "Target.popupCreated",
+              params: { targetId, url },
+              sessionId: opener.cdpSessionId,
+            });
+          })
+          .catch(() => hostWin.contentView.removeChildView(view));
+        return view.webContents;
+      },
+    };
+  }
+
+  private async registerTarget(
+    ctx: ContextRecord,
+    view: WebContentsView,
+    hostWin: BaseWindow,
+    popup: boolean,
+  ): Promise<string> {
+    const wc = view.webContents;
     wc.debugger.attach("1.3");
 
     let targetId = `tgt_${randomUUID().slice(0, 12)}`;
@@ -1005,6 +1118,7 @@ export class ElectronCdpBridge {
       appliedScale: 1,
       injectedUntil: 0,
       lastUserInputAt: 0,
+      popup,
     };
     this.targets.set(targetId, rec);
 
@@ -1035,6 +1149,7 @@ export class ElectronCdpBridge {
     });
 
     wc.setWindowOpenHandler(({ url }) => {
+      if (rec.allowPopups) return this.openPopup(ctx, rec, url);
       if (rec.cdpSessionId) {
         this.options.emitEvent({
           method: "Page.windowOpen",
@@ -1049,6 +1164,10 @@ export class ElectronCdpBridge {
       if (isMainFrame) {
         rec.needsInputWarmup = true;
       }
+    });
+    // Again on commit: a warmup made while the page was still loading captured the old document.
+    wc.on("did-navigate", () => {
+      rec.needsInputWarmup = true;
     });
 
     wc.debugger.on("message", (_ev, evMethod, evParams, childSessionId) => {
@@ -1091,11 +1210,19 @@ export class ElectronCdpBridge {
       }
     });
 
-    if (initialUrl !== "about:blank") {
-      await wc.loadURL(initialUrl);
-    }
+    // The page closed itself (`window.close()`) or crashed away.
+    wc.on("destroyed", () => {
+      if (this.targets.get(targetId) !== rec) return;
+      if (rec.cdpSessionId) {
+        this.options.emitEvent({
+          method: "Target.detachedFromTarget",
+          params: { sessionId: rec.cdpSessionId, targetId },
+        });
+      }
+      void this.closeTarget(targetId);
+    });
 
-    return { targetId };
+    return targetId;
   }
 
   async closeTarget(targetId: string): Promise<boolean> {

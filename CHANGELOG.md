@@ -32,6 +32,7 @@ This is the first public version of Mira. Changes made before it are not listed.
 
 ### Fixed
 
+- To-do list: when a conversation stops, the task in progress shows as paused instead of spinning. It spins again when work resumes.
 - iPhone: the close button of the image viewer is no longer hidden under the status bar. Tapping next to the image also closes it, on every device.
 - Images the agent read earlier show as images again after a conversation is reloaded, not as raw text.
 - Autopilot: turning off **Take new issues** now also holds for an outside AI that drives the run. It is told at once, whatever events it waits for, and Mira refuses new issues it tries to start or add until you turn the switch back on.
@@ -40,5 +41,7 @@ This is the first public version of Mira. Changes made before it are not listed.
 - Antigravity: signing in and out from the model settings works. When it cannot finish, Mira says what to do and gives the command to run, for PowerShell on Windows.
 - Windows: `agy` is found in its default install folder without restarting Mira.
 - macOS: switching to another version registers the background service again, so the system does not hold the new version to the old one's launch restrictions.
+- Browser: in the embedded browser, sign-in pop-ups and links that open a new window now open as tabs. Sites there can no longer use your location, camera, microphone or notifications.
+- Browser: the address bar is cleared when you close the last tab, and clicks no longer time out on pages that have not been drawn yet.
 - Browser: in a medium or narrow window the browser panel no longer opens by itself over the approval buttons. The attention dot still shows, and you can open the panel by hand.
 - Browser: Chrome no longer asks for access to Google sites on its own behalf, and tabs left open after a run ends no longer raise approval cards. Their new sites are refused until the next run asks.

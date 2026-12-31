@@ -282,8 +282,15 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
         ? nextTabs.find((t) => t.id === selected)
         : undefined;
 
-      if (!currentSelectedTab) {
+      const popup = newlyOpenedTabs.findLast((t) => t.openerTabId === selected);
+      if (popup) {
+        // Sign-in continues in the popup of the tab being viewed.
+        selected = popup.id;
+      } else if (!currentSelectedTab) {
+        // A popup that closed itself returns to the page that opened it.
+        const openerId = selected ? prevById.get(selected)?.openerTabId : undefined;
         selected =
+          nextTabs.find((t) => t.id === openerId)?.id ??
           newlyOpenedAgentTabs[newlyOpenedAgentTabs.length - 1]?.id ??
           newlyOpenedTabs[newlyOpenedTabs.length - 1]?.id ??
           nextTabs[nextTabs.length - 1]?.id ??

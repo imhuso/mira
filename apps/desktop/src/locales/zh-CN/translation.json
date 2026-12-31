@@ -5378,6 +5378,7 @@
     "expand": "展开任务列表",
     "markDone": "标记为已完成",
     "markPending": "标记为待办",
+    "paused": "已暂停",
     "focusTask": "让 Agent 优先处理此任务",
     "progressTooltip": "已完成 {{done}} / {{total}} 项",
     "progressTooltipWithDropped": "已完成 {{done}} / {{total}} 项（已跳过 {{dropped}} 项）",

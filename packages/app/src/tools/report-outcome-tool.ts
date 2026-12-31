@@ -221,10 +221,9 @@ function openOutcomeDecision(
         return;
       }
       if (stillThisAsk) sessions.setSessionOutcome(sessionId, null);
-      const picked = askOptions.find((o) => o.value === choice);
-      const prompt = picked
-        ? `The user chose: ${picked.label}${picked.value !== picked.label ? ` (${picked.value})` : ""}. Continue accordingly.`
-        : `The user replied: ${choice}. Continue accordingly.`;
+      // Shown in the transcript as the user's own message, so send it unwrapped;
+      // the runtime already has the question and options in its context.
+      const prompt = askOptions.find((o) => o.value === choice)?.label ?? choice;
       void sessions.continueSession(sessionId, { prompt, force: true }).catch(() => {});
     },
   );

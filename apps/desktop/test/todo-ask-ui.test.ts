@@ -19,6 +19,7 @@ describe("WP-4 TodoBar and AskFormCard", () => {
         TooltipProvider,
         null,
         createElement(TodoBar, {
+          isWorking: true,
           items: [
             { id: "1", text: "Read architecture", status: "done", phase: "Prep" },
             { id: "2", text: "Build todo bar", status: "active", phase: "UI" },

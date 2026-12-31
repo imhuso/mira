@@ -13,6 +13,12 @@ Saved profiles use the **embedded** browser inside the desktop app. Mira uses an
 
 The strip under a page shows which one the tab is using.
 
+## Pop-ups and site permissions
+
+In the embedded browser, a pop-up or a link that opens a new window becomes a new tab with the same profile, so sign-in windows work. When it closes, you return to the page that opened it. A page can have only a few pop-ups open at once.
+
+Sites in the embedded browser cannot use your location, camera or microphone, or send notifications. They can go full screen inside the panel and copy to the clipboard.
+
 ## Choose the browser for a profile
 
 Choose External if a site does not work or refuses sign-in in the embedded browser. In **Settings → Browser**, set the profile to **Automatic (recommended)** or **External**, or run:

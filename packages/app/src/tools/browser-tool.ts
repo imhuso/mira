@@ -629,11 +629,14 @@ export class BrowserToolManager {
         const prefix = res.resumedFromHuman
           ? "[Human intervention completed; updated page snapshot below]\n\n"
           : "";
+        const opened = res.openedTabIds
+          ? `\n\n[The page opened ${res.openedTabIds.join(", ")}; snapshot that tab to continue there.]`
+          : "";
         return {
           content: [
             {
               type: "text",
-              text: `${prefix}${formatPageSnapshotForAgent(res.snapshot, maxChars)}`,
+              text: `${prefix}${formatPageSnapshotForAgent(res.snapshot, maxChars)}${opened}`,
             },
           ],
         };
