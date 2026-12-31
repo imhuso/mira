@@ -32,6 +32,7 @@ This is the first public version of Mira. Changes made before it are not listed.
 
 ### Fixed
 
+- To-do list: when a conversation stops, the task in progress shows as paused instead of spinning. It spins again when work resumes.
 - iPhone: the close button of the image viewer is no longer hidden under the status bar. Tapping next to the image also closes it, on every device.
 - Images the agent read earlier show as images again after a conversation is reloaded, not as raw text.
 - Autopilot: turning off **Take new issues** now also holds for an outside AI that drives the run. It is told at once, whatever events it waits for, and Mira refuses new issues it tries to start or add until you turn the switch back on.

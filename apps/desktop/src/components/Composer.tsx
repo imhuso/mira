@@ -158,6 +158,7 @@ const PlanDock = lazy(() =>
 import { BtwNotesPanel, type BtwNoteItem } from "./composer/BtwNotesPanel.tsx";
 import { ComposerTopBanners } from "./composer/ComposerTopBanners.tsx";
 import { TodoBar } from "./composer/TodoBar.tsx";
+import { isSessionWorking } from "../lib/session-status.ts";
 import type { ThinkingLevel, ToolProgressTodoItem } from "@mira/runtime-api";
 import {
   cycleReasoningLevel,
@@ -435,6 +436,8 @@ export const Composer = memo(function Composer() {
   const activeSession = useSessionStore((s) =>
     s.activeSessionId ? s.sessionsById[s.activeSessionId] : undefined,
   );
+  const isWorking =
+    isRunning || (activeSession !== undefined && isSessionWorking(activeSession));
   const activeGhostSuggestion =
     connected &&
     !isRunning &&
@@ -2754,6 +2757,7 @@ export const Composer = memo(function Composer() {
                 variant="docked"
                 items={todoItems}
                 isRunning={isRunning}
+                isWorking={isWorking}
                 liveUpdateSeq={todoLiveSeq}
                 promptSubmitSeq={promptSubmitSeq}
                 onToggle={(id, nextStatus) => {
