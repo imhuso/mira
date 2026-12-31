@@ -250,7 +250,7 @@ describe("agent modelSwitch, termination reasons, and concise cross-vendor rejec
     }
   });
 
-  it("produces concise cross-vendor rejection when 12+ commits conflict without listing SHAs", () => {
+  it("keeps the candidate as a recorded fallback when every vendor already authored commits", () => {
     const commits = Array.from({ length: 14 }, (_, i) => ({
       actor: i < 8 ? `编码-前端-${i + 1}` : `编码-后端-${i - 7}`,
       commit: `${(i + 10).toString(16).padStart(40, "a")}`,
@@ -264,24 +264,13 @@ describe("agent modelSwitch, termination reasons, and concise cross-vendor rejec
       verifierModels: ["google/gemini-3-pro"],
     });
 
-    expect(res.ok).toBe(false);
-    if (res.ok) return;
-
-    const lines = res.error.split("\n");
-    expect(lines[0]).toMatch(/^派发被拒：/);
-    expect(res.error).toContain("处理办法：");
-    expect(res.error).toContain("申请下调严谨度");
-    expect(res.error).toContain("不得改用同厂商模型或只读角色顶替");
-    expect(res.error).not.toContain("lower_rigor");
-    expect(res.error).not.toContain("conflictingAuthors");
-    expect(res.error).not.toContain("servedModel");
-    expect(res.error).toContain("anthropic：");
-    expect(res.error).toContain("等共 8 人");
-    expect(res.error).toContain("google：");
-    expect(res.error).toContain("team://rigor");
-    // Must not list raw commit SHAs
-    expect(res.error).not.toMatch(/[0-9a-f]{8,40}/i);
-    expect(res.error.length).toBeLessThan(500);
+    expect(res).toEqual({
+      ok: true,
+      modelString: "anthropic/claude-sonnet-4-6",
+      vendor: "anthropic",
+      switched: false,
+      fallback: "same_vendor",
+    });
   });
 
   it("propagates lead termination to child subagents with parent name and reason", async () => {
@@ -369,26 +358,18 @@ describe("agent modelSwitch, termination reasons, and concise cross-vendor rejec
     }
   });
 
-  it("formats multiline cross-vendor spawn rejection cleanly without duplicating prefix", async () => {
+  it("dispatches a same-vendor reviewer with one warning when no other vendor is available", async () => {
     const h = await setupHarness({
       parentModel: { provider: "anthropic", id: "claude-opus-5-5" },
       verifierModels: ["anthropic/claude-sonnet-4-6"],
     });
     try {
-      let errMsg = "";
-      try {
-        await h.agents.spawn({
-          parentSessionId: h.parent.id,
-          tasks: [{ task: "review", agent: "reviewer", name: "评审-被拒" }],
-        });
-      } catch (err) {
-        errMsg = err instanceof Error ? err.message : String(err);
-      }
-      const lines = errMsg.split("\n");
-      expect(lines[0]).toMatch(/^Task #1 "评审-被拒" failed dispatch validation:/);
-      expect(errMsg).toContain("whole batch was NOT dispatched");
-      expect(errMsg).toContain("处理办法：");
-      expect(errMsg).toContain("team://rigor");
+      const res = await h.agents.spawn({
+        parentSessionId: h.parent.id,
+        tasks: [{ task: "review", agent: "reviewer", name: "评审-同厂" }],
+      });
+      expect(res.agents).toHaveLength(1);
+      expect(res.warnings?.filter((w) => w.includes("No model from another vendor is available"))).toHaveLength(1);
     } finally {
       await h.cleanup();
     }

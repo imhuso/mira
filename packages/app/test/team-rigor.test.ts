@@ -133,7 +133,7 @@ describe("team-rigor", () => {
     expect(gate.reason).toContain("commit 01234567 (treeHash aaaaaaaa)");
     expect(stale.blockedReason).toContain(gate.reason);
     // The review kind has no recorded verdict at all, so it keeps the plain missing text.
-    expect(stale.missing.find((m) => m.kind === "review")!.reason).toContain("缺少跨厂商核验结论");
+    expect(stale.missing.find((m) => m.kind === "review")!.reason).toContain("缺少评审结论");
 
     const disabled = evaluateMergeReadiness({
       ...base,
@@ -245,7 +245,7 @@ describe("team-rigor", () => {
     }
   });
 
-  it("enforces cross-vendor against EVERY author in multi-author sessions (P1-2)", () => {
+  it("compares review vendor against EVERY author and notes a same-vendor review without blocking (P1-2)", () => {
     const headSha = "0123456789abcdef0123456789abcdef01234567";
     const baseVerdicts = [
       {
@@ -263,7 +263,7 @@ describe("team-rigor", () => {
       },
     ];
 
-    // Authors used anthropic + google; a google reviewer must be rejected
+    // Authors used anthropic + google; a google review counts and is noted
     const sameAsOneAuthor = evaluateMergeReadiness({
       headSha,
       files: ["src/auth/login.ts"],
@@ -289,10 +289,10 @@ describe("team-rigor", () => {
       availableReviewRoles: ["reviewer"],
       authorVendors: ["anthropic", "google"],
     });
-    expect(sameAsOneAuthor.ok).toBe(false);
+    expect(sameAsOneAuthor.ok).toBe(true);
     expect(sameAsOneAuthor.vendorCheckNote).toContain("同厂商");
 
-    // A verdict whose vendor is unknown stays blocked, but is not reported as same-vendor
+    // A verdict whose vendor is unknown counts, and is not reported as same-vendor
     const unidentified = evaluateMergeReadiness({
       headSha,
       files: ["src/auth/login.ts"],
@@ -318,7 +318,7 @@ describe("team-rigor", () => {
       availableReviewRoles: ["reviewer"],
       authorVendors: ["anthropic"],
     });
-    expect(unidentified.ok).toBe(false);
+    expect(unidentified.ok).toBe(true);
     expect(unidentified.vendorCheckNote).toContain("厂商未识别");
     expect(unidentified.vendorCheckNote).toContain("magpie/group/team-reviewer");
     expect(unidentified.vendorCheckNote).not.toContain("与作者同厂商");
@@ -350,6 +350,7 @@ describe("team-rigor", () => {
       authorVendors: ["anthropic", "google"],
     });
     expect(distinctFromAll.ok).toBe(true);
+    expect(distinctFromAll.vendorCheckNote).toBeUndefined();
   });
 
   it("supports brace expansion combined with **, *, ?, and leading / in strict.paths and unified path-glob", () => {
@@ -486,7 +487,7 @@ describe("team-rigor", () => {
         },
       ],
     });
-    expect(readiness.ok).toBe(false);
+    expect(readiness.ok).toBe(true);
     expect(readiness.vendorCheckNote).toContain("commit a1b2c3d4");
     expect(readiness.vendorCheckNote).toContain("google/gemini-3.1-pro");
     expect(readiness.vendorCheckNote).toContain("commit e5f6a7b8");

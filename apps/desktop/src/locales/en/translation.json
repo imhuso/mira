@@ -2631,7 +2631,7 @@
           },
           "rigorDefault": {
             "label": "Default rigor floor",
-            "hint": "Choose required verdicts before merge: self, standard (qa gate), or strict (plus cross-vendor review)."
+            "hint": "Choose required verdicts before merge: self, standard (qa gate), or strict (plus a review, preferably from another vendor)."
           },
           "maxEffort": {
             "label": "Maximum reasoning effort",

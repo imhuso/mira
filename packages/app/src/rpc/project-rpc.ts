@@ -143,8 +143,8 @@ export function registerProjectRpcCommands(ctx: RpcContext): void {
           const rigorDef = String(unified("team.rigor.default").value ?? "standard");
           if (rigorDef === "strict") {
             return {
-              zh: "严格（strict）：合并前必须具备 qa 门禁与跨厂商核验结论",
-              en: "strict: requires qa gate and cross-vendor review verdict before merge",
+              zh: "严格（strict）：合并前必须具备 qa 门禁与评审结论，评审优先异厂商模型",
+              en: "strict: requires qa gate and review verdicts before merge, preferring a reviewer from another vendor",
             };
           }
           if (rigorDef === "self") {

@@ -123,15 +123,22 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
     expect(vendorOf("custom/llama-3.3")).toBeUndefined();
   });
 
-  it("resolves routing group before vendor comparison: rejects/switches same-vendor group and passes cross-vendor group (P1-1)", () => {
-    // Author: gemini, candidate: magpie/group/team-reviewer -> resolves to gemini -> must error without verifierModels
-    const sameVendorGroupErr = pickCrossVendorVerifierModel({
+  it("resolves routing group before vendor comparison: switches same-vendor group, falls back when there is no other vendor (P1-1)", () => {
+    // Author: gemini, candidate: magpie/group/team-reviewer -> resolves to gemini -> kept as a recorded fallback
+    const sameVendorGroup = pickCrossVendorVerifierModel({
       authorModel: "google/gemini-4-neon",
       candidateModel: { provider: "magpie", id: "group/team-reviewer" },
       candidateResolvedModel: "google/gemini-4-neon",
       verifierModels: [],
     });
-    expect(sameVendorGroupErr.ok).toBe(false);
+    expect(sameVendorGroup).toEqual({
+      ok: true,
+      model: { provider: "magpie", id: "group/team-reviewer" },
+      modelString: "magpie/group/team-reviewer",
+      vendor: "google",
+      switched: false,
+      fallback: "same_vendor",
+    });
 
     // Same setup, with cross-vendor verifierModels -> switches to anthropic
     const sameVendorGroupSwitched = pickCrossVendorVerifierModel({
@@ -162,17 +169,14 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
       expect(crossVendorGroupPass.vendor).toBe("anthropic");
     }
 
-    // Unresolvable routing group with no verifierModels -> MUST error (never pass via "team" fallback)
-    const unresolvedGroupErr = pickCrossVendorVerifierModel({
+    // Unresolvable routing group with no verifierModels -> used, but never reported as another vendor
+    const unresolvedGroup = pickCrossVendorVerifierModel({
       authorModel: "google/gemini-4-neon",
       candidateModel: { provider: "magpie", id: "group/team-reviewer" },
       verifierModels: [],
     });
-    expect(unresolvedGroupErr.ok).toBe(false);
-    if (!unresolvedGroupErr.ok) {
-      expect(unresolvedGroupErr.error).toContain("magpie/group/team-reviewer 无法解析出具体模型");
-      expect(unresolvedGroupErr.error).toContain("team.verifier.models");
-    }
+    expect(unresolvedGroup).toMatchObject({ ok: true, fallback: "unidentified_vendor" });
+    expect(unresolvedGroup).not.toHaveProperty("vendor");
   });
 
   it("enforces cross-vendor routing in AgentService.spawn for reviewer roles", async () => {
@@ -204,13 +208,13 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
         model: { provider: "anthropic", id: "claude-opus-5-5" },
       });
 
-      // Without team.verifier.models, spawning reviewer with same vendor must fail
-      await expect(
-        agents.spawn({
-          parentSessionId: parent.id,
-          tasks: [{ task: "review code", agent: "reviewer", name: "评审-同厂" }],
-        }),
-      ).rejects.toThrow(/team\.verifier\.models/);
+      // Without another vendor the reviewer still runs, and the lead is told to record it
+      const sameVendor = await agents.spawn({
+        parentSessionId: parent.id,
+        tasks: [{ task: "review code", agent: "reviewer", name: "评审-同厂" }],
+      });
+      expect(sameVendor.agents).toHaveLength(1);
+      expect(sameVendor.warnings?.join("\n")).toContain("same vendor as an author: anthropic");
 
       // Configure cross-vendor candidate -> spawn succeeds and routes reviewer to openai/gpt-5.4
       layered.set("team.verifier.models", ["openai/gpt-5.4"], {
@@ -219,7 +223,7 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
       });
       const spawned = await agents.spawn({
         parentSessionId: parent.id,
-        tasks: [{ task: "review code", agent: "reviewer", name: "评审-跨厂" }],
+        tasks: [{ task: "review code again", agent: "reviewer", name: "评审-跨厂" }],
       });
       expect(spawned.agents[0]?.model).toBe("openai/gpt-5.4");
 
@@ -336,10 +340,10 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
             tasks: [
               { task: "a", agent: "task", name: "编码-甲" },
               { task: "b", agent: "task", name: "编码-乙" },
-              { task: "review", agent: "reviewer", name: "评审-同厂" },
+              { task: "c", agent: "no-such-role", name: "编码-丙" },
             ],
           }),
-        ).rejects.toThrow(/(第 3 个任务「评审-同厂」|Task #3 "评审-同厂")[\s\S]*(0 个队员已创建|0 agents created)/);
+        ).rejects.toThrow(/(整批未派发|whole batch was NOT dispatched)/);
         expect(h.agents.listAgents({ sessionId: h.parent.id })).toHaveLength(0);
       } finally {
         await h.cleanup();
@@ -516,17 +520,17 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
         "test",
       );
 
-      // Must detect coder's vendor (google) and reject google reviewer even though ops/scout came first!
+      // Must detect coder's vendor (google) and note the google reviewer even though ops/scout came first!
       const blocked = await teamMode.checkMergeReadiness({
         cwd: repoDir,
         headSha,
         files: ["src/auth/login.ts"],
         sessionId: lead.id,
       });
-      expect(blocked.ok).toBe(false);
+      expect(blocked.ok).toBe(true);
       expect(blocked.vendorCheckNote).toContain("google");
 
-      // Adding a cross-vendor reviewer (anthropic) must pass
+      // A cross-vendor review (anthropic) is preferred and leaves no note
       mockAgents.push({
         id: "a_rev_cross",
         name: "评审-跨厂",
@@ -551,6 +555,7 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
         sessionId: lead.id,
       });
       expect(passed.ok).toBe(true);
+      expect(passed.vendorCheckNote).toBeUndefined();
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
       fs.rmSync(repoDir, { recursive: true, force: true });
@@ -799,24 +804,13 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
           [leadSha, "anthropic"],
         ]);
 
-        // With only Google + Anthropic available (and stale OpenAI ignored), spawning reviewer MUST fail closed
-        // and report BOTH conflicting commit SHAs and servedModels!
-        let spawnErr = "";
-        try {
-          await agents.spawn({
-            parentSessionId: lead.id,
-            tasks: [{ task: "review", agent: "reviewer", name: "评审-冲突" }],
-          });
-        } catch (err) {
-          spawnErr = err instanceof Error ? err.message : String(err);
-        }
-        expect(spawnErr).toContain('Task #1 "评审-冲突" failed dispatch validation:');
-        expect(spawnErr).toContain("没有可用的异厂商核验模型（候选模型同属厂商 anthropic，已与作者冲突）。");
-        expect(spawnErr).toContain("whole batch was NOT dispatched");
-        expect(spawnErr).toContain("冲突作者（按厂商汇总）：google：编码-1；anthropic：主控");
-        expect(spawnErr).toContain("team://rigor");
-        expect(spawnErr).not.toContain(coderSha.slice(0, 8));
-        expect(spawnErr).not.toContain(leadSha.slice(0, 8));
+        // With only Google + Anthropic available (and stale OpenAI ignored), the reviewer still runs, with a warning
+        const fallback = await agents.spawn({
+          parentSessionId: lead.id,
+          tasks: [{ task: "review", agent: "reviewer", name: "评审-冲突" }],
+        });
+        expect(fallback.agents).toHaveLength(1);
+        expect(fallback.warnings?.join("\n")).toContain("same vendor as an author: anthropic");
 
         // lower_rigor approval card MUST include conflicting commit SHAs and servedModels for the user
         let approvalSummary = "";
@@ -855,7 +849,7 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
         });
         const routed = await agents.spawn({
           parentSessionId: lead.id,
-          tasks: [{ task: "review", agent: "reviewer", name: "评审-自动跨厂" }],
+          tasks: [{ task: "review again", agent: "reviewer", name: "评审-自动跨厂" }],
         });
         expect(routed.agents[0]?.model).toBe("openai/gpt-5.4");
 
@@ -866,7 +860,7 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
       }
     });
 
-    it("reports an error in config.doctor when strict rigor lacks any cross-vendor model and passes when 2+ vendors exist in catalog", async () => {
+    it("warns in config.doctor when strict rigor lacks any cross-vendor model and passes when 2+ vendors exist in catalog", async () => {
       const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-home-"));
       const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-repo-"));
       try {
@@ -897,18 +891,17 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
         const router = new CoreRpcRouter(kernel);
         router.models.listModels = (async () => catalogModels) as never;
 
-        // Single-vendor environment -> error on team.verifier.models
+        // Single-vendor environment -> warning on team.verifier.models
         const singleVendorReport = (await router.dispatch("config.doctor", {
           cwd: repoDir,
         })) as {
           ok: boolean;
           issues: Array<{ key?: string; severity: string; reason: string }>;
         };
-        expect(singleVendorReport.ok).toBe(false);
         expect(
           singleVendorReport.issues.some(
             (i) =>
-              i.key === "team.verifier.models" && i.severity === "error",
+              i.key === "team.verifier.models" && i.severity === "warning",
           ),
         ).toBe(true);
 
@@ -927,7 +920,7 @@ describe("model-vendor & cross-vendor verifier (P1-1, P1-2)", () => {
         expect(multiVendorReport.ok).toBe(true);
         expect(
           multiVendorReport.issues.some(
-            (i) => i.key === "team.verifier.models" && i.severity === "error",
+            (i) => i.key === "team.verifier.models",
           ),
         ).toBe(false);
       } finally {

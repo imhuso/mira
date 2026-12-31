@@ -1076,9 +1076,9 @@ export class LayeredConfigService {
           layer: targetLayer,
           filePath: resolvedFilePath,
           reason: onlyVendor
-            ? `严格严谨度（strict）可触发且要求异厂商代码评审，但当前可用模型与 team.verifier.models 仅覆盖单一厂商（${onlyVendor}），无法选出异厂商核验模型，触发 strict 时评审派发与合并将被拦截。`
-            : "严格严谨度（strict）可触发且要求异厂商代码评审，但当前可用模型目录与 team.verifier.models 均未提供可识别厂商的异厂商核验模型，触发 strict 时评审派发与合并将被拦截。",
-          severity: "error",
+            ? `严格严谨度（strict）优先使用异厂商代码评审，但当前可用模型与 team.verifier.models 仅覆盖单一厂商（${onlyVendor}），触发 strict 时将由同厂商模型评审。`
+            : "严格严谨度（strict）优先使用异厂商代码评审，但当前可用模型目录与 team.verifier.models 均未提供可识别厂商的模型，触发 strict 时将由默认评审模型评审。",
+          severity: "warning",
           category: "invalid",
           fixable: false,
           fix: 'Enable at least two model vendors in Mira model providers (or list a concrete cross-vendor model in "team.verifier.models"), or adjust "team.rigor" if operating in a single-vendor environment.',

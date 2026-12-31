@@ -3668,6 +3668,13 @@ export class AgentService {
               : "";
           throw batchFailure(index, name, `${pick.error}${detail}`);
         }
+        if (pick.fallback) {
+          const detail =
+            resolutionErrors.length > 0 ? ` Model resolution: ${resolutionErrors.join("; ")}.` : "";
+          warnings.push(
+            `No model from another vendor is available, so reviewer "${name}" runs on ${pick.modelString ?? "the default model"} (${pick.vendor ? `same vendor as an author: ${pick.vendor}` : "vendor not identified"}). Its verdict counts for merge; do not request lower_rigor or re-dispatch for this. Mention it in the delivery summary.${detail}`,
+          );
+        }
         if (pick.switched && pick.model) {
           effectiveResolvedModel = pick.model;
           const fromStr = candidateModel ? formatModelRefString(candidateModel) : undefined;
@@ -3700,7 +3707,7 @@ export class AgentService {
                 : toStr;
           const conflictDesc = formatVendorAuthorSummary(conflicts);
           warnings.push(
-            `评审队员 "${name}" 的模型已按跨厂商规则自动更换：原模型 ${fromDesc} → 实际模型 ${toDesc}。原因：评审须与作者不同厂商，属正常规则、并非渠道故障，无需终止重派。冲突作者与厂商：${conflictDesc}。`,
+            `评审队员 "${name}" 的模型已按跨厂商规则自动更换：原模型 ${fromDesc} → 实际模型 ${toDesc}。原因：评审优先选用与作者不同厂商的模型，属正常规则、并非渠道故障，无需终止重派。冲突作者与厂商：${conflictDesc}。`,
           );
         }
       }
@@ -6173,7 +6180,7 @@ export class AgentService {
     const lines = englishMissing.map((m) => `- ${m.reason}. Action: ${m.command}`);
     const message =
       deliveryTarget === "pr"
-        ? `Silence watch reminder (delivery=pr): all teammates in this session are idle, but PR delivery does not waive rigor (${level}) verification. Do not offload verification to human review. Missing verdicts:\n${lines.join("\n")}\nCall \`read("team://rigor")\` to inspect the actual changes and missing items, dispatch the required verifiers (\`qa\` / cross-vendor reviewer) and wait for \`pass\` via top-level \`yield\` \`verdict\` before reporting PR delivery; if an exemption is truly needed, call \`team_mode\` (action: "lower_rigor") for user approval.`
+        ? `Silence watch reminder (delivery=pr): all teammates in this session are idle, but PR delivery does not waive rigor (${level}) verification. Do not offload verification to human review. Missing verdicts:\n${lines.join("\n")}\nCall \`read("team://rigor")\` to inspect the actual changes and missing items, dispatch the required verifiers (\`qa\` / reviewer) and wait for \`pass\` via top-level \`yield\` \`verdict\` before reporting PR delivery; if an exemption is truly needed, call \`team_mode\` (action: "lower_rigor") for user approval.`
         : `Silence watch reminder: all teammates in this session are idle, but rigor (${level}) still requires the following verdicts:\n${lines.join("\n")}`;
     await this.inbox!.enqueue({
       sessionId: rootSessionId,

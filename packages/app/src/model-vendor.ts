@@ -397,6 +397,8 @@ export type CrossVendorPickResult =
       readonly modelString?: string;
       readonly vendor?: string;
       readonly switched: boolean;
+      /** Set when no model from another vendor is available and the candidate is used anyway. */
+      readonly fallback?: "same_vendor" | "unidentified_vendor";
     }
   | {
       readonly ok: false;
@@ -404,6 +406,10 @@ export type CrossVendorPickResult =
       readonly conflictingAuthors?: readonly CommitAuthorAttribution[];
     };
 
+/**
+ * Prefers a review model from a vendor none of the authors used. When there is none, the
+ * candidate is kept and `fallback` says why, so a review is never blocked on vendor supply.
+ */
 export function pickCrossVendorVerifierModel(input: {
   readonly authorModel?: string;
   readonly authorResolvedModel?: string;
@@ -546,31 +552,12 @@ export function pickCrossVendorVerifierModel(input: {
     }
   }
 
-  const vendorGroups = groupAuthorConflictsByVendor(normalizedAuthors);
-  const conflictSummaryLine = `冲突作者（按厂商汇总）：${formatVendorAuthorSummary(vendorGroups)}`;
-  const actionLine =
-    "处理办法：为评审添加其他厂商的模型（配置项 team.verifier.models）后整批重派；确实没有其他厂商的模型时，由主控向用户说明并申请下调严谨度，经用户批准后再继续。不得改用同厂商模型或只读角色顶替。";
-  const detailLine = "明细：各作者的提交与模型见 team://rigor。";
-
-  if (!candidateVendor) {
-    const label = candidateStr ?? "(unknown)";
-    const headline = ROUTING_GROUP_SPEC_RE.test(label)
-      ? `派发被拒：候选核验模型分组 ${label} 无法解析出具体模型，且没有其他可用异厂商核验模型。`
-      : `派发被拒：候选核验模型 "${label}" 无法解析出厂商，且没有其他可用异厂商核验模型。`;
-    return {
-      ok: false,
-      conflictingAuthors: normalizedAuthors,
-      error: [headline, actionLine, conflictSummaryLine, detailLine].join("\n"),
-    };
-  }
   return {
-    ok: false,
-    conflictingAuthors: normalizedAuthors,
-    error: [
-      `派发被拒：没有可用的异厂商核验模型（候选模型同属厂商 ${candidateVendor}，已与作者冲突）。`,
-      actionLine,
-      conflictSummaryLine,
-      detailLine,
-    ].join("\n"),
+    ok: true,
+    ...(input.candidateModel ? { model: input.candidateModel } : {}),
+    ...(candidateStr ? { modelString: candidateStr } : {}),
+    ...(candidateVendor ? { vendor: candidateVendor } : {}),
+    switched: false,
+    fallback: candidateVendor ? "same_vendor" : "unidentified_vendor",
   };
 }

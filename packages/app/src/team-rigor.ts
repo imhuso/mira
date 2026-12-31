@@ -545,7 +545,9 @@ export function evaluateMergeReadiness(
             c.verdict.vendor &&
             !authorVendorSet.has(c.verdict.vendor.trim().toLowerCase()),
         );
+        // Dispatch already prefers another vendor, so a remaining same-vendor review means none was available.
         if (!validHit && reviewHits.length > 0) {
+          validHit = reviewHits[0];
           const attributionText =
             input.authorAttributions && input.authorAttributions.length > 0
               ? formatConflictingAuthors(input.authorAttributions)
@@ -556,8 +558,8 @@ export function evaluateMergeReadiness(
             unidentified.length > 0
               ? `已有评审结论的模型厂商未识别（${unidentified
                   .map((c) => `${c.agentName}：${c.verdict.servedModel ?? "未记录模型"}`)
-                  .join("、")}），无法确认与作者（${Array.from(authorVendorSet).join("、")}）不同厂商`
-              : `已有评审结论与作者同厂商（${Array.from(authorVendorSet).join("、")}${conflictPart}），不符合跨厂商核验要求`;
+                  .join("、")}），无法确认与作者（${Array.from(authorVendorSet).join("、")}）不同厂商，已接受该结论`
+              : `评审结论与作者同厂商（${Array.from(authorVendorSet).join("、")}${conflictPart}），没有可用的异厂商模型，已接受该结论`;
         }
       } else {
         validHit = reviewHits[0];
@@ -592,9 +594,8 @@ export function evaluateMergeReadiness(
           reason:
             versionMismatch("review", roles) ??
             (roles.length > 0
-              ? vendorCheckNote ??
-                `缺少跨厂商核验结论（review）：当前提交 ${shortSha} 尚未有合格评审角色的 pass 结论`
-              : `缺少跨厂商核验结论（review），且所有合格评审角色已被禁用`),
+              ? `缺少评审结论（review）：当前提交 ${shortSha} 尚未有合格评审角色的 pass 结论`
+              : `缺少评审结论（review），且所有合格评审角色已被禁用`),
         });
       }
     }
