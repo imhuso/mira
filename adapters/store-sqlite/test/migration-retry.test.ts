@@ -559,6 +559,102 @@ describe("SQLite schema migration retry and repair", () => {
     await recovered.close();
   }, 30_000);
 
+  it("waits for a brief exclusive lock held by another process during initial open", async () => {
+    const seed = createSqliteStore({ filename: dbPath });
+    await seed.kv.set("session:wait", { title: "Wait safe" });
+    await seed.close();
+
+    // Switch back to DELETE rollback journal so BEGIN EXCLUSIVE blocks
+    // assertReadableStore()'s initial SELECT on sqlite_master.
+    execRaw("PRAGMA journal_mode = DELETE;");
+
+    let lockExited: Promise<number | null> = Promise.resolve(null);
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        [
+          `import { DatabaseSync } from "node:sqlite";`,
+          `const db = new DatabaseSync(${JSON.stringify(dbPath)});`,
+          `db.exec("BEGIN EXCLUSIVE;");`,
+          `process.stdout.write("locked\\n");`,
+          `setTimeout(() => { db.exec("ROLLBACK;"); db.close(); process.exit(0); }, 500);`,
+        ].join(" "),
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    lockExited = new Promise((resolve) => {
+      child.on("close", (code) => resolve(code));
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      let stdout = "";
+      child.stdout.on("data", (chunk) => {
+        stdout += String(chunk);
+        if (stdout.includes("locked\n")) {
+          resolve();
+        }
+      });
+      child.once("close", (code) => {
+        if (!stdout.includes("locked\n")) {
+          reject(
+            new Error(
+              `Lock holder exited early (code=${String(code)}): ${stderr}`,
+            ),
+          );
+        }
+      });
+    });
+
+    const startedAt = Date.now();
+    try {
+      const store = createSqliteStore({ filename: dbPath });
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(250);
+      expect(await store.kv.get("session:wait")).toEqual({
+        title: "Wait safe",
+      });
+      await store.close();
+    } finally {
+      expect(await lockExited, stderr).toBe(0);
+    }
+  }, 15_000);
+
+  it("serializes concurrent multi-process switches from DELETE mode to WAL cleanly", async () => {
+    const seed = createSqliteStore({ filename: dbPath });
+    await seed.kv.set("session:wal-switch", { title: "WAL safe" });
+    await seed.close();
+
+    execRaw("PRAGMA journal_mode = DELETE;");
+
+    const results = await Promise.all([
+      runStoreOpenInChild(dbPath),
+      runStoreOpenInChild(dbPath),
+      runStoreOpenInChild(dbPath),
+      runStoreOpenInChild(dbPath),
+    ]);
+    for (const res of results) {
+      expect(res.code, res.stderr).toBe(0);
+    }
+
+    const raw = new DatabaseSync(dbPath);
+    const mode = String(
+      (raw.prepare("PRAGMA journal_mode").get() as { journal_mode?: string })
+        ?.journal_mode ?? "",
+    ).toLowerCase();
+    raw.close();
+    expect(mode).toBe("wal");
+
+    const store = createSqliteStore({ filename: dbPath });
+    expect(await store.kv.get("session:wal-switch")).toEqual({
+      title: "WAL safe",
+    });
+    await store.close();
+  }, 20_000);
+
   it("serializes concurrent multi-process upgrades cleanly", async () => {
     const seed = createSqliteStore({ filename: dbPath });
     await seed.kv.set("session:multi", { title: "Multi safe" });

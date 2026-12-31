@@ -147,6 +147,65 @@ export function decodeEventPayloadJson(raw: unknown): string {
     : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8");
 }
 
+const SQLITE_BUSY_TIMEOUT_MS = 5000;
+const WAL_MODE_BACKOFF_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function isSqliteBusyError(err: unknown): boolean {
+  if (err && typeof err === "object") {
+    const code = "code" in err ? (err as { code?: unknown }).code : undefined;
+    if (typeof code === "string") {
+      const baseCode = code.split("_").slice(0, 2).join("_");
+      if (baseCode === "SQLITE_BUSY" || baseCode === "SQLITE_LOCKED") {
+        return true;
+      }
+    }
+    const errcode =
+      "errcode" in err ? (err as { errcode?: unknown }).errcode : undefined;
+    if (typeof errcode === "number") {
+      const base = errcode & 0xff;
+      if (base === 5 || base === 6) {
+        return true;
+      }
+    }
+  }
+  return /database is locked|database is busy/i.test(formatMigrationError(err));
+}
+
+function enableWalJournalMode(db: LowLevelDatabase): void {
+  // SQLite acquires SHARED before upgrading to RESERVED/EXCLUSIVE during
+  // `PRAGMA journal_mode = WAL`. When two connections switch at once, SQLite
+  // returns SQLITE_BUSY immediately (skipping busy_timeout) to break the
+  // deadlock. Re-check `journal_mode` and retry only that lock-upgrade error
+  // within a single busy-timeout budget.
+  const deadline = Date.now() + SQLITE_BUSY_TIMEOUT_MS;
+  let delayMs = 15;
+  while (true) {
+    const current = String(
+      db.prepare("PRAGMA journal_mode").get()?.journal_mode ?? "",
+    ).toLowerCase();
+    if (current === "wal") {
+      return;
+    }
+    try {
+      db.exec("PRAGMA journal_mode = WAL;");
+      return;
+    } catch (err) {
+      if (!isSqliteBusyError(err) || Date.now() >= deadline) {
+        throw err;
+      }
+      const remaining = Math.max(1, deadline - Date.now());
+      const jitter = Math.floor(Math.random() * 15);
+      Atomics.wait(
+        WAL_MODE_BACKOFF_BUFFER,
+        0,
+        0,
+        Math.min(remaining, delayMs + jitter),
+      );
+      delayMs = Math.min(delayMs * 2, 150);
+    }
+  }
+}
+
 /** Refuses a database whose data this build cannot read, before anything is changed in it. */
 function assertReadableStore(db: LowLevelDatabase, filename: string): void {
   const hasMeta = db
@@ -4746,9 +4805,13 @@ export class SqliteStore implements Store {
     this.filename = options.filename ?? defaultMiraSqlitePath();
     this.db = openLowLevelDatabase(this.filename);
     try {
+      // Set busy_timeout before assertReadableStore() so the very first read
+      // waits instead of failing immediately with SQLITE_BUSY when another
+      // process holds a lock. busy_timeout is connection-local and never writes
+      // to the database, so unreadable stores are still refused untouched.
+      this.db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};`);
       assertReadableStore(this.db, this.filename);
       this.db.exec(`
-      PRAGMA busy_timeout = 5000;
       PRAGMA synchronous = NORMAL;
       PRAGMA foreign_keys = ON;
       PRAGMA cache_size = -16384;
@@ -4763,12 +4826,7 @@ export class SqliteStore implements Store {
         this.db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
       }
       if (this.filename !== ":memory:") {
-        const journalMode = String(
-          this.db.prepare("PRAGMA journal_mode").get()?.journal_mode ?? "",
-        ).toLowerCase();
-        if (journalMode !== "wal") {
-          this.db.exec("PRAGMA journal_mode = WAL;");
-        }
+        enableWalJournalMode(this.db);
       }
       this.db.exec(`
       CREATE TABLE IF NOT EXISTS kv_entries (
