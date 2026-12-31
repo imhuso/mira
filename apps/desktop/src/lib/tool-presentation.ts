@@ -230,6 +230,48 @@ const MONOSPACE_ARG_KEYS = new Set([
   "symbol",
 ]);
 
+const LIST_DIR_DISPLAY: ToolDisplayMetadata = {
+  title: { "zh-CN": "查看目录", en: "List Directory" },
+  verb: { "zh-CN": "已查看", en: "Listed" },
+  runningVerb: { "zh-CN": "查看中", en: "Listing" },
+};
+
+const WEB_SEARCH_DISPLAY: ToolDisplayMetadata = {
+  title: { "zh-CN": "网页搜索", en: "Web Search" },
+  verb: { "zh-CN": "已搜索", en: "Searched" },
+  runningVerb: { "zh-CN": "搜索中", en: "Searching" },
+  summaryArgs: ["query"],
+  args: {
+    query: { label: { "zh-CN": "查询", en: "Query" } },
+    recency: {
+      label: { "zh-CN": "时效", en: "Recency" },
+      valueLabels: {
+        day: { "zh-CN": "24 小时内", en: "Past day" },
+        week: { "zh-CN": "一周内", en: "Past week" },
+        month: { "zh-CN": "一个月内", en: "Past month" },
+        year: { "zh-CN": "一年内", en: "Past year" },
+      },
+    },
+    provider: {
+      label: { "zh-CN": "引擎", en: "Provider" },
+      monospace: true,
+    },
+    limit: { label: { "zh-CN": "数量", en: "Limit" } },
+  },
+};
+
+const DEFAULT_KIND_TITLE: Readonly<Partial<Record<ToolKind, LocalizedText>>> = {
+  read: { "zh-CN": "读取文件", en: "Read File" },
+  edit: { "zh-CN": "编辑文件", en: "Edit File" },
+  write: { "zh-CN": "写入文件", en: "Write File" },
+  delete: { "zh-CN": "删除文件", en: "Delete File" },
+  bash: { "zh-CN": "终端命令", en: "Terminal" },
+  search: { "zh-CN": "代码检索", en: "Search Code" },
+  glob: { "zh-CN": "查找文件", en: "Find Files" },
+  web: { "zh-CN": "访问网页", en: "Fetch Web" },
+  subagent: { "zh-CN": "子代理", en: "Subagent" },
+};
+
 /**
  * Built-in display metadata for Mira core tools (and fallback for first-party
  * plugins before `tools.list` metadata loads or in offline fixtures/tests).
@@ -296,6 +338,9 @@ const BUILTIN_TOOL_DISPLAY: Readonly<Record<string, ToolDisplayMetadata>> = {
     verb: { "zh-CN": "已查找", en: "Listed" },
     runningVerb: { "zh-CN": "查找中", en: "Listing" },
   },
+  ls: LIST_DIR_DISPLAY,
+  list_dir: LIST_DIR_DISPLAY,
+  list_files: LIST_DIR_DISPLAY,
   task: {
     title: { "zh-CN": "子代理", en: "Subagent" },
     verb: { "zh-CN": "子代理", en: "Agent" },
@@ -516,29 +561,8 @@ const BUILTIN_TOOL_DISPLAY: Readonly<Record<string, ToolDisplayMetadata>> = {
     runningVerb: { "zh-CN": "浏览中", en: "Browsing" },
     summaryArgs: ["url", "action"],
   },
-  web_search: {
-    title: { "zh-CN": "网页搜索", en: "Web Search" },
-    verb: { "zh-CN": "已搜索", en: "Searched" },
-    runningVerb: { "zh-CN": "搜索中", en: "Searching" },
-    summaryArgs: ["query"],
-    args: {
-      query: { label: { "zh-CN": "查询", en: "Query" } },
-      recency: {
-        label: { "zh-CN": "时效", en: "Recency" },
-        valueLabels: {
-          day: { "zh-CN": "24 小时内", en: "Past day" },
-          week: { "zh-CN": "一周内", en: "Past week" },
-          month: { "zh-CN": "一个月内", en: "Past month" },
-          year: { "zh-CN": "一年内", en: "Past year" },
-        },
-      },
-      provider: {
-        label: { "zh-CN": "引擎", en: "Provider" },
-        monospace: true,
-      },
-      limit: { label: { "zh-CN": "数量", en: "Limit" } },
-    },
-  },
+  web_search: WEB_SEARCH_DISPLAY,
+  search_web: WEB_SEARCH_DISPLAY,
   team_mode: {
     title: { "zh-CN": "团队协作模式", en: "Team Mode" },
     verb: { "zh-CN": "已更新", en: "Updated" },
@@ -1253,18 +1277,18 @@ export function resolveToolPresentation(
     ? humanizeIdentifier(classified.serverName)
     : undefined;
 
+  const kindTitle = resolveLocalizedText(DEFAULT_KIND_TITLE[effectiveKind], locale);
+
   let title: string;
   const hasCustomMetadata = Boolean(metaTitle || annotationTitle || displayMeta);
   if (metaTitle) {
     title = metaTitle;
   } else if (annotationTitle) {
     title = annotationTitle;
-  } else if (classified.kind === "mcp") {
-    title = humanizeIdentifier(classified.displayName);
-  } else if (classified.kind === "other") {
-    title = humanizeIdentifier(classified.displayName);
+  } else if (kindTitle) {
+    title = kindTitle;
   } else {
-    title = classified.displayName;
+    title = humanizeIdentifier(classified.displayName);
   }
 
   // 3. Resolve friendly summary

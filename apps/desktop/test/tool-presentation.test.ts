@@ -310,4 +310,31 @@ describe("tool-presentation", () => {
     );
     expect(enBash.verb).toBe("Running command");
   });
+
+  it("localizes classified tool aliases instead of falling back to raw tool keys", () => {
+    const cases: readonly [string, string, string][] = [
+      ["run_command", "终端命令", "Terminal"],
+      ["apply_patch", "编辑文件", "Edit File"],
+      ["write_to_file", "写入文件", "Write File"],
+      ["replace_file_content", "编辑文件", "Edit File"],
+      ["multi_replace_file_content", "编辑文件", "Edit File"],
+      ["delete_file", "删除文件", "Delete File"],
+      ["grep_search", "代码检索", "Search Code"],
+      ["find_by_name", "查找文件", "Find Files"],
+      ["list_dir", "查看目录", "List Directory"],
+      ["search_web", "网页搜索", "Web Search"],
+      ["webfetch", "访问网页", "Fetch Web"],
+      ["read_url_content", "访问网页", "Fetch Web"],
+      ["invoke_subagent", "子代理", "Subagent"],
+    ];
+
+    for (const [toolName, expectedZh, expectedEn] of cases) {
+      const zh = resolveToolPresentation(toolName, {}, { locale: "zh-CN", t: makeT(ZH_STRINGS) });
+      const en = resolveToolPresentation(toolName, {}, { locale: "en", t: makeT(EN_STRINGS) });
+      expect(zh.title).toBe(expectedZh);
+      expect(en.title).toBe(expectedEn);
+      expect(zh.title).not.toBe(toolName);
+      expect(en.title).not.toBe(toolName);
+    }
+  });
 });
