@@ -141,6 +141,7 @@ export class ElectronBrowserHostClient {
         capabilities: {
           nativeView: true,
           persistentContexts: true,
+          popupTabs: true,
         },
       });
     });

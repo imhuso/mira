@@ -293,9 +293,13 @@ export function BrowserInspectorView({
     }
   }, [streamActive, activeTab?.id, effectiveCwd, markTabSeen, refreshAll]);
 
+  // Typing is only protected within one tab; with no tab, what is typed stays.
+  const addressTabIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!urlEditing && activeTab) {
-      setUrlDraft(activeTab.url === "about:blank" ? "" : activeTab.url);
+    const switched = addressTabIdRef.current !== activeTab?.id;
+    addressTabIdRef.current = activeTab?.id;
+    if (switched || (!urlEditing && activeTab)) {
+      setUrlDraft(!activeTab || activeTab.url === "about:blank" ? "" : activeTab.url);
     }
   }, [activeTab, urlEditing]);
 

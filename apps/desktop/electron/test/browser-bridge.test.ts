@@ -13,6 +13,9 @@ interface FakeSessionRecord {
   flushCount: number;
   failNextProxy?: boolean;
   readonly listeners: Map<string, Handler[]>;
+  permissionRequest?: (wc: unknown, permission: string, done: (ok: boolean) => void) => void;
+  permissionCheck?: (wc: unknown, permission: string) => boolean;
+  devicePermission?: (details: unknown) => boolean;
 }
 
 const fakeSessions = new Map<string, FakeSessionRecord>();
@@ -216,7 +219,10 @@ class FakeWebContentsView {
     },
   };
 
-  constructor(_opts?: Record<string, unknown>) {
+  readonly options: Record<string, unknown>;
+
+  constructor(opts: Record<string, unknown> = {}) {
+    this.options = opts;
     createdViews.push(this);
   }
   setBounds(b: { x: number; y: number; width: number; height: number }) {
@@ -307,6 +313,15 @@ vi.mock("electron", () => ({
         },
         flushStorageData: () => {
           rec.flushCount++;
+        },
+        setPermissionRequestHandler: (fn: FakeSessionRecord["permissionRequest"]) => {
+          rec.permissionRequest = fn;
+        },
+        setPermissionCheckHandler: (fn: FakeSessionRecord["permissionCheck"]) => {
+          rec.permissionCheck = fn;
+        },
+        setDevicePermissionHandler: (fn: FakeSessionRecord["devicePermission"]) => {
+          rec.devicePermission = fn;
         },
         on: (event: string, fn: Handler) => {
           const list = rec.listeners.get(event) ?? [];
@@ -598,6 +613,165 @@ describe("ElectronCdpBridge", () => {
     bridge.setMountedView(first.targetId, { x: 0, y: 0, width: 200, height: 200 });
     await resize;
     expect(view.debuggerCalls.at(-1)?.params).toMatchObject({ width: 419, height: 439 });
+  });
+
+  it("warms up every new document even in a visible mounted view, without waiting forever", async () => {
+    const { targetId } = (await bridge.handleCommand("Target.createTarget", {
+      url: "about:blank",
+    })) as { targetId: string };
+    const { sessionId } = (await bridge.handleCommand("Target.attachToTarget", {
+      targetId,
+    })) as { sessionId: string };
+    const view = createdViews.at(-1)!;
+    bridge.setMountedView(targetId, { x: 0, y: 0, width: 640, height: 480 });
+    mainWin.visible = true;
+    const move = () =>
+      bridge.handleCommand(
+        "Input.dispatchMouseEvent",
+        { type: "mouseMoved", x: 1, y: 1 },
+        sessionId,
+      );
+
+    await move();
+    for (const listener of view.wcListeners.get("did-navigate") ?? []) listener();
+    view.debuggerCalls.length = 0;
+    await move();
+    expect(view.debuggerCalls.map((c) => c.method)).toEqual([
+      "Page.captureScreenshot",
+      "Input.dispatchMouseEvent",
+    ]);
+
+    // A screenshot that never settles must not hold the input back.
+    for (const listener of view.wcListeners.get("did-navigate") ?? []) listener();
+    const send = view.webContents.debugger.sendCommand;
+    view.webContents.debugger.sendCommand = (method, params, sid) =>
+      method === "Page.captureScreenshot"
+        ? new Promise<never>(() => {})
+        : send(method, params, sid);
+    view.debuggerCalls.length = 0;
+    vi.useFakeTimers();
+    try {
+      const moved = move();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await moved;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(view.debuggerCalls.map((c) => c.method)).toEqual(["Input.dispatchMouseEvent"]);
+  });
+
+  it("opens target=_blank and login popups as child pages of the same session", async () => {
+    type Handled = {
+      action: string;
+      createWindow?: (options: Record<string, unknown>) => unknown;
+    };
+    const { browserContextId } = (await bridge.handleCommand("Target.createBrowserContext", {
+      persistentContextId: "popups",
+      proxyServer: "127.0.0.1:4001",
+    })) as { browserContextId: string };
+    const { targetId } = (await bridge.handleCommand("Target.createTarget", {
+      browserContextId,
+    })) as { targetId: string };
+    const opener = createdViews.at(-1)!;
+    const { sessionId } = (await bridge.handleCommand("Target.attachToTarget", {
+      targetId,
+    })) as { sessionId: string };
+    const open = (url: string) =>
+      (opener.windowOpenHandler as unknown as (d: { url: string }) => Handled)({ url });
+    await bridge.handleCommand("Target.allowPopups", { targetId });
+
+    const handled = open("https://example.com/login");
+    expect(handled.action).toBe("allow");
+    for (const url of ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "mira://x"]) {
+      expect(open(url)).toEqual({ action: "deny" });
+    }
+
+    handled.createWindow!({});
+    const child = createdViews.at(-1)!;
+    expect(child).not.toBe(opener);
+    // Proxy and permission handlers belong to the session, which the popup shares.
+    const childPrefs = child.options.webPreferences as Record<string, unknown>;
+    const openerPrefs = opener.options.webPreferences as Record<string, unknown>;
+    expect(childPrefs.session).toBe(openerPrefs.session);
+    expect(childPrefs).toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false });
+    expect(child.webrtcPolicy).toBe("disable_non_proxied_udp");
+    await vi.waitFor(() =>
+      expect(emitted.at(-1)).toMatchObject({
+        method: "Target.popupCreated",
+        sessionId,
+        params: { targetId: child.frameId },
+      }),
+    );
+
+    // The page closing itself tells the client and leaves the opener usable.
+    const { sessionId: childSession } = (await bridge.handleCommand("Target.attachToTarget", {
+      targetId: child.frameId,
+    })) as { sessionId: string };
+    child.destroyed = true;
+    child.emitWc("destroyed");
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        method: "Target.detachedFromTarget",
+        params: expect.objectContaining({ sessionId: childSession }),
+      }),
+    );
+    await vi.waitFor(async () => {
+      const after = (await bridge.handleCommand("Target.getTargets")) as {
+        targetInfos: Array<{ targetId: string }>;
+      };
+      expect(after.targetInfos.map((t) => t.targetId)).toEqual([targetId]);
+    });
+
+    // Repeated popups are cut off.
+    const actions = Array.from({ length: 12 }, () => {
+      const next = open("about:blank");
+      next.createWindow?.({});
+      return next.action;
+    });
+    expect(actions.filter((a) => a === "allow")).toHaveLength(4);
+    expect(actions.at(-1)).toBe("deny");
+  });
+
+  it("denies sensitive permissions in the default, ephemeral and saved contexts", async () => {
+    await bridge.handleCommand("Target.createTarget", { url: "about:blank" });
+    const { browserContextId } = (await bridge.handleCommand(
+      "Target.createBrowserContext",
+      {},
+    )) as { browserContextId: string };
+    await bridge.handleCommand("Target.createBrowserContext", {
+      persistentKey: "prof_perm",
+      proxyServer: "http://127.0.0.1:8888",
+    });
+
+    for (const partition of [
+      "persist:mira-browser-default",
+      `mira-ephemeral-${browserContextId}`,
+      "persist:mira-browser-profile-prof_perm",
+    ]) {
+      const rec = fakeSessions.get(partition)!;
+      const requested = (permission: string) => {
+        let granted: boolean | undefined;
+        rec.permissionRequest?.(null, permission, (ok) => {
+          granted = ok;
+        });
+        return granted;
+      };
+      for (const permission of [
+        "media",
+        "geolocation",
+        "openExternal",
+        "clipboard-read",
+        "notifications",
+        "display-capture",
+        "local-network-access",
+      ]) {
+        expect([partition, permission, requested(permission)]).toEqual([partition, permission, false]);
+        expect(rec.permissionCheck?.(null, permission)).toBe(false);
+      }
+      expect(requested("fullscreen")).toBe(true);
+      expect(requested("clipboard-sanitized-write")).toBe(true);
+      expect(rec.devicePermission?.({})).toBe(false);
+    }
   });
 
   it("rejects unknown session commands cleanly", async () => {
@@ -1058,6 +1232,7 @@ describe("ElectronBrowserHostClient", () => {
       capabilities: {
         nativeView: true,
         persistentContexts: true,
+        popupTabs: true,
       },
     });
 

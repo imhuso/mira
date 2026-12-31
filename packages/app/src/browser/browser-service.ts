@@ -107,6 +107,8 @@ interface ManagedTab {
   /** Being rebuilt in another browser process; the old one going away is expected. */
   moving?: boolean;
   readonly externalCdp: boolean;
+  /** The tab whose page opened this one. */
+  openerTabId?: string;
   controlState: BrowserTabControlState;
   ownerSessionId?: string;
   rootSessionId?: string;
@@ -174,6 +176,8 @@ export interface BrowserActionResult {
   readonly diagnostics?: BrowserDiagnosticsView;
   readonly evalResult?: string;
   readonly resumedFromHuman?: boolean;
+  /** Tabs the page opened while the action ran. */
+  readonly openedTabIds?: readonly string[];
 }
 
 /** How long embedded profile tabs wait for a brief host reconnect before falling back to external. */
@@ -955,6 +959,7 @@ export class BrowserService {
       ...(tab.ownerSessionId ? { ownerSessionId: tab.ownerSessionId } : {}),
       ...(tab.rootSessionId ? { rootSessionId: tab.rootSessionId } : {}),
       ...(tab.pauseReason ? { pauseReason: tab.pauseReason } : {}),
+      ...(tab.openerTabId ? { openerTabId: tab.openerTabId } : {}),
       viewport: tab.controller.currentViewport,
       viewportMode: tab.viewportMode ?? "auto",
       loading: tab.controller.isLoading,
@@ -1375,6 +1380,100 @@ export class BrowserService {
     await this.navigatePopupInPlace(tab, url);
   }
 
+  /**
+   * Makes a page opened by another page a tab of its own. It shares the opener's
+   * browser context, so network rules, site approvals and owner are the same.
+   */
+  private async adoptPopup(
+    openerTabId: string,
+    connection: CdpConnection,
+    targetId: string,
+  ): Promise<void> {
+    const tabId = `tab_${randomUUID().slice(0, 10)}`;
+    try {
+      const opener = this.tabs.get(openerTabId);
+      if (!opener) throw new Error("The opening tab is gone.");
+      const { acquired } = opener;
+      const { controller } = await this.attachPage(tabId, acquired, opener.ownerSessionId, targetId);
+      const { targetInfos } = await connection.send<{
+        targetInfos: ReadonlyArray<{ targetId: string }>;
+      }>("Target.getTargets", {});
+      // It may have closed itself, or the opener gone, while attaching.
+      if (
+        this.tabs.get(openerTabId)?.acquired !== acquired ||
+        !targetInfos.some((t) => t.targetId === targetId)
+      ) {
+        controller.dispose();
+        throw new Error("The popup or its opener closed.");
+      }
+      const now = Date.now();
+      const managed: ManagedTab = {
+        id: tabId,
+        targetId,
+        acquired,
+        controller,
+        externalCdp: opener.externalCdp,
+        openerTabId,
+        controlState: opener.controlState,
+        ...(opener.pauseReason ? { pauseReason: opener.pauseReason } : {}),
+        ...(opener.ownerSessionId ? { ownerSessionId: opener.ownerSessionId } : {}),
+        ...(opener.rootSessionId ? { rootSessionId: opener.rootSessionId } : {}),
+        ...(opener.projectCwd ? { projectCwd: opener.projectCwd } : {}),
+        ...(opener.implicitProfile ? { implicitProfile: opener.implicitProfile } : {}),
+        ...(opener.isolatedFromProfile
+          ? { isolatedFromProfile: opener.isolatedFromProfile }
+          : {}),
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.tabs.set(tabId, managed);
+      this.syncLease(managed);
+      this.frameHub.registerTab({
+        tabId,
+        targetId,
+        profileId: acquired.profileId,
+        getProfileName: () => acquired.profileName,
+        getViewport: () => managed.controller.currentViewport,
+        connection,
+        headed: acquired.headed,
+        cdpSessionId: controller.cdpSessionId,
+      });
+      this.publishTabsUpdated();
+      // The page was already loading, so its address is read rather than waited for.
+      const snapshot = await controller.snapshotAfterLoad().catch(() => undefined);
+      if (!this.tabs.has(tabId)) return;
+      this.publishTabsUpdated();
+      this.publishWatchEvent({
+        kind: "open",
+        tabId,
+        profile: acquired.profileName,
+        contextKind: acquired.contextKind,
+        url: scrubSensitiveUrl(snapshot?.url ?? controller.url),
+      });
+      this.frameHub.nudgeTabFrame(tabId);
+    } catch (err) {
+      this.tabCloseUnsubs.get(tabId)?.();
+      this.tabCloseUnsubs.delete(tabId);
+      await connection.send("Target.closeTarget", { targetId }).catch(() => {});
+      throw err;
+    }
+  }
+
+  /** A tab together with its opener and popups: one task, under one control state. */
+  private popupFamily(tab: ManagedTab): ManagedTab[] {
+    let root = tab;
+    for (let parent; root.openerTabId && (parent = this.tabs.get(root.openerTabId)); ) {
+      root = parent;
+    }
+    const family = [root];
+    for (const member of family) {
+      for (const other of this.tabs.values()) {
+        if (other.openerTabId === member.id) family.push(other);
+      }
+    }
+    return family.includes(tab) ? family : [tab];
+  }
+
   private resolveTargetTabForSession(
     tabId: string | undefined,
     sessionId: string | undefined,
@@ -1745,9 +1844,10 @@ export class BrowserService {
     tabId: string,
     acquired: AcquiredBrowserContext,
     sessionId: string | undefined,
+    existingTargetId?: string,
   ): Promise<{ readonly targetId: string; readonly controller: BrowserPageController }> {
     const { connection } = acquired;
-    const targetId = await createPageTarget(connection, acquired);
+    const targetId = existingTargetId ?? (await createPageTarget(connection, acquired));
     if (!acquired.headed) {
       await connection
         .send("Target.activateTarget", { targetId }, { timeoutMs: 2_000 })
@@ -1757,6 +1857,10 @@ export class BrowserService {
       "Target.attachToTarget",
       { targetId, flatten: true },
     );
+
+    if (connection.supportsPopupTabs) {
+      await connection.send("Target.allowPopups", { targetId });
+    }
 
     const controller = new BrowserPageController({
       tabId,
@@ -1793,12 +1897,17 @@ export class BrowserService {
         if (m.acquired.canOpenWindow) {
           void this.followPopupInPlace(m, popupUrl).catch(() => {});
         } else if (
-          m.acquired.connection.supportsNativeView ||
-          m.acquired.connection.supportsPersistentContexts
+          !m.acquired.connection.supportsPopupTabs &&
+          (m.acquired.connection.supportsNativeView ||
+            m.acquired.connection.supportsPersistentContexts)
         ) {
           void this.navigatePopupInPlace(m, popupUrl).catch(() => {});
         }
       },
+      onPopupCreated: (popupTargetId) =>
+        void this.adoptPopup(tabId, connection, popupTargetId).catch((err: unknown) => {
+          console.error("[browser] failed to take over a popup:", err);
+        }),
       onChallengeStarted: () => void this.openWindowForViewer(tabId).catch(() => {}),
       onChallengeCleared: () => {
         if (this.tabs.get(tabId)?.pauseWaiter?.untilChallengeCleared) this.resumeTab(tabId);
@@ -1849,6 +1958,11 @@ export class BrowserService {
     const unsubClose = connection.onClose(() => {
       const m = this.tabs.get(tabId);
       if (!m || m.moving || m.acquired.connection !== connection) return;
+      // A popup only means something next to its opener, so it is neither restored nor moved.
+      if (m.openerTabId && !this.disposing) {
+        void this.closeTab(tabId);
+        return;
+      }
       if (
         m.acquired.contextKind === "named" &&
         m.acquired.profileId &&
@@ -1882,12 +1996,17 @@ export class BrowserService {
     deadConnection: CdpConnection,
   ): void {
     if (this.hostReconnectTimers.has(profileId) || this.disposing) return;
-    const affected = [...this.tabs.values()].filter(
+    const lost = [...this.tabs.values()].filter(
       (t) =>
         t.acquired.profileId === profileId &&
         !t.moving &&
         t.acquired.connection === deadConnection,
     );
+    // Popups go first, while their openers still hold the profile.
+    for (const popup of lost) {
+      if (popup.openerTabId) void this.closeTab(popup.id);
+    }
+    const affected = lost.filter((t) => !t.openerTabId);
     if (affected.length === 0) return;
 
     const snapshots = affected.map((tab) => {
@@ -2202,8 +2321,10 @@ export class BrowserService {
     if (tab.controlState === "idle" || !this.tabs.has(tab.id)) {
       throw new Error("The browser task already ended.");
     }
-    tab.controlState = "paused_auth";
-    tab.pauseReason = reason;
+    for (const member of this.popupFamily(tab)) {
+      member.controlState = "paused_auth";
+      member.pauseReason = reason;
+    }
     tab.activeStep = reason;
     tab.updatedAt = Date.now();
 
@@ -2230,7 +2351,12 @@ export class BrowserService {
     if (inbox && tab.ownerSessionId) {
       const sessionId = tab.ownerSessionId;
       void waitPromise.then((resumed) => {
-        const closed = !this.tabs.has(tab.id);
+        // A popup that closed meanwhile leaves its opener to continue in.
+        const tabId =
+          this.tabs.has(tab.id) || !tab.openerTabId || !this.tabs.has(tab.openerTabId)
+            ? tab.id
+            : tab.openerTabId;
+        const closed = !this.tabs.has(tabId);
         // Released because the run was stopped or the session archived: nothing to continue.
         if (this.disposing || (!resumed && !closed && tab.controlState !== "manual")) return;
         return inbox
@@ -2245,7 +2371,7 @@ export class BrowserService {
                   ? "Browser tab closed"
                   : "Browser taken over by the user",
               body: resumed
-                ? `The user finished in browser tab "${tab.id}". Take a new snapshot and continue the browser task.`
+                ? `The user finished in browser tab "${tabId}". Take a new snapshot and continue the browser task.`
                 : closed
                   ? `Browser tab "${tab.id}" was closed while waiting for the user (${reason}). That step was not completed: continue without it, or report it as not done.`
                   : `The user took manual control of browser tab "${tab.id}" while it was waiting for them (${reason}). Do not act on that tab.`,
@@ -2304,8 +2430,9 @@ export class BrowserService {
   }
 
   private assertNotWaitingForUser(tab: ManagedTab): void {
-    if (tab.pauseWaiter?.notifiesSession) {
-      throw new BrowserWaitingForUserError(tab.id, tab.pauseReason ?? "");
+    const waiting = this.popupFamily(tab).find((t) => t.pauseWaiter?.notifiesSession);
+    if (waiting) {
+      throw new BrowserWaitingForUserError(waiting.id, waiting.pauseReason ?? "");
     }
   }
 
@@ -2313,15 +2440,16 @@ export class BrowserService {
     const tab = this.tabs.get(tabId);
     if (!tab) throw new Error(`Browser tab "${tabId}" not found.`);
 
-    tab.controlState = "manual";
-    tab.activeStep = undefined;
-    tab.pauseReason = undefined;
-    tab.updatedAt = Date.now();
-    if (tab.pauseWaiter) {
-      const w = tab.pauseWaiter;
-      tab.pauseWaiter = undefined;
-      w.resolve(false);
+    for (const member of this.popupFamily(tab)) {
+      member.controlState = "manual";
+      member.activeStep = undefined;
+      member.pauseReason = undefined;
+      const w = member.pauseWaiter;
+      member.pauseWaiter = undefined;
+      w?.resolve(false);
+      this.syncLease(member);
     }
+    tab.updatedAt = Date.now();
 
     this.syncLease(tab);
     this.publishTabsUpdated();
@@ -2339,15 +2467,18 @@ export class BrowserService {
     if (!tab) throw new Error(`Browser tab "${tabId}" not found.`);
 
     const handedBack = tab.controlState === "manual";
-    tab.controlState = "agent";
-    tab.pauseReason = undefined;
-    tab.activeStep = undefined;
+    const family = this.popupFamily(tab);
+    for (const member of family) {
+      member.controlState = "agent";
+      member.pauseReason = undefined;
+      member.activeStep = undefined;
+    }
     tab.updatedAt = Date.now();
     if (handedBack) this.notifyHandedBack(tab);
-    if (tab.pauseWaiter) {
-      const w = tab.pauseWaiter;
-      tab.pauseWaiter = undefined;
-      w.resolve(true);
+    for (const member of family) {
+      const w = member.pauseWaiter;
+      member.pauseWaiter = undefined;
+      w?.resolve(true);
     }
 
     this.parkWindow(tab);
@@ -2399,6 +2530,7 @@ export class BrowserService {
       }
     }
 
+    const openBefore = new Set(this.tabs.keys());
     try {
       let snapshot: PageSnapshotOutput | undefined;
       if (act !== "snapshot" && act !== "diagnostics") {
@@ -2549,10 +2681,18 @@ export class BrowserService {
       this.publishTabsUpdated();
       this.publishWatchEvent({ kind: "act", tabId: tab.id, action: act });
       this.frameHub.nudgeTabFrame(tab.id);
+      const openedTabIds = [...this.tabs.values()]
+        .filter((t) => t.openerTabId === tab.id && !openBefore.has(t.id))
+        .map((t) => {
+          // The new page is where an action without `tabId` continues.
+          t.updatedAt = tab.updatedAt + 1;
+          return t.id;
+        });
       return {
         tab: this.toTabView(tab),
         snapshot,
         ...(resumedFromHuman ? { resumedFromHuman } : {}),
+        ...(openedTabIds.length ? { openedTabIds } : {}),
       };
     } catch (err) {
       if (err instanceof HumanHandoffRequiredError) {
@@ -2714,7 +2854,13 @@ export class BrowserService {
     if (tab.pauseWaiter) {
       const w = tab.pauseWaiter;
       tab.pauseWaiter = undefined;
-      w.resolve(false);
+      const opener = tab.openerTabId ? this.tabs.get(tab.openerTabId) : undefined;
+      if (opener?.controlState === "paused_auth" && !opener.pauseWaiter) {
+        // A sign-in popup closing itself does not end the wait for the user.
+        opener.pauseWaiter = w;
+      } else {
+        w.resolve(false);
+      }
     }
 
     if (tab.acquired.profileId && tab.acquired.connection.isConnected()) {

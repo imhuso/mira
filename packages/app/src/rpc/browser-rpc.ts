@@ -235,6 +235,7 @@ export function registerBrowserRpcCommands(
               formatted: formatPageSnapshotForAgent(res.snapshot, 6_000),
             }
           : {}),
+        ...(res.openedTabIds ? { openedTabIds: res.openedTabIds } : {}),
       };
     },
   });

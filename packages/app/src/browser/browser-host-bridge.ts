@@ -17,11 +17,13 @@ export interface BrowserHostSocketLike {
 export interface BrowserHostCapabilities {
   readonly nativeView: boolean;
   readonly persistentContexts: boolean;
+  readonly popupTabs: boolean;
 }
 
 export const DEFAULT_LEGACY_BROWSER_HOST_CAPABILITIES: BrowserHostCapabilities = {
   nativeView: true,
   persistentContexts: false,
+  popupTabs: false,
 };
 
 function parseBrowserHostCapabilities(raw: unknown): BrowserHostCapabilities {
@@ -29,12 +31,13 @@ function parseBrowserHostCapabilities(raw: unknown): BrowserHostCapabilities {
     return DEFAULT_LEGACY_BROWSER_HOST_CAPABILITIES;
   }
   if (typeof raw !== "object" || Array.isArray(raw)) {
-    return { nativeView: false, persistentContexts: false };
+    return { nativeView: false, persistentContexts: false, popupTabs: false };
   }
   const rec = raw as Record<string, unknown>;
   return {
     nativeView: rec.nativeView === true,
     persistentContexts: rec.persistentContexts === true,
+    popupTabs: rec.popupTabs === true,
   };
 }
 
@@ -83,6 +86,7 @@ export class CdpBrowserHostConnection implements CdpConnection {
   readonly capabilities: BrowserHostCapabilities;
   readonly supportsNativeView: boolean;
   readonly supportsPersistentContexts: boolean;
+  readonly supportsPopupTabs: boolean;
   private socket: BrowserHostSocketLike | null;
   private nextId = 1;
   private closed = false;
@@ -103,6 +107,7 @@ export class CdpBrowserHostConnection implements CdpConnection {
     this.capabilities = options?.capabilities ?? DEFAULT_LEGACY_BROWSER_HOST_CAPABILITIES;
     this.supportsNativeView = this.capabilities.nativeView;
     this.supportsPersistentContexts = this.capabilities.persistentContexts;
+    this.supportsPopupTabs = this.capabilities.popupTabs;
   }
 
   isConnected(): boolean {

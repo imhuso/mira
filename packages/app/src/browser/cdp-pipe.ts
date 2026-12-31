@@ -38,6 +38,8 @@ export interface CdpConnection {
   readonly supportsNativeView?: boolean;
   /** The connected host supports isolated persistent browser contexts keyed by profile id. */
   readonly supportsPersistentContexts?: boolean;
+  /** The connected host can hand over pages opened by a page (`Target.allowPopups`). */
+  readonly supportsPopupTabs?: boolean;
   isConnected(): boolean;
   send<T = Record<string, unknown>>(
     method: string,
