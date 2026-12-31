@@ -21,6 +21,7 @@ import {
   type StreamSocketLike,
   verifyBrowserHostToken,
 } from "../src/browser/index.ts";
+import type { BrowserPageController } from "../src/browser/action-engine.ts";
 import type { CdpConnection } from "../src/browser/cdp-pipe.ts";
 
 class FakeSocket implements BrowserHostSocketLike {
@@ -538,7 +539,10 @@ describe("Browser host bridge & fallback", () => {
     expect(browser.frameHub.isScreencastActive(opened.tab.id)).toBe(true);
   });
 
-  async function popupSetup() {
+  async function popupSetup(options?: {
+    readonly unreachableUrl?: string;
+    readonly beforePopup?: (browser: BrowserService, openerTabId: string) => void;
+  }) {
     const chromeBin = writeFakePipeChromeBinary(tmpDir);
     const browser = new BrowserService({
       kernel: createKernel(),
@@ -575,6 +579,16 @@ describe("Browser host bridge & fallback", () => {
         result = { sessionId: `sid-${++attached}` };
       } else if (msg.method === "Target.getTargets") {
         result = { targetInfos: [...live].map((targetId) => ({ targetId, type: "page" })) };
+      } else if (msg.method === "Page.getFrameTree" && options?.unreachableUrl) {
+        result = {
+          frameTree: {
+            frame: {
+              id: "popup",
+              url: "chrome-error://chromewebdata/",
+              unreachableUrl: options.unreachableUrl,
+            },
+          },
+        };
       } else if (msg.method === "Runtime.evaluate") {
         result = {
           result: {
@@ -590,13 +604,63 @@ describe("Browser host bridge & fallback", () => {
     const emit = (method: string, params: Record<string, unknown>) =>
       sess.onMessage(JSON.stringify({ method, params, sessionId: "sid-1" }));
     live.add("popup");
+    options?.beforePopup?.(browser, opened.tab.id);
     const sentByOpen = commands.length;
     await emit("Page.windowOpen", { url: "https://example.com/login" });
     await emit("Target.popupCreated", { targetId: "popup" });
     for (let i = 0; i < 40 && browser.listTabs().length < 2; i++) await sleep(25);
     const popup = browser.listTabs().find((t) => t.id !== opened.tab.id)!;
-    return { browser, sock, commands, sentByOpen, opened, popup };
+    return { browser, sock, sess, commands, sentByOpen, opened, popup };
   }
+
+  function blockOn(browser: BrowserService, tabId: string, url: string) {
+    const { tabs } = browser as unknown as {
+      tabs: Map<string, { controller: BrowserPageController }>;
+    };
+    tabs.get(tabId)!.controller.recordEgressBlock({
+      url,
+      reason: "Unapproved target",
+      category: "rule_deny",
+    });
+  }
+
+  it("shows why a popup was blocked before it became a tab", async () => {
+    const { browser, popup } = await popupSetup({
+      unreachableUrl: "https://example.net/",
+      beforePopup: (b, openerTabId) => blockOn(b, openerTabId, "https://example.net:443"),
+    });
+    await sleep(100);
+    expect(browser.listTabs().find((t) => t.id === popup.id)).toMatchObject({
+      url: "https://example.net/",
+      loadError: { reason: "blocked_rule" },
+    });
+  });
+
+  it("shows why a popup was blocked when its error page arrives after it became a tab", async () => {
+    const { browser, sess, opened, popup } = await popupSetup({
+      beforePopup: (b, openerTabId) => blockOn(b, openerTabId, "https://example.net:443"),
+    });
+    await sleep(100);
+    await sess.onMessage(
+      JSON.stringify({
+        method: "Page.frameNavigated",
+        params: {
+          frame: {
+            id: "popup",
+            url: "chrome-error://chromewebdata/",
+            unreachableUrl: "https://example.net/",
+          },
+        },
+        sessionId: "sid-2",
+      }),
+    );
+    const tabs = browser.listTabs();
+    expect(tabs.find((t) => t.id === popup.id)).toMatchObject({
+      url: "https://example.net/",
+      loadError: { reason: "blocked_rule" },
+    });
+    expect(tabs.find((t) => t.id === opened.tab.id)?.loadError).toBeUndefined();
+  });
 
   it("takes over a popup as a tab beside its opener", async () => {
     const { browser, commands, sentByOpen, opened, popup } = await popupSetup();
