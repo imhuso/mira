@@ -14,13 +14,10 @@ import {
   scrubSensitiveUrl,
 } from "../browser/index.ts";
 import {
-  renderFullView,
   renderMatchingElements,
   renderPageUpdate,
-  toPageView,
   type PageView,
 } from "../browser/snapshot-view.ts";
-import type { PageSnapshotOutput } from "../browser/action-engine.ts";
 import type { MiraConfigStore } from "../mira-config.ts";
 import { htmlToReadableText } from "./read-tool.ts";
 import { refuseUntrustedTool } from "./untrusted-tools.ts";
@@ -435,10 +432,10 @@ export class BrowserToolManager {
     return this.standaloneService;
   }
 
-  private rememberView(key: string | undefined, snapshot: PageSnapshotOutput): void {
+  private rememberView(key: string | undefined, view: PageView): void {
     if (!key) return;
     this.pageViews.delete(key);
-    this.pageViews.set(key, toPageView(snapshot));
+    this.pageViews.set(key, view);
     if (this.pageViews.size > MAX_PAGE_VIEWS) {
       this.pageViews.delete(this.pageViews.keys().next().value!);
     }
@@ -520,12 +517,13 @@ export class BrowserToolManager {
           }
           throw err;
         });
-        this.rememberView(sessionId && `${sessionId}\u0000${opened.tab.id}`, opened.snapshot);
+        const first = renderPageUpdate(opened.snapshot, undefined, maxChars);
+        this.rememberView(sessionId && `${sessionId}\u0000${opened.tab.id}`, first.view);
         return {
           content: [
             {
               type: "text",
-              text: `[tab: ${opened.tab.id} | profile: ${opened.tab.profileName} (${opened.tab.contextKind})]\n${renderFullView(opened.snapshot, maxChars)}`,
+              text: `[tab: ${opened.tab.id} | profile: ${opened.tab.profileName} (${opened.tab.contextKind})]\n${first.text}`,
             },
           ],
         };
@@ -664,12 +662,14 @@ export class BrowserToolManager {
           const full =
             res.resumedFromHuman ||
             ["snapshot", "back", "forward", "reload"].includes(normalizedAction);
-          body = renderPageUpdate(
+          const update = renderPageUpdate(
             res.snapshot,
-            full || !key ? undefined : this.pageViews.get(key),
+            key ? this.pageViews.get(key) : undefined,
             maxChars,
+            full,
           );
-          this.rememberView(key, res.snapshot);
+          body = update.text;
+          this.rememberView(key, update.view);
         }
         return { content: [{ type: "text", text: `${prefix}${body}${opened}` }] };
       }
