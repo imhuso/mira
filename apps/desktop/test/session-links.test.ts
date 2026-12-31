@@ -309,9 +309,30 @@ describe("topbar GitHub Cmd+Click external URL helpers", () => {
         },
       },
     });
+    expect(localIssue).not.toBeNull();
     expect(isGithubIssueSourceBinding(localIssue)).toBe(false);
     expect(resolveSessionSourceExternalUrl(localIssue)).toBeNull();
     expect(resolveSessionSourceFilterHint(localIssue)).toBeUndefined();
+
+    const boardOff = getSessionSourceBinding({
+      metadata: {
+        source: {
+          pluginId: "github-issues",
+          pageId: "github.issues",
+          itemId: "github:acme/demo#42",
+          kind: "issue",
+          repo: "acme/demo",
+          number: 42,
+          label: "#42",
+          workStatus: "in_progress",
+        },
+      },
+    });
+    expect(isGithubIssueSourceBinding(boardOff)).toBe(true);
+    expect(resolveSessionSourceFilterHint(boardOff)).toBe("in_progress");
+    expect(resolveSessionSourceExternalUrl(boardOff)).toBe(
+      "https://github.com/acme/demo/issues/42",
+    );
   });
 
   it("synthesizes bindings from top-level unified issue metadata", () => {

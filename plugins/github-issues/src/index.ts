@@ -12,7 +12,11 @@ const execFileAsync = promisify(execFile);
 const GITHUB_TOKEN_SECRET_ID = "github-issues:token";
 import { FLOW_TRIGGER_POINT } from "@mira/flow-api";
 import {
+  ISSUE_BOARD_PAGE_ID,
+  ISSUE_BOARD_PLUGIN_ID,
+  ISSUE_BOARD_SERVICE_ID,
   ISSUE_PROVIDER_POINT,
+  ISSUE_SOURCE_KIND,
   type IssueClaimWriteInput,
   type IssueClaimWriteResult,
   type IssueStartCheckInput,
@@ -1319,14 +1323,11 @@ function prStateTone(state: SessionPullRequestState): PluginTone {
   }
 }
 
-const ISSUE_BOARD_PLUGIN_ID = "issue-board";
-const ISSUE_BOARD_PAGE_ID = "issue.board";
-const ISSUE_BOARD_SOURCE_KIND = "issue";
-
 function buildSessionSourceBinding(
   issue: SyncedGithubIssue,
   repoSlug: string,
   modeOverride?: IssueSessionMode,
+  useIssueBoard = false,
 ): SessionSourceBinding {
   const effectiveMode =
     modeOverride ??
@@ -1334,10 +1335,10 @@ function buildSessionSourceBinding(
     (issue.workStatus === "in_progress" ? "work" : undefined);
   const issueKey = githubIssueKey(repoSlug, issue.number);
   return {
-    pluginId: ISSUE_BOARD_PLUGIN_ID,
-    pageId: ISSUE_BOARD_PAGE_ID,
+    pluginId: useIssueBoard ? ISSUE_BOARD_PLUGIN_ID : "github-issues",
+    pageId: useIssueBoard ? ISSUE_BOARD_PAGE_ID : GITHUB_ISSUES_PAGE_ID,
     itemId: `${GITHUB_ISSUE_PROVIDER_ID}:${issueKey}`,
-    kind: ISSUE_BOARD_SOURCE_KIND,
+    kind: ISSUE_SOURCE_KIND,
     repo: repoSlug,
     number: issue.number,
     label: `#${issue.number}`,
@@ -1390,11 +1391,17 @@ function buildSessionMetadataForIssues(
   options?: {
     readonly mode?: IssueSessionMode;
     readonly unattended?: boolean;
+    readonly useIssueBoard?: boolean;
   },
 ): Record<string, unknown> {
   const effectiveRepo = repoSlug || "GitHub";
   const sources = issues.map((issue) =>
-    buildSessionSourceBinding(issue, effectiveRepo, options?.mode),
+    buildSessionSourceBinding(
+      issue,
+      effectiveRepo,
+      options?.mode,
+      options?.useIssueBoard ?? false,
+    ),
   );
   const prGroups = new Map<
     string,
@@ -2323,6 +2330,8 @@ export function createGithubIssuesPlugin(
       TOOL_URL_SCHEME_POINT,
       HOOK_EXTENSION_POINT,
       FLOW_TRIGGER_POINT,
+      "settings.section:github-app-identity",
+      "settings.section:github-preflight",
     ],
     readme: pluginReadme,
     locales: { en, "zh-CN": { ...zhCN, readme: pluginReadmeZh } },
@@ -2330,6 +2339,8 @@ export function createGithubIssuesPlugin(
     apply(ctx) {
       translate = (key, params) => ctx.t(key, params);
       const app = ctx.service<AppHostLike>("app").forPlugin("github-issues");
+      const issueBoardActive = (): boolean =>
+        ctx.tryService<unknown>(ISSUE_BOARD_SERVICE_ID) !== undefined;
       const issuesCache = new Map<string, SyncedGithubIssue[]>();
       const syncAtCache = new Map<string, number>();
       const claimPolicyCache = new Map<
@@ -2650,7 +2661,7 @@ export function createGithubIssuesPlugin(
               source.pluginId === "github-issues" ||
               source.kind === "github-issue" ||
               (source.pluginId === ISSUE_BOARD_PLUGIN_ID &&
-                source.kind === ISSUE_BOARD_SOURCE_KIND);
+                source.kind === ISSUE_SOURCE_KIND);
             if (!isGithubIssueSource || source.mode === "triage") return false;
             if (
               typeof source.repo === "string" &&
@@ -3112,8 +3123,8 @@ export function createGithubIssuesPlugin(
               effectiveRepo || "GitHub",
               undefined,
               isTriageSession
-                ? { mode: "triage", unattended: false }
-                : { mode: "work" },
+                ? { mode: "triage", unattended: false, useIssueBoard: issueBoardActive() }
+                : { mode: "work", useIssueBoard: issueBoardActive() },
             ),
           );
         } catch {
@@ -4671,7 +4682,7 @@ export function createGithubIssuesPlugin(
                 [target],
                 repoSlug,
                 effectiveDeliveryTarget,
-                { mode: "work" },
+                { mode: "work", useIssueBoard: issueBoardActive() },
               ),
               ...(launch?.fromTriage ? { fromTriage: launch.fromTriage } : {}),
             },
@@ -5052,6 +5063,7 @@ export function createGithubIssuesPlugin(
             metadata: buildSessionMetadataForIssues([target], repoSlug, undefined, {
               mode: "triage",
               unattended: false,
+              useIssueBoard: issueBoardActive(),
             }),
           });
         } catch (err) {
@@ -6064,6 +6076,7 @@ export function createGithubIssuesPlugin(
               targetIssues,
               repoSlug,
               effectiveDeliveryTarget,
+              { useIssueBoard: issueBoardActive() },
             ),
           });
         } catch (err) {
@@ -8657,9 +8670,6 @@ export function createGithubIssuesPlugin(
           return status ? all.filter((i) => i.workStatus === status) : all;
         },
       };
-
-      const issueBoardActive = (): boolean =>
-        ctx.tryService<unknown>("issue.board") !== undefined;
 
       const resolveClaimToolName = (): "issue_claim" | "github_issue_claim" =>
         issueBoardActive() ? "issue_claim" : "github_issue_claim";
@@ -13518,6 +13528,7 @@ export function createGithubIssuesPlugin(
               ...buildSessionMetadataForIssues([target], parsed.slug, undefined, {
                 mode: "triage",
                 unattended: false,
+                useIssueBoard: issueBoardActive(),
               }),
               externalReview: {
                 repoSlug: parsed.slug,

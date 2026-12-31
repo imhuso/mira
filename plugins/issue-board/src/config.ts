@@ -1,8 +1,12 @@
+import {
+  ISSUE_BOARD_PAGE_ID,
+  ISSUE_BOARD_PLUGIN_ID,
+  ISSUE_SOURCE_KIND,
+} from "@mira/issue-api";
 import { z } from "zod";
 
-export const ISSUE_BOARD_PLUGIN_ID = "issue-board";
-export const ISSUE_BOARD_PAGE_ID = "issue.board";
-export const ISSUE_BOARD_SOURCE_ID = "issue";
+export { ISSUE_BOARD_PAGE_ID, ISSUE_BOARD_PLUGIN_ID };
+export const ISSUE_BOARD_SOURCE_ID = ISSUE_SOURCE_KIND;
 export const ISSUE_BOARD_DEFAULT_LIMIT = 10;
 
 export const issueBoardSettingsSchema = z.object({

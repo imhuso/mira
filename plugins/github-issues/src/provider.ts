@@ -359,7 +359,7 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
       }
     }
     const repo = deps.resolveRepo(scope.cwd);
-    const bare = Number(key.replace(/^#/, ""));
+    const bare = Number(key.trim().replace(/^#/, ""));
     if (repo && Number.isInteger(bare) && bare > 0) {
       return { repo, issueNumber: bare };
     }
@@ -495,9 +495,9 @@ export function createGithubIssueProvider(deps: GithubProviderDeps): IssueProvid
       let issue = issues.find((item) => item.number === target.issueNumber);
       if (!issue || !issue.commentsList) {
         const synced = await deps.syncIssueDetail(target.issueNumber, scope.cwd).catch(
-          () => ({ ok: false as const, message: t("common.syncFailed") }),
+          () => ({ ok: false as const, message: t("common.syncFailed"), issue: undefined }),
         );
-        if (synced.ok && synced.issue) {
+        if (synced.issue) {
           issue = synced.issue;
         } else if (!issue) {
           issues = await deps.loadIssues(target.repo.slug);
