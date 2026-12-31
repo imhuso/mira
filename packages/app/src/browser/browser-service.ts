@@ -1379,6 +1379,7 @@ export class BrowserService {
         controller.dispose();
         throw new Error("The popup or its opener closed.");
       }
+      controller.inheritEgressBlocks(opener.controller);
       const now = Date.now();
       const managed: ManagedTab = {
         id: tabId,
@@ -1411,6 +1412,8 @@ export class BrowserService {
         headed: acquired.headed,
         cdpSessionId: controller.cdpSessionId,
       });
+      await controller.detectLoadFailure().catch(() => {});
+      if (!this.tabs.has(tabId)) return;
       this.publishTabsUpdated();
       // The page was already loading, so its address is read rather than waited for.
       const snapshot = await controller.snapshotAfterLoad().catch(() => undefined);

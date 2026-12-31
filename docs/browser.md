@@ -17,6 +17,8 @@ The strip under a page shows which one the tab is using.
 
 In the embedded browser, a pop-up or a link that opens a new window becomes a new tab with the same profile, so sign-in windows work. When it closes, you return to the page that opened it. A page can have only a few pop-ups open at once.
 
+If a pop-up cannot load, for example because the site is not approved, its tab shows the reason and a retry button.
+
 Sites in the embedded browser cannot use your location, camera or microphone, or send notifications. They can go full screen inside the panel and copy to the clipboard.
 
 ## Choose the browser for a profile
@@ -35,5 +37,7 @@ Close the profile's tabs first. For a project profile, run the command in the pr
 Each profile keeps separate sign-ins, and so does each browser: signing in to a profile in one browser does not sign it in to the other. After switching you may need to sign in again.
 
 The first time a profile that was used in an external browser opens in the embedded one, Mira tries once to bring its sign-ins over. If that fails, Settings shows a notice on the profile; choose **Sign in again**. Some sites ask you to sign in again even when the data was brought over.
+
+Some sites use session cookies, which last only until the browser closes. Mira does not keep them after it restarts, so those sites ask you to sign in again.
 
 Packaged desktop apps encrypt saved cookies on disk using your operating system's credential storage. Depending on the system, it may ask for permission to access that storage.

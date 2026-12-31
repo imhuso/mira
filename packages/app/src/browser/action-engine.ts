@@ -853,7 +853,17 @@ export class BrowserPageController {
         this.loading = false;
         this.options.onPageUpdated?.({ loading: false });
       } else if (ev.method === "Page.frameNavigated" && ev.params?.frame) {
-        const frame = ev.params.frame as { parentId?: string; url?: string; name?: string };
+        const frame = ev.params.frame as {
+          parentId?: string;
+          url?: string;
+          name?: string;
+          unreachableUrl?: string;
+        };
+        // A popup's first request can start before network events are on, so its failure
+        // is only visible in the error page.
+        if (!frame.parentId && frame.unreachableUrl && !this.loadErrorState) {
+          this.setUnreachable(frame.unreachableUrl);
+        }
         if (typeof frame.url === "string" && !isErrorPageUrl(frame.url) && !this.loadErrorState) {
           this.markHydratedOriginFromUrl(frame.url);
         }
@@ -2922,6 +2932,33 @@ export class BrowserPageController {
       this.setBoundedMapEntry(this.egressBlockByOrigin, origin, formatted);
       this.setBoundedMapEntry(this.navEgressBlockCategoryByOrigin, origin, input.category);
     }
+  }
+
+  /** Until a popup is taken over, its blocked requests are recorded on the page that opened it. */
+  inheritEgressBlocks(opener: BrowserPageController): void {
+    for (const [url, category] of opener.navEgressBlockCategoryByUrl) {
+      this.setBoundedMapEntry(this.navEgressBlockCategoryByUrl, url, category);
+    }
+    for (const [origin, category] of opener.navEgressBlockCategoryByOrigin) {
+      this.setBoundedMapEntry(this.navEgressBlockCategoryByOrigin, origin, category);
+    }
+  }
+
+  /** Reports a popup that failed to load before it was taken over. */
+  async detectLoadFailure(): Promise<void> {
+    const { frameTree } = await this.options.connection.send<{
+      frameTree?: { frame?: { unreachableUrl?: string } };
+    }>("Page.getFrameTree", {}, { sessionId: this.mainSessionId });
+    const url = frameTree?.frame?.unreachableUrl;
+    if (url && !this.loadErrorState) this.setUnreachable(url);
+  }
+
+  private setUnreachable(url: string): void {
+    this.lastFailedDocUrl = url;
+    this.loadErrorState = buildLoadError(undefined, this.lookupNavEgressBlockCategory(url));
+    this.currentUrl = url;
+    this.currentTitle = "";
+    this.options.onPageUpdated?.({ url, title: "", loadError: this.loadErrorState });
   }
 
   private clearNavigationErrorState(): void {
