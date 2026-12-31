@@ -353,10 +353,20 @@ export function formatInboxDelivery(
         : undefined;
     const stalled = item.payload.stalled === true;
     const notice =
-      item.kind === "system.notice" &&
+      (item.kind === "system.notice" || item.kind === "secretary.update") &&
       item.payload.notice &&
       typeof item.payload.notice === "object"
         ? (item.payload.notice as SessionInboxNotice)
+        : undefined;
+    const job =
+      (item.kind === "job.finished" || item.kind === "job.notify") &&
+      typeof item.payload.command === "string"
+        ? {
+            command: item.payload.command,
+            ...(typeof item.payload.exitCode === "number"
+              ? { exitCode: item.payload.exitCode }
+              : {}),
+          }
         : undefined;
 
     let body = itemBody(item).trim();
@@ -423,6 +433,7 @@ export function formatInboxDelivery(
       ...(continuable !== undefined ? { continuable } : {}),
       ...(stalled ? { stalled: true } : {}),
       ...(notice ? { notice } : {}),
+      ...(job ? { job } : {}),
       summary: extractSummaryLine(body),
       ...(body ? { body } : {}),
     });

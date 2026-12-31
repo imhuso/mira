@@ -63,6 +63,7 @@ import {
   type SessionRuntimeEventPayload,
   type SessionService,
   type SessionSummary,
+  type SessionInboxNotice,
 } from "../session-service.ts";
 import { isUserOnlyRequest } from "../user-only-guard.ts";
 import { redactOutbound } from "../secretary/sanitize.ts";
@@ -10434,7 +10435,16 @@ export class AutopilotService {
       sessionId,
       kind: "system.notice",
       sourceId: `autopilot:issue:${item.issueId}:${checkedAt}`,
-      payload: { title: "Issue updated", name: item.issueId, body },
+      payload: {
+        title: "Issue updated",
+        name: item.issueId,
+        body,
+        notice: {
+          code: "issueUpdated",
+          agents: [],
+          params: { issueId: item.issueId, contentChanged, commentAuthors },
+        } satisfies SessionInboxNotice,
+      },
     });
     await this.recordEvent(state, {
       kind: "issue_updated",

@@ -279,6 +279,29 @@ describe("SessionInboxService (T1)", () => {
     expect(isInboxDelivery(formatted.text)).toBe(true);
   });
 
+  it("passes the command and exit code of a job report on, even when its body is cut", () => {
+    const command = `echo ${"x".repeat(400)}`;
+    const { meta } = formatInboxDelivery(
+      [
+        {
+          id: "inb_1",
+          sessionId: "s1",
+          kind: "job.finished",
+          sourceId: "bg_1",
+          payload: { command, exitCode: 2, durationMs: 1500, body: `Command: \`${command}\`\n\nout` },
+          createdAt: 1000,
+          attempt: 0,
+        },
+      ],
+      300,
+    );
+    expect(meta.items[0]).toMatchObject({
+      truncated: true,
+      durationMs: 1500,
+      job: { command, exitCode: 2 },
+    });
+  });
+
   it("recognizes merged and CC-only deliveries, but not what a user writes", () => {
     const item = (id: string, payload: Record<string, unknown>) => ({
       id,

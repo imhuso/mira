@@ -85,6 +85,7 @@ import {
   type SessionService,
   type SessionSummary,
   type SessionUserPromptPayload,
+  type SessionInboxNotice,
 } from "./session-service.ts";
 import {
   assertUserOnlyAction,
@@ -2918,6 +2919,7 @@ export class UnattendedService {
     readonly label: string;
     readonly shortTitle: string;
     readonly inboxTitle: string;
+    readonly notice: SessionInboxNotice;
     readonly body: string;
     readonly sourceId: string;
   }): Promise<{
@@ -2983,7 +2985,7 @@ export class UnattendedService {
               sessionId: target.id,
               kind: "system.notice",
               sourceId: params.sourceId,
-              payload: { title: params.inboxTitle, body: params.body },
+              payload: { title: params.inboxTitle, body: params.body, notice: params.notice },
             });
           }
           return { delivered: false, error: "秘书未启用，启用后再投递" };
@@ -3011,6 +3013,7 @@ export class UnattendedService {
               payload: {
                 title: params.inboxTitle,
                 body: params.body,
+                notice: params.notice,
               },
             });
             return { delivered: true, sessionId: target.id };
@@ -3123,6 +3126,15 @@ export class UnattendedService {
       label,
       shortTitle: question,
       inboxTitle: `已决定：${chosen}`,
+      notice: {
+        code: "decisionResolved",
+        agents: [],
+        params: {
+          question,
+          choice: chosen,
+          ...(entry.resolvedNote ? { note: entry.resolvedNote } : {}),
+        },
+      },
       body: lines.join("\n"),
       sourceId: "unattended.resolve",
     });
@@ -3132,7 +3144,7 @@ export class UnattendedService {
     original: UnattendedLedgerEntry,
     reversal: UnattendedLedgerEntry,
     withdraw: boolean,
-  ): { readonly inboxTitle: string; readonly body: string } {
+  ): { readonly inboxTitle: string; readonly body: string; readonly notice: SessionInboxNotice } {
     const topic = original.topic ?? original.summary;
     const prevChoice = original.choice ?? original.summary;
     const deciderText = formatDeciderDisplay(original.decider);
@@ -3155,6 +3167,16 @@ export class UnattendedService {
       inboxTitle: withdraw
         ? `用户撤回代决：${topic}`
         : `用户改判：${reversal.choice ?? topic}`,
+      notice: {
+        code: withdraw ? "decisionWithdrawn" : "decisionChanged",
+        agents: [],
+        params: {
+          question: topic,
+          previousChoice: prevChoice,
+          ...(!withdraw && reversal.choice ? { choice: reversal.choice } : {}),
+          ...(reversal.basis ? { note: reversal.basis } : {}),
+        },
+      },
       body: lines.join("\n"),
     };
   }
@@ -3441,6 +3463,7 @@ export class UnattendedService {
         label: atomic.reversal.id,
         shortTitle: topic,
         inboxTitle: msg.inboxTitle,
+        notice: msg.notice,
         body: msg.body,
         sourceId: "unattended.reverse",
       });
@@ -3650,6 +3673,7 @@ export class UnattendedService {
         label: activeReversal.id,
         shortTitle: origForMsg.topic ?? origForMsg.summary,
         inboxTitle: msg.inboxTitle,
+        notice: msg.notice,
         body: msg.body,
         sourceId: "unattended.redeliver",
       });

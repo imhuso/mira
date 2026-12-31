@@ -114,6 +114,7 @@ import type { SessionInboxService } from "./session-inbox.ts";
 import type {
   SessionRuntimeEventPayload,
   SessionService,
+  SessionInboxNotice,
 } from "./session-service.ts";
 
 import {
@@ -1576,6 +1577,7 @@ export class TeamModeService {
           type: "approval.request",
           approvalId: event.id,
           agentId,
+          name: agentName,
           agentName,
           role: agentRole,
           action: event.action,
@@ -4785,6 +4787,15 @@ export class TeamModeService {
                     previousVersion: prev.version,
                     summary: noticeText,
                     body: noticeText,
+                    notice: {
+                      code: "contractUpdated",
+                      agents: [],
+                      params: {
+                        id: next.id,
+                        version: next.version,
+                        previousVersion: prev.version,
+                      },
+                    } satisfies SessionInboxNotice,
                     refUrl: `contract://${next.id}@${next.version}`,
                   },
                 });

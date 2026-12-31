@@ -437,6 +437,121 @@ describe("InboxReportCard", () => {
     expect(merged).toContain("Suggestion: Wait for handoff");
   });
 
+  const COMMAND = "cd /repo && bash ensure.sh 480";
+  const jobItem = (overrides: Partial<InboxDeliveryItemMeta>): InboxDeliveryItemMeta => ({
+    id: "j1",
+    kind: "job.finished",
+    sourceId: "bg_1",
+    name: "ensure-svc",
+    title: "ensure-svc finished (done, exit 0)",
+    status: "done",
+    body: `Command: \`${COMMAND}\`\n\nstarting\n\u001b[32mall *ready*\u001b[0m\n`,
+    ...overrides,
+  });
+
+  it("shows a background command as a result, with the command folded", async () => {
+    await i18n.changeLanguage("zh-CN");
+    for (const job of [undefined, { command: COMMAND, exitCode: 0 }]) {
+      const text = renderCard([jobItem(job ? { job } : {})]);
+      expect(text).toContain("命令已执行完成");
+      expect(text).toContain("all *ready*");
+      expect(text).not.toContain("Command:");
+      expect(text).not.toContain("[32m");
+      expect(text).not.toContain(COMMAND);
+      fireEvent.click(screen.getByText("执行的命令"));
+      expect(screen.getByText(COMMAND)).toBeTruthy();
+    }
+  });
+
+  it("explains failed, silent and unnamed background commands", async () => {
+    await i18n.changeLanguage("en");
+    const failed = renderCard([
+      jobItem({
+        name: "bg_1",
+        status: "error",
+        title: "bg_1 finished (error, exit 2)",
+        body: "Command: `false`\n\n(no output)",
+      }),
+    ]);
+    expect(failed).toContain("Background command");
+    expect(failed).toContain("The command failed (exit code 2)");
+    expect(failed).toContain("No output");
+    expect(failed).not.toContain("bg_1");
+  });
+
+  it("groups a keyword match with the end of the same command and never calls it running", async () => {
+    await i18n.changeLanguage("zh-CN");
+    const matched = jobItem({ id: "j0", kind: "job.notify", status: "running" });
+    const text = renderCard([matched, jobItem({})]);
+    expect(text).not.toContain("运行中");
+    expect(text).not.toContain("进行中");
+    expect(text).not.toContain("位成员");
+    expect(count(text, "ensure-svc")).toBe(1);
+    expect(renderCard([matched])).toContain("命令输出了正在等待的内容");
+  });
+
+  it("does not show the rest of a cut command as output", async () => {
+    await i18n.changeLanguage("en");
+    const text = renderCard([
+      jobItem({ body: "Command: `cd /repo && ba\n\n_(Truncated to 300 chars.)_", truncated: true }),
+    ]);
+    expect(text).toContain("No output");
+    expect(text).not.toContain("cd /repo");
+  });
+
+  it("localizes autopilot events sent to the secretary", async () => {
+    await i18n.changeLanguage("zh-CN");
+    const text = renderCard([
+      item({
+        kind: "schedule.result",
+        sourceId: "autopilot:9",
+        agentId: undefined,
+        name: undefined,
+        title: "Autopilot: ask_pending",
+        body: "[Autopilot] kind=ask_pending issueId=github:a/b#1 seq=9 (use autopilot_status or autopilot_batches for details)",
+      }),
+    ]);
+    expect(text).toContain("有问题等待回答");
+    expect(text).toContain("github:a/b#1");
+    expect(text).not.toContain("ask_pending");
+  });
+
+  it("localizes event notices and messages written for the lead", async () => {
+    await i18n.changeLanguage("zh-CN");
+    const event = (code: string, params: Record<string, unknown>) =>
+      renderCard([noticeItem({ code, agents: [], params }, { sourceId: "event", name: undefined })]);
+    expect(event("browserReady", { reason: "sign in" })).toContain("浏览器操作已完成，可以继续");
+    expect(
+      event("issueUpdated", { issueId: "#7", contentChanged: true, commentAuthors: ["ann", "bob"] }),
+    ).toMatch(/Issue #7 有更新.*标题或描述已修改.*ann、bob/);
+    const proposal = renderCard([
+      item({
+        kind: "secretary.update",
+        agentId: undefined,
+        name: undefined,
+        status: "accepted",
+        body: "- Decision: **accepted**",
+        notice: { code: "proposalAccepted", agents: [], params: { proposal: "P", summary: "S" } },
+      }),
+    ]);
+    expect(proposal).toContain("你已确认提案");
+    expect(proposal).toContain("已确认");
+    expect(proposal).not.toContain("Decision");
+
+    const message = (body: string) => renderCard([item({ kind: "agent.message", body })]);
+    expect(
+      message('Subagent "a" (qa) requests approval for "bash". Decide as lead (approve or deny).'),
+    ).toContain("请求批准操作：bash");
+    const question = message(
+      "Which one?\n\nReply via `write agent://agent_1` to answer and unblock this agent.",
+    );
+    expect(question).toContain("Which one?");
+    expect(question).not.toContain("Reply via");
+    const peer = message('[Intended for peer "bob" (agent_2)]\n\nPlease check');
+    expect(peer).toContain("原本发给 bob");
+    expect(peer).not.toContain("Intended");
+  });
+
   it("does not repeat the role label as the model name", async () => {
     await i18n.changeLanguage("zh-CN");
     useSessionStore.setState({

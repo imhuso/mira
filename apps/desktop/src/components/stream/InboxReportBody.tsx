@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { AgentModelSwitchView } from "../../lib/agent-reasons.ts";
 import { cn } from "../../lib/cn.ts";
 import type { ResolvedNotice } from "../../lib/inbox-notice.ts";
+import type { JobReport } from "../../lib/job-report.ts";
 import { formatShortModel, type ParsedReportBody } from "../../lib/inbox-report-format.ts";
 import { mergeTruncation, type ReportTruncation } from "../../lib/report-fields.ts";
 import { getLocalizedRoleLabel } from "../../lib/role-display.ts";
@@ -12,6 +13,7 @@ import { useSessionStore } from "../../store/session-store.ts";
 import { ModelSwitchNote } from "../agent-hub/ModelSwitchNote.tsx";
 import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import { resolveModelRefIdentity } from "../models/model-display.ts";
+import { JobReportContent } from "./JobReportContent.tsx";
 import { ReportTruncationNote, StructuredYieldBody } from "./StructuredYieldBody.tsx";
 
 function NoticeContent({ notice }: { readonly notice: ResolvedNotice }) {
@@ -84,6 +86,7 @@ function useDistinctModel(
 export interface InboxReportBodyProps {
   readonly parsed: ParsedReportBody;
   readonly notice?: ResolvedNotice;
+  readonly job?: JobReport;
   /** Unmodified delivery, shown by the raw toggle. */
   readonly raw: string;
   /** Hides the content when the row above already shows all of it. */
@@ -102,6 +105,7 @@ export interface InboxReportBodyProps {
 export function InboxReportBody({
   parsed,
   notice,
+  job,
   raw,
   footerOnly = false,
   models = [],
@@ -126,6 +130,8 @@ export function InboxReportBody({
         </pre>
       ) : footerOnly ? null : notice ? (
         <NoticeContent notice={notice} />
+      ) : job ? (
+        <JobReportContent job={job} />
       ) : (
         <StructuredYieldBody parsed={parsed} />
       )}
