@@ -8774,18 +8774,21 @@ export class SessionService {
           return false;
         }
       }
+      if (isReadOnly) {
+        const allowedWhileReadOnly =
+          tool.name === "yield" ||
+          (tool.name === "task" && canSpawn) ||
+          (tool.name === "write" && reviewsPeers) ||
+          READ_ONLY_TOOL_SET.has(tool.name) ||
+          tool.toolClass === "read-only" ||
+          tool.readOnlyHint === true;
+        if (!allowedWhileReadOnly) return false;
+      }
       if (allowedTools && isSubagent) {
         if (tool.name === "yield") return true;
         if (tool.name === "task" && canSpawn) return true;
         if (tool.name === "write" && isReadOnly && reviewsPeers) return true;
         return allowedTools.has(tool.name);
-      }
-      if (isReadOnly) {
-        if (tool.name === "yield") return true;
-        if (tool.name === "task" && canSpawn) return true;
-        if (tool.name === "write" && reviewsPeers) return true;
-        if (READ_ONLY_TOOL_SET.has(tool.name)) return true;
-        return tool.toolClass === "read-only" || tool.readOnlyHint === true;
       }
       return true;
     });

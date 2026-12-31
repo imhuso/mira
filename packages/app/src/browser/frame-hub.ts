@@ -67,6 +67,8 @@ interface TabScreencastChannel {
   captureInFlight: boolean;
   nudgeTimer: ReturnType<typeof setTimeout> | null;
   unsubscribeCdp?: () => void;
+  reconcilePromise?: Promise<void> | null;
+  reconcileDirty?: boolean;
 }
 
 const WS_OPEN = 1;
@@ -673,7 +675,26 @@ export class FrameHub {
     return false;
   }
 
-  private async reconcileScreencast(ch: TabScreencastChannel): Promise<void> {
+  private reconcileScreencast(ch: TabScreencastChannel): Promise<void> {
+    ch.reconcileDirty = true;
+    if (ch.reconcilePromise) {
+      return ch.reconcilePromise;
+    }
+    const run = (async () => {
+      while (ch.reconcileDirty) {
+        ch.reconcileDirty = false;
+        await this.runReconcileScreencast(ch);
+      }
+    })().finally(() => {
+      if (ch.reconcilePromise === run) {
+        ch.reconcilePromise = null;
+      }
+    });
+    ch.reconcilePromise = run;
+    return run;
+  }
+
+  private async runReconcileScreencast(ch: TabScreencastChannel): Promise<void> {
     if (!ch.connection.isConnected()) {
       ch.activeSpec = null;
       return;

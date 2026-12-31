@@ -65,6 +65,7 @@ export function UpdateSettingsSection() {
   const setUpdateChannel = useUpdateStore((s) => s.setUpdateChannel);
   const setUpdateAutoCheck = useUpdateStore((s) => s.setUpdateAutoCheck);
   const reopenDesktopApp = useDaemonStore((s) => s.reopenDesktopApp);
+  const quitDesktopApp = useDaemonStore((s) => s.quitDesktopApp);
   const [confirmDowngrade, setConfirmDowngrade] = useState(false);
 
   useEffect(() => {
@@ -106,7 +107,11 @@ export function UpdateSettingsSection() {
               </Button>
             )}
             {phase === "restart-required" ? (
-              <Button size="sm" variant="secondary" onClick={() => run(reopenDesktopApp)}>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => run(status.restartMode === "quit" ? quitDesktopApp : reopenDesktopApp)}
+              >
                 {t("composer.banners.reopenApp")}
               </Button>
             ) : available && status.supported ? (

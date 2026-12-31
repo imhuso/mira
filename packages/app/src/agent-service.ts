@@ -106,12 +106,16 @@ import {
   isNoOpGitCommitOutput,
   isSameCommitSha,
   isSettledNonAuthoredReflogForPending,
+  listAuthoredCommitsSinceBaseline,
   listAuthoredCommitsSinceBaselineSync,
   matchReflogEntryToPending,
   parseGitCommitCommand,
+  readGitHeadSha,
   readGitHeadShaSync,
+  readGitReflogSnapshot,
   readGitReflogSnapshotSync,
   resolveGitCommandTargetDir,
+  resolveGitDirCanonical,
   resolveGitDirCanonicalSync,
   sliceNewReflogEntries,
   type PendingGitCommitObservation,
@@ -456,6 +460,8 @@ export interface SpawnTaskSpec {
   /** Set only by user-issued commands (redispatch); lead tool calls never set it. */
   readonly operatorModel?: boolean;
   readonly isolated?: boolean;
+  /** Run this task read-only (no edits, shell, or write tools), even on a writable role. */
+  readonly readOnly?: boolean;
   /** Optional peer agent names or IDs assigned for review by this agent (`task.tasks[].reviews`). */
   readonly reviews?: readonly string[];
   /** Optional declared capabilities required from the target role (`write | exec | network | browser`). */
@@ -3264,11 +3270,19 @@ export class AgentService {
               `Role "${parentAgent.role}" is not allowed to spawn "${resolved.role.name}" (allowed: ${parentRoleSpawns.join(", ")}).`,
             );
           }
+          const effectiveReadOnly =
+            resolved.role.readOnly ||
+            taskSpec.readOnly === true ||
+            parent?.metadata?.readOnly === true;
           if (declaredCapabilities && declaredCapabilities.length > 0) {
+            const effectiveAllowedToolsForCheck =
+              effectiveReadOnly && resolved.allowedTools
+                ? resolved.allowedTools.filter((t) => READ_ONLY_TOOL_NAMES.includes(t))
+                : resolved.allowedTools;
             const missing = roleMissingCapabilities(
-              resolved.role,
+              { ...resolved.role, readOnly: effectiveReadOnly },
               declaredCapabilities,
-              resolved.allowedTools,
+              effectiveAllowedToolsForCheck,
             );
             if (missing.length > 0) {
               const capableCandidates = findCapableRoles(
@@ -3282,7 +3296,7 @@ export class AgentService {
               );
             }
           }
-          return { taskSpec, assignment, resolved, declaredCapabilities };
+          return { taskSpec, assignment, resolved, declaredCapabilities, effectiveReadOnly };
         } catch (err) {
           throw batchFailure(index, taskSpec.name?.trim(), err);
         }
@@ -3296,7 +3310,9 @@ export class AgentService {
         role.readOnly !== true &&
         role.reviewsPeers !== true &&
         !NON_AUTHOR_UTILITY_ROLES[role.name.toLowerCase()];
-      const batchAuthors = preparedTasks.filter((t) => isAuthorRole(t.resolved.role)).length;
+      const batchAuthors = preparedTasks.filter((t) =>
+        isAuthorRole({ ...t.resolved.role, readOnly: t.effectiveReadOnly }),
+      ).length;
       if (batchAuthors > 0) {
         const activeRoles = await Promise.all(
           [...this.cache.values()]
@@ -3359,7 +3375,7 @@ export class AgentService {
       (r) => r.parentSessionId === input.parentSessionId,
     );
     const batchRoleTaskKeys = new Set<string>();
-    for (const [index, { assignment, resolved, name, declaredCapabilities }] of named.entries()) {
+    for (const [index, { assignment, resolved, name, declaredCapabilities, effectiveReadOnly }] of named.entries()) {
       const normTask = normalizeTaskAssignment(assignment);
       const roleLower = resolved.role.name.trim().toLowerCase();
       const batchKey = `${roleLower}\0${normTask}`;
@@ -3398,7 +3414,7 @@ export class AgentService {
         );
       }
 
-      if (resolved.role.readOnly) {
+      if (effectiveReadOnly) {
         const demanded = detectReadOnlyBriefDemands(assignment);
         if (demanded.length > 0) {
           const capableCandidates = findCapableRoles(
@@ -3537,7 +3553,12 @@ export class AgentService {
     for (const [index, { taskSpec, resolved, name }] of named.entries()) {
       let effectiveResolvedModel = resolved.model;
       let modelSwitch: AgentModelSwitchRecord | undefined;
-      if (resolved.role.reviewsPeers === true && inferVerdictKindForRole(resolved.role.name) === "review") {
+      if (
+        resolved.role.reviewsPeers === true &&
+        taskSpec.readOnly !== true &&
+        parent?.metadata?.readOnly !== true &&
+        inferVerdictKindForRole(resolved.role.name) === "review"
+      ) {
         const batchPeers: AuthorCandidateAgent[] = named
           .filter((_, peerIdx) => peerIdx !== index)
           .map((n) => {
@@ -3546,8 +3567,8 @@ export class AgentService {
               name: n.name,
               role: n.resolved.role.name,
               ...(peerModel ? { model: formatModelRefString(peerModel) } : {}),
-              readOnly: n.resolved.role.readOnly === true,
-              reviewsPeers: n.resolved.role.reviewsPeers === true,
+              readOnly: n.effectiveReadOnly,
+              reviewsPeers: n.resolved.role.reviewsPeers === true && n.taskSpec.readOnly !== true && parent?.metadata?.readOnly !== true,
             };
           });
         const sessionAgents = this.listAgents({ sessionId: rootSessionId });
@@ -3687,7 +3708,7 @@ export class AgentService {
     }
 
     // Phase 2: persist and queue. Nothing below rejects a task.
-    for (const [index, { taskSpec, assignment, resolved, name }] of named.entries()) {
+    for (const [index, { taskSpec, assignment, resolved, name, effectiveReadOnly }] of named.entries()) {
       const effectiveResolvedModel = finalModels[index];
       const modelSwitch = finalModelSwitches[index];
       const roleTeamCfg = this.readTeamConfig(cwd, resolved.role.name);
@@ -3698,18 +3719,22 @@ export class AgentService {
 
       const id = `agent_${crypto.randomUUID().slice(0, 8)}`;
       const now = Date.now();
+      const forcedReadOnly =
+        taskSpec.readOnly === true || parent?.metadata?.readOnly === true;
       const canSpawn =
+        !forcedReadOnly &&
         Boolean(
           resolved.role.spawns &&
             (resolved.role.spawns === "*" || resolved.role.spawns.length > 0),
-        ) && nextDepth < roleTeamCfg.maxDepth;
+        ) &&
+        nextDepth < roleTeamCfg.maxDepth;
 
       // Auto-isolate writable roles by default when team mode is active (regardless of
       // `strictMainCheckout` or external worktree mentions), or when `strictMainCheckout`
       // protects a main checkout in non-team mode, unless `isolated: false` was passed.
       const autoIsolated = shouldAutoIsolateDispatch({
         cwd,
-        readOnly: resolved.role.readOnly,
+        readOnly: effectiveReadOnly,
         ...(taskSpec.isolated !== undefined ? { isolated: taskSpec.isolated } : {}),
         teamModeOn: teamModeOnForSpawn,
         ...(this.configStore ? { configStore: this.configStore } : {}),
@@ -3720,7 +3745,7 @@ export class AgentService {
         ? { ...taskSpec, isolated: true }
         : taskSpec;
 
-      const reviewsPeers = resolved.role.reviewsPeers === true;
+      const reviewsPeers = !forcedReadOnly && resolved.role.reviewsPeers === true;
 
       const pendingSpecObj: PendingSpawnSpec = {
         spec: effectiveSpec,
@@ -3728,12 +3753,12 @@ export class AgentService {
         cwd,
         ...(input.context ? { context: input.context } : {}),
         roleBody: resolved.role.body,
-        readOnly: resolved.role.readOnly,
+        readOnly: effectiveReadOnly,
         ...(reviewsPeers ? { reviewsPeers: true } : {}),
         blocking: resolved.role.blocking,
         askUser: resolved.role.askUser === true,
         canSpawn,
-        ...(resolved.role.spawns !== undefined ? { spawns: resolved.role.spawns } : {}),
+        ...(canSpawn && resolved.role.spawns !== undefined ? { spawns: resolved.role.spawns } : {}),
         ...(effectiveResolvedModel ? { model: effectiveResolvedModel } : {}),
         ...(resolved.modelRoleKey ? { modelRole: resolved.modelRoleKey } : {}),
         ...(resolved.modelLabel ? { modelLabel: resolved.modelLabel } : {}),
@@ -4248,6 +4273,15 @@ export class AgentService {
           ...(record.outputSchema ? { outputSchemaOverride: record.outputSchema } : {}),
         });
         const roleTeamCfg = this.readTeamConfig(cwd, resolved.role.name);
+        const parentReadOnly = parent?.metadata?.readOnly === true;
+        const recoveredReadOnly = resolved.role.readOnly || parentReadOnly;
+        const recoveredCanSpawn =
+          !parentReadOnly &&
+          Boolean(
+            resolved.role.spawns &&
+              (resolved.role.spawns === "*" || resolved.role.spawns.length > 0),
+          ) &&
+          record.depth < roleTeamCfg.maxDepth;
         pending = {
           spec: {
             agent: record.role,
@@ -4258,16 +4292,14 @@ export class AgentService {
           cwd,
           ...(record.context ? { context: record.context } : {}),
           roleBody: resolved.role.body,
-          readOnly: resolved.role.readOnly,
-          ...(resolved.role.reviewsPeers === true ? { reviewsPeers: true } : {}),
+          readOnly: recoveredReadOnly,
+          ...(!parentReadOnly && resolved.role.reviewsPeers === true ? { reviewsPeers: true } : {}),
           blocking: resolved.role.blocking,
           askUser: resolved.role.askUser === true,
-          canSpawn:
-            Boolean(
-              resolved.role.spawns &&
-                (resolved.role.spawns === "*" || resolved.role.spawns.length > 0),
-            ) && record.depth < roleTeamCfg.maxDepth,
-          ...(resolved.role.spawns !== undefined ? { spawns: resolved.role.spawns } : {}),
+          canSpawn: recoveredCanSpawn,
+          ...(recoveredCanSpawn && resolved.role.spawns !== undefined
+            ? { spawns: resolved.role.spawns }
+            : {}),
           ...(resolved.model ? { model: resolved.model } : {}),
           ...(resolved.modelLabel ? { modelLabel: resolved.modelLabel } : {}),
           ...(resolved.modelRoleKey ? { modelRole: resolved.modelRoleKey } : {}),
@@ -4376,6 +4408,15 @@ export class AgentService {
     const collaborationHeader = prompts?.show("team.subagent", effectiveCwd).content;
     const promptLang = prompts?.resolveLanguage();
 
+    const READ_ONLY_STRIPPED_BUILTINS = new Set([
+      "bash",
+      "write",
+      "edit",
+      "ast_edit",
+      "eval",
+      "debug",
+      "browser",
+    ]);
     const effectiveAllowedTools = pending?.allowedTools
       ? pending.readOnly &&
         pending.reviewsPeers &&
@@ -4384,11 +4425,20 @@ export class AgentService {
         : pending.allowedTools
       : undefined;
 
+    const promptAllowedTools =
+      pending?.readOnly && effectiveAllowedTools
+        ? effectiveAllowedTools.filter(
+            (t) =>
+              !READ_ONLY_STRIPPED_BUILTINS.has(t) ||
+              (t === "write" && pending.reviewsPeers),
+          )
+        : effectiveAllowedTools;
+
     const subagentAvailableTools =
-      pending?.readOnly || effectiveAllowedTools
+      pending?.readOnly || promptAllowedTools
         ? Array.from(
             new Set([
-              ...(effectiveAllowedTools ?? READ_ONLY_TOOL_NAMES),
+              ...(promptAllowedTools ?? READ_ONLY_TOOL_NAMES),
               "yield",
               ...(pending?.readOnly && pending?.reviewsPeers ? ["write"] : []),
               ...(pending?.canSpawn ? ["task"] : []),
@@ -5526,7 +5576,7 @@ export class AgentService {
 
     if (st.checkoutBaseline) {
       const baselineDir = st.checkoutBaseline.cwd;
-      this.flushPendingGitCommits(baselineDir);
+      await this.flushPendingGitCommitsAsync(baselineDir);
       const childMeta = childSession?.metadata as Record<string, unknown> | undefined;
       const roleLower = cur.role.trim().toLowerCase();
       let isReadOnlyOrVerifier =
@@ -5548,20 +5598,21 @@ export class AgentService {
       }
 
       if (!isReadOnlyOrVerifier) {
-        const afterHead = readGitHeadShaSync(baselineDir);
+        const afterHead = await readGitHeadSha(baselineDir);
         const beforeHead = st.checkoutBaseline.headCommit || undefined;
         if (afterHead && afterHead !== beforeHead) {
           const rootId = this.resolveRootSessionId(cur.parentSessionId);
           const modelForCommit = resolvedServedModel ?? cur.model;
-          const gitDir = resolveGitDirCanonicalSync(baselineDir);
+          const gitDir = await resolveGitDirCanonical(baselineDir);
           const hasOtherPending = this.hasOtherPendingGitCommit(gitDir, cur.name);
           if (!hasOtherPending) {
-            for (const commit of listAuthoredCommitsSinceBaselineSync(
+            const commits = await listAuthoredCommitsSinceBaseline(
               baselineDir,
               beforeHead,
               afterHead,
-            )) {
-              if (this.hasAnyCommitAttribution(rootId, commit, baselineDir)) {
+            );
+            for (const commit of commits) {
+              if (await this.hasAnyCommitAttributionAsync(rootId, commit, baselineDir)) {
                 continue;
               }
               this.recordAuthoredCommit(rootId, {
@@ -10033,6 +10084,38 @@ export class AgentService {
     return this.hasExplicitCommitAttributionInRepo(commitSha, cwd);
   }
 
+  private async hasAnyCommitAttributionAsync(
+    rootSessionId: string,
+    commitSha: string,
+    cwd?: string,
+  ): Promise<boolean> {
+    const entries = this.authoredCommitsByRootSession.get(rootSessionId);
+    if (entries?.some((e) => isSameCommitSha(e.commit, commitSha))) {
+      return true;
+    }
+    return this.hasExplicitCommitAttributionInRepoAsync(commitSha, cwd);
+  }
+
+  private async hasExplicitCommitAttributionInRepoAsync(
+    commitSha: string,
+    cwdOrGitDir?: string,
+  ): Promise<boolean> {
+    const targetGitDir = cwdOrGitDir
+      ? await resolveGitDirCanonical(cwdOrGitDir)
+      : undefined;
+    for (const entries of this.authoredCommitsByRootSession.values()) {
+      for (const entry of entries) {
+        if ((entry.source ?? "explicit") !== "explicit") continue;
+        if (!isSameCommitSha(entry.commit, commitSha)) continue;
+        if (targetGitDir && entry.cwd) {
+          if ((await resolveGitDirCanonical(entry.cwd)) !== targetGitDir) continue;
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
   private hasExplicitCommitAttributionInRepo(
     commitSha: string,
     cwdOrGitDir?: string,
@@ -10062,6 +10145,147 @@ export class AgentService {
       }
     }
     return false;
+  }
+
+  private async flushPendingGitCommitsAsync(
+    cwd?: string,
+    rootSessionId?: string,
+    forceRemoveIds?: ReadonlySet<string>,
+  ): Promise<void> {
+    if (this.pendingGitCommitTools.size === 0) return;
+    const now = Date.now();
+    const targetGitDir = cwd ? await resolveGitDirCanonical(cwd) : undefined;
+    const groups = new Map<string, PendingGitCommitObservation[]>();
+
+    for (const [key, pending] of this.pendingGitCommitTools.entries()) {
+      const expiredByAge = now - pending.startedAt > MAX_PENDING_GIT_COMMIT_AGE_MS;
+      const expiredAfterEnd =
+        pending.toolEndedAt !== undefined &&
+        (now - pending.toolEndedAt > MAX_PENDING_GIT_COMMIT_POST_END_TTL_MS ||
+          pending.pollCount >= MAX_PENDING_GIT_COMMIT_POLLS);
+      if (expiredByAge || expiredAfterEnd) {
+        this.pendingGitCommitTools.delete(key);
+        continue;
+      }
+      if (targetGitDir && rootSessionId) {
+        if (pending.gitDir !== targetGitDir && pending.rootSessionId !== rootSessionId) {
+          continue;
+        }
+      } else if (targetGitDir) {
+        if (pending.gitDir !== targetGitDir) continue;
+      } else if (rootSessionId) {
+        if (pending.rootSessionId !== rootSessionId) continue;
+      }
+      const list = groups.get(pending.gitDir) ?? [];
+      list.push(pending);
+      groups.set(pending.gitDir, list);
+    }
+
+    for (const [gitDir, pendingList] of groups.entries()) {
+      const sampleDir = pendingList[0]?.dir;
+      if (!sampleDir) continue;
+      const snapshot = await readGitReflogSnapshot(sampleDir, 120);
+      const matchedBefore = new Map<string, number>();
+      const settledNonAuthored = new Set<string>();
+      for (const p of pendingList) {
+        matchedBefore.set(p.key, p.matchedCommitCount);
+      }
+
+      if (snapshot && snapshot.entries.length > 0) {
+        const entryCandidates = new Map<
+          number,
+          { entry: (typeof snapshot.entries)[number]; candidates: PendingGitCommitObservation[] }
+        >();
+        for (const p of pendingList) {
+          const newEntries = sliceNewReflogEntries(snapshot, {
+            beforeReflogLength: p.beforeReflogLength,
+            ...(p.beforeReflogHead ? { beforeReflogHead: p.beforeReflogHead } : {}),
+          });
+          if (isSettledNonAuthoredReflogForPending(newEntries, p)) {
+            settledNonAuthored.add(p.key);
+            continue;
+          }
+          for (const entry of newEntries) {
+            if (!entry.isAuthored) continue;
+            const slot = entryCandidates.get(entry.index);
+            if (slot) {
+              slot.candidates.push(p);
+            } else {
+              entryCandidates.set(entry.index, { entry, candidates: [p] });
+            }
+          }
+        }
+
+        const ordered = Array.from(entryCandidates.values()).sort(
+          (a, b) => b.entry.index - a.entry.index,
+        );
+        for (const { entry, candidates } of ordered) {
+          if (await this.hasExplicitCommitAttributionInRepoAsync(entry.sha, gitDir)) {
+            continue;
+          }
+          const result = matchReflogEntryToPending(entry, candidates);
+          if (result.status === "matched") {
+            const owner = result.candidate;
+            this.recordAuthoredCommit(owner.rootSessionId, {
+              commit: entry.sha,
+              actor: owner.actor,
+              role: owner.role,
+              ...(owner.servedModel ? { servedModel: owner.servedModel } : {}),
+              cwd: owner.dir,
+              source: "explicit",
+            });
+            owner.matchedCommitCount += 1;
+          }
+        }
+      } else {
+        for (const p of pendingList) {
+          const afterHead = await readGitHeadSha(p.dir);
+          if (!afterHead || afterHead === p.beforeHead) continue;
+          const commits = await listAuthoredCommitsSinceBaseline(
+            p.dir,
+            p.beforeHead,
+            afterHead,
+          );
+          if (commits.length === 0) continue;
+          if (pendingList.length > 1) continue;
+          for (const commit of commits) {
+            if (await this.hasExplicitCommitAttributionInRepoAsync(commit, gitDir)) {
+              continue;
+            }
+            this.recordAuthoredCommit(p.rootSessionId, {
+              commit,
+              actor: p.actor,
+              role: p.role,
+              ...(p.servedModel ? { servedModel: p.servedModel } : {}),
+              cwd: p.dir,
+              source: "explicit",
+            });
+            p.matchedCommitCount += 1;
+          }
+        }
+      }
+
+      for (const p of pendingList) {
+        const gainedMatch = p.matchedCommitCount > (matchedBefore.get(p.key) ?? 0);
+        if (forceRemoveIds?.has(p.key) || settledNonAuthored.has(p.key)) {
+          this.pendingGitCommitTools.delete(p.key);
+          continue;
+        }
+        if (p.toolEndedAt !== undefined) {
+          if (p.matchedCommitCount > 0 && !p.sawBackgroundHint) {
+            this.pendingGitCommitTools.delete(p.key);
+            continue;
+          }
+          if (!gainedMatch && now - p.lastPolledAt >= PENDING_GIT_COMMIT_MIN_POLL_INTERVAL_MS) {
+            p.pollCount += 1;
+            p.lastPolledAt = now;
+            if (p.pollCount >= MAX_PENDING_GIT_COMMIT_POLLS) {
+              this.pendingGitCommitTools.delete(p.key);
+            }
+          }
+        }
+      }
+    }
   }
 
   private flushPendingGitCommits(
@@ -10121,6 +10345,7 @@ export class AgentService {
           });
           if (isSettledNonAuthoredReflogForPending(newEntries, p)) {
             settledNonAuthored.add(p.key);
+            continue;
           }
           for (const entry of newEntries) {
             if (!entry.isAuthored) continue;
@@ -10284,7 +10509,7 @@ export class AgentService {
 
     if (ev.type === "tool.start") {
       // Opportunistically sweep any previously backgrounded commits for this session.
-      this.flushPendingGitCommits(undefined, rootId);
+      void this.flushPendingGitCommitsAsync(undefined, rootId).catch(() => {});
       const extracted = extractShellCommandInput(ev.name, ev.input);
       if (!extracted) return;
       const parsed = parseGitCommitCommand(ev.name, extracted.cmdText);
@@ -10367,12 +10592,12 @@ export class AgentService {
       const key = `${payload.sessionId}:${ev.id}`;
       const pending = this.pendingGitCommitTools.get(key);
       if (!pending) {
-        this.flushPendingGitCommits(undefined, rootId);
+        void this.flushPendingGitCommitsAsync(undefined, rootId).catch(() => {});
         return;
       }
       if (ev.error) {
         this.pendingGitCommitTools.delete(key);
-        this.flushPendingGitCommits(pending.dir, rootId);
+        void this.flushPendingGitCommitsAsync(pending.dir, rootId).catch(() => {});
         return;
       }
       const now = Date.now();
@@ -10384,12 +10609,12 @@ export class AgentService {
       }
       const isNoOp = isNoOpGitCommitOutput(ev.output);
       const forceRemove = isNoOp ? new Set([key]) : undefined;
-      this.flushPendingGitCommits(pending.dir, rootId, forceRemove);
+      void this.flushPendingGitCommitsAsync(pending.dir, rootId, forceRemove).catch(() => {});
       return;
     }
 
     if (ev.type === "turn.end") {
-      this.flushPendingGitCommits(undefined, rootId);
+      void this.flushPendingGitCommitsAsync(undefined, rootId).catch(() => {});
     }
   }
 

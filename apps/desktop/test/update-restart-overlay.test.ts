@@ -25,6 +25,7 @@ const status = (extra: Partial<UpdateStatus>): UpdateStatus => ({
 });
 
 const reopen = vi.fn(async () => {});
+const quit = vi.fn(async () => {});
 /** What Core answers to `update.status`; null while it cannot be reached. */
 let core: UpdateStatus | null = null;
 
@@ -48,8 +49,9 @@ beforeEach(() => {
   Object.assign(window, { miraShell: { kind: "electron", invoke: async () => undefined, listen: () => () => {} } });
   window.localStorage.clear();
   reopen.mockReset().mockResolvedValue(undefined);
+  quit.mockReset().mockResolvedValue(undefined);
   core = status({});
-  useDaemonStore.setState({ reopenDesktopApp: reopen });
+  useDaemonStore.setState({ reopenDesktopApp: reopen, quitDesktopApp: quit });
   useUpdateStore.setState({
     status: null,
     fetchUpdate: async () => {
@@ -159,6 +161,15 @@ describe("UpdateRestartOverlay", () => {
     expect(overlay()).toBeNull();
     expect(readRelaunch()).toBeNull();
     expect(useToastStore.getState().items[0]?.message).toContain(DESKTOP_UI_VERSION);
+  });
+
+  it("quits instead of reopening when restartMode is quit", async () => {
+    mount(false);
+    await push(status({ phase: "restart-required", restartMode: "quit" }));
+    await advance(1_000);
+    expect(quit).toHaveBeenCalledTimes(1);
+    expect(reopen).not.toHaveBeenCalled();
+    expect(readRelaunch()).toBe(NEXT);
   });
 
 });

@@ -184,6 +184,10 @@ describe("bun run release", () => {
       file: names[0],
       size: 10,
       sha256: hash(0),
+      packages: {
+        "macos-arm64": { file: names[0], size: 10, sha256: hash(0) },
+        "windows-x64": { file: names[1], size: 10, sha256: hash(1) },
+      },
     };
     const checksums = names.map((name, i) => `${hash(i)}  ${name}\n`).join("");
     const input = { version: "0.1.2", commit, assets, checksums, manifest: JSON.stringify(manifest) };
@@ -198,9 +202,32 @@ describe("bun run release", () => {
       "does not match SHA256SUMS",
     );
     for (const wrong of [{ version: "0.1.1" }, { commit: "b".repeat(40) }, { size: 11 }, { sha256: hash(1) }]) {
-      const changed = JSON.stringify({ ...manifest, ...wrong });
+      const changed = JSON.stringify({
+        ...manifest,
+        ...wrong,
+        packages: {
+          ...manifest.packages,
+          "macos-arm64": {
+            ...manifest.packages["macos-arm64"],
+            ...(wrong.size !== undefined ? { size: wrong.size } : {}),
+            ...(wrong.sha256 !== undefined ? { sha256: wrong.sha256 } : {}),
+          },
+        },
+      });
       expect(() => checkReleaseAssets({ ...input, manifest: changed })).toThrow("does not describe");
     }
+    expect(() =>
+      checkReleaseAssets({ ...input, manifest: JSON.stringify({ ...manifest, sha256: hash(1) }) }),
+    ).toThrow("must match the top-level manifest fields");
+    expect(() =>
+      checkReleaseAssets({
+        ...input,
+        manifest: JSON.stringify({
+          ...manifest,
+          packages: { ...manifest.packages, "windows-x64": { file: names[1], size: 10, sha256: hash(9) } },
+        }),
+      }),
+    ).toThrow("packages.windows-x64 does not describe");
   });
 
   it("leaves version commits out of the release notes", () => {

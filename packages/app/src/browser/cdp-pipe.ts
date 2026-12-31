@@ -1,4 +1,5 @@
 import {
+  execFile,
   execFileSync,
   spawn,
   spawnSync,
@@ -9,9 +10,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { promisify } from "node:util";
 import type { BrowserEngineStatus } from "@mira/ui-api";
 import { resolveMiraHomeDir } from "../mira-config.ts";
 import { killProcessGroup } from "../process-tree.ts";
+
+const execFileAsync = promisify(execFile);
 
 export const PINNED_CFT_VERSION = "159.0.8154.112";
 
@@ -320,6 +324,10 @@ export class CdpPipeConnection implements CdpConnection {
     }
     this.pipeWrite = pw;
     this.pipeRead = pr;
+
+    // Drain stderr so Chrome never deadlocks on a full OS pipe buffer.
+    proc.stderr?.on("error", () => {});
+    proc.stderr?.resume();
 
     this.pipeRead.on("data", (chunk: Buffer) => this.handleData(chunk));
     this.pipeRead.on("error", () => this.handleClosed());
@@ -920,7 +928,7 @@ export async function installManagedChromeForTesting(
     options.downloadUrl ??
     `https://storage.googleapis.com/chrome-for-testing-public/${version}/${plat}/chrome-${plat}.zip`;
 
-  fs.mkdirSync(versionDir, { recursive: true });
+  await fs.promises.mkdir(versionDir, { recursive: true });
   const tmpZip = path.join(versionDir, `chrome-${plat}-${Date.now()}.zip`);
 
   try {
@@ -928,8 +936,24 @@ export async function installManagedChromeForTesting(
     if (!res.ok) {
       throw new Error(`Failed downloading Chrome for Testing (${res.status} ${res.statusText})`);
     }
-    const buf = Buffer.from(await res.arrayBuffer());
-    const actualSha256 = createHash("sha256").update(buf).digest("hex");
+    const hash = createHash("sha256");
+    const handle = await fs.promises.open(tmpZip, "w");
+    try {
+      if (res.body) {
+        for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
+          const buf = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+          hash.update(buf);
+          await handle.write(buf);
+        }
+      } else {
+        const buf = Buffer.from(await res.arrayBuffer());
+        hash.update(buf);
+        await handle.write(buf);
+      }
+    } finally {
+      await handle.close();
+    }
+    const actualSha256 = hash.digest("hex");
     if (
       options.expectedSha256 &&
       actualSha256.toLowerCase() !== options.expectedSha256.trim().toLowerCase()
@@ -938,27 +962,37 @@ export async function installManagedChromeForTesting(
         `SHA-256 mismatch for Chrome for Testing archive (expected ${options.expectedSha256}, got ${actualSha256})`,
       );
     }
-    fs.writeFileSync(tmpZip, buf);
 
     if (process.platform === "win32") {
-      execFileSync(
+      await execFileAsync(
         "powershell",
-        ["-NoProfile", "-Command", `Expand-Archive -Force '${tmpZip}' '${versionDir}'`],
-        { timeout: 120_000 },
+        [
+          "-NoProfile",
+          "-Command",
+          "Expand-Archive -Force -LiteralPath $env:MIRA_CFT_ZIP -DestinationPath $env:MIRA_CFT_DEST",
+        ],
+        {
+          timeout: 120_000,
+          env: {
+            ...process.env,
+            MIRA_CFT_ZIP: tmpZip,
+            MIRA_CFT_DEST: versionDir,
+          },
+        },
       );
     } else {
-      execFileSync("unzip", ["-q", "-o", tmpZip, "-d", versionDir], {
+      await execFileAsync("unzip", ["-q", "-o", tmpZip, "-d", versionDir], {
         timeout: 120_000,
       });
     }
-    fs.writeFileSync(
+    await fs.promises.writeFile(
       path.join(versionDir, "install-meta.json"),
       JSON.stringify({ version, platform: plat, sha256: actualSha256, installedAt: Date.now() }),
       "utf8",
     );
   } finally {
     try {
-      fs.rmSync(tmpZip, { force: true });
+      await fs.promises.rm(tmpZip, { force: true });
     } catch {
       // ignore
     }

@@ -3228,7 +3228,7 @@
       "updateUpToDate": "已是此通道的最新版本。",
       "updateAvailable": "有新版本 v{{version}}。",
       "updateOlderAvailable": "当前版本比此通道更新：通道最新为 v{{version}}。可以等待更高版本，也可以现在安装。",
-      "updateUnsupported": "仅在 Apple 芯片 Mac 上安装的 Mira 应用中可用。",
+      "updateUnsupported": "仅在 Apple 芯片 Mac 或 Windows x64 上安装的 Mira 应用中可用。",
       "updateChannelLabel": "更新通道",
       "updateChannelHint": "测试版更早推出，但可能不够稳定。",
       "updateChannelStable": "正式版",
@@ -3238,7 +3238,7 @@
       "updateDowngradeTitle": "安装较旧的 v{{version}}？",
       "updateDowngradeDescription": "当前运行的是 v{{current}}。新版本产生的数据或设置在 v{{version}} 中可能无法使用。切换前会先检查旧版本能否正常启动。",
       "updateErrors": {
-        "unsupported": "仅在 Apple 芯片 Mac 上安装的 Mira 应用中可用。",
+        "unsupported": "仅在 Apple 芯片 Mac 或 Windows x64 上安装的 Mira 应用中可用。",
         "busy": "更新正在进行中。",
         "restart-required": "请先重新打开 Mira，完成已安装的更新。",
         "network": "无法连接 GitHub，请检查网络后重试。",
