@@ -838,13 +838,13 @@ export class ProfileManager {
     if (this.leases.has(profileId) || this.namedProcesses.has(profileId)) {
       return true;
     }
-    const lockPath = path.join(this.profilesRoot(), profileId, "lease.lock");
+    const lockPath = path.join(this.profilesRoot(), profileId, "lock");
     let content: string;
     try {
       content = fs.readFileSync(lockPath, "utf8");
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-        return false;
+        return this.isChromeRunningOn(profileId);
       }
       // Lock file exists (or cannot be read): conservatively treat as busy (S3).
       return true;
@@ -872,6 +872,20 @@ export class ProfileManager {
       // ESRCH means the PID is gone; EPERM means it is alive under another UID.
       return (err as NodeJS.ErrnoException).code !== "ESRCH";
     }
+  }
+
+  /** Another Core's idle Chrome holds no lease lock, only its own `<host>-<pid>` singleton. */
+  private isChromeRunningOn(profileId: string): boolean {
+    let owner: string;
+    try {
+      owner = fs.readlinkSync(
+        path.join(this.profilesRoot(), profileId, "user-data", "SingletonLock"),
+      );
+    } catch {
+      return false;
+    }
+    const pid = Number(owner.slice(owner.lastIndexOf("-") + 1));
+    return Number.isInteger(pid) && pid > 0 && isPidAlive(pid);
   }
 
   /** True when the shared ephemeral browser host process is running. */
