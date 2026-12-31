@@ -170,7 +170,7 @@ Mira 工作时，形象可以在输入框上沿来回走动。给工作中的动
 - 要用侧面走或跑的循环图。正面图横着平移会很怪。
 - `facing` 是图里角色朝哪边，`right`（默认）或 `left`。往回走时 Mira 会水平翻转。
 - 只有 `composer.figure` 里的 `running`、`thinking`、`reading`、`editing`、`command` 能写这两项。没提供的状态用 `running` 的图，也跟着跑；有自己的图但没写 `roam` 的状态，走到哪就在哪做动作。
-- 工作暂停或结束时，形象停在原地播 `waiting`、`done`、`error`，之后用 `running` 的图走回原位。系统设置了减少动态效果时不移动。
+- 工作暂停或结束时，形象停在原地播 `waiting`、`done`、`error`，之后用 `running` 的图走回原位。手动停止时先原地待机约一秒。系统设置了减少动态效果时不移动。
 
 小星星只有 `running` 会跑，两种效果都能看到。
 

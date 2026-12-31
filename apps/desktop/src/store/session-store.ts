@@ -1385,8 +1385,13 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
               : undefined;
           return {
             sessions: [summary, ...s.sessions.filter((x) => x.id !== summary.id)],
+            // A draft whose send is under way keeps the view until the sender moves its
+            // messages over; switching now would show an empty home page in between.
             activeSessionId:
-              s.activeSessionId === activeBefore ? summary.id : s.activeSessionId,
+              s.activeSessionId === activeBefore &&
+              !(activeBefore && streamingMessageIdBySession.has(activeBefore))
+                ? summary.id
+                : s.activeSessionId,
             pendingWorktreeMode: null,
             pendingTeamMode: null,
             pendingPermissionMode: null,

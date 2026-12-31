@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import type { SkinFigure, SkinManifest } from "@mira/ui-api";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ComposerFigure } from "../src/components/skin/SkinFigure.tsx";
+import { ComposerFigure, HomeFigure } from "../src/components/skin/SkinFigure.tsx";
 import {
   activityOf,
   dwellDelay,
@@ -204,10 +205,37 @@ describe("roaming figure", () => {
     expect(view(screen.container).x).toBeGreaterThan(editing.x);
 
     screen.rerender(<ComposerFigure {...props} activity={undefined} />);
+    // Separate steps: React renders what a timer changed only when `act` returns.
+    wait(1500);
+    wait(1000);
     wait(200);
     expect(view(screen.container)).toMatchObject({ state: "running", flipped: false });
     wait(8000);
     expect(view(screen.container)).toEqual({ x: 0, flipped: false, state: "idle" });
+  });
+
+  it("stands where it was stopped for a moment before walking back", () => {
+    const screen = render(<ComposerFigure {...props} activity="running" />);
+    wait(2000);
+    screen.rerender(<ComposerFigure {...props} activity={undefined} />);
+    wait(100);
+    const { x } = view(screen.container);
+    wait(700);
+    expect(view(screen.container)).toEqual({ x, flipped: false, state: "idle" });
+    wait(300);
+    wait(500);
+    expect(view(screen.container).x).toBeLessThan(x);
+  });
+
+  it("carries on from where it stands when work starts again during that moment", () => {
+    const screen = render(<ComposerFigure {...props} activity="running" />);
+    wait(2000);
+    screen.rerender(<ComposerFigure {...props} activity={undefined} />);
+    wait(500);
+    const { x } = view(screen.container);
+    screen.rerender(<ComposerFigure {...props} activity="running" />);
+    wait(1500);
+    expect(view(screen.container).x).toBeGreaterThan(x);
   });
 
   it("waits for approval where it stands", () => {
@@ -224,6 +252,85 @@ describe("roaming figure", () => {
     const screen = render(<ComposerFigure {...props} activity="running" />);
     wait(2000);
     expect(view(screen.container)).toMatchObject({ x: 0, flipped: false });
+  });
+});
+
+describe("travel from the home page", () => {
+  const both: SkinManifest = {
+    ...skin,
+    slots: { "composer.figure": figure, "home.figure": { ...figure, width: 200, height: 180 } },
+  };
+  let boxTop = 500;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    boxTop = 500;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return (
+        this.classList.contains("skin-home-figure")
+          ? { left: 300, top: 100, width: 200 }
+          : { left: 500, top: boxTop, width: 80 }
+      ) as DOMRect;
+    });
+    useSkinStore.setState({ skins: [both] });
+    useSettingsStore.setState({ colorTheme: both.id });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  const box = (key: string) => (
+    <ComposerFigure
+      key={key}
+      home={false}
+      activity={undefined}
+      waiting={false}
+      failed={false}
+      answerId={undefined}
+      draft=""
+    />
+  );
+  const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+  const offsetY = (container: HTMLElement) =>
+    Number(
+      /, (-?[\d.]+)px/.exec(
+        container.querySelector<HTMLElement>(".skin-character")!.style.transform,
+      )?.[1] ?? 0,
+    );
+
+  it("flies once, carrying on when remounted on the way", () => {
+    const screen = render(<HomeFigure />, { wrapper: StrictMode });
+    screen.rerender(box("draft"));
+    expect(offsetY(screen.container)).toBe(-400);
+    wait(160);
+    const under = offsetY(screen.container);
+    expect(under).toBeGreaterThan(-200);
+    screen.rerender(box("session"));
+    expect(offsetY(screen.container)).toBeCloseTo(under, 0);
+    wait(200);
+    expect(offsetY(screen.container)).toBe(0);
+    screen.rerender(box("other"));
+    expect(offsetY(screen.container)).toBe(0);
+  });
+
+  it("follows the message box when it moves during the flight", () => {
+    const screen = render(<HomeFigure />, { wrapper: StrictMode });
+    screen.rerender(box("session"));
+    boxTop = 700;
+    wait(20);
+    // The start stays where it was: the remaining offset is measured from the new end.
+    expect(offsetY(screen.container)).toBeLessThan(-450);
+  });
+
+  it("does not use a departure that is over", () => {
+    const screen = render(<HomeFigure />);
+    screen.rerender(<div />);
+    wait(400);
+    screen.rerender(box("session"));
+    expect(offsetY(screen.container)).toBe(0);
   });
 });
 

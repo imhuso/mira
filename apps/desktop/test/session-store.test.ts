@@ -1281,6 +1281,27 @@ describe("@mira/desktop session store", () => {
     useSessionStore.setState({ submitting: false });
   });
 
+  it("never shows an empty session while a new one takes over the first message", async () => {
+    const dispatch = vi.spyOn(getCoreClient(), "dispatch").mockImplementation((async (command: {
+      readonly name: string;
+    }) =>
+      command.name === "session.create"
+        ? { id: "s-real", runtimeId: "pi", cwd: "/tmp/repo", status: "idle", createdAt: 1 }
+        : {}) as never);
+    const shown: number[] = [];
+    const unsubscribe = useSessionStore.subscribe((s) => {
+      if (s.activeSessionId) shown.push(s.messagesBySession[s.activeSessionId]?.length ?? 0);
+    });
+    try {
+      await useSessionStore.getState().sendPrompt("hi", undefined, "/tmp/repo");
+      expect(useSessionStore.getState().activeSessionId).toBe("s-real");
+      expect(shown).not.toContain(0);
+    } finally {
+      unsubscribe();
+      dispatch.mockRestore();
+    }
+  });
+
   it("passes retryTurnIndex on session.prompt when retrying a non-draft inbox turn and omits it for draft sessions", async () => {
     const client = getCoreClient();
     const dispatched: Array<{ name: string; payload: unknown }> = [];

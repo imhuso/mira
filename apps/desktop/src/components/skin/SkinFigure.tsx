@@ -19,7 +19,10 @@ const COMPACT_HEIGHT = 56;
 /** How long the figure takes to travel from the home page to the message box. */
 const TRAVEL_MS = 300;
 
-/** Where the home figure was when it left the page, for the message box figure to travel from. */
+/**
+ * Where and when the home figure left the page. The message box figure travels from there once;
+ * remounted on the way, it carries on from where it was.
+ */
 let departure: { readonly rect: DOMRect; readonly at: number } | undefined;
 /** How long after the last keystroke the user still counts as typing. */
 const TYPING_MS = 2000;
@@ -88,24 +91,36 @@ function Sprite({
   );
 }
 
-/** Moves and shrinks the element from where the home figure just was. Transform only. */
+/** The departure still under way, if any. */
+function travelling() {
+  if (departure && Date.now() - departure.at >= TRAVEL_MS) departure = undefined;
+  return departure;
+}
+
+/**
+ * Moves and shrinks the element from where the home figure was. Transform only. The end is
+ * measured on every frame, because the message box is still settling while the figure is under way.
+ */
 function travelFromHome(element: HTMLElement) {
-  if (!departure || Date.now() - departure.at > TRAVEL_MS) return;
-  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-  const to = element.getBoundingClientRect();
-  if (!element.animate || to.width === 0) return;
-  const { rect } = departure;
-  const travel = element.animate(
-    [
-      {
-        transformOrigin: "0 0",
-        transform: `translate(${rect.left - to.left}px, ${rect.top - to.top}px) scale(${rect.width / to.width})`,
-      },
-      { transformOrigin: "0 0", transform: "none" },
-    ],
-    { duration: TRAVEL_MS, easing: "ease-out" },
-  );
-  return () => travel.cancel();
+  const box = element.parentElement;
+  if (!box || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  let frame = 0;
+  const step = () => {
+    const from = travelling();
+    // The parent has the element's place in the layout, without the element's own transform.
+    const to = from && box.getBoundingClientRect();
+    if (!from || !to || to.width === 0) {
+      element.style.transform = "";
+      return;
+    }
+    const left = (1 - (Date.now() - from.at) / TRAVEL_MS) ** 2;
+    const scale = 1 + (from.rect.width / to.width - 1) * left;
+    element.style.transformOrigin = "0 0";
+    element.style.transform = `translate(${(from.rect.left - to.left) * left}px, ${(from.rect.top - to.top) * left}px) scale(${scale})`;
+    frame = requestAnimationFrame(step);
+  };
+  step();
+  return () => cancelAnimationFrame(frame);
 }
 
 /** Turns a one-shot animation off again after it has played. Does nothing if the skin lacks it. */
@@ -176,7 +191,10 @@ function Character({
   );
 
   const element = useRef<HTMLDivElement>(null);
-  const [startAt] = useState(() => (arriving ? Date.now() + TRAVEL_MS : 0));
+  // Roaming waits for the travel. On the first mount the home figure has not left yet.
+  const [startAt] = useState(() =>
+    arriving ? (travelling()?.at ?? Date.now()) + TRAVEL_MS : 0,
+  );
 
   useLayoutEffect(() => {
     if (arriving && element.current) return travelFromHome(element.current);

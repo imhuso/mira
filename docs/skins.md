@@ -170,7 +170,7 @@ A character can go back and forth on the top edge of the message box while Mira 
 - Use a side-on walking or running cycle. A front-facing picture that slides sideways looks wrong.
 - `facing` is the way the character faces in your picture, `right` (the default) or `left`. Mira mirrors it for the way back.
 - Only `running`, `thinking`, `reading`, `editing` and `command` in `composer.figure` accept these two. A state you leave out uses your `running` picture, so it roams too; a state with its own picture and no `roam` acts where the character happens to be.
-- When the work pauses or ends, the character stays where it is for `waiting`, `done` or `error`, then walks back using `running`. It does not move if your system is set to reduce motion.
+- When the work pauses or ends, the character stays where it is for `waiting`, `done` or `error`, then walks back using `running`. If you stop the work yourself, it stands idle for about a second first. It does not move if your system is set to reduce motion.
 
 Starlet roams only for `running`, so you can see both kinds.
 

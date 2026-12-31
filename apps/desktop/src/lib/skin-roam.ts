@@ -1,4 +1,4 @@
-import type { SkinFigure, SkinFigureState } from "@mira/ui-api";
+import { SKIN_WORK_STATES, type SkinFigure, type SkinFigureState } from "@mira/ui-api";
 import { useEffect, useRef, useState } from "react";
 import { figureAnimation } from "./skin-figure-state.ts";
 
@@ -8,6 +8,15 @@ export const ROAM_SPEED = 70;
 export const ROAM_MARGIN = 24;
 /** A longer gap between two frames (the window was hidden or busy) counts as this much. */
 const MAX_STEP_S = 0.05;
+
+/** How long the figure stands where it is when work is stopped, before it walks back. */
+export const STOP_PAUSE_MS = 1000;
+
+/** Going from one of these straight to a calm state means the work was stopped. */
+const BUSY: ReadonlySet<SkinFigureState> = new Set<SkinFigureState>([
+  ...SKIN_WORK_STATES,
+  "waiting",
+]);
 
 /** The states that let the figure walk back to its place; in all others it stays where it is. */
 const CALM: ReadonlySet<SkinFigureState> = new Set<SkinFigureState>([
@@ -71,11 +80,24 @@ export function useSkinRoam(
     return () => query.removeEventListener("change", change);
   }, []);
 
+  const [previous, setPrevious] = useState(state);
+  const [paused, setPaused] = useState(false);
+  if (previous !== state) {
+    setPrevious(state);
+    if (!CALM.has(state)) setPaused(false);
+    else if (BUSY.has(previous)) setPaused(true);
+  }
+  useEffect(() => {
+    if (!paused) return;
+    const timer = setTimeout(() => setPaused(false), STOP_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [paused]);
+
   const mode = still
     ? "stay"
     : figureAnimation(states, state).roam
       ? "roam"
-      : away && CALM.has(state)
+      : away && !paused && CALM.has(state)
         ? "return"
         : "stay";
   /** What the sprite shows: walking home uses the running strip. */
