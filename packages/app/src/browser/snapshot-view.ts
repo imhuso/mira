@@ -117,6 +117,11 @@ const scanNote = (snap: PageSnapshotOutput) =>
     ? "The page has more elements than were scanned; target the others with a CSS selector."
     : "";
 
+const pendingNote = (snap: PageSnapshotOutput) =>
+  snap.requestsPending
+    ? 'Requests from this action have not returned; the page may still change. Check again with action="wait" or "snapshot".'
+    : "";
+
 export function renderFullView(snap: PageSnapshotOutput, maxChars: number, plain = false) {
   const text =
     snap.text.length > maxChars
@@ -125,8 +130,7 @@ export function renderFullView(snap: PageSnapshotOutput, maxChars: number, plain
   const parts = [header(snap), text];
   const list = listElements(snap.elements, plain);
   if (snap.elements.length > 0) parts.push(`Interactive elements:\n${list.text}`);
-  const note = scanNote(snap);
-  if (note) parts.push(note);
+  parts.push(...[scanNote(snap), pendingNote(snap)].filter(Boolean));
   return {
     text: parts.join("\n\n"),
     listed: list.listed,
@@ -145,7 +149,12 @@ export function renderMatchingElements(snap: PageSnapshotOutput, filter: string)
   if (found.length > MAX_FILTERED) {
     lines.push(`  ${found.length - MAX_FILTERED} more match; use a narrower text.`);
   }
-  return [`${header(snap)}\n${found.length} element(s) match "${filter}".`, ...lines, scanNote(snap)]
+  return [
+    `${header(snap)}\n${found.length} element(s) match "${filter}".`,
+    ...lines,
+    scanNote(snap),
+    pendingNote(snap),
+  ]
     .filter(Boolean)
     .join("\n");
 }
@@ -222,17 +231,17 @@ function diffLines(before: readonly string[], after: readonly string[]): LineOp[
     }
   } else {
 
-  // Longest common subsequence, filled from the end so it can be walked forwards.
-  const width = b.length + 1;
-  const common = new Uint32Array((a.length + 1) * width);
-  for (let i = a.length - 1; i >= 0; i -= 1) {
-    for (let j = b.length - 1; j >= 0; j -= 1) {
-      common[i * width + j] =
-        a[i] === b[j]
-          ? common[(i + 1) * width + j + 1]! + 1
-          : Math.max(common[(i + 1) * width + j]!, common[i * width + j + 1]!);
+    // Longest common subsequence, filled from the end so it can be walked forwards.
+    const width = b.length + 1;
+    const common = new Uint32Array((a.length + 1) * width);
+    for (let i = a.length - 1; i >= 0; i -= 1) {
+      for (let j = b.length - 1; j >= 0; j -= 1) {
+        common[i * width + j] =
+          a[i] === b[j]
+            ? common[(i + 1) * width + j + 1]! + 1
+            : Math.max(common[(i + 1) * width + j]!, common[i * width + j + 1]!);
+      }
     }
-  }
     while (i < a.length || j < b.length) {
       if (i < a.length && j < b.length && a[i] === b[j]) {
         i += 1;
@@ -383,7 +392,12 @@ export function renderPageUpdate(
   const changed = elements.length > 0 || ops.some((op) => op.kind !== " ");
   if (!changed && last.title === next.title && last.url === next.url) {
     return {
-      text: `[browser: ${scrubSensitiveUrl(snap.url)}] No change in page text or elements since your last view. Use action="snapshot" for the full page.`,
+      text: [
+        `[browser: ${scrubSensitiveUrl(snap.url)}] No change in page text or elements since your last view. Use action="snapshot" for the full page.`,
+        pendingNote(snap),
+      ]
+        .filter(Boolean)
+        .join("\n"),
       view: next,
     };
   }
@@ -392,6 +406,7 @@ export function renderPageUpdate(
     `${header(snap)}\nChanges since your last view (+ added, - removed, ~ changed; action="snapshot" for the full page):`,
     ...changes.sections,
     scanNote(snap),
+    pendingNote(snap),
   ]
     .filter(Boolean)
     .join("\n\n");

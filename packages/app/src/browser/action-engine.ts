@@ -113,6 +113,8 @@ export interface PageSnapshotOutput {
   readonly documentId?: string;
   /** A frame held more elements than one scan reads. */
   readonly moreElements?: boolean;
+  /** The action stopped waiting for requests it started; the page may still change. */
+  readonly requestsPending?: boolean;
 }
 
 export class HumanHandoffRequiredError extends Error {
@@ -440,10 +442,13 @@ export interface PageControllerOptions {
 
 /** Longest wait for the requests and navigation an action started. */
 const SETTLE_LIMIT_MS = 3_000;
-/** A request with no response after this long is taken for a long poll, not awaited. */
-const UNRETURNED_REQUEST_MS = 500;
-/** How long a response body may still take once its headers are in; a stream never ends. */
-const RESPONSE_BODY_MS = 100;
+/** A request not finished this long after it was sent is taken for a long poll, not awaited. */
+const UNRETURNED_REQUEST_MS = 2_000;
+/** The least a response body gets once its headers are in, however late they were. */
+const RESPONSE_BODY_MS = 1_000;
+/** Content types that are read as they arrive and need never end. */
+const STREAM_CONTENT_TYPE =
+  /^(text\/event-stream|application\/(x-)?ndjson|application\/(stream\+json|jsonl)|multipart\/x-mixed-replace)\b/i;
 const MAX_HANGING_REQUESTS = 100;
 /** Request kinds whose response can still change the page. */
 const PAGE_CHANGING_REQUESTS: Record<string, true> = {
@@ -513,11 +518,13 @@ export class BrowserPageController {
   /** Page-changing requests still in flight, by id. */
   private readonly pendingRequests = new Map<
     string,
-    { seq: number; key: string; startedAt: number; respondedAt?: number }
+    { seq: number; key: string; startedAt: number; respondedAt?: number; stream?: boolean }
   >();
   /** Method and path of requests that did not return in time; later ones are not awaited. */
   private readonly hangingRequests = new Set<string>();
   private requestSeq = 0;
+  /** The last action gave up on a request; reported by the next snapshot. */
+  private requestsAbandoned = false;
   private readonly requestWaiters = new Set<() => void>();
   private nextDialogPolicy: { accept: boolean; promptText?: string } | null = null;
   private activeModifiers = 0;
@@ -967,6 +974,10 @@ export class BrowserPageController {
       const pending = this.pendingRequests.get(reqId);
       if (pending) {
         pending.respondedAt = Date.now();
+        pending.stream = STREAM_CONTENT_TYPE.test(
+          Object.entries(resp.headers ?? {}).find(([k]) => k.toLowerCase() === "content-type")?.[1] ??
+            "",
+        );
         for (const fn of this.requestWaiters) fn();
       }
       const tracked = this.inflightRequestUrls.get(reqId);
@@ -1200,11 +1211,15 @@ export class BrowserPageController {
     let wait = 0;
     for (const request of this.pendingRequests.values()) {
       if (this.hangingRequests.has(request.key)) continue;
-      const deadline =
-        request.respondedAt === undefined
-          ? request.startedAt + UNRETURNED_REQUEST_MS
-          : request.respondedAt + RESPONSE_BODY_MS;
+      const unreturned = request.startedAt + UNRETURNED_REQUEST_MS;
+      const deadline = request.stream
+        ? 0
+        : request.respondedAt === undefined
+          ? unreturned
+          : Math.max(unreturned, request.respondedAt + RESPONSE_BODY_MS);
       if (deadline <= now) {
+        // Said once: later actions skip this request without waiting or remarking on it.
+        if (request.seq > startedAfter) this.requestsAbandoned = true;
         this.hangingRequests.add(request.key);
         if (this.hangingRequests.size > MAX_HANGING_REQUESTS) {
           this.hangingRequests.delete(this.hangingRequests.values().next().value!);
@@ -1259,6 +1274,7 @@ export class BrowserPageController {
         ? [main, target]
         : [main];
     const startedAfter = this.requestSeq;
+    this.requestsAbandoned = false;
     await Promise.all(frames.map((f) => this.evaluateQuietly(SETTLE_ARM_SCRIPT, f, 1_000)));
     try {
       await input();
@@ -1266,7 +1282,10 @@ export class BrowserPageController {
       for (;;) {
         await Promise.all(frames.map((f) => this.evaluateQuietly(SETTLE_WAIT_SCRIPT, f, 1_500)));
         const left = deadline - Date.now();
-        if (left <= 0) return;
+        if (left <= 0) {
+          this.noteUnfinishedRequests(startedAfter);
+          return;
+        }
         if (this.loading) {
           await this.waitForSignal(this.loadWaiters, left);
           continue;
@@ -1472,14 +1491,25 @@ export class BrowserPageController {
     }
   }
 
+  /** The settle limit ran out: notes whether requests of this action are still expected. */
+  private noteUnfinishedRequests(startedAfter: number): void {
+    for (const request of this.pendingRequests.values()) {
+      if (request.seq > startedAfter && !this.hangingRequests.has(request.key)) {
+        this.requestsAbandoned = true;
+      }
+    }
+  }
+
   /** Settle for a document that has just loaded: there is no input to run. */
   private async settleLoaded(startedAfter: number): Promise<void> {
     const main: SettleFrame = { cdpSessionId: this.mainSessionId };
     const deadline = Date.now() + SETTLE_LIMIT_MS;
+    this.requestsAbandoned = false;
     for (;;) {
       await this.evaluateQuietly(SETTLE_WAIT_SCRIPT, main, 1_500);
       const left = deadline - Date.now();
       const requests = this.requestWaitMs(startedAfter);
+      if (left <= 0) this.noteUnfinishedRequests(startedAfter);
       if (left <= 0 || requests <= 0) break;
       await this.waitForSignal(this.requestWaiters, Math.min(left, requests));
     }
@@ -1546,6 +1576,8 @@ export class BrowserPageController {
   async snapshot(options?: { readonly silentScan?: boolean }): Promise<PageSnapshotOutput> {
     // Built aside and swapped in at the end, so existing refs keep resolving meanwhile.
     const refMap = new Map<string, SnapshotElementRef>();
+    const requestsPending = this.requestsAbandoned;
+    this.requestsAbandoned = false;
     const mainWalk = await this.evaluateFrameWalk(this.mainSessionId);
     if (!mainWalk) {
       this.refMap = refMap;
@@ -1747,6 +1779,7 @@ export class BrowserPageController {
       elements,
       ...(documentId ? { documentId } : {}),
       ...(moreElements ? { moreElements: true } : {}),
+      ...(requestsPending ? { requestsPending: true } : {}),
     };
   }
 

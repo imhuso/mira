@@ -60,7 +60,7 @@ const ordersTable = `
 <table><tbody>${orderRows}</tbody></table>
 <script>function view(n){document.getElementById('detail').textContent='Detail of order '+n;}</script>`;
 
-const profileForm = `
+const profileForm = (endpoint = "/api/save") => `
 <form id="f" onsubmit="saveProfile(event)">
   <label>Name <input id="name" aria-label="Name"></label>
   <label>Email <input id="email" type="email" aria-label="Email"></label>
@@ -74,7 +74,7 @@ const profileForm = `
 async function saveProfile(e){
   e.preventDefault();
   document.getElementById('status').textContent='Saving';
-  const res = await fetch('/api/save?name='+encodeURIComponent(document.getElementById('name').value));
+  const res = await fetch('${endpoint}?name='+encodeURIComponent(document.getElementById('name').value));
   document.getElementById('status').textContent = await res.text();
 }
 </script>`;
@@ -96,14 +96,19 @@ const PAGES: Record<string, string> = {
     "Streaming",
     `<h1>Streaming</h1>${startButton("fetch('/api/stream').then(r=>r.text())")}`,
   ),
+  "/plain-stream": page(
+    "Plain stream",
+    `<h1>Plain stream</h1>${startButton("fetch('/api/plain-stream').then(r=>r.text())")}`,
+  ),
+  "/slow-save": page("Slow save", `<h1>Slow save</h1>${profileForm("/api/slow-save")}`),
   "/mutating": page("Mutating", `<h1>Mutating</h1>${startButton("")}<input aria-label="Name" id="name">${ticker}`),
   "/polling": page("Polling", `<h1>Polling</h1>${startButton("")}<input aria-label="Name" id="name">${poller}`),
-  "/active-save": page("Active save", `<h1>Active</h1>${profileForm}${ticker}${poller}`),
+  "/active-save": page("Active save", `<h1>Active</h1>${profileForm()}${ticker}${poller}`),
   "/append": page(
     "Long page",
     `<h1>Log</h1><button id="append" onclick="const p=document.createElement('p');p.textContent='Appended entry '+(document.querySelectorAll('.added').length+1);p.className='added';document.body.append(p)">Add entry</button>${Array.from({ length: 120 }, (_, i) => paragraph(i + 1)).join("")}`,
   ),
-  "/form": page("Profile form", `<h1>Edit profile</h1>${profileForm}`),
+  "/form": page("Profile form", `<h1>Edit profile</h1>${profileForm()}`),
   "/table": page("Orders", `<h1>Orders</h1>${ordersTable}`),
   "/article": page(
     "Long article",
@@ -140,7 +145,7 @@ function closeModal(){document.getElementById('modal').style.display='none';docu
   ),
   "/workbench": page(
     "Workbench",
-    `<h1>Workbench</h1>${profileForm}
+    `<h1>Workbench</h1>${profileForm()}
 <button id="help" onmouseover="document.getElementById('tip').textContent='Tooltip: orders refresh hourly'">Help</button><div id="tip"></div>
 ${ordersTable}${Array.from({ length: 12 }, (_, i) => paragraph(i + 1)).join("")}`,
   ),
@@ -168,6 +173,13 @@ const activeSteps: readonly Step[] = [
 const FIXTURES: readonly Fixture[] = [
   { name: "long-poll", route: "/long-poll", steps: starts },
   { name: "streaming", route: "/streaming", steps: starts },
+  // A stream its content type does not give away.
+  { name: "plain-stream", route: "/plain-stream", steps: starts },
+  {
+    name: "slow-save",
+    route: "/slow-save",
+    steps: [fill("#name", "Ada"), click("#save", "Saved Ada"), fill("#name", "Bo"), click("#save", "Saved Bo")],
+  },
   { name: "mutating", route: "/mutating", steps: activeSteps },
   { name: "polling", route: "/polling", steps: activeSteps },
   {
@@ -314,8 +326,9 @@ async function main(): Promise<void> {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     // Never answered, and answered but never finished.
     if (url.pathname === "/api/hang") return;
-    if (url.pathname === "/api/stream") {
-      res.writeHead(200, { "Content-Type": "text/plain" });
+    if (url.pathname === "/api/stream" || url.pathname === "/api/plain-stream") {
+      const type = url.pathname === "/api/stream" ? "text/event-stream" : "text/plain";
+      res.writeHead(200, { "Content-Type": type });
       res.write("first chunk\n");
       return;
     }
@@ -326,11 +339,14 @@ async function main(): Promise<void> {
       }, 100);
       return;
     }
-    if (url.pathname === "/api/save") {
-      setTimeout(() => {
-        res.writeHead(200, { "Content-Type": "text/plain" });
-        res.end(`Saved ${url.searchParams.get("name")}`);
-      }, 200);
+    if (url.pathname === "/api/save" || url.pathname === "/api/slow-save") {
+      setTimeout(
+        () => {
+          res.writeHead(200, { "Content-Type": "text/plain" });
+          res.end(`Saved ${url.searchParams.get("name")}`);
+        },
+        url.pathname === "/api/save" ? 200 : 800,
+      );
       return;
     }
     const body = PAGES[url.pathname];

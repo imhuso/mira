@@ -32,6 +32,8 @@ const PAGE = `<!doctype html><title>Orders</title>
 <button id="keep" onclick="window.held=window.setTimeout;window.heldLooksNative=String(window.setTimeout).includes('[native code]')">Keep timer</button>
 <button id="use" onclick="held(()=>{document.getElementById('status').textContent='Held timer ran, native '+heldLooksNative+', restored '+(held!==window.setTimeout)},20)">Use timer</button>
 <button id="later" onclick="Promise.resolve().then(()=>setTimeout(()=>{document.getElementById('status').textContent='Deferred render'},300))">Defer</button>
+<button id="save" onclick="fetch('/save').then(r=>r.text()).then(t=>{document.getElementById('status').textContent=t})">Save</button>
+<button id="poll" onclick="this.dataset.n=Number(this.dataset.n||0)+1;document.getElementById('status').textContent='Polling '+this.dataset.n;fetch('/hang')">Poll</button>
 <a href="/next">Next page</a>
 <div id="status"></div>
 <div id="detail"></div>
@@ -45,6 +47,7 @@ describe("browser tool page updates", () => {
   let service: BrowserService;
   let call: (sessionId: string, args: Record<string, unknown>) => Promise<string>;
   let origin = "";
+  let saves = 0;
 
   beforeAll(async () => {
     // Real delays: the server and page run against Chromium's clock, out of reach of fake timers.
@@ -53,6 +56,12 @@ describe("browser tool page updates", () => {
         setTimeout(() => res.end("Loaded after delay"), 250);
         return;
       }
+      if (req.url === "/save") {
+        const n = ++saves;
+        setTimeout(() => res.end(`Saved ${n}`), 800);
+        return;
+      }
+      if (req.url === "/hang") return;
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(req.url === "/next" ? "<!doctype html><title>Next</title><h1>Second page</h1>" : PAGE);
     });
@@ -88,6 +97,7 @@ describe("browser tool page updates", () => {
 
   afterAll(async () => {
     await service?.dispose();
+    server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(tmp, { recursive: true, force: true });
   });
@@ -143,6 +153,25 @@ describe("browser tool page updates", () => {
       "+ Held timer ran, native true, restored true",
     );
     expect(await call("d", { action: "click", target: "#later" })).toContain("+ Deferred render");
+  }, 60_000);
+
+  it.skipIf(!binary)("waits for a slow endpoint each time", async () => {
+    await call("e", { action: "open", url: `${origin}/` });
+    for (const n of [1, 2]) {
+      const saved = await call("e", { action: "click", target: "#save" });
+      expect(saved).toContain(`+ Saved ${n}`);
+      expect(saved).not.toContain("have not returned");
+    }
+  }, 60_000);
+
+  it.skipIf(!binary)("says once that it gave up on a request, then stops waiting for it", async () => {
+    await call("f", { action: "open", url: `${origin}/` });
+    expect(await call("f", { action: "click", target: "#poll" })).toContain("have not returned");
+    const started = Date.now();
+    const again = await call("f", { action: "click", target: "#poll" });
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(again).toContain("+ Polling 2");
+    expect(again).not.toContain("have not returned");
   }, 60_000);
 
   it.skipIf(!binary)("waits for a delayed update and returns when the page stops painting", async () => {
