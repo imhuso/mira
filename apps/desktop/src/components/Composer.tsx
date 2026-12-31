@@ -2699,19 +2699,16 @@ export const Composer = memo(function Composer() {
           </Suspense>
         )}
 
-        {!compactTray && (
-          <ComposerFigure
-            key={activeSessionId ?? "new"}
-            home={isEmpty}
-            activity={
-              isRunning || isWaitingAgents || hasActiveTeammates ? turnActivity : undefined
-            }
-            waiting={hasActivePendingApproval}
-            failed={lastTurnFailed}
-            answerId={completedAnswerId}
-            draft={text}
-          />
-        )}
+        <ComposerFigure
+          key={activeSessionId ?? "new"}
+          compact={compactTray}
+          home={isEmpty}
+          activity={isRunning || isWaitingAgents || hasActiveTeammates ? turnActivity : undefined}
+          waiting={hasActivePendingApproval}
+          failed={lastTurnFailed}
+          answerId={completedAnswerId}
+          draft={text}
+        />
 
         {/* Stable wrapper so <textarea> never remounts when isEmpty flips true -> false. */}
         <div

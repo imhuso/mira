@@ -167,10 +167,13 @@ A skin is a color theme with optional artwork. It is data only: no CSS and no sc
 - `dim` is how much of the background color covers the image, from 0.3 to 1.
 - An animation is one horizontal strip of equally wide frames. Only `idle` is required. Figures stand still when the system asks for reduced motion.
 - States, highest priority first:
-  - `waiting` (needs your approval), `error`, `done` (the reply just completed).
+  - `waiting` (needs your approval).
   - While working: `thinking` (thinking or writing), `reading` (reading files, searching, browsing), `editing`, `command`; `running` when the work is none of these. A missing one shows `running`, then `idle`. A working animation stays for at least 1.2 seconds.
-  - `poke` (clicked, plays once), `greet` (the app opens, or you come back after a while, plays once), `hover`, `typing`, `sleeping` (no input for 5 minutes). A missing one shows `idle`.
+  - `poke` (clicked, plays once).
+  - `error`, `done` (the reply just failed or completed; shown for about 4 seconds. Opening a session that failed earlier does not replay it).
+  - `greet` (the app opens, or you come back after a while, plays once), `hover`, `typing`, `sleeping` (no input for 5 minutes). A missing one shows `idle`.
 - `home.figure` uses `idle`, `poke`, `greet`, `hover` and `sleeping`.
+- In the narrow layout the figure on the message box shrinks to 56 px high. It stands on the top edge of the box with a soft contact shadow, so draw the feet on the bottom edge of the frame. Sending the first message from the home page moves the figure to the message box.
 - Every figure also lifts on hover, squashes when clicked and hops when you send a message or a reply completes; skins need no images for this.
 - Images are PNG, WebP or JPEG, up to 4 MB each, inside the skin.
 

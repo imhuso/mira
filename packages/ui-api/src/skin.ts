@@ -76,6 +76,7 @@ export interface SkinBackground {
 /**
  * A state without its own animation shows `idle`, except `thinking`, `reading`, `editing` and
  * `command`, which show `running` first. `poke` and `greet` play once.
+ * `error` and `done` show for a few seconds after a turn ends; a click or work interrupts them.
  */
 export const SKIN_FIGURE_STATES = [
   "idle",

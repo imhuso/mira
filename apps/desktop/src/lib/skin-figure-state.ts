@@ -54,10 +54,10 @@ export interface FigureInputs {
 
 export function figureState(inputs: FigureInputs): SkinFigureState {
   if (inputs.waiting) return "waiting";
-  if (inputs.failed) return "error";
-  if (inputs.done) return "done";
   if (inputs.activity) return inputs.activity;
   if (inputs.poked) return "poke";
+  if (inputs.failed) return "error";
+  if (inputs.done) return "done";
   if (inputs.greeting) return "greet";
   if (inputs.hovered) return "hover";
   if (inputs.typing) return "typing";

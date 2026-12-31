@@ -1,5 +1,5 @@
 import type { SkinFigure as SkinFigureSpec, SkinFigureState } from "@mira/ui-api";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import {
   dwellDelay,
   figureAnimation,
@@ -11,8 +11,15 @@ import { useSkinPresenceStore, watchPresence } from "../../store/skin-presence-s
 import { findActiveSkin, useSkinStore } from "../../store/skin-store.ts";
 import { MiraLogo } from "../ui/mira-logo.tsx";
 
-/** How long the figure celebrates a finished turn. */
-const DONE_MS = 4000;
+/** How long the figure shows how a turn ended: celebrating, or upset. */
+const OUTCOME_MS = 4000;
+/** The message box figure's height in the compact layout. */
+const COMPACT_HEIGHT = 56;
+/** How long the figure takes to travel from the home page to the message box. */
+const TRAVEL_MS = 300;
+
+/** Where the home figure was when it left the page, for the message box figure to travel from. */
+let departure: { readonly rect: DOMRect; readonly at: number } | undefined;
 /** How long after the last keystroke the user still counts as typing. */
 const TYPING_MS = 2000;
 
@@ -28,30 +35,76 @@ function useFigure(slot: "composer.figure" | "home.figure"): SkinFigureSpec | un
 function Sprite({
   figure,
   state,
+  scale,
 }: {
   readonly figure: SkinFigureSpec;
   readonly state: SkinFigureState;
+  readonly scale: number;
 }) {
   const animation = figureAnimation(figure.states, state);
-  const image = useSkinStore((s) => s.images[animation.image]);
   const once = (state === "poke" || state === "greet") && figure.states[state] !== undefined;
-  const style: CSSProperties = { width: figure.width, height: figure.height };
-  if (image) {
-    style.backgroundImage = `url("${image}")`;
-    style.backgroundSize = `${animation.frames * 100}% 100%`;
-    if (animation.frames > 1) {
-      style.animation = `skin-figure ${animation.frames / animation.fps}s steps(${animation.frames}, jump-none) ${once ? "forwards" : "infinite"}`;
-    }
+  // The strip being replaced stays underneath while it fades out, so a change never flashes.
+  const [strips, setStrips] = useState<{
+    current: typeof animation;
+    previous?: typeof animation | undefined;
+  }>({ current: animation });
+  if (strips.current.image !== animation.image) {
+    setStrips({ current: animation, previous: strips.current });
   }
+  const images = useSkinStore((s) => s.images);
+  const styleOf = (strip: typeof animation, playOnce: boolean) => {
+    const style: CSSProperties = { width: figure.width * scale, height: figure.height * scale };
+    const image = images[strip.image];
+    if (!image) return style;
+    style.backgroundImage = `url("${image}")`;
+    style.backgroundSize = `${strip.frames * 100}% 100%`;
+    if (strip.frames > 1) {
+      style.animation = `skin-figure ${strip.frames / strip.fps}s steps(${strip.frames}, jump-none) ${playOnce ? "forwards" : "infinite"}`;
+    }
+    return style;
+  };
+  const { previous } = strips;
   return (
-    <div
-      // A new strip starts from its first frame.
-      key={animation.image}
-      data-skin-figure={state}
-      style={style}
-      className="skin-figure max-w-full shrink-0"
-    />
+    <>
+      {previous && previous.image !== animation.image ? (
+        <div
+          key={previous.image}
+          style={styleOf(previous, false)}
+          className="skin-figure skin-figure-out absolute bottom-0 right-0 max-w-full"
+          onAnimationEnd={(event) => {
+            if (event.animationName === "skin-fade-out") setStrips({ current: animation });
+          }}
+        />
+      ) : null}
+      <div
+        // A new strip starts from its first frame.
+        key={animation.image}
+        data-skin-figure={state}
+        style={styleOf(animation, once)}
+        className={`skin-figure max-w-full shrink-0${previous ? " skin-figure-in" : ""}`}
+      />
+    </>
   );
+}
+
+/** Moves and shrinks the element from where the home figure just was. Transform only. */
+function travelFromHome(element: HTMLElement) {
+  if (!departure || Date.now() - departure.at > TRAVEL_MS) return;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  const to = element.getBoundingClientRect();
+  if (!element.animate || to.width === 0) return;
+  const { rect } = departure;
+  const travel = element.animate(
+    [
+      {
+        transformOrigin: "0 0",
+        transform: `translate(${rect.left - to.left}px, ${rect.top - to.top}px) scale(${rect.width / to.width})`,
+      },
+      { transformOrigin: "0 0", transform: "none" },
+    ],
+    { duration: TRAVEL_MS, easing: "ease-out" },
+  );
+  return () => travel.cancel();
 }
 
 /** Turns a one-shot animation off again after it has played. Does nothing if the skin lacks it. */
@@ -95,7 +148,12 @@ function Character({
   done,
   activity,
   typing,
+  scale = 1,
+  arriving,
 }: {
+  readonly scale?: number;
+  /** Travel in from the home page, if the home figure has only just left. */
+  readonly arriving?: boolean;
   readonly figure: SkinFigureSpec;
   readonly waiting?: boolean;
   readonly failed?: boolean;
@@ -116,6 +174,11 @@ function Character({
     (s) => figure.states.greet !== undefined && s.images[figure.states.greet.image] !== undefined,
   );
 
+  const element = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (arriving && element.current) return travelFromHome(element.current);
+  }, [arriving]);
   useEffect(watchPresence, []);
   useEffect(() => {
     if (greetings === greeted || !greetingReady) return;
@@ -147,6 +210,7 @@ function Character({
   return (
     // Decoration only: hidden from screen readers, out of the tab order, and it never takes focus.
     <div
+      ref={element}
       aria-hidden="true"
       className="skin-character pointer-events-auto relative max-w-full select-none"
       onPointerEnter={() => setHovered(true)}
@@ -164,7 +228,7 @@ function Character({
           if (event.target === event.currentTarget) setMotion(undefined);
         }}
       >
-        <Sprite figure={figure} state={state} />
+        <Sprite figure={figure} state={state} scale={scale} />
       </div>
     </div>
   );
@@ -173,9 +237,20 @@ function Character({
 /** The skin's character on the empty home page, or the logo. */
 export function HomeFigure() {
   const figure = useFigure("home.figure");
+  const element = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    departure = undefined;
+    const node = element.current;
+    if (!node) return;
+    // Layout cleanups run while the node is still on the page.
+    return () => {
+      const rect = node.getBoundingClientRect();
+      departure = { rect, at: Date.now() };
+    };
+  }, [figure]);
   if (!figure) return <MiraLogo className="mb-3 size-8 shrink-0" />;
   return (
-    <div className="skin-home-figure mb-3 max-w-full">
+    <div ref={element} className="skin-home-figure mb-3 max-w-full">
       <Character figure={figure} />
     </div>
   );
@@ -189,7 +264,10 @@ export function ComposerFigure({
   failed,
   answerId,
   draft,
+  compact,
 }: {
+  /** The narrow layout, where the figure is smaller. */
+  readonly compact?: boolean;
   /** The empty home page, which may have a figure of its own. */
   readonly home: boolean;
   /** Set while the turn, or a teammate, is running. */
@@ -206,7 +284,11 @@ export function ComposerFigure({
   const wasRunning = useRef(running);
   // The reply that was already there, so stopping or retracting a turn does not celebrate it again.
   const previousAnswer = useRef(running ? undefined : answerId);
+  // Only a turn seen running here ends with a reaction, so an old failure is not replayed.
+  const hasRun = useRef(running);
+  const wasFailed = useRef(failed);
   const [celebrating, setCelebrating] = useState(false);
+  const [upset, setUpset] = useState(false);
   const previousDraft = useRef(draft);
   const [typing, setTyping] = useState(false);
 
@@ -214,6 +296,7 @@ export function ComposerFigure({
     const finished = wasRunning.current && !running;
     wasRunning.current = running;
     if (running) {
+      hasRun.current = true;
       setCelebrating(false);
       return;
     }
@@ -222,10 +305,19 @@ export function ComposerFigure({
   }, [running, answerId]);
 
   useEffect(() => {
-    if (!celebrating) return;
-    const timer = setTimeout(() => setCelebrating(false), DONE_MS);
+    if (failed && !wasFailed.current && hasRun.current) setUpset(true);
+    if (!failed) setUpset(false);
+    wasFailed.current = failed;
+  }, [failed]);
+
+  useEffect(() => {
+    if (!celebrating && !upset) return;
+    const timer = setTimeout(() => {
+      setCelebrating(false);
+      setUpset(false);
+    }, OUTCOME_MS);
     return () => clearTimeout(timer);
-  }, [celebrating]);
+  }, [celebrating, upset]);
 
   useEffect(() => {
     if (previousDraft.current === draft) return;
@@ -237,11 +329,13 @@ export function ComposerFigure({
 
   if (!figure || (home && homeFigure)) return null;
   return (
-    <div className="pointer-events-none -mb-1.5 flex justify-end pr-6">
+    <div className="pointer-events-none flex justify-end pr-6">
       <Character
         figure={figure}
+        scale={compact ? Math.min(1, COMPACT_HEIGHT / figure.height) : 1}
+        arriving={!home}
         waiting={waiting}
-        failed={failed}
+        failed={upset}
         done={celebrating && !running}
         activity={activity}
         typing={typing}

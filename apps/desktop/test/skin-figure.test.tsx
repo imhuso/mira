@@ -59,16 +59,26 @@ describe("figure state", () => {
       typing: true,
       sleeping: true,
     } as const;
-    const order = Object.keys(all) as (keyof typeof all)[];
+    const order = [
+      "waiting",
+      "activity",
+      "poked",
+      "failed",
+      "done",
+      "greeting",
+      "hovered",
+      "typing",
+      "sleeping",
+    ] as const;
     const shown = order.map((_, from) =>
       figureState(Object.fromEntries(order.slice(from).map((key) => [key, all[key]]))),
     );
     expect(shown).toEqual([
       "waiting",
-      "error",
-      "done",
       "editing",
       "poke",
+      "error",
+      "done",
       "greet",
       "hover",
       "typing",
@@ -140,6 +150,40 @@ describe("ComposerFigure", () => {
       expect(state(view.container)).toBe("idle");
       view.unmount();
     }
+  });
+
+  it("is upset for a while about a failure it saw, and a click interrupts it", () => {
+    const view = render(<ComposerFigure {...props} activity="thinking" />);
+    view.rerender(<ComposerFigure {...props} failed />);
+    expect(state(view.container)).toBe("error");
+    fireEvent.click(view.container.querySelector(".skin-character")!);
+    expect(state(view.container)).toBe("poke");
+    wait(1000);
+    expect(state(view.container)).toBe("error");
+    wait(3000);
+    expect(state(view.container)).toBe("idle");
+  });
+
+  it("does not replay an old failure, mounted with it or loaded afterwards", () => {
+    const view = render(<ComposerFigure {...props} />);
+    view.rerender(<ComposerFigure {...props} failed />);
+    expect(state(view.container)).toBe("idle");
+    view.unmount();
+    expect(state(render(<ComposerFigure {...props} failed />).container)).toBe("idle");
+  });
+
+  it("stays, smaller, in the compact layout", () => {
+    const view = render(<ComposerFigure {...props} compact />);
+    const sprite = view.container.querySelector<HTMLElement>("[data-skin-figure]")!;
+    expect(sprite.style.height).toBe("40px");
+    view.unmount();
+    useSkinStore.setState({
+      skins: [{ ...skin, slots: { "composer.figure": { ...figure, width: 80, height: 96 } } }],
+    });
+    const tall = render(<ComposerFigure {...props} compact />);
+    expect(tall.container.querySelector<HTMLElement>("[data-skin-figure]")!.style.height).toBe(
+      "56px",
+    );
   });
 
   it("keeps working when clicked", () => {
