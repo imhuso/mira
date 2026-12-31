@@ -100,6 +100,7 @@ describe("@mira/cli", () => {
           "models-pi",
           "privacy-model",
           "privacy-rules",
+          "skin-mira",
           "skins-local",
           "task-flow",
           "web-search",

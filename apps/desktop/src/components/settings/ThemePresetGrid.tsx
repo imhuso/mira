@@ -1,6 +1,7 @@
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn.ts";
+import { openExternalUrl } from "../../lib/project-actions.ts";
 import {
   type ColorThemeId,
   type ThemeMode,
@@ -8,6 +9,7 @@ import {
 import { useThemeChoices, type ThemeChoice } from "../skin/use-theme-choices.ts";
 import { resolveEffectiveTheme } from "../../store/settings-store.ts";
 import { useSkinStore } from "../../store/skin-store.ts";
+import { Button } from "../ui/button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
 
 export interface ThemePresetGridProps {
@@ -234,6 +236,16 @@ export function ThemePresetPicker({
         className="w-[384px] max-w-[calc(100vw-24px)] p-2.5"
       >
         <ThemePresetGrid value={value} mode={mode} onChange={onChange} />
+        <div className="mt-2 flex justify-end border-t border-[var(--border)] pt-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void openExternalUrl(t("settings.general.skinGuideUrl"))}
+          >
+            {t("settings.general.makeSkin")}
+            <ExternalLink className="size-3.5" strokeWidth={1.5} />
+          </Button>
+        </div>
       </PopoverContent>
     </Popover>
   );

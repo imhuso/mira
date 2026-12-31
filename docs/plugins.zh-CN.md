@@ -138,41 +138,7 @@ bun build src/index.ts --target=bun --outfile dist/index.js
 
 ### 皮肤
 
-皮肤是可以带素材的配色主题，只有数据，不含 CSS 和脚本。不想写插件时，开启内置的**本地皮肤**插件，再运行 `mira skin create alice.forest`。插件则向 `ui.skin` 贡献 `{ manifest, readAsset(path) }`。
-
-```json
-{
-  "schema": 1,
-  "id": "alice.forest",
-  "name": { "en": "Forest", "zh": "森林" },
-  "extends": "sage",
-  "colors": {
-    "light": { "brand": "#2f7a4f", "brand-fg": "#ffffff" },
-    "dark": { "brand": "#6fcf97", "brand-fg": "#0c1510" }
-  },
-  "slots": {
-    "window.background": { "light": "assets/light.webp", "dark": "assets/dark.webp", "fit": "cover", "dim": 0.7 },
-    "composer.figure": {
-      "width": 84,
-      "height": 60,
-      "states": { "idle": { "image": "assets/idle.webp", "frames": 24, "fps": 12 } }
-    }
-  }
-}
-```
-
-- `extends` 指定一个内置主题，皮肤没写的颜色都取自它。状态颜色不能改。
-- 文字颜色和它背后的颜色要成对设置，并有足够的对比度。
-- 素材位：`window.background`、`sidebar.background`、`composer.figure`（输入框上，最高 96 像素）、`home.figure`（空白首页，最高 240 像素）。
-- `dim` 是背景色盖住图片的比例，0.3 到 1。
-- 一段动画是一张横向长图，每帧等宽。只有 `idle` 是必需的。系统开启减少动态效果时，形象静止。
-- 状态按优先级从高到低：
-  - `waiting`（等你审批）、`error`、`done`（回复刚刚完成）。
-  - 工作中：`thinking`（思考或输出文字）、`reading`（读文件、搜索、查网页）、`editing`（改文件）、`command`（跑命令），其他工作是 `running`。缺少时先用 `running`，再用 `idle`。操作动画至少停留 1.2 秒。
-  - `poke`（点一下，播一遍）、`greet`（打开应用或久未操作后回来，播一遍）、`hover`（鼠标移上去）、`typing`（正在输入）、`sleeping`（5 分钟没有操作）。缺少时用 `idle`。
-- `home.figure` 使用 `idle`、`poke`、`greet`、`hover`、`sleeping`。
-- 所有形象移上去会轻微抬起，点击时压扁回弹，发送消息或回复完成时跳一下，不需要皮肤提供素材。
-- 图片支持 PNG、WebP、JPEG，每张不超过 4 MB，并且要放在皮肤里。
+皮肤是可以带背景图和会动形象的配色主题，只有数据，不含 CSS 和脚本。插件向 `ui.skin` 贡献 `{ manifest, readAsset(path) }`；不写插件时，内置的**本地皮肤**插件会读取皮肤文件夹。格式、形象状态和分步做法见[皮肤制作说明](skins.zh-CN.md)。
 
 ### 应用服务
 

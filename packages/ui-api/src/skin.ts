@@ -135,6 +135,11 @@ export interface SkinManifest {
 export interface SkinContribution {
   /** Checked by Core; an invalid skin is skipped with a warning. */
   readonly manifest: unknown;
+  /**
+   * Why the source could not read the skin; `manifest` then only carries the ID.
+   * The skin is skipped and "skin check" reports this.
+   */
+  readonly problem?: string;
   /** Reads an image the manifest refers to. */
   readAsset(path: string): Uint8Array | Promise<Uint8Array>;
 }

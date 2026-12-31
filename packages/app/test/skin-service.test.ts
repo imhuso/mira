@@ -64,6 +64,75 @@ describe("SkinService", () => {
     warn.mockRestore();
   });
 
+  it("says which field and file is wrong and how to fix it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const kernel = createKernel();
+    const service = new SkinService(kernel);
+    // A PNG header that declares 100x50 px.
+    const strip = new Uint8Array(24);
+    strip.set(PNG);
+    new DataView(strip.buffer).setUint32(16, 100);
+    new DataView(strip.buffer).setUint32(20, 50);
+    const figure = (id: string, frames: number, width = 50) => ({
+      ...base,
+      id,
+      slots: {
+        "home.figure": {
+          width,
+          height: 50,
+          states: { idle: { image: "a.png", frames, fps: 8 } },
+        },
+      },
+    });
+    add(kernel, figure("test.good", 2), strip);
+    add(kernel, figure("test.uneven", 3), strip);
+    add(kernel, figure("test.stretched", 2, 80), strip);
+    add(kernel, { ...base, id: "test.color", colors: { light: { brand: "green" } } });
+    kernel.contributions.add<SkinContribution>(
+      UI_SKIN_CONTRIBUTION_POINT,
+      {
+        manifest: figure("test.missing", 2),
+        readAsset: () => {
+          throw new Error("ENOENT");
+        },
+      },
+      "test",
+    );
+
+    const { checked, problems } = await service.check();
+    expect(checked).toBe(5);
+    const of = Object.fromEntries(problems.map((p) => [p.skin, p.problem]));
+    expect(Object.keys(of).sort()).toEqual([
+      "test.color",
+      "test.missing",
+      "test.stretched",
+      "test.uneven",
+    ]);
+    expect(of["test.uneven"]).toMatch(/home\.figure\.states\.idle.*a\.png.*3 frames/);
+    expect(of["test.stretched"]).toMatch(/stretched/);
+    expect(of["test.color"]).toMatch(/colors\.light\.brand/);
+    expect(of["test.missing"]).toMatch(/cannot read "a\.png"/);
+    await expect(service.check("test.none")).rejects.toThrow(/No skin/);
+    warn.mockRestore();
+  });
+
+  it("reports why a source could not read a skin", async () => {
+    const kernel = createKernel();
+    const service = new SkinService(kernel);
+    kernel.contributions.add<SkinContribution>(
+      UI_SKIN_CONTRIBUTION_POINT,
+      {
+        manifest: { id: "test.broken" },
+        problem: "skin.json cannot be read: unexpected end",
+        readAsset: () => new Uint8Array(),
+      },
+      "test",
+    );
+    expect((await service.check("test.broken")).problems).toEqual([
+      { skin: "test.broken", problem: "skin.json cannot be read: unexpected end" },
+    ]);
+  });
+
   it("serves only declared files that really are images", async () => {
     const kernel = createKernel();
     const service = new SkinService(kernel);

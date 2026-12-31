@@ -193,6 +193,102 @@ function imageMime(bytes: Uint8Array): string | null {
   return null;
 }
 
+/** Pixel size from the file header, or null when the header cannot be read. */
+function imageSize(bytes: Uint8Array): { width: number; height: number } | null {
+  const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const mime = imageMime(bytes);
+  if (mime === "image/png" && data.length >= 24) {
+    return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+  }
+  if (mime === "image/webp" && data.length >= 30) {
+    const chunk = data.toString("ascii", 12, 16);
+    if (chunk === "VP8X") {
+      return { width: data.readUIntLE(24, 3) + 1, height: data.readUIntLE(27, 3) + 1 };
+    }
+    if (chunk === "VP8 ") {
+      return { width: data.readUInt16LE(26) & 0x3fff, height: data.readUInt16LE(28) & 0x3fff };
+    }
+    if (chunk === "VP8L") {
+      const bits = data.readUInt32LE(21);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+    }
+  }
+  if (mime === "image/jpeg") {
+    // Walk the segments until the one that starts the frame.
+    for (let at = 2; at + 9 <= data.length && data[at] === 0xff; ) {
+      const marker = data[at + 1]!;
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { width: data.readUInt16BE(at + 7), height: data.readUInt16BE(at + 5) };
+      }
+      at += 2 + data.readUInt16BE(at + 2);
+    }
+  }
+  return null;
+}
+
+export interface SkinProblem {
+  readonly skin: string;
+  readonly problem: string;
+}
+
+/** Everything wrong with the images of a skin whose manifest is valid. */
+async function imageProblems(
+  manifest: SkinManifest,
+  contribution: SkinContribution,
+): Promise<string[]> {
+  const problems: string[] = [];
+  const check = async (
+    at: string,
+    path: string,
+    strip?: { frames: number; width: number; height: number },
+  ) => {
+    let bytes: Uint8Array;
+    try {
+      bytes = await contribution.readAsset(path);
+    } catch {
+      problems.push(`${at}: cannot read "${path}"; add the file to the skin or correct the path`);
+      return;
+    }
+    if (bytes.byteLength > MAX_ASSET_BYTES) {
+      problems.push(`${at}: "${path}" is larger than 4 MB; make the image smaller`);
+      return;
+    }
+    const size = imageSize(bytes);
+    if (!size) {
+      problems.push(`${at}: "${path}" is not a PNG, WebP or JPEG image; export it again`);
+      return;
+    }
+    if (!strip) return;
+    if (size.width % strip.frames !== 0) {
+      problems.push(
+        `${at}: "${path}" is ${size.width} px wide, which does not divide into ${strip.frames} frames; correct "frames" or the image width`,
+      );
+      return;
+    }
+    const frame = size.width / strip.frames;
+    const ratio = frame / size.height / (strip.width / strip.height);
+    if (Math.abs(ratio - 1) > 0.02) {
+      problems.push(
+        `${at}: each frame of "${path}" is ${frame}x${size.height} px, which would be stretched to ${strip.width}x${strip.height}; use the same proportions`,
+      );
+    }
+  };
+  for (const slot of ["window.background", "sidebar.background"] as const) {
+    for (const mode of ["light", "dark"] as const) {
+      const path = manifest.slots?.[slot]?.[mode];
+      if (path !== undefined) await check(`${slot}.${mode}`, path);
+    }
+  }
+  for (const slot of ["composer.figure", "home.figure"] as const) {
+    const figure = manifest.slots?.[slot];
+    for (const [state, { image, frames }] of Object.entries(figure?.states ?? {})) {
+      const { width, height } = figure!;
+      await check(`${slot}.states.${state}.image`, image, { frames, width, height });
+    }
+  }
+  return problems;
+}
+
 interface Skin extends ParsedSkin {
   readonly pluginId: string;
   readonly contribution: SkinContribution;
@@ -221,6 +317,46 @@ export class SkinService {
     return isBuiltinColorTheme(id) || this.skins().has(id);
   }
 
+  /** Looks for problems in one skin, or in all of them, including those left out of the list. */
+  async check(id?: string): Promise<{ checked: number; problems: SkinProblem[] }> {
+    const problems: SkinProblem[] = [];
+    const seen = new Set<string>();
+    let checked = 0;
+    for (const { owner, item } of this.kernel.contributions.getEntries<SkinContribution>(
+      UI_SKIN_CONTRIBUTION_POINT,
+    )) {
+      const declared = (item.manifest as { id?: unknown } | null)?.id;
+      const skin = typeof declared === "string" ? declared : `a skin from "${owner}"`;
+      const duplicate = seen.has(skin);
+      // A skin that could not be read does not take its ID.
+      if (item.problem === undefined) seen.add(skin);
+      if (id !== undefined && skin !== id) continue;
+      checked++;
+      if (item.problem !== undefined) {
+        problems.push({ skin, problem: item.problem });
+        continue;
+      }
+      try {
+        const { manifest } = parseSkinManifest(item.manifest);
+        if (duplicate) fail(`"${skin}" is already provided by another skin; change the ID`);
+        for (const problem of await imageProblems(manifest, item)) {
+          problems.push({ skin, problem });
+        }
+      } catch (err) {
+        problems.push({ skin, problem: (err as Error).message });
+      }
+    }
+    if (id !== undefined && checked === 0) {
+      throw new AppError(
+        "SKIN_NOT_FOUND",
+        -32602,
+        `No skin with the ID "${id}". For your own skin, run "mira skin reload": it lists folders that could not be read`,
+        { id },
+      );
+    }
+    return { checked, problems };
+  }
+
   async asset(id: string, path: string): Promise<SkinAsset> {
     const skin = this.skins().get(id);
     if (!skin?.assets.has(path)) {
@@ -240,6 +376,7 @@ export class SkinService {
       UI_SKIN_CONTRIBUTION_POINT,
     )) {
       try {
+        if (item.problem !== undefined) fail(item.problem);
         const parsed = parseSkinManifest(item.manifest);
         const { id } = parsed.manifest;
         if (skins.has(id)) fail(`"${id}" is already provided by another plugin`);

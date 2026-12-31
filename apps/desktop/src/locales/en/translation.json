@@ -2991,6 +2991,8 @@
       "colorThemeLabel": "Color Theme",
       "colorThemeUnavailable": "Skin unavailable",
       "colorThemeHint": "Choose a built-in palette, or a skin provided by a plugin.",
+      "makeSkin": "Make a skin",
+      "skinGuideUrl": "https://github.com/imhuso/mira/blob/main/docs/skins.md",
       "themes": {
         "graphite": {
           "label": "Graphite",

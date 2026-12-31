@@ -7,6 +7,7 @@ import {
   isSkinId,
   UI_SKIN_CONTRIBUTION_POINT,
   type CommandDefinition,
+  type SkinAnimation,
   type SkinContribution,
   type SkinManifest,
 } from "@mira/ui-api";
@@ -50,20 +51,69 @@ export const skinsLocalPlugin: PluginManifest<typeof settingsSchema> = definePlu
     );
     let removers: (() => void)[] = [];
 
+    const copySkin = async (from: string, id: SkinManifest["id"], dir: string) => {
+      const source = ctx
+        .contributions<SkinContribution>(UI_SKIN_CONTRIBUTION_POINT)
+        .find((item) => (item.manifest as { id?: unknown } | null)?.id === from);
+      if (source?.problem !== undefined) throw new Error(`"${from}": ${source.problem}`);
+      if (!source) throw new Error(`No skin with the ID "${from}"; "mira theme list" shows them`);
+      const manifest = source.manifest as SkinManifest;
+      const images = new Set<string>();
+      for (const slot of Object.values(manifest.slots ?? {})) {
+        if ("states" in slot) {
+          for (const { image } of Object.values(slot.states) as SkinAnimation[]) images.add(image);
+        } else {
+          for (const image of [slot.light, slot.dark]) if (image) images.add(image);
+        }
+      }
+      // Everything is read before anything is written, so a broken source leaves no half skin.
+      const files = await Promise.all(
+        [...images].map(async (image) => {
+          const target = path.resolve(dir, image);
+          if (!target.startsWith(dir + path.sep)) {
+            throw new Error(`"${image}" points outside the skin folder`);
+          }
+          return { target, bytes: await source.readAsset(image) };
+        }),
+      );
+      fs.mkdirSync(path.dirname(dir), { recursive: true });
+      // Fails when the folder appeared in the meantime, instead of writing into it.
+      fs.mkdirSync(dir);
+      for (const { target, bytes } of files) {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, bytes);
+      }
+      const copy: SkinManifest = { ...manifest, id, name: id };
+      fs.writeFileSync(path.join(dir, "skin.json"), `${JSON.stringify(copy, null, 2)}\n`);
+    };
+
     const reload = () => {
       for (const remove of removers) remove();
       removers = [];
       const names = fs.existsSync(skinsDir) ? fs.readdirSync(skinsDir).sort() : [];
+      const problems: { skin: string; problem: string }[] = [];
+      let found = 0;
       for (const name of names) {
         const dir = path.join(skinsDir, name);
         if (!fs.existsSync(path.join(dir, "skin.json"))) continue;
         try {
           removers.push(ctx.contribute(UI_SKIN_CONTRIBUTION_POINT, readSkin(dir)));
+          found++;
         } catch (err) {
-          console.warn(`[skins-local] Skipped "${name}":`, (err as Error).message);
+          const problem = `skin.json cannot be read: ${(err as Error).message}`;
+          problems.push({ skin: name, problem });
+          console.warn(`[skins-local] Skipped "${name}":`, problem);
+          // The folder name stands in for the ID, so that "skin check" finds it.
+          removers.push(
+            ctx.contribute(UI_SKIN_CONTRIBUTION_POINT, {
+              manifest: { id: name },
+              problem,
+              readAsset: () => Promise.reject(new Error(problem)),
+            }),
+          );
         }
       }
-      return { folder: skinsDir, found: removers.length };
+      return { folder: skinsDir, found, problems };
     };
 
     const commands: CommandDefinition[] = [
@@ -81,17 +131,26 @@ export const skinsLocalPlugin: PluginManifest<typeof settingsSchema> = definePlu
         domain: "skin",
         action: "create",
         kind: "command",
-        description: "Create a starter skin in the skins folder",
+        description: "Create a starter skin in the skins folder, or a copy of another skin",
         positionalArgs: ["id"],
         inputSchema: {
           type: "object",
           required: ["id"],
-          properties: { id: { type: "string", description: "Skin ID, such as alice.forest" } },
+          properties: {
+            id: { type: "string", description: "Skin ID, such as alice.forest" },
+            from: { type: "string", description: "Skin to copy, with its colors and images" },
+          },
         },
-        handler: ({ id }) => {
+        handler: async ({ id, from }) => {
           if (!isSkinId(id)) throw new Error('The ID must look like "alice.forest" in lowercase');
           const dir = path.join(skinsDir, id);
           if (fs.existsSync(dir)) throw new Error(`"${id}" already exists`);
+          if (from !== undefined) {
+            if (!isSkinId(from)) throw new Error('--from must be a skin ID, like "mira.starlet"');
+            await copySkin(from, id, dir);
+            reload();
+            return { id, folder: dir };
+          }
           const manifest: SkinManifest = {
             schema: 1,
             id,
