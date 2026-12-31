@@ -257,7 +257,9 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     const chromeBin = resolvePreferredBrowserBinary(miraHome).binary;
     if (!chromeBin) return;
 
+    let requestCount = 0;
     const appPort = await startLocalHttpServer((req, res) => {
+      requestCount++;
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const roleParam = url.searchParams.get("setRole");
       if (roleParam) {
@@ -346,9 +348,25 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
 
     await svc.closeTab(queuedTab.tab.id);
     await svc.profiles.clearProfile("admin", projectDir);
+    const otherTab = await svc.openTab({
+      url: `http://127.0.0.1:${appPort}/?setRole=OTHER_USER`,
+      profileSpec: "admin",
+      projectCwd: projectDir,
+    });
+    await svc.closeTab(otherTab.tab.id);
+    const requestsBeforeRestore = requestCount;
     await svc.profiles.restoreSnapshot("admin", "logged-in", {
       projectCwd: projectDir,
     });
+    expect(requestCount).toBe(requestsBeforeRestore);
+    const restoredTab = await svc.openTab({
+      url: `http://127.0.0.1:${appPort}/`,
+      profileSpec: "admin",
+      projectCwd: projectDir,
+    });
+    expect(restoredTab.snapshot.text).toContain("session_role=ADMIN_USER");
+    expect(restoredTab.snapshot.text).toContain("LS:ADMIN_USER");
+    await svc.closeTab(restoredTab.tab.id);
 
     // Seed `buyer` profile as well
     const buyerSeed = await svc.openTab({
