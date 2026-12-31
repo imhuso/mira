@@ -23,8 +23,8 @@ import {
 
 interface Step {
   readonly args: Readonly<Record<string, unknown>>;
-  /** Text the tool result must contain for the step to count as successful. */
-  readonly expect?: string;
+  /** The tool result must contain one of these for the step to count as successful. */
+  readonly expect?: string | readonly string[];
 }
 
 interface Fixture {
@@ -79,7 +79,30 @@ async function saveProfile(e){
 }
 </script>`;
 
+/** A button whose click updates the page at once and runs `then`. */
+const startButton = (then: string) =>
+  `<button id="go" onclick="this.dataset.n=Number(this.dataset.n||0)+1;document.getElementById('out').textContent='Started '+this.dataset.n;${then}">Start</button><div id="out">Idle</div>`;
+
+/** Changes its own text and style every 100ms, forever. */
+const ticker = `<div id="clock">tick 0</div>
+<script>let t=0;(function tick(){const c=document.getElementById('clock');c.textContent='tick '+(++t);c.style.opacity=t%2?'1':'.9';setTimeout(tick,100);})();</script>`;
+
+const poller = `<div id="feed"></div>
+<script>setInterval(async()=>{const r=await fetch('/api/poll');document.getElementById('feed').textContent=await r.text();},1000);</script>`;
+
 const PAGES: Record<string, string> = {
+  "/long-poll": page("Long poll", `<h1>Long poll</h1>${startButton("fetch('/api/hang')")}`),
+  "/streaming": page(
+    "Streaming",
+    `<h1>Streaming</h1>${startButton("fetch('/api/stream').then(r=>r.text())")}`,
+  ),
+  "/mutating": page("Mutating", `<h1>Mutating</h1>${startButton("")}<input aria-label="Name" id="name">${ticker}`),
+  "/polling": page("Polling", `<h1>Polling</h1>${startButton("")}<input aria-label="Name" id="name">${poller}`),
+  "/active-save": page("Active save", `<h1>Active</h1>${profileForm}${ticker}${poller}`),
+  "/append": page(
+    "Long page",
+    `<h1>Log</h1><button id="append" onclick="const p=document.createElement('p');p.textContent='Appended entry '+(document.querySelectorAll('.added').length+1);p.className='added';document.body.append(p)">Add entry</button>${Array.from({ length: 120 }, (_, i) => paragraph(i + 1)).join("")}`,
+  ),
   "/form": page("Profile form", `<h1>Edit profile</h1>${profileForm}`),
   "/table": page("Orders", `<h1>Orders</h1>${ordersTable}`),
   "/article": page(
@@ -132,7 +155,35 @@ const fill = (target: string, value: string, expect: string = value): Step => ({
   expect,
 });
 
+const starts: readonly Step[] = [1, 2, 3, 4].map((n) => click("#go", `Started ${n}`));
+const activeSteps: readonly Step[] = [
+  click("#go", "Started 1"),
+  fill("#name", "Ada"),
+  click("#go", "Started 2"),
+  fill("#name", "Grace"),
+  click("#go", "Started 3"),
+  { args: { action: "press", key: "Tab" } },
+];
+
 const FIXTURES: readonly Fixture[] = [
+  { name: "long-poll", route: "/long-poll", steps: starts },
+  { name: "streaming", route: "/streaming", steps: starts },
+  { name: "mutating", route: "/mutating", steps: activeSteps },
+  { name: "polling", route: "/polling", steps: activeSteps },
+  {
+    name: "active-save",
+    route: "/active-save",
+    steps: [fill("#name", "Ada"), click("#save", "Saved Ada"), fill("#name", "Bo"), click("#save", "Saved Bo")],
+  },
+  {
+    // Changes past the cut of the full view must be shown or announced.
+    name: "long-append",
+    route: "/append",
+    steps: [1, 2, 3].map((n): Step => ({
+      args: { action: "click", target: "#append" },
+      expect: [`Appended entry ${n}`, "not shown"],
+    })),
+  },
   {
     name: "form",
     route: "/form",
@@ -261,6 +312,20 @@ async function main(): Promise<void> {
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    // Never answered, and answered but never finished.
+    if (url.pathname === "/api/hang") return;
+    if (url.pathname === "/api/stream") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.write("first chunk\n");
+      return;
+    }
+    if (url.pathname === "/api/poll") {
+      setTimeout(() => {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        res.end("feed steady");
+      }, 100);
+      return;
+    }
     if (url.pathname === "/api/save") {
       setTimeout(() => {
         res.writeHead(200, { "Content-Type": "text/plain" });
@@ -310,7 +375,8 @@ async function main(): Promise<void> {
     ];
     for (const [index, step] of steps.entries()) {
       const r = await call(sessionId, step.args);
-      const ok = !r.error && (!step.expect || r.text.includes(step.expect));
+      const wanted = typeof step.expect === "string" ? [step.expect] : step.expect;
+      const ok = !r.error && (!wanted || wanted.some((text) => r.text.includes(text)));
       if (r.error) console.error(`${fixture.name} step ${index}: ${r.text}`);
       samples.push({
         fixture: fixture.name,
@@ -328,7 +394,7 @@ async function main(): Promise<void> {
 
   try {
     // One discarded pass so browser start-up is not charged to the first fixture.
-    await runFixture(FIXTURES[0]!, "warmup");
+    await runFixture(FIXTURES.find((f) => f.name === "form")!, "warmup");
     const samples: Sample[] = [];
     for (let run = 0; run < runs; run += 1) {
       for (const fixture of FIXTURES) {
@@ -340,7 +406,7 @@ async function main(): Promise<void> {
     const hub = service.frameHub;
     const viewers = hub.getViewerCount.bind(hub);
     hub.getViewerCount = () => 1;
-    const watched = await runFixture(FIXTURES[1]!, "watched");
+    const watched = await runFixture(FIXTURES.find((f) => f.name === "table")!, "watched");
     hub.getViewerCount = viewers;
 
     const report = {

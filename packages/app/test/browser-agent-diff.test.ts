@@ -29,6 +29,9 @@ const PAGE = `<!doctype html><title>Orders</title>
 <button id="autofill" onclick="document.querySelector('input[type=password]').value='hunter2-secret'">Autofill</button>
 <button id="slow" onclick="fetch('/slow').then(r=>r.text()).then(t=>setTimeout(()=>{document.getElementById('status').textContent=t},60))">Load</button>
 <button id="freeze" onclick="window.requestAnimationFrame=()=>0;document.getElementById('status').textContent='Frozen'">Freeze</button>
+<button id="keep" onclick="window.held=window.setTimeout;window.heldLooksNative=String(window.setTimeout).includes('[native code]')">Keep timer</button>
+<button id="use" onclick="held(()=>{document.getElementById('status').textContent='Held timer ran, native '+heldLooksNative+', restored '+(held!==window.setTimeout)},20)">Use timer</button>
+<button id="later" onclick="Promise.resolve().then(()=>setTimeout(()=>{document.getElementById('status').textContent='Deferred render'},300))">Defer</button>
 <a href="/next">Next page</a>
 <div id="status"></div>
 <div id="detail"></div>
@@ -131,6 +134,15 @@ describe("browser tool page updates", () => {
     await service.performAction({ action: "click", tabId, target: "#drop" });
     const after = await call("b", { action: "click", target: "#noop" });
     expect(after).toContain("- Added one");
+  }, 60_000);
+
+  it.skipIf(!binary)("leaves timer references the page kept during an action working", async () => {
+    await call("d", { action: "open", url: `${origin}/` });
+    await call("d", { action: "click", target: "#keep" });
+    expect(await call("d", { action: "click", target: "#use" })).toContain(
+      "+ Held timer ran, native true, restored true",
+    );
+    expect(await call("d", { action: "click", target: "#later" })).toContain("+ Deferred render");
   }, 60_000);
 
   it.skipIf(!binary)("waits for a delayed update and returns when the page stops painting", async () => {

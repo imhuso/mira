@@ -440,6 +440,11 @@ export interface PageControllerOptions {
 
 /** Longest wait for the requests and navigation an action started. */
 const SETTLE_LIMIT_MS = 3_000;
+/** A request with no response after this long is taken for a long poll, not awaited. */
+const UNRETURNED_REQUEST_MS = 500;
+/** How long a response body may still take once its headers are in; a stream never ends. */
+const RESPONSE_BODY_MS = 100;
+const MAX_HANGING_REQUESTS = 100;
 /** Request kinds whose response can still change the page. */
 const PAGE_CHANGING_REQUESTS: Record<string, true> = {
   Document: true,
@@ -505,8 +510,13 @@ export class BrowserPageController {
   private pendingNavUrl: string | undefined;
   private lastFailedDocUrl: string | undefined;
   private readonly loadWaiters = new Set<() => void>();
-  /** Page-changing requests still in flight, by id, with the order they started in. */
-  private readonly pendingRequests = new Map<string, number>();
+  /** Page-changing requests still in flight, by id. */
+  private readonly pendingRequests = new Map<
+    string,
+    { seq: number; key: string; startedAt: number; respondedAt?: number }
+  >();
+  /** Method and path of requests that did not return in time; later ones are not awaited. */
+  private readonly hangingRequests = new Set<string>();
   private requestSeq = 0;
   private readonly requestWaiters = new Set<() => void>();
   private nextDialogPolicy: { accept: boolean; promptText?: string } | null = null;
@@ -907,7 +917,11 @@ export class BrowserPageController {
       const reqType = typeof ev.params.type === "string" ? ev.params.type : undefined;
       const frameId = typeof ev.params.frameId === "string" ? ev.params.frameId : undefined;
       if (reqId && reqType && PAGE_CHANGING_REQUESTS[reqType]) {
-        this.pendingRequests.set(reqId, ++this.requestSeq);
+        this.pendingRequests.set(reqId, {
+          seq: ++this.requestSeq,
+          key: `${req.method ?? "GET"} ${req.url?.split("?")[0] ?? ""}`,
+          startedAt: Date.now(),
+        });
         if (this.pendingRequests.size > 500) {
           this.pendingRequests.delete(this.pendingRequests.keys().next().value!);
         }
@@ -949,6 +963,11 @@ export class BrowserPageController {
             ([k, v]) => k.toLowerCase() === "cf-mitigated" && v.toLowerCase() === "challenge",
           ),
         );
+      }
+      const pending = this.pendingRequests.get(reqId);
+      if (pending) {
+        pending.respondedAt = Date.now();
+        for (const fn of this.requestWaiters) fn();
       }
       const tracked = this.inflightRequestUrls.get(reqId);
       const scrubbedRespUrl = scrubSensitiveUrl(resp.url ?? tracked?.url ?? "");
@@ -1165,8 +1184,36 @@ export class BrowserPageController {
   }
 
   private finishRequest(requestId: string): void {
-    if (!this.pendingRequests.delete(requestId)) return;
+    const request = this.pendingRequests.get(requestId);
+    if (!request) return;
+    this.pendingRequests.delete(requestId);
+    if (Date.now() - request.startedAt < UNRETURNED_REQUEST_MS) this.hangingRequests.delete(request.key);
     for (const fn of this.requestWaiters) fn();
+  }
+
+  /**
+   * How much longer the requests started after `startedAfter` are worth waiting for,
+   * or 0 when none are. Also notes requests of any age that are not returning.
+   */
+  private requestWaitMs(startedAfter: number): number {
+    const now = Date.now();
+    let wait = 0;
+    for (const request of this.pendingRequests.values()) {
+      if (this.hangingRequests.has(request.key)) continue;
+      const deadline =
+        request.respondedAt === undefined
+          ? request.startedAt + UNRETURNED_REQUEST_MS
+          : request.respondedAt + RESPONSE_BODY_MS;
+      if (deadline <= now) {
+        this.hangingRequests.add(request.key);
+        if (this.hangingRequests.size > MAX_HANGING_REQUESTS) {
+          this.hangingRequests.delete(this.hangingRequests.values().next().value!);
+        }
+      } else if (request.seq > startedAfter) {
+        wait = Math.max(wait, deadline - now);
+      }
+    }
+    return wait;
   }
 
   private async evaluateQuietly(
@@ -1222,11 +1269,11 @@ export class BrowserPageController {
         if (left <= 0) return;
         if (this.loading) {
           await this.waitForSignal(this.loadWaiters, left);
-        } else if ([...this.pendingRequests.values()].some((seq) => seq > startedAfter)) {
-          await this.waitForSignal(this.requestWaiters, left);
-        } else {
-          return;
+          continue;
         }
+        const requests = this.requestWaitMs(startedAfter);
+        if (requests <= 0) return;
+        await this.waitForSignal(this.requestWaiters, Math.min(left, requests));
       }
     } finally {
       await Promise.all(frames.map((f) => this.evaluateQuietly(SETTLE_DISPOSE_SCRIPT, f, 1_000)));
@@ -1432,8 +1479,9 @@ export class BrowserPageController {
     for (;;) {
       await this.evaluateQuietly(SETTLE_WAIT_SCRIPT, main, 1_500);
       const left = deadline - Date.now();
-      if (left <= 0 || ![...this.pendingRequests.values()].some((seq) => seq > startedAfter)) break;
-      await this.waitForSignal(this.requestWaiters, left);
+      const requests = this.requestWaitMs(startedAfter);
+      if (left <= 0 || requests <= 0) break;
+      await this.waitForSignal(this.requestWaiters, Math.min(left, requests));
     }
     await this.evaluateQuietly(SETTLE_DISPOSE_SCRIPT, main, 1_000);
   }
@@ -2209,71 +2257,71 @@ export class BrowserPageController {
       }
 
       await this.settleAfter(async () => {
-      // Click to focus
-      await this.options.connection.send(
-        "Input.dispatchMouseEvent",
-        { type: "mouseMoved", x: pt.x, y: pt.y },
-        { sessionId: this.mainSessionId },
-      );
-      await this.options.connection.send(
-        "Input.dispatchMouseEvent",
-        { type: "mousePressed", x: pt.x, y: pt.y, button: "left", clickCount: 1 },
-        { sessionId: this.mainSessionId },
-      );
-      await this.options.connection.send(
-        "Input.dispatchMouseEvent",
-        { type: "mouseReleased", x: pt.x, y: pt.y, button: "left", clickCount: 1 },
-        { sessionId: this.mainSessionId },
-      );
+        // Click to focus
+        await this.options.connection.send(
+          "Input.dispatchMouseEvent",
+          { type: "mouseMoved", x: pt.x, y: pt.y },
+          { sessionId: this.mainSessionId },
+        );
+        await this.options.connection.send(
+          "Input.dispatchMouseEvent",
+          { type: "mousePressed", x: pt.x, y: pt.y, button: "left", clickCount: 1 },
+          { sessionId: this.mainSessionId },
+        );
+        await this.options.connection.send(
+          "Input.dispatchMouseEvent",
+          { type: "mouseReleased", x: pt.x, y: pt.y, button: "left", clickCount: 1 },
+          { sessionId: this.mainSessionId },
+        );
 
-      // Select all + Backspace to clear existing text cleanly
-      const selectMod = process.platform === "darwin" ? 4 : 2; // 4 = Meta, 2 = Ctrl
-      await this.options.connection.send(
-        "Input.dispatchKeyEvent",
-        {
-          type: "rawKeyDown",
-          key: "a",
-          code: "KeyA",
-          windowsVirtualKeyCode: 65,
-          modifiers: selectMod,
-          commands: ["selectAll"],
-        },
-        { sessionId: this.mainSessionId },
-      );
-      await this.options.connection.send(
-        "Input.dispatchKeyEvent",
-        {
-          type: "keyUp",
-          key: "a",
-          code: "KeyA",
-          windowsVirtualKeyCode: 65,
-          modifiers: 0,
-        },
-        { sessionId: this.mainSessionId },
-      );
-      await this.dispatchKeyCombo("Backspace");
+        // Select all + Backspace to clear existing text cleanly
+        const selectMod = process.platform === "darwin" ? 4 : 2; // 4 = Meta, 2 = Ctrl
+        await this.options.connection.send(
+          "Input.dispatchKeyEvent",
+          {
+            type: "rawKeyDown",
+            key: "a",
+            code: "KeyA",
+            windowsVirtualKeyCode: 65,
+            modifiers: selectMod,
+            commands: ["selectAll"],
+          },
+          { sessionId: this.mainSessionId },
+        );
+        await this.options.connection.send(
+          "Input.dispatchKeyEvent",
+          {
+            type: "keyUp",
+            key: "a",
+            code: "KeyA",
+            windowsVirtualKeyCode: 65,
+            modifiers: 0,
+          },
+          { sessionId: this.mainSessionId },
+        );
+        await this.dispatchKeyCombo("Backspace");
 
-      const effectiveMode = pt.isContentEditable ? "type" : mode;
-      if (effectiveMode === "type") {
-        for (const ch of value) {
+        const effectiveMode = pt.isContentEditable ? "type" : mode;
+        if (effectiveMode === "type") {
+          for (const ch of value) {
+            await this.options.connection.send(
+              "Input.dispatchKeyEvent",
+              { type: "keyDown", key: ch, text: ch },
+              { sessionId: this.mainSessionId },
+            );
+            await this.options.connection.send(
+              "Input.dispatchKeyEvent",
+              { type: "keyUp", key: ch },
+              { sessionId: this.mainSessionId },
+            );
+          }
+        } else if (value.length > 0) {
           await this.options.connection.send(
-            "Input.dispatchKeyEvent",
-            { type: "keyDown", key: ch, text: ch },
-            { sessionId: this.mainSessionId },
-          );
-          await this.options.connection.send(
-            "Input.dispatchKeyEvent",
-            { type: "keyUp", key: ch },
+            "Input.insertText",
+            { text: value },
             { sessionId: this.mainSessionId },
           );
         }
-      } else if (value.length > 0) {
-        await this.options.connection.send(
-          "Input.insertText",
-          { text: value },
-          { sessionId: this.mainSessionId },
-        );
-      }
       }, resolved);
 
       return this.snapshot({ silentScan: true });
@@ -2361,32 +2409,32 @@ export class BrowserPageController {
 
       let res: { result?: { value?: { ok: boolean; error?: string } } } = {};
       await this.settleAfter(async () => {
-      res = await this.options.connection.send<{
-        result?: { value?: { ok: boolean; error?: string } };
-      }>(
-        "Runtime.callFunctionOn",
-        {
-          objectId: resolved.objectId,
-          functionDeclaration: `function(want) {
-            const el = this;
-            if (!(el instanceof HTMLSelectElement)) {
-              return { ok: false, error: "Target is not a <select> element; use click instead." };
-            }
-            const opts = Array.from(el.options);
-            const found = opts.find((o) => o.value === want || (o.textContent || "").trim() === want);
-            if (!found) {
-              return { ok: false, error: "Option not found: " + want };
-            }
-            el.value = found.value;
-            el.dispatchEvent(new Event("input", { bubbles: true }));
-            el.dispatchEvent(new Event("change", { bubbles: true }));
-            return { ok: true };
-          }`,
-          arguments: [{ value: optionValueOrLabel }],
-          returnByValue: true,
-        },
-        { sessionId: resolved.cdpSessionId },
-      );
+        res = await this.options.connection.send<{
+          result?: { value?: { ok: boolean; error?: string } };
+        }>(
+          "Runtime.callFunctionOn",
+          {
+            objectId: resolved.objectId,
+            functionDeclaration: `function(want) {
+              const el = this;
+              if (!(el instanceof HTMLSelectElement)) {
+                return { ok: false, error: "Target is not a <select> element; use click instead." };
+              }
+              const opts = Array.from(el.options);
+              const found = opts.find((o) => o.value === want || (o.textContent || "").trim() === want);
+              if (!found) {
+                return { ok: false, error: "Option not found: " + want };
+              }
+              el.value = found.value;
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+              el.dispatchEvent(new Event("change", { bubbles: true }));
+              return { ok: true };
+            }`,
+            arguments: [{ value: optionValueOrLabel }],
+            returnByValue: true,
+          },
+          { sessionId: resolved.cdpSessionId },
+        );
       }, resolved);
       if (!res.result?.value?.ok) {
         throw new Error(res.result?.value?.error ?? `Failed selecting "${optionValueOrLabel}"`);
