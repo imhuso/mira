@@ -158,7 +158,8 @@ export function checkClaims({ body, headRef, headRepo, repo, read = readClaim }:
 
 function main(): void {
   const rawBody = process.env.PR_BODY ?? "";
-  const body = rawBody.replace(/<!--[\s\S]*?-->/g, "");
+  // A space keeps the text around a comment from joining into a new one.
+  const body = rawBody.replace(/<!--[\s\S]*?-->/g, " ");
   const section = body.split(/^## /m).find((part) => part.startsWith("Architecture")) ?? "";
   const missing = FIELDS.filter((field) => {
     const line = section.split(/\r?\n/).find((l) => l.startsWith(`- ${field}`));
