@@ -40,4 +40,6 @@ The first time a profile that was used in an external browser opens in the embed
 
 Some sites use session cookies, which last only until the browser closes. Mira does not keep them after it restarts, so those sites ask you to sign in again.
 
-Packaged desktop apps encrypt saved cookies on disk using your operating system's credential storage. Depending on the system, it may ask for permission to access that storage.
+On Windows and Linux, packaged desktop apps encrypt saved cookies on disk using your operating system's credential storage. Depending on the system, it may ask for permission to access that storage.
+
+On macOS, saved cookies are not encrypted by Mira: anything that can read your user folder can read them. Encrypting them would make macOS ask for your keychain password after every update. API keys are still kept in the keychain.

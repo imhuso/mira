@@ -33,10 +33,11 @@ This is the first public version of Mira. Changes made before it are not listed.
 - Code blocks ask before they run a dangerous or multi-line command.
 - The command palette shows what a Core command does, has a button to copy its CLI form, and asks before it runs a command that is hard to undo, lowers protection or widens access.
 - Browser: the agent's actions on web pages are faster and return less text. It also waits for a save to finish, and says so when a page may still be changing.
-- Browser: saved profiles now open in the browser inside the desktop app by default, with separate sign-ins per profile. Existing sign-ins are carried over once, and each profile can be switched to **External** in Settings or with `mira browser profile host set`. The browser panel shows which browser a tab uses. Packaged apps encrypt the embedded browser's saved cookies; the system may ask for permission, and going back to an older version can lose those sign-ins. See [docs/browser.md](docs/browser.md).
+- Browser: saved profiles now open in the browser inside the desktop app by default, with separate sign-ins per profile. Existing sign-ins are carried over once, and each profile can be switched to **External** in Settings or with `mira browser profile host set`. The browser panel shows which browser a tab uses. Packaged apps for Windows and Linux encrypt the embedded browser's saved cookies; the system may ask for permission, and going back to an older version can lose those sign-ins. See [docs/browser.md](docs/browser.md).
 
 ### Fixed
 
+- macOS: Mira no longer asks for the keychain password ("Mira Safe Storage") after every update. The embedded browser's saved cookies are no longer encrypted on macOS, so you need to sign in to websites there once more. API keys stay in the keychain.
 - To-do list: when a conversation stops, the task in progress shows as paused instead of spinning. It spins again when work resumes.
 - iPhone: the close button of the image viewer is no longer hidden under the status bar. Tapping next to the image also closes it, on every device.
 - Images the agent read earlier show as images again after a conversation is reloaded, not as raw text.
