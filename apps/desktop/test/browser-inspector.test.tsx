@@ -297,6 +297,52 @@ describe("agent activity", () => {
   });
 });
 
+describe("browser panel address bar", () => {
+  const other = { id: "u", url: "https://other.example/", controlState: "manual" };
+  const setTabs = (update: (tabs: BrowserTabView[]) => BrowserTabView[]) =>
+    act(() => useBrowserStore.setState((s) => ({ tabs: update([...s.tabs]) })));
+
+  it("empties when the last tab closes", () => {
+    const { address } = renderPanel("manual");
+    expect(address.value).toBe("https://example.com/");
+    setTabs(() => []);
+    expect(address.value).toBe("");
+  });
+
+  it("empties when the last tab closes while focused", () => {
+    const { address } = renderPanel("manual");
+    fireEvent.focus(address);
+    setTabs(() => []);
+    expect(address.value).toBe("");
+  });
+
+  it("shows the new tab's address when tabs switch while focused", () => {
+    const { address } = renderPanel("manual");
+    setTabs((tabs) => [...tabs, { ...tabs[0]!, ...other } as BrowserTabView]);
+    fireEvent.focus(address);
+    act(() => useBrowserStore.setState({ selectedTabId: "u" }));
+    expect(address.value).toBe("https://other.example/");
+  });
+
+  it("keeps what is being typed when the same page updates", () => {
+    const { address } = renderPanel("manual");
+    fireEvent.focus(address);
+    fireEvent.change(address, { target: { value: "typing" } });
+    setTabs(([tab]) => [{ ...tab!, url: "https://example.com/next", title: "Next" }]);
+    expect(address.value).toBe("typing");
+  });
+
+  it("keeps what is typed with no tabs when the list refreshes", () => {
+    const { address } = renderPanel("manual");
+    setTabs(() => []);
+    fireEvent.focus(address);
+    fireEvent.change(address, { target: { value: "typing" } });
+    setTabs(() => []);
+    fireEvent.blur(address);
+    expect(address.value).toBe("typing");
+  });
+});
+
 describe("browser panel page size", () => {
   it("sends the panel size again after the panel was hidden", async () => {
     vi.useFakeTimers();
