@@ -63,7 +63,7 @@ The rules that most often affect a review (`bun run check` enforces the dependen
 4. Wait for the checks. Workflows from first-time contributors start after a maintainer approves them.
 5. A maintainer reviews every pull request, including those written with AI tools, and merges it by squash. New commits need a new review.
 
-A pull request from a branch of this repository must also link an issue with `Closes #N` or `Refs #N` whose claim (`refs/claims/issue-N`) names that branch: every closed issue, or at least one referenced issue when none is closed. Pull requests from forks are not affected.
+Linking an issue is optional. When a pull request from a branch of this repository links an issue with `Closes #N` or `Refs #N`, its claim (`refs/claims/issue-N`) must name that branch: every closed issue, or at least one referenced issue when none is closed. Pull requests from forks are not affected.
 
 You are responsible for everything you submit, including generated code. Do not include credentials, personal data or code you cannot license.
 

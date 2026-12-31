@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 /**
  * Fails when the PR description leaves the architecture section unanswered, or when a branch of
- * this repository is not the branch that claims the linked issue.
+ * this repository links an issue whose claim does not name that branch.
+ * Linking an issue is optional.
  * CI runs this file on its own, taken from the base commit, so it cannot import from the repository.
  */
 import { spawnSync } from "node:child_process";
@@ -119,16 +120,12 @@ export interface ClaimCheck {
   readonly read?: (issue: string) => Claim;
 }
 
-/** Problems with the claims behind a PR; empty when it passes or comes from a fork. */
+/** Problems with the claims behind a PR; empty when it passes, links no issue, or comes from a fork. */
 export function checkClaims({ body, headRef, headRepo, repo, read = readClaim }: ClaimCheck) {
   if (headRepo.toLowerCase() !== repo.toLowerCase()) return [];
   const { closes, refs } = linkedIssues(body, repo);
+  if (closes.length === 0 && refs.length === 0) return [];
   const branch = printable(shellWord(headRef));
-  if (closes.length === 0 && refs.length === 0) {
-    return [
-      `The PR description links no issue of this repository. Add "Closes #<N>" or "Refs #<N>" for an issue claimed with: mira github claim acquire <N> --branch ${branch}`,
-    ];
-  }
 
   const problem = (issue: string): string | undefined => {
     const claim = read(issue);
