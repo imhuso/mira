@@ -277,6 +277,9 @@ async function tryConnectRunningCore(
             method === "runtime.install"
               ? // Runtime packages can be hundreds of MB.
                 Math.max(defaultRpcTimeoutMs, 1_800_000)
+              : method === "daemon.upgrade" || method === "update.install"
+                ? // Waits up to 30 minutes for running commands, plus download and self-check.
+                  Math.max(defaultRpcTimeoutMs, 2_700_000)
               : isLongRunningMethod(method)
                 ? longRpcTimeoutMs
                 : defaultRpcTimeoutMs;

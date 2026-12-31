@@ -606,6 +606,7 @@ interface AgentServiceLike {
 }
 
 interface BashJobManagerLike {
+  hasCommandRunningSince?(cutoff: number): boolean;
   listJobs(sessionId?: string): ReadonlyArray<{ readonly status: string }>;
   killJobsInSessions?(
     sessionIds: ReadonlySet<string>,
@@ -2180,6 +2181,7 @@ interface ManagedSession {
   /** Set when `recoverMissingCwd` moves a session while a runtime handle is still attached. */
   runtimeCwdStale?: boolean;
   runningToolName?: string;
+  runningToolStartedAt?: number;
   lastApprovalAction?: string;
   lastAskTitle?: string;
   isStalled?: boolean;
@@ -4422,6 +4424,28 @@ export class SessionService {
         this.countPendingAsks(managed) === 0 &&
         managed.runningToolName !== "wait" &&
         managed.runningToolName !== "ask"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether a shell command has been running for at least `minMs`, such as a test suite whose
+   * result a restart would throw away. Covers Mira's bash jobs and runtimes with their own shell.
+   */
+  hasLongRunningCommands(minMs: number): boolean {
+    const cutoff = Date.now() - minMs;
+    const bashJobs = this.kernel.services.tryGet<BashJobManagerLike>("bashJobs");
+    if (bashJobs?.hasCommandRunningSince?.(cutoff)) return true;
+    for (const managed of this.sessions.values()) {
+      if (
+        !this.disposedSessionIds.has(managed.id) &&
+        managed.status === "running" &&
+        managed.runningToolName === "run_command" &&
+        managed.pendingApprovals.size === 0 &&
+        (managed.runningToolStartedAt ?? Infinity) <= cutoff
       ) {
         return true;
       }
@@ -17025,6 +17049,7 @@ export class SessionService {
             inFlightToolIds.add(event.id);
             commitPendingPrefixNotice();
             managed.runningToolName = event.name;
+            managed.runningToolStartedAt = eventNow;
             this.recordWorktreeAddEvidence(managed, rootForWorktree, event.id, event.input);
             if (isWorkspaceWriteEvent(event)) {
               this.markSessionWrote(managed);

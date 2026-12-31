@@ -343,6 +343,46 @@ describe("T11 TeamWatchService", () => {
     expect(enqueuedPostTurnPrompts).toHaveLength(1);
   });
 
+  it("extends hardCap by half while tool calls keep differing, and not while they repeat", async () => {
+    const yaml = ["team:", "  watch:", "    enforce: true", "    hardCap: 40"].join("\n");
+    const run = async (requestCount: number, input: (i: number) => unknown) => {
+      const { kernel, hooks } = setupWatchEnv(yaml, { requestCount: 0 });
+      const env = kernel.services.get<{ findAgent(id: string): { requestCount: number } }>("agents");
+      for (let i = 0; i < 20; i++) {
+        kernel.events.emit(SESSION_EVENT_TOPIC, {
+          sessionId: "s_child",
+          event: { type: "tool.start", id: `t${i}`, name: "read", input: input(i) },
+        });
+      }
+      await new Promise((r) => setImmediate(r));
+      env.findAgent("agent_w1").requestCount = requestCount;
+      return hooks.evaluate({
+        phase: "tool.before",
+        sessionId: "s_child",
+        toolName: "read",
+        args: { path: "src/next.ts" },
+      });
+    };
+    const distinct = (i: number) => ({ path: `src/${i}.ts` });
+    expect((await run(59, distinct)).allow).toBe(true);
+    expect((await run(60, distinct)).allow).toBe(false);
+    expect((await run(40, () => ({ path: "src/same.ts" }))).allow).toBe(false);
+  });
+
+  it("blocks foreground log following even under timeout, and allows it in the background", async () => {
+    const { hooks, alerts } = setupWatchEnv(["team:", "  watch:", "    enforce: true"].join("\n"));
+    const bash = (args: Record<string, unknown>) =>
+      hooks.evaluate({ phase: "tool.before", sessionId: "s_child", toolName: "bash", args });
+    const command = 'timeout 560 tail -f run.log | grep -m1 "BUILD"';
+    const blocked = await bash({ command });
+    expect(blocked.allow).toBe(false);
+    expect(blocked.reason).toContain("log following");
+    expect(blocked.reason).toContain("async: true");
+    expect(alerts.some((a) => a.rule === "sleepPoll")).toBe(true);
+    expect((await bash({ command, async: true })).allow).toBe(true);
+    expect((await bash({ command: "tail -n 50 run.log" })).allow).toBe(true);
+  });
+
   it("does not deny or abort a member below hardCap", async () => {
     const { hooks, abortedSessions } = setupWatchEnv(
       ["team:", "  watch:", "    enforce: true", "    hardCap: 3"].join("\n"),

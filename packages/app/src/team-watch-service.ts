@@ -25,6 +25,7 @@ import { shellAnalysis } from "./powershell-analysis.ts";
 import { hasPathGlobMagic, matchPathGlob } from "./path-glob.ts";
 import type { NotificationService } from "./notification-service.ts";
 import type { SessionInboxService } from "./session-inbox.ts";
+import { detectUnboundedFollowCommand } from "./tools/bash-tool.ts";
 import {
   SESSION_EVENT_TOPIC,
   type SessionInboxNotice,
@@ -88,6 +89,8 @@ interface RepeatBlockState {
 
 interface AgentWatchTracker {
   readonly recentCommands: string[];
+  /** Signatures of the latest tool calls, used to tell progress from looping at the request cap. */
+  readonly recentToolCalls: string[];
   /** Per-command signature (`bash:<cmd>`) repeat-block escalation state. */
   readonly repeatBlocks: Map<string, RepeatBlockState>;
   /** Per-rule enforced interception counts within this agent session. */
@@ -125,6 +128,13 @@ const REPEAT_LOOP_STOP_AFTER = 4;
 
 /** Blocked sleep-poll attempts before the member turn is force-stopped. */
 const SLEEP_POLL_LOOP_STOP_AFTER = 4;
+
+/** A member still making progress at its request cap may use up to this multiple of the cap. */
+const HARD_CAP_PROGRESS_FACTOR = 1.5;
+
+/** Latest tool calls inspected for progress, and how many of them must differ. */
+const PROGRESS_WINDOW = 20;
+const PROGRESS_MIN_DISTINCT = 14;
 
 /** Cumulative hardCap denials after the forced delivery was queued before aborting the turn. */
 const HARD_CAP_DENIALS_STOP_AFTER = 3;
@@ -446,6 +456,7 @@ export class TeamWatchService {
     if (!t) {
       t = {
         recentCommands: [],
+        recentToolCalls: [],
         repeatBlocks: new Map(),
         ruleBlockCounts: new Map(),
         handoffNotified: false,
@@ -666,6 +677,21 @@ export class TeamWatchService {
       }
       return true;
     });
+  }
+
+  /** The member's request cap, extended while its latest tool calls are not repeating. */
+  private resolveHardCap(
+    configured: Parameters<typeof resolveForRole<number>>[0],
+    agent: AgentRecord,
+  ): number | undefined {
+    const hardCap = resolveForRole<number>(configured, agent.role);
+    if (hardCap === undefined) return undefined;
+    const tracker = this.trackers.get(agent.id);
+    if (!tracker || tracker.hardCapTriggered) return hardCap;
+    const progressing =
+      tracker.recentToolCalls.length >= PROGRESS_WINDOW &&
+      new Set(tracker.recentToolCalls).size >= PROGRESS_MIN_DISTINCT;
+    return progressing ? Math.floor(hardCap * HARD_CAP_PROGRESS_FACTOR) : hardCap;
   }
 
   private bumpRuleBlockCount(tracker: AgentWatchTracker, rule: TeamAlertRule): number {
@@ -932,17 +958,20 @@ export class TeamWatchService {
     const agent = agents?.getByChildSessionId(childSessionId);
     if (agent?.status !== "running") return;
 
+    const tracker = this.getTracker(agent.id);
+    tracker.recentToolCalls.push(`${event.name}:${JSON.stringify(event.input ?? null).slice(0, 500)}`);
+    if (tracker.recentToolCalls.length > PROGRESS_WINDOW) tracker.recentToolCalls.shift();
+
     const parent = this.getSessions()?.getSession(agent.parentSessionId);
     const child = this.getSessions()?.getSession(childSessionId);
     const cwd = parent?.cwd ?? child?.cwd ?? process.cwd();
     const watch = this.getWatchConfig(cwd);
     if (!watch?.enabled || watch.enforce === false) return;
 
-    const hardCap = resolveForRole<number>(watch.hardCap, agent.role);
+    const hardCap = this.resolveHardCap(watch.hardCap, agent);
     if (hardCap === undefined || agent.requestCount < hardCap) return;
     if (isHardCapAllowedTool(event.name, event.input)) return;
 
-    const tracker = this.getTracker(agent.id);
     if (tracker.hardCapStopping) return;
 
     if (!tracker.hardCapTriggered) {
@@ -1006,7 +1035,7 @@ export class TeamWatchService {
     const watch = this.getWatchConfig(cwd);
     if (!watch?.enabled || watch.enforce === false) return;
 
-    const hardCap = resolveForRole<number>(watch.hardCap, agent.role);
+    const hardCap = this.resolveHardCap(watch.hardCap, agent);
     if (hardCap === undefined || agent.requestCount < hardCap) return;
 
     // A disallowed tool executed without hitting tool.before after hardCap was already triggered.
@@ -1051,7 +1080,7 @@ export class TeamWatchService {
     const watch = this.getWatchConfig(cwd);
     if (!watch?.enabled || watch.enforce === false) return;
 
-    const hardCap = resolveForRole<number>(watch.hardCap, agent.role);
+    const hardCap = this.resolveHardCap(watch.hardCap, agent);
     if (hardCap === undefined || agent.requestCount < hardCap) return;
 
     const tracker = this.getTracker(agent.id);
@@ -1416,7 +1445,7 @@ export class TeamWatchService {
 
         // 1. hardCap: abort current turn + trigger one forced yield turn. A member that
         // keeps calling denied tools afterwards gets its turn aborted, with no further turn.
-        const hardCap = resolveForRole<number>(watch.hardCap, agent.role);
+        const hardCap = this.resolveHardCap(watch.hardCap, agent);
         if (hardCap !== undefined && agent.requestCount >= hardCap) {
           if (!isHardCapAllowedTool(input.toolName, input.args)) {
             const msg = `Hard request cap (${hardCap}) reached for "${agent.name}" (${agent.requestCount} requests). All tool calls are now denied except handoff writes under temp/ and \`yield\`. Your only next action: call \`yield\` now with your progress and remaining steps.`;
@@ -1472,9 +1501,20 @@ export class TeamWatchService {
               : (input.command ?? "").trim();
 
           if (cmd) {
-            // 2a. Top-level sleep polling interception
+            // 2a. Top-level sleep polling, and foreground log following (even under `timeout`)
             const sleepSec = detectSleepPollSeconds(cmd);
-            if (sleepSec !== null && sleepSec >= watch.sleepPollMinSeconds) {
+            const isSleep = sleepSec !== null && sleepSec >= watch.sleepPollMinSeconds;
+            const isFollow =
+              !isSleep &&
+              input.args?.async !== true &&
+              !input.args?.name &&
+              detectUnboundedFollowCommand(cmd, { includeTimeoutWrapped: true }) !== null;
+            if (isSleep || isFollow) {
+              const pollKind = isSleep ? "sleep polling" : "log following";
+              const pollCmd = isSleep ? "sleep" : "tail -f";
+              const pollDetail = isSleep
+                ? `\`sleep ${sleepSec}\` >= ${watch.sleepPollMinSeconds}s`
+                : "`tail -f`";
               tracker.sleepPollCount += 1;
               const attempt = this.bumpRuleBlockCount(tracker, "sleepPoll");
               const repeated = attempt >= 2;
@@ -1490,10 +1530,10 @@ export class TeamWatchService {
                 );
               }
               const baseMsg = repeated
-                ? `Repeated sleep polling (attempt #${attempt}, \`sleep ${sleepSec}\` >= ${watch.sleepPollMinSeconds}s) in agent "${agent.name}".`
-                : `Blocked sleep polling (\`sleep ${sleepSec}\` >= ${watch.sleepPollMinSeconds}s) in agent "${agent.name}".`;
+                ? `Repeated ${pollKind} (attempt #${attempt}, ${pollDetail}) in agent "${agent.name}".`
+                : `Blocked ${pollKind} (${pollDetail}) in agent "${agent.name}".`;
               const msg = forcedStop
-                ? `${baseMsg} — force-stopped the member's turn after ${attempt} blocked sleep attempts; a delivery turn was queued.`
+                ? `${baseMsg} — force-stopped the member's turn after ${attempt} blocked ${pollCmd} attempts; a delivery turn was queued.`
                 : baseMsg;
               this.emitAlert({
                 agentId: agent.id,
@@ -1505,15 +1545,15 @@ export class TeamWatchService {
                 enforced: enforce,
                 message: msg,
                 suggestion: forcedStop
-                  ? "Turn aborted on purpose: the member must `yield` its progress instead of retrying `sleep`."
+                  ? `Turn aborted on purpose: the member must \`yield\` its progress instead of retrying \`${pollCmd}\`.`
                   : escalated
-                    ? "Stop retrying `sleep`: run the command in the foreground with a larger `timeout`, or use a `ready` probe; if still blocked, call `yield` with the blocker."
+                    ? "Stop polling: run the command in the foreground with a larger `timeout`, or use a `ready` probe; if still blocked, call `yield` with the blocker."
                     : "Run the command in the foreground with a larger `timeout`, or use background bash `notify` regex / `ready` probe instead of sleep polling.",
               });
               if (enforce) {
                 const firstLine = repeated
-                  ? `${CORRECTION_PREFIX} Repeated sleep polling (attempt #${attempt}, \`sleep ${sleepSec}\` >= ${watch.sleepPollMinSeconds}s) in agent "${agent.name}": use bash \`timeout\`, \`notify\`, or a \`ready\` probe now — retrying \`sleep\` keeps getting blocked.`
-                  : `${CORRECTION_PREFIX} Use bash with a larger \`timeout\` (max 600s) or a \`notify\`/\`ready\` probe instead of \`sleep\`. Blocked sleep polling (\`sleep ${sleepSec}\` >= ${watch.sleepPollMinSeconds}s) in agent "${agent.name}".`;
+                  ? `${CORRECTION_PREFIX} Repeated ${pollKind} (attempt #${attempt}, ${pollDetail}) in agent "${agent.name}": use bash \`timeout\`, \`notify\`, or a \`ready\` probe now — retrying \`${pollCmd}\` keeps getting blocked.`
+                  : `${CORRECTION_PREFIX} Use bash with a larger \`timeout\` (max 600s) or a \`notify\`/\`ready\` probe instead of \`${pollCmd}\`. Blocked ${pollKind} (${pollDetail}) in agent "${agent.name}".`;
                 const detailLines: string[] = [];
                 if (!repeated) {
                   detailLines.push(
@@ -1525,11 +1565,11 @@ export class TeamWatchService {
                 }
                 if (forcedStop) {
                   detailLines.push(
-                    "STOP: your turn was force-stopped after repeated blocked `sleep` calls; call `yield` now with your progress and blocker.",
+                    `STOP: your turn was force-stopped after repeated blocked \`${pollCmd}\` calls; call \`yield\` now with your progress and blocker.`,
                   );
                 } else if (escalated) {
                   detailLines.push(
-                    "STOP: do not run `sleep` again; if still blocked, call `yield` with the blocker.",
+                    `STOP: do not run \`${pollCmd}\` again; if still blocked, call \`yield\` with the blocker.`,
                   );
                 }
                 return {
