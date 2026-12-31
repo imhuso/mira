@@ -56,6 +56,9 @@ import {
   type EventCompressionProgress,
   type EventLog,
   type EventQuery,
+  type ExternalSqliteQueryFn,
+  type ExternalSqliteReader,
+  type ExternalSqliteRow,
   type InboxInsertInput,
   type InboxKind,
   type InboxRecord,
@@ -4795,6 +4798,7 @@ export class SqliteStore implements Store {
   readonly devices: DeviceStore;
   readonly secretary: SecretaryStore;
   readonly usage: UsageStore;
+  readonly externalSqlite: ExternalSqliteReader = createExternalSqliteReader();
   readonly filename: string;
   private readonly db: LowLevelDatabase;
   private readonly eventLog: SqliteEventLog;
@@ -7224,6 +7228,63 @@ function ensureExternalFtsTable(
     }
     return false;
   }
+}
+
+export function createExternalSqliteReader(): ExternalSqliteReader {
+  return {
+    query<T>(dbPath: string, fn: (query: ExternalSqliteQueryFn) => T): T {
+      const req = createRequire(import.meta.url);
+      if ("Bun" in globalThis) {
+        const bunSqlite = req("bun:sqlite") as {
+          Database: new (
+            filename: string,
+            opts?: { readonly?: boolean },
+          ) => {
+            prepare(sql: string): {
+              all(...params: unknown[]): ExternalSqliteRow[];
+              finalize?(): void;
+            };
+            close(): void;
+          };
+        };
+        const db = new bunSqlite.Database(dbPath, { readonly: true });
+        try {
+          return fn((sql, params = []) => {
+            const stmt = db.prepare(sql);
+            try {
+              return stmt.all(...params);
+            } finally {
+              try {
+                stmt.finalize?.();
+              } catch {
+                // ignore already-finalized statement
+              }
+            }
+          });
+        } finally {
+          db.close();
+        }
+      }
+
+      const nodeSqlite = req("node:sqlite") as {
+        DatabaseSync: new (
+          filename: string,
+          opts?: { readOnly?: boolean },
+        ) => {
+          prepare(sql: string): {
+            all(...params: unknown[]): ExternalSqliteRow[];
+          };
+          close(): void;
+        };
+      };
+      const db = new nodeSqlite.DatabaseSync(dbPath, { readOnly: true });
+      try {
+        return fn((sql, params = []) => db.prepare(sql).all(...params));
+      } finally {
+        db.close();
+      }
+    },
+  };
 }
 
 export function createSqliteStore(options?: SqliteStoreOptions): SqliteStore {
