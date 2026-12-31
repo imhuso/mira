@@ -503,7 +503,7 @@ export function matchesIssueFilter(
 }
 
 const REPO_SLUG_RE = /^[^/\s#:]+\/[^/\s#]+$/;
-const REPO_SCOPED_ISSUE_KEY_RE = /^[^/\s#:]+\/[^/\s#]+#(\d+)\s*$/;
+const REPO_SCOPED_ISSUE_KEY_RE = /^[^/\s#:]+(?:\/[^/\s#:]+)+#(\d+)\s*$/;
 
 /**
  * Returns true if a session source binding object represents an issue source
@@ -571,6 +571,24 @@ export function isIssueSessionMetadata(
   ) {
     return true;
   }
+  if (typeof metadata.issueKey === "string" && metadata.issueKey.trim().length > 0) {
+    return true;
+  }
+  if (
+    Array.isArray(metadata.issueKeys) &&
+    metadata.issueKeys.some((k) => typeof k === "string" && k.trim().length > 0)
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(metadata.issueNumbers) &&
+    metadata.issueNumbers.some((n) => {
+      const num = Number(n);
+      return Number.isInteger(num) && num > 0;
+    })
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -626,6 +644,22 @@ export function extractSessionIssueSignals(
     }
     const dedupeKey = `${providerId ?? ""}:${cleanKey}`;
     if (seenRefKeys.has(dedupeKey)) return;
+    if (providerId) {
+      const bareIdx = refs.findIndex(
+        (existing) => !existing.providerId && existing.key === cleanKey,
+      );
+      if (bareIdx >= 0) {
+        refs[bareIdx] = {
+          providerId,
+          key: cleanKey,
+          ...(resolvedNum !== undefined ? { number: resolvedNum } : {}),
+        };
+        seenRefKeys.add(dedupeKey);
+        return;
+      }
+    } else if (refs.some((existing) => existing.key === cleanKey)) {
+      return;
+    }
     seenRefKeys.add(dedupeKey);
     refs.push({
       ...(providerId ? { providerId } : {}),
@@ -671,25 +705,45 @@ export function extractSessionIssueSignals(
   for (const src of rawSources) {
     if (!isIssueSourceRecord(src)) continue;
     const rec = src as Record<string, unknown>;
+    const hasIssueKind =
+      typeof rec.kind === "string" &&
+      (rec.kind === ISSUE_SOURCE_KIND || rec.kind.endsWith("-issue"));
     let addedFromSource = false;
-    for (const rawRef of [rec.itemId, rec.issueId, rec.issueKey, rec.issueKeys]) {
+    const pushSourceRef = (raw: string, isItemId: boolean) => {
+      const trimmed = raw.trim();
+      if (!trimmed) return;
+      if (
+        isItemId &&
+        !hasIssueKind &&
+        parseIssueId(trimmed) === undefined &&
+        trailingIssueNumber(trimmed) === undefined
+      ) {
+        return;
+      }
+      pushIssueKey(trimmed);
+      addedFromSource = true;
+    };
+    for (const [field, rawRef] of [
+      ["itemId", rec.itemId],
+      ["issueId", rec.issueId],
+      ["issueKey", rec.issueKey],
+      ["issueKeys", rec.issueKeys],
+    ] as const) {
       if (Array.isArray(rawRef)) {
         for (const item of rawRef) {
-          if (typeof item === "string" && item.trim()) {
-            pushIssueKey(item);
-            addedFromSource = true;
+          if (typeof item === "string") {
+            pushSourceRef(item, field === "itemId");
           }
         }
-      } else if (typeof rawRef === "string" && rawRef.trim()) {
-        pushIssueKey(rawRef);
-        addedFromSource = true;
+      } else if (typeof rawRef === "string") {
+        pushSourceRef(rawRef, field === "itemId");
       }
     }
     if (rec.number !== undefined) {
       const n = Number(rec.number);
       if (Number.isInteger(n) && n > 0) {
         pushNum(n);
-        if (!addedFromSource) {
+        if (!addedFromSource && !refs.some((r) => r.number === n)) {
           const repoSlug =
             typeof rec.repo === "string" && REPO_SLUG_RE.test(rec.repo.trim())
               ? rec.repo.trim()

@@ -30,6 +30,9 @@ describe("issue-api session metadata helpers", () => {
     expect(isIssueSessionMetadata({ issueProviderId: "local" })).toBe(true);
     expect(isIssueSessionMetadata({ issueId: "github:acme/demo#7" })).toBe(true);
     expect(isIssueSessionMetadata({ issueIds: ["local:3"] })).toBe(true);
+    expect(isIssueSessionMetadata({ issueKey: "acme/demo#7" })).toBe(true);
+    expect(isIssueSessionMetadata({ issueNumbers: [7] })).toBe(true);
+    expect(isIssueSessionMetadata({ issueNumbers: [] })).toBe(false);
     expect(isIssueSessionMetadata({ source: { kind: "github-issue", number: 7 } })).toBe(true);
     expect(isIssueSessionMetadata({ source: { pluginId: "github-issues", number: 7 } })).toBe(
       true,
@@ -127,6 +130,33 @@ describe("issue-api session metadata helpers", () => {
       refs: [{ providerId: "github", key: "acme/demo#33", number: 33 }],
       issueNumbers: [33],
     });
+
+    const upgraded = extractSessionIssueSignals({
+      issueKey: "acme/demo#44",
+      source: {
+        pluginId: "issue-board",
+        pageId: "issue.board",
+        itemId: "github:acme/demo#44",
+        kind: "issue",
+      },
+    });
+    expect(upgraded).toEqual({
+      refs: [{ providerId: "github", key: "acme/demo#44", number: 44 }],
+      issueNumbers: [44],
+    });
+
+    const autoStart = extractSessionIssueSignals({
+      source: {
+        pluginId: "github-issues",
+        pageId: "github.issues",
+        itemId: "auto",
+        kind: "github-auto-start",
+      },
+    });
+    expect(autoStart).toEqual({
+      refs: [],
+      issueNumbers: [],
+    });
   });
 
   it("extracts repo-scoped owner/repo#N issue numbers while excluding other providers", () => {
@@ -141,6 +171,12 @@ describe("issue-api session metadata helpers", () => {
         issueKey: "acme/demo#43",
       }),
     ).toEqual([43]);
+    expect(
+      extractRepoIssueNumbersFromMetadata({
+        issueId: "gitlab:group/sub/repo#55",
+        issueKey: "group/sub/repo#55",
+      }),
+    ).toEqual([55]);
     expect(
       extractRepoIssueNumbersFromMetadata({
         issueId: "local:12",
