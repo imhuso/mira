@@ -1218,7 +1218,13 @@ export class ProfileManager {
       if (!snapData) {
         throw new Error(`Snapshot "${snap.id}" not found for source profile "${src.name}".`);
       }
-      await this.applySnapshotToProfile(meta, snapData, { projectCwd: input.projectCwd });
+      try {
+        await this.applySnapshotToProfile(meta, snapData, { projectCwd: input.projectCwd });
+      } catch (err) {
+        // Do not leave a half-copied profile that also blocks its name.
+        await this.deleteProfile(meta.id, input.projectCwd).catch(() => {});
+        throw err;
+      }
     }
 
     this.options.onProfilesChanged?.();
@@ -3315,19 +3321,18 @@ export class ProfileManager {
         });
       }
 
-      // Restore per-origin localStorage by briefly visiting or clearing+setting via Storage/Page
-      for (const orig of snap.origins) {
-        if (!/^https?:\/\//i.test(orig.origin)) continue;
+      const origins = snap.origins.filter((o) => /^https?:\/\//i.test(o.origin));
+      const failed = await this.writeLocalStorage(ctx, origins);
+      for (const orig of origins) {
+        if (failed.includes(orig.origin)) continue;
         this.recordOriginStorageCache(meta.id, orig);
-        try {
-          await ctx.connection.send("Storage.clearDataForOrigin", {
-            ...ctxParams,
-            origin: orig.origin,
-            storageTypes: "local_storage",
-          });
-        } catch {
-          // ignore
-        }
+        // Data still waiting to be carried over is older than the snapshot.
+        this.markMigrationOriginApplied(meta.id, orig.origin);
+      }
+      if (failed.length > 0) {
+        throw new Error(
+          `Restored cookies, but not the localStorage of: ${failed.join(", ")}. Try the restore again.`,
+        );
       }
       if (ctx.host === "embedded") {
         this.clearSignInRequired(meta.id);
@@ -3335,6 +3340,76 @@ export class ProfileManager {
     } finally {
       await ctx.release();
     }
+  }
+
+  /**
+   * Replaces the localStorage of each origin and returns the origins that failed.
+   * localStorage can only be written from a page of that origin, so a temporary page
+   * opens each one with an empty document served here. Nothing is requested from the site.
+   */
+  private async writeLocalStorage(
+    ctx: AcquiredBrowserContext,
+    origins: readonly StoredOriginStorage[],
+  ): Promise<string[]> {
+    if (origins.length === 0) return [];
+    const conn = ctx.connection;
+    const failed: string[] = [];
+    const targetId = await createPageTarget(conn, {
+      headed: ctx.headed,
+      ...(ctx.browserContextId ? { browserContextId: ctx.browserContextId } : {}),
+    });
+    let unsubscribe: (() => void) | undefined;
+    try {
+      const { sessionId } = await conn.send<{ sessionId: string }>("Target.attachToTarget", {
+        targetId,
+        flatten: true,
+      });
+      unsubscribe = conn.onEvent((ev) => {
+        if (ev.sessionId !== sessionId || ev.method !== "Fetch.requestPaused") return;
+        void conn
+          .send(
+            "Fetch.fulfillRequest",
+            {
+              requestId: ev.params?.requestId,
+              responseCode: 200,
+              responseHeaders: [{ name: "Content-Type", value: "text/html" }],
+              body: "",
+            },
+            { sessionId },
+          )
+          .catch(() => {});
+      });
+      await conn.send("Network.enable", {}, { sessionId });
+      await conn.send("Network.setBypassServiceWorker", { bypass: true }, { sessionId });
+      await conn.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] }, { sessionId });
+      for (const { origin, localStorage } of origins) {
+        try {
+          await conn.send("Page.navigate", { url: `${origin}/` }, { sessionId, timeoutMs: 5_000 });
+          const res = await conn.send<{ result?: { value?: boolean } }>(
+            "Runtime.evaluate",
+            {
+              expression: `(() => {
+                if (location.origin !== ${JSON.stringify(origin)}) return false;
+                localStorage.clear();
+                for (const [k, v] of Object.entries(${JSON.stringify(localStorage)})) {
+                  localStorage.setItem(k, v);
+                }
+                return true;
+              })()`,
+              returnByValue: true,
+            },
+            { sessionId, timeoutMs: 5_000 },
+          );
+          if (res.result?.value !== true) failed.push(origin);
+        } catch {
+          failed.push(origin);
+        }
+      }
+    } finally {
+      unsubscribe?.();
+      await conn.send("Target.closeTarget", { targetId }).catch(() => {});
+    }
+    return failed;
   }
 
   notifyViewerCountChanged(profileId: string | undefined): void {

@@ -1288,6 +1288,8 @@ describe("Embedded persistent browser profiles", () => {
     const domStorageTargets: string[] = [];
     let domStorageEnabledOn: string[] = [];
     let lastAttachBySession = new Map<string, string>();
+    const storageWrites: string[] = [];
+    let failStorageWrites = false;
 
     const host = await attachFakeHost(svc, {
       capabilities: { nativeView: true, persistentContexts: true },
@@ -1330,6 +1332,11 @@ describe("Embedded persistent browser profiles", () => {
         if (method === "Runtime.evaluate") {
           const lastCmd = host.commands.at(-1);
           const tid = lastCmd?.sessionId ? lastAttachBySession.get(lastCmd.sessionId) : undefined;
+          const expression = String(params.expression ?? "");
+          if (expression.includes("localStorage.setItem")) {
+            storageWrites.push(expression);
+            return { result: { value: !failStorageWrites } };
+          }
           if (tid === "tgt-beta") {
             return {
               result: {
@@ -1439,6 +1446,24 @@ describe("Embedded persistent browser profiles", () => {
     expect(cloneCache).toContain("ALPHA_TOKEN");
     expect(cloneCache).not.toContain("BETA_ONLY_SECRET");
     expect(cloneCache).not.toContain("UNSCOPED_SECRET");
+    const written = storageWrites.join("\n");
+    expect(written).toContain("ALPHA_TOKEN");
+    expect(written).not.toContain("BETA_ONLY_SECRET");
+    expect(written).not.toContain("UNSCOPED_SECRET");
+
+    // 4. A copy that cannot write localStorage reports it and leaves no profile behind
+    failStorageWrites = true;
+    await expect(
+      svc.createProfile({
+        name: "iso-broken",
+        scope: "project",
+        projectCwd: projectDir,
+        fromProfile: "iso-alpha",
+      }),
+    ).rejects.toThrow(/localStorage of: https:\/\/alpha\.example\.com/);
+    expect(
+      svc.listProfiles({ projectCwd: projectDir }).some((p) => p.name === "iso-broken"),
+    ).toBe(false);
 
     await svc.closeTab(alphaTab.tab.id);
     await svc.closeTab(betaTab.tab.id);
