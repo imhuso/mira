@@ -31,6 +31,7 @@ import {
 } from "../../lib/inbox-report-format.ts";
 import { formatAgentTermination } from "../../lib/agent-reasons.ts";
 import { resolveItemNotice } from "../../lib/inbox-notice.ts";
+import { resolveJobReport } from "../../lib/job-report.ts";
 import type { ReportTruncation } from "../../lib/report-fields.ts";
 import { useAgentHubStore } from "../../store/agent-hub-store.ts";
 import type { InboxDeliveryItemMeta, InboxDeliveryMeta } from "../../store/session/types.ts";
@@ -168,6 +169,10 @@ function formatReportStatus(
   switch (status) {
     case "notice":
       return t("stream.inboxReport.statusNotice");
+    case "accepted":
+      return t("stream.inboxReport.statusAccepted");
+    case "rejected":
+      return t("stream.inboxReport.statusRejected");
     case "reported_early":
       return t("agentHub.status.reportedEarly");
     case "stalled":
@@ -253,12 +258,17 @@ function SecondaryReportList({
           const preview = extractReportPreview(sub, "", t, roleLabels, i18n.language);
           const notice = resolveItemNotice(sub, { t, language: i18n.language, roleLabels });
           const parsed = parseReportItemBody(sub, sub.body ?? sub.summary ?? "", t, i18n.language);
+          const job = resolveJobReport(sub, t);
           const truncation = itemTruncation(sub);
-          const previewShowsAll = notice
-            ? notice.details.length === 0 && !notice.termination && !notice.title
-            : parsed.kind === "structured"
-              ? parsed.fields.length === 0 && !parsed.extraMarkdown && parsed.primaryText === preview
-              : parsed.content === preview;
+          const previewShowsAll = job
+            ? false
+            : notice
+              ? notice.details.length === 0 && !notice.termination && !notice.title
+              : parsed.kind === "structured"
+                ? parsed.fields.length === 0 &&
+                  !parsed.extraMarkdown &&
+                  parsed.primaryText === preview
+                : parsed.content === preview;
           const isOpen = expandedSubId === sub.id;
 
           return (
@@ -305,6 +315,7 @@ function SecondaryReportList({
                     className="mt-1.5 pl-6"
                     parsed={parsed}
                     notice={notice}
+                    job={job}
                     raw={rawItemText(sub)}
                     footerOnly={previewShowsAll}
                     truncation={truncation}
@@ -464,7 +475,7 @@ export const InboxReportCard = memo(function InboxReportCard({
             <span className="font-medium tracking-[-0.01em] text-[var(--fg)]">
               {t("stream.inboxReport.mergedTitle", { count: mergedCount })}
             </span>
-            {grouped.length < items.length && grouped.length > 1 && (
+            {headerKind === "agent.result" && grouped.length < items.length && grouped.length > 1 && (
               <span className="text-[11.5px] text-[var(--fg-subtle)] tabular-nums">
                 ·{" "}
                 {t("stream.inboxReport.memberCount", { count: grouped.length })}
@@ -540,8 +551,10 @@ export const InboxReportCard = memo(function InboxReportCard({
                   (item.kind.startsWith("agent.") ? item.sourceId : undefined);
                 const liveAgent = targetAgentId ? agentById[targetAgentId] : undefined;
                 const rowNotice = resolveItemNotice(item, { t, language: i18n.language, roleLabels });
+                const rowJob = resolveJobReport(item, t);
                 const displayName =
                   rowNotice?.title ??
+                  rowJob?.title ??
                   cleanReportDisplayName(
                     item.title,
                     item.name ?? liveAgent?.name ?? rowNotice?.notice.agents[0]?.name,
@@ -576,7 +589,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                         (liveAgent?.status === status ? liveAgent?.termination : undefined),
                     })
                   : undefined;
-                const failureReason = isFailureRow
+                const failureReason = isFailureRow && !rowJob
                   ? terminationText ?? formatAgentReason(t, {
                       reasonCode: item.reasonCode ?? liveAgent?.reasonCode,
                       reasonParams: item.reasonParams ?? liveAgent?.reasonParams,
@@ -810,6 +823,7 @@ export const InboxReportCard = memo(function InboxReportCard({
                           className="border-t border-[var(--border)] py-2 pr-3 pl-9"
                           parsed={parseReportItemBody(item, itemBodyText, t, i18n.language)}
                           notice={rowNotice}
+                          job={rowJob}
                           raw={rawItemText(item)}
                           models={[item.model, liveAgent?.servedModel, liveAgent?.model]}
                           roleLabel={roleLabel}
@@ -860,8 +874,10 @@ export const InboxReportCard = memo(function InboxReportCard({
   const fallbackEnvelope = primary?.body ? undefined : stripDeliveryEnvelope(text);
   const rawBody = primary?.body ?? fallbackEnvelope?.body ?? text;
   const primaryNotice = resolveItemNotice(primary, { t, language: i18n.language, roleLabels });
+  const primaryJob = resolveJobReport(primary, t);
   const displayName = primary
     ? (primaryNotice?.title ??
+      primaryJob?.title ??
       cleanReportDisplayName(
         primary.title,
         primary.name ?? liveAgent?.name ?? primaryNotice?.notice.agents[0]?.name,
@@ -901,7 +917,7 @@ export const InboxReportCard = memo(function InboxReportCard({
           (liveAgent?.status === status ? liveAgent?.termination : undefined),
       })
     : undefined;
-  const failureReason = isFailureCard
+  const failureReason = isFailureCard && !primaryJob
     ? terminationText ?? formatAgentReason(t, {
         reasonCode: primary?.reasonCode ?? liveAgent?.reasonCode,
         reasonParams: primary?.reasonParams ?? liveAgent?.reasonParams,
@@ -1093,6 +1109,7 @@ export const InboxReportCard = memo(function InboxReportCard({
             className="border-t border-[var(--border)] py-2 pr-3 pl-9"
             parsed={parseReportItemBody(primary, rawBody, t, i18n.language)}
             notice={primaryNotice}
+            job={primaryJob}
             raw={rawEnvelopeText(text, primary)}
             models={[primary?.model, liveAgent?.servedModel, liveAgent?.model]}
             roleLabel={roleLabel}

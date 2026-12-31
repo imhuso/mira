@@ -190,6 +190,7 @@ import {
   type SystemNoticeKind,
   type SessionService,
   type SessionSummary,
+  type SessionInboxNotice,
 } from "./session-service.ts";
 import { yieldDeliveryView } from "./yield-delivery.ts";
 import { discoverAgentsMdFiles } from "./skill-loader.ts";
@@ -11177,6 +11178,11 @@ export class AgentService {
           await this.notifyLeadAboutWorktree(rec, {
             title: `Isolated worktree kept: ${rec.name}`,
             body: `The isolated worktree of ${rec.name} (${rec.id}) at ${worktreePath} was NOT removed because its branch was renamed or new work landed in it after idle settlement.`,
+            notice: {
+              code: "worktreeKeptChanged",
+              agents: [{ id: rec.id, name: rec.name, role: rec.role }],
+              params: { path: worktreePath },
+            },
           });
         }
         return;
@@ -11190,6 +11196,11 @@ export class AgentService {
         body: `The isolated worktree of ${rec.name} (${rec.id}) was NOT removed because other running agents still work inside it: ${users
           .map((u) => `${u.name} (${u.id})`)
           .join(", ")}.\nPath: ${worktreePath}\nRemove it manually once they finish (\`git worktree remove\`).`,
+        notice: {
+          code: "worktreeKeptInUse",
+          agents: [{ id: rec.id, name: rec.name, role: rec.role }],
+          params: { path: worktreePath, users: users.map((u) => u.name) },
+        },
       });
       return;
     }
@@ -11202,6 +11213,11 @@ export class AgentService {
       await this.notifyLeadAboutWorktree(rec, {
         title: `Isolated worktree removed: ${rec.name}`,
         body: `The isolated worktree of ${rec.name} (${rec.id}) at ${worktreePath} had unsaved changes. They were saved to ${patchPath} before removal (restore with \`git apply ${patchPath}\`). Any Issue claim pointing at this directory must be handed over again.`,
+        notice: {
+          code: "worktreeRemoved",
+          agents: [{ id: rec.id, name: rec.name, role: rec.role }],
+          params: { path: worktreePath, patchPath },
+        },
       });
     }
   }
@@ -11245,7 +11261,11 @@ export class AgentService {
 
   private async notifyLeadAboutWorktree(
     rec: AgentRecord,
-    notice: { readonly title: string; readonly body: string },
+    payload: {
+      readonly title: string;
+      readonly body: string;
+      readonly notice: SessionInboxNotice;
+    },
   ): Promise<void> {
     if (!this.inbox) return;
     await this.inbox
@@ -11253,7 +11273,7 @@ export class AgentService {
         sessionId: rec.parentSessionId,
         kind: "system.notice",
         sourceId: `worktree:${rec.id}`,
-        payload: notice,
+        payload,
       })
       .catch(() => {});
   }

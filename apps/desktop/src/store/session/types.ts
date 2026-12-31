@@ -330,6 +330,8 @@ export interface InboxDeliveryItemMeta {
   readonly modelSwitch?: import("../../lib/agent-reasons.ts").AgentModelSwitchView;
   readonly stalled?: boolean;
   readonly notice?: InboxNoticeView;
+  /** Background command behind a `job.*` item. */
+  readonly job?: { readonly command: string; readonly exitCode?: number };
 }
 
 export interface InboxDeliveryMeta {

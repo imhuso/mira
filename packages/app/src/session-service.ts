@@ -1603,9 +1603,61 @@ export interface SessionInboxNoticeParamsMap {
     readonly count?: number;
     readonly limit?: number;
   };
+  readonly browserReady: { readonly reason?: string };
+  readonly browserClosed: { readonly reason?: string };
+  readonly browserTakenOver: { readonly reason?: string };
+  readonly browserHandedBack: { readonly reason?: string };
+  readonly issueUpdated: {
+    readonly issueId: string;
+    readonly contentChanged: boolean;
+    readonly commentAuthors: readonly string[];
+  };
+  readonly contractUpdated: {
+    readonly id: string;
+    readonly version: string | number;
+    readonly previousVersion: string | number;
+  };
+  readonly decisionResolved: SessionInboxDecisionParams;
+  readonly decisionChanged: SessionInboxDecisionParams;
+  readonly decisionWithdrawn: SessionInboxDecisionParams;
+  readonly proposalAccepted: SessionInboxProposalParams;
+  readonly proposalRejected: SessionInboxProposalParams;
+  readonly worktreeKeptChanged: { readonly path: string };
+  readonly worktreeKeptInUse: { readonly path: string; readonly users: readonly string[] };
+  readonly worktreeRemoved: { readonly path: string; readonly patchPath: string };
 }
 
+export interface SessionInboxDecisionParams {
+  readonly question: string;
+  readonly choice?: string;
+  readonly previousChoice?: string;
+  readonly note?: string;
+}
+
+export interface SessionInboxProposalParams {
+  readonly proposal: string;
+  readonly summary: string;
+  readonly reason?: string;
+}
+
+type SessionInboxEventCode = Exclude<
+  keyof SessionInboxNoticeParamsMap,
+  | "contextHandoff"
+  | "agentStalled"
+  | "agentWaitingExternal"
+  | "silenceWatch"
+  | "verifierTerminated"
+  | "watchAlert"
+>;
+
 export type SessionInboxNotice =
+  | {
+      readonly [Code in SessionInboxEventCode]: {
+        readonly code: Code;
+        readonly agents: readonly SessionInboxNoticeAgent[];
+        readonly params: SessionInboxNoticeParamsMap[Code];
+      };
+    }[SessionInboxEventCode]
   | {
       readonly code: "agentsResumed" | "agentsInterrupted" | "agentsWaitingOnLead";
       readonly agents: readonly SessionInboxNoticeAgent[];
@@ -1663,6 +1715,8 @@ export interface SessionInboxDeliveryItemMeta {
   readonly continuable?: boolean;
   readonly stalled?: boolean;
   readonly notice?: SessionInboxNotice;
+  /** Background command behind a `job.*` item, so UIs need not parse `body`. */
+  readonly job?: { readonly command: string; readonly exitCode?: number };
   readonly summary?: string;
   readonly body?: string;
 }

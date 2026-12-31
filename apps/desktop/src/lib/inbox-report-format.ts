@@ -8,6 +8,7 @@ import {
   resolveItemNotice,
   stripLeadInstructions,
 } from "./inbox-notice.ts";
+import { resolveJobReport } from "./job-report.ts";
 import {
   buildStructuredReport,
   formatFieldsPreview,
@@ -241,6 +242,29 @@ export function unwrapStructuredReportBody(rawBody: string, title?: string): Par
 
 const INFORMAL_DELIVERY_LINE_RE = /^_?\(?\s*Informal delivery\b[^)\n]*\)?_?$/i;
 
+/** Teammate messages carry instructions for the lead model; people see what they mean instead. */
+function humanizeAgentMessage(
+  item: InboxDeliveryItemMeta | undefined,
+  text: string,
+  t: TFunction,
+): string {
+  if (item?.kind !== "agent.message") return text;
+  const key = "stream.inboxReport.messages";
+  const approval =
+    /^Subagent "[^"]+" \([^)]*\) requests approval for "([^"]+)"\. Decide as lead \(approve or deny\)\.$/.exec(
+      text.trim(),
+    );
+  if (approval) return t(`${key}.approvalRequest`, { action: approval[1] });
+  const content = text.replace(
+    /\n\nReply via `write agent:\/\/[^`]+` to answer and unblock this agent\.\s*$/,
+    "",
+  );
+  const peer = /^\[Intended (direct-fix )?for peer "([^"]+)" [^\n]*\]\n\n/.exec(content);
+  if (!peer) return content;
+  const note = t(`${key}.${peer[1] ? "fixForPeer" : "forPeer"}`, { name: peer[2] });
+  return `${content.slice(peer[0].length)}\n\n${note}`;
+}
+
 /** Body of an inbox item as shown to people: notice text loses its advice to the lead model. */
 export function parseReportItemBody(
   item: InboxDeliveryItemMeta | undefined,
@@ -248,7 +272,7 @@ export function parseReportItemBody(
   t: TFunction = i18n.t.bind(i18n),
   language?: string,
 ): ParsedReportBody {
-  const parsed = unwrapStructuredReportBody(rawBody, item?.title);
+  const parsed = unwrapStructuredReportBody(humanizeAgentMessage(item, rawBody, t), item?.title);
   if (item?.kind !== "system.notice" || parsed.kind !== "markdown") return parsed;
   return {
     ...parsed,
@@ -358,9 +382,11 @@ export function extractReportPreview(
 ): string {
   const notice = resolveItemNotice(item, { t, language, roleLabels });
   if (notice) return notice.line || (notice.title ?? "");
+  const job = resolveJobReport(item, t);
+  if (job) return job.preview;
 
   const rawBody = item?.body || stripDeliveryEnvelope(rawText).body || item?.summary || "";
-  const parsed = unwrapStructuredReportBody(rawBody, item?.title);
+  const parsed = unwrapStructuredReportBody(humanizeAgentMessage(item, rawBody, t), item?.title);
   const text =
     parsed.kind === "structured"
       ? parsed.primaryText || formatFieldsPreview(parsed.fields, t, roleLabels) || parsed.extraMarkdown
@@ -386,7 +412,7 @@ export function extractReportPreview(
 export type ReportStatusBucket = "completed" | "notice" | "error" | "running" | "other";
 
 export function isReportNoticeItem(item: InboxDeliveryItemMeta): boolean {
-  return item.kind === "system.notice" || item.kind === "agent.cc";
+  return item.kind === "system.notice" || item.kind === "agent.cc" || item.kind === "job.notify";
 }
 
 export function isReportItemReportedEarly(
@@ -430,6 +456,8 @@ export function resolveReportItemStatus(
   if (item.stalled === true) {
     return "stalled";
   }
+  // The status recorded with a keyword match is the job's at that moment, long outdated here.
+  if (item.kind === "job.notify") return "notice";
   if (isReportNoticeItem(item)) {
     return item.status ?? "notice";
   }
@@ -643,6 +671,7 @@ function getReportGroupKey(item: InboxDeliveryItemMeta): string {
   if (item.kind.startsWith("agent.") && item.sourceId) {
     return `agent:${item.sourceId}`;
   }
+  if (item.kind.startsWith("job.") && item.sourceId) return `job:${item.sourceId}`;
   if (item.kind === "system.notice" && item.sourceId) {
     return `source:${item.sourceId}`;
   }

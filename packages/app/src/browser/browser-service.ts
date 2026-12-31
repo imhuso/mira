@@ -42,7 +42,7 @@ import {
   SESSION_APPROVAL_USER_ALLOWED_TOPIC,
   SESSION_UPDATED_TOPIC,
 } from "../session/session-helpers.ts";
-import type { SessionService } from "../session-service.ts";
+import type { SessionInboxNotice, SessionService } from "../session-service.ts";
 import type { BashJobManager } from "../tools/bash-tool.ts";
 import {
   evaluateEnvironment,
@@ -240,7 +240,11 @@ interface BrowserInboxSink {
     readonly sessionId: string;
     readonly kind: "system.notice";
     readonly sourceId: string;
-    readonly payload: { readonly title: string; readonly body: string };
+    readonly payload: {
+      readonly title: string;
+      readonly body: string;
+      readonly notice: SessionInboxNotice;
+    };
   }): Promise<unknown>;
 }
 
@@ -2351,6 +2355,11 @@ export class BrowserService {
                 : closed
                   ? `Browser tab "${tab.id}" was closed while waiting for the user (${reason}). That step was not completed: continue without it, or report it as not done.`
                   : `The user took manual control of browser tab "${tab.id}" while it was waiting for them (${reason}). Do not act on that tab.`,
+              notice: {
+                code: resumed ? "browserReady" : closed ? "browserClosed" : "browserTakenOver",
+                agents: [],
+                params: { reason },
+              },
             },
           })
           .catch((err: unknown) => {
@@ -2398,6 +2407,7 @@ export class BrowserService {
             leadId === ownerId
               ? `The user handed browser tab "${tab.id}" back to you. The page may have changed: take a new snapshot and continue the browser task.`
               : `The user handed browser tab "${tab.id}" back to subagent "${ownerId}". If its browser task is unfinished, message that subagent to take a new snapshot and continue.`,
+          notice: { code: "browserHandedBack", agents: [], params: {} },
         },
       })
       .catch((err: unknown) => {

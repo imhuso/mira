@@ -107,6 +107,76 @@ function describeWatchAlert(params: Record<string, unknown>, { t }: NoticeFormat
   return t(`${NOTICE_KEY}.${enforced ? "watchBlocked" : "watchReminder"}`, { line });
 }
 
+/** Notices made of a title and some labelled values; values that are missing are left out. */
+function describeEvent(
+  code: string,
+  params: Record<string, unknown>,
+  { t }: NoticeFormatContext,
+): NoticeDescription {
+  const text = (key: string): string => {
+    const value = params[key];
+    if (Array.isArray(value)) {
+      return value
+        .filter((v) => typeof v === "string")
+        .join(t("agentHub.waitingList.separator"));
+    }
+    return typeof value === "string" || typeof value === "number" ? String(value) : "";
+  };
+  const rows = (...keys: readonly string[]) =>
+    keys.flatMap((key) =>
+      text(key) ? [{ label: t(`${NOTICE_KEY}.labels.${key}`), value: text(key) }] : [],
+    );
+  const describe = (
+    details: NoticeDescription["details"],
+    values: Record<string, string> = {},
+  ): NoticeDescription => ({
+    title: t(`${NOTICE_KEY}.${code}`, values),
+    line: details.map((part) => t("stream.inboxReport.labelValue", part)).join(" · "),
+    details,
+  });
+  switch (code) {
+    case "autopilot": {
+      const key = `${NOTICE_KEY}.autopilot.${text("kind")}`;
+      return {
+        ...describe(rows("issueId")),
+        title: i18n.exists(key) ? t(key) : t(`${NOTICE_KEY}.autopilot.other`),
+      };
+    }
+    case "issueUpdated":
+      return describe(
+        [
+          ...(params.contentChanged === true
+            ? [
+                {
+                  label: t(`${NOTICE_KEY}.labels.change`),
+                  value: t(`${NOTICE_KEY}.issueContentChanged`),
+                },
+              ]
+            : []),
+          ...rows("commentAuthors"),
+        ],
+        { issue: text("issueId") },
+      );
+    case "contractUpdated":
+      return describe(rows("previousVersion"), { id: text("id"), version: text("version") });
+    case "proposalAccepted":
+    case "proposalRejected":
+      return describe(rows("proposal", "summary", "reason"));
+    case "worktreeKeptChanged":
+    case "worktreeKeptInUse":
+    case "worktreeRemoved":
+      return {
+        line: t(`${NOTICE_KEY}.${code}`),
+        details: [
+          { label: t(`${NOTICE_KEY}.labels.result`), value: t(`${NOTICE_KEY}.${code}`) },
+          ...rows("users", "path", "patchPath"),
+        ],
+      };
+    default:
+      return describe(rows("reason", "question", "previousChoice", "choice", "note"));
+  }
+}
+
 /** Localized rendering of a notice; undefined for unknown codes or unusable params. */
 export function describeNotice(
   notice: InboxNoticeView,
@@ -156,6 +226,22 @@ export function describeNotice(
         line: describeWatchAlert(params, ctx),
         details: [],
       };
+    case "autopilot":
+    case "browserReady":
+    case "browserClosed":
+    case "browserTakenOver":
+    case "browserHandedBack":
+    case "issueUpdated":
+    case "contractUpdated":
+    case "decisionResolved":
+    case "decisionChanged":
+    case "decisionWithdrawn":
+    case "proposalAccepted":
+    case "proposalRejected":
+    case "worktreeKeptChanged":
+    case "worktreeKeptInUse":
+    case "worktreeRemoved":
+      return describeEvent(notice.code, params, ctx);
     default:
       return undefined;
   }
@@ -239,6 +325,14 @@ function parseWatchSource(item: InboxDeliveryItemMeta): InboxNoticeView | undefi
   };
 }
 
+/** Autopilot events sent to the secretary: `Autopilot: <kind>` with `key=value` text for the model. */
+function parseAutopilotEvent(item: InboxDeliveryItemMeta): InboxNoticeView | undefined {
+  const kind = /^Autopilot: ([a-z_]+)$/.exec(item.title)?.[1];
+  if (!kind || !item.sourceId.startsWith("autopilot:")) return undefined;
+  const issueId = /\bissueId=(\S+)/.exec(item.body ?? "")?.[1];
+  return { code: "autopilot", agents: [], params: { kind, ...(issueId ? { issueId } : {}) } };
+}
+
 export interface ResolvedNotice extends NoticeDescription {
   readonly notice: InboxNoticeView;
   /** Who ended the teammate and why, for a terminated verifier. */
@@ -250,9 +344,12 @@ export function resolveItemNotice(
   item: InboxDeliveryItemMeta | undefined,
   ctx: NoticeFormatContext,
 ): ResolvedNotice | undefined {
-  if (item?.kind !== "system.notice") return undefined;
+  if (!item) return undefined;
+  const autopilot = parseAutopilotEvent(item);
+  if (item.kind !== "system.notice" && !item.notice && !autopilot) return undefined;
   const candidates = [
     item.notice,
+    autopilot,
     parseLegacyNoticePayload(item),
     parseLegacyNoticeText(stripLeadInstructions(item.body ?? "")),
     parseWatchSource(item),

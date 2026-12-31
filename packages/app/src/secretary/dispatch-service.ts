@@ -37,7 +37,7 @@ import { parseModelRefString } from "../model-service.ts";
 import type { NotificationService } from "../notification-service.ts";
 import type { SessionInboxService } from "../session-inbox.ts";
 import { parseSessionLaunchOptions } from "../session-launch-options.ts";
-import type { SessionService, SessionSummary } from "../session-service.ts";
+import type { SessionInboxNotice, SessionService, SessionSummary } from "../session-service.ts";
 import type { PendingAskView } from "../tools/ask-tool.ts";
 import { InMemorySecretaryStore } from "./memory-store-fallback.ts";
 import {
@@ -2549,6 +2549,15 @@ export class DispatchService {
               ? `用户已确认提案：${proposal.title}`
               : `用户已拒绝提案：${proposal.title}`,
           status: decision,
+          notice: {
+            code: decision === "accepted" ? "proposalAccepted" : "proposalRejected",
+            agents: [],
+            params: {
+              proposal: proposal.title,
+              summary: proposal.summary,
+              ...(typeof result.reason === "string" ? { reason: result.reason } : {}),
+            },
+          } satisfies SessionInboxNotice,
           body: bodyLines.join("\n"),
           ...(sessionId ? { refUrl: `mira://session/${sessionId}` } : {}),
         },

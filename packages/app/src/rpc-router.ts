@@ -433,6 +433,7 @@ export class CoreRpcRouter {
             status: job.status,
             command: job.command,
             exitCode: job.exitCode,
+            ...(job.endedAt !== undefined ? { durationMs: job.endedAt - job.startedAt } : {}),
             body,
             refUrl: `proc://${job.id}`,
           },

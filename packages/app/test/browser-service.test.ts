@@ -1034,7 +1034,7 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     await expect.poll(() => notices.length).toBe(1);
     expect(notices[0]).toMatchObject({
       sessionId: "child",
-      payload: { title: "Browser ready to continue" },
+      payload: { title: "Browser ready to continue", notice: { code: "browserReady" } },
     });
 
     await pause();
