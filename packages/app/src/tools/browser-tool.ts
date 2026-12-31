@@ -10,10 +10,14 @@ import {
   BROWSER_SERVICE_NAME,
   BrowserService,
   BrowserWaitingForUserError,
-  formatPageSnapshotForAgent,
   resolvePreferredBrowserBinary,
   scrubSensitiveUrl,
 } from "../browser/index.ts";
+import {
+  renderMatchingElements,
+  renderPageUpdate,
+  type PageView,
+} from "../browser/snapshot-view.ts";
 import type { MiraConfigStore } from "../mira-config.ts";
 import { htmlToReadableText } from "./read-tool.ts";
 import { refuseUntrustedTool } from "./untrusted-tools.ts";
@@ -21,6 +25,8 @@ import { refuseUntrustedTool } from "./untrusted-tools.ts";
 export const CORE_BROWSER_TOOL_PROVIDER_ID = "mira.core.browser";
 export const CORE_WEB_FETCH_TOOL_PROVIDER_ID = "mira.core.web-fetch";
 const FETCH_TIMEOUT_MS = 15_000;
+/** Session and tab pairs whose last view is remembered; older ones get a full view again. */
+const MAX_PAGE_VIEWS = 200;
 
 export function findLocalChromiumBinary(): string | undefined {
   return resolvePreferredBrowserBinary().binary;
@@ -79,7 +85,7 @@ export const WEB_FETCH_TOOL_DEFINITION: ToolDefinition = {
 export const BROWSER_TOOL_DEFINITION: ToolDefinition = {
   name: "browser",
   description:
-    "Drive a real, visible Chromium tab via native CDP (`open`, `snapshot` -> `@e1` refs, `click`, `dblclick`, `hover`, `fill`, `type`, `press`, `select`, `scroll`, `scroll_until`, `wait`, `resize`, `upload`, `screenshot`, `diagnostics`, `dialog`, `pause_for_human`). Only for real page interaction: front-end UI verification, click/form flows, signed-in pages, screenshot evidence, console/network debugging, or when the user asks to use the browser. Do NOT use it for research or reading articles/docs — use `web_search` + `web_fetch` instead. External sites use the project's saved profile and sign-in state by default. For E2E or acceptance tests, run the project's own E2E setup when it has one (scripts, fixtures, test accounts) instead of clicking through the flow here.",
+    "Drive a real, visible Chromium tab via native CDP (`open`, `snapshot` -> `@e1` refs, `click`, `dblclick`, `hover`, `fill`, `type`, `press`, `select`, `scroll`, `scroll_until`, `wait`, `resize`, `upload`, `screenshot`, `diagnostics`, `dialog`, `pause_for_human`). `open` and `snapshot` return the whole page; other actions return only what changed since your last view of that tab (the whole page after navigation or a large change). Long lists are shortened: `snapshot` with `text` returns the matching elements. Prefer delegating long browser flows to the `browser` role. Only for real page interaction: front-end UI verification, click/form flows, signed-in pages, screenshot evidence, console/network debugging, or when the user asks to use the browser. Do NOT use it for research or reading articles/docs — use `web_search` + `web_fetch` instead. External sites use the project's saved profile and sign-in state by default. For E2E or acceptance tests, run the project's own E2E setup when it has one (scripts, fixtures, test accounts) instead of clicking through the flow here.",
   inputSchema: {
     type: "object",
     properties: {
@@ -140,7 +146,8 @@ export const BROWSER_TOOL_DEFINITION: ToolDefinition = {
       },
       text: {
         type: "string",
-        description: "Text to match for `wait` / `scroll_until` (also accepted as alias of `value` for `fill`/`type`).",
+        description:
+          "Text to match for `wait` / `scroll_until`; filters elements for `snapshot` (also an alias of `value` for `fill`/`type`).",
       },
       role: { type: "string" },
       selector: { type: "string" },
@@ -405,6 +412,8 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Pro
 
 export class BrowserToolManager {
   private standaloneService: BrowserService | null = null;
+  /** What each session last received of each tab, oldest first. */
+  private readonly pageViews = new Map<string, PageView>();
 
   constructor(private readonly serviceGetter?: () => BrowserService | undefined) {}
 
@@ -421,6 +430,15 @@ export class BrowserToolManager {
       this.standaloneService = new BrowserService({ kernel: dummyKernel });
     }
     return this.standaloneService;
+  }
+
+  private rememberView(key: string | undefined, view: PageView): void {
+    if (!key) return;
+    this.pageViews.delete(key);
+    this.pageViews.set(key, view);
+    if (this.pageViews.size > MAX_PAGE_VIEWS) {
+      this.pageViews.delete(this.pageViews.keys().next().value!);
+    }
   }
 
   async execute(
@@ -499,11 +517,13 @@ export class BrowserToolManager {
           }
           throw err;
         });
+        const first = renderPageUpdate(opened.snapshot, undefined, maxChars);
+        this.rememberView(sessionId && `${sessionId}\u0000${opened.tab.id}`, first.view);
         return {
           content: [
             {
               type: "text",
-              text: `[tab: ${opened.tab.id} | profile: ${opened.tab.profileName} (${opened.tab.contextKind})]\n${formatPageSnapshotForAgent(opened.snapshot, maxChars)}`,
+              text: `[tab: ${opened.tab.id} | profile: ${opened.tab.profileName} (${opened.tab.contextKind})]\n${first.text}`,
             },
           ],
         };
@@ -632,14 +652,26 @@ export class BrowserToolManager {
         const opened = res.openedTabIds
           ? `\n\n[The page opened ${res.openedTabIds.join(", ")}; snapshot that tab to continue there.]`
           : "";
-        return {
-          content: [
-            {
-              type: "text",
-              text: `${prefix}${formatPageSnapshotForAgent(res.snapshot, maxChars)}${opened}`,
-            },
-          ],
-        };
+        const filter = normalizedAction === "snapshot" ? args.text : undefined;
+        let body: string;
+        if (typeof filter === "string" && filter.trim()) {
+          // A partial answer: what the session knows of the page stays as it was.
+          body = renderMatchingElements(res.snapshot, filter.trim());
+        } else {
+          const key = sessionId && `${sessionId}\u0000${res.tab.id}`;
+          const full =
+            res.resumedFromHuman ||
+            ["snapshot", "back", "forward", "reload"].includes(normalizedAction);
+          const update = renderPageUpdate(
+            res.snapshot,
+            key ? this.pageViews.get(key) : undefined,
+            maxChars,
+            full,
+          );
+          body = update.text;
+          this.rememberView(key, update.view);
+        }
+        return { content: [{ type: "text", text: `${prefix}${body}${opened}` }] };
       }
 
       return { content: [{ type: "text", text: "OK" }] };

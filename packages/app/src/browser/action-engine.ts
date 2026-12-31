@@ -14,6 +14,7 @@ import type {
   BrowserViewportSize,
 } from "@mira/ui-api";
 import type { CdpConnection, CdpEventMessage } from "./cdp-pipe.ts";
+import { SETTLE_ARM_SCRIPT, SETTLE_DISPOSE_SCRIPT, SETTLE_WAIT_SCRIPT } from "./page-settle.ts";
 
 const MAX_DIAGNOSTIC_ITEMS = 120;
 const BLOCKED_DOWNLOAD_EXTENSIONS = new Set([
@@ -89,6 +90,10 @@ export interface SnapshotElementRef {
   readonly isPassword?: boolean;
   readonly isCaptcha?: boolean;
   readonly isPaymentSubmit?: boolean;
+  /** Text of the row or block around the element, to tell same-named ones apart. */
+  readonly context?: string;
+  /** Outside the viewport when it was read. */
+  readonly offscreen?: boolean;
   readonly frameOffsetX: number;
   readonly frameOffsetY: number;
   readonly box: {
@@ -104,6 +109,12 @@ export interface PageSnapshotOutput {
   readonly title: string;
   readonly text: string;
   readonly elements: readonly SnapshotElementRef[];
+  /** Identifies the loaded document; a navigation changes it. */
+  readonly documentId?: string;
+  /** A frame held more elements than one scan reads. */
+  readonly moreElements?: boolean;
+  /** The action stopped waiting for requests it started; the page may still change. */
+  readonly requestsPending?: boolean;
 }
 
 export class HumanHandoffRequiredError extends Error {
@@ -126,6 +137,8 @@ interface RawFrameDomItem {
   readonly isPassword?: boolean;
   readonly isCaptcha?: boolean;
   readonly isPaymentSubmit?: boolean;
+  readonly context?: string;
+  readonly offscreen?: boolean;
   readonly box: { x: number; y: number; width: number; height: number };
 }
 
@@ -134,6 +147,7 @@ interface RawFrameWalkResult {
   readonly title: string;
   readonly text: string;
   readonly items: readonly RawFrameDomItem[];
+  readonly more?: boolean;
   readonly iframes: readonly {
     readonly src: string;
     readonly name: string;
@@ -144,7 +158,7 @@ interface RawFrameWalkResult {
 }
 
 const FRAME_SNAPSHOT_WALKER_SCRIPT = `(() => {
-  const MAX_ITEMS = 140;
+  const MAX_ITEMS = 500;
   const CAPTCHA_RE = /turnstile|recaptcha|hcaptcha|cf-chl|g-recaptcha|h-captcha/i;
   const PAYMENT_RE = /^(?:pay(?:\\s+now)?|complete\\s+purchase|place\\s+order|confirm\\s+payment|立即支付|确认支付|去付款)$/i;
 
@@ -176,11 +190,27 @@ const FRAME_SNAPSHOT_WALKER_SCRIPT = `(() => {
     writable: true,
   });
 
+  let more = false;
+  const rowTexts = new Map();
+  const rowContext = (el, name) => {
+    const row = el.closest("tr,li,[role=row],[role=listitem]") || el.parentElement;
+    if (!row || row === document.body) return "";
+    let text = rowTexts.get(row);
+    if (text === undefined) {
+      text = (row.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 200);
+      rowTexts.set(row, text);
+    }
+    return (name ? text.split(name).join(" ") : text).replace(/\\s+/g, " ").trim().slice(0, 60);
+  };
+
   const walk = (root) => {
-    if (!root || collected.length >= MAX_ITEMS) return;
+    if (!root || more) return;
     const children = root.children || [];
     for (let i = 0; i < children.length; i++) {
-      if (collected.length >= MAX_ITEMS) break;
+      if (collected.length >= MAX_ITEMS) {
+        more = true;
+        break;
+      }
       const el = children[i];
       const tag = el.tagName ? el.tagName.toLowerCase() : "";
 
@@ -262,10 +292,13 @@ const FRAME_SNAPSHOT_WALKER_SCRIPT = `(() => {
           val = inner.slice(0, 80);
         }
 
+        const context = rowContext(el, name);
         const idx = ++localIdx;
         liveMap.set(idx, el);
         collected.push({
           localIdx: idx,
+          ...(context ? { context } : {}),
+          ...(r.bottom < 0 || r.top > window.innerHeight ? { offscreen: true } : {}),
           tag,
           role,
           name,
@@ -302,6 +335,7 @@ const FRAME_SNAPSHOT_WALKER_SCRIPT = `(() => {
     title: document.title || "",
     text: bodyText,
     items: collected,
+    more,
     iframes,
   };
 })()`;
@@ -406,6 +440,32 @@ export interface PageControllerOptions {
   readonly onFailedRequest?: () => void;
 }
 
+/** Longest wait for the requests and navigation an action started. */
+const SETTLE_LIMIT_MS = 3_000;
+/** How long after it was sent a request is awaited; a read that takes longer is a long poll. */
+const UNRETURNED_REQUEST_MS = 2_000;
+/** The least a response body gets once its headers are in, however late they were. */
+const RESPONSE_BODY_MS = 1_000;
+/** Content types that are read as they arrive and need never end. */
+const STREAM_CONTENT_TYPE =
+  /^(text\/event-stream|application\/(x-)?ndjson|application\/(stream\+json|jsonl)|multipart\/x-mixed-replace)\b/i;
+const MAX_HANGING_REQUESTS = 100;
+/** Keys of requests that only read. A write is always awaited: skipping one invites a resubmit. */
+const READ_REQUEST = /^(GET|HEAD) /;
+/** Request kinds whose response can still change the page. */
+const PAGE_CHANGING_REQUESTS: Record<string, true> = {
+  Document: true,
+  Script: true,
+  XHR: true,
+  Fetch: true,
+};
+
+/** A frame other than the main document that an action is aimed at. */
+interface SettleFrame {
+  readonly cdpSessionId: string;
+  readonly executionContextId?: number;
+}
+
 /** Minimum spacing between page-cursor probes on `mouseMoved`. */
 export const CURSOR_PROBE_INTERVAL_MS = 60;
 const MAX_SELECTION_CHARS = 20_000;
@@ -457,6 +517,17 @@ export class BrowserPageController {
   private pendingNavUrl: string | undefined;
   private lastFailedDocUrl: string | undefined;
   private readonly loadWaiters = new Set<() => void>();
+  /** Page-changing requests still in flight, by id. */
+  private readonly pendingRequests = new Map<
+    string,
+    { seq: number; key: string; startedAt: number; respondedAt?: number; stream?: boolean }
+  >();
+  /** Method and path of reads and streams that did not return in time; later ones are not awaited. */
+  private readonly hangingRequests = new Set<string>();
+  private requestSeq = 0;
+  /** The last action gave up on a request; reported by the next snapshot. */
+  private requestsAbandoned = false;
+  private readonly requestWaiters = new Set<() => void>();
   private nextDialogPolicy: { accept: boolean; promptText?: string } | null = null;
   private activeModifiers = 0;
   private lastCursorProbeAt = 0;
@@ -854,6 +925,16 @@ export class BrowserPageController {
       const req = (ev.params.request ?? {}) as { method?: string; url?: string };
       const reqType = typeof ev.params.type === "string" ? ev.params.type : undefined;
       const frameId = typeof ev.params.frameId === "string" ? ev.params.frameId : undefined;
+      if (reqId && reqType && PAGE_CHANGING_REQUESTS[reqType]) {
+        this.pendingRequests.set(reqId, {
+          seq: ++this.requestSeq,
+          key: `${req.method ?? "GET"} ${req.url?.split("?")[0] ?? ""}`,
+          startedAt: Date.now(),
+        });
+        if (this.pendingRequests.size > 500) {
+          this.pendingRequests.delete(this.pendingRequests.keys().next().value!);
+        }
+      }
       if (reqId && typeof req.url === "string" && /^https?:\/\//i.test(req.url)) {
         this.inflightRequestUrls.set(reqId, {
           method: req.method ?? "GET",
@@ -866,6 +947,11 @@ export class BrowserPageController {
           if (firstKey) this.inflightRequestUrls.delete(firstKey);
         }
       }
+      return;
+    }
+
+    if (ev.method === "Network.loadingFinished" && typeof ev.params?.requestId === "string") {
+      this.finishRequest(ev.params.requestId);
       return;
     }
 
@@ -886,6 +972,15 @@ export class BrowserPageController {
             ([k, v]) => k.toLowerCase() === "cf-mitigated" && v.toLowerCase() === "challenge",
           ),
         );
+      }
+      const pending = this.pendingRequests.get(reqId);
+      if (pending) {
+        pending.respondedAt = Date.now();
+        pending.stream = STREAM_CONTENT_TYPE.test(
+          Object.entries(resp.headers ?? {}).find(([k]) => k.toLowerCase() === "content-type")?.[1] ??
+            "",
+        );
+        for (const fn of this.requestWaiters) fn();
       }
       const tracked = this.inflightRequestUrls.get(reqId);
       const scrubbedRespUrl = scrubSensitiveUrl(resp.url ?? tracked?.url ?? "");
@@ -926,6 +1021,7 @@ export class BrowserPageController {
 
     if (ev.method === "Network.loadingFailed" && ev.params) {
       const reqId = typeof ev.params.requestId === "string" ? ev.params.requestId : "";
+      this.finishRequest(reqId);
       const tracked = this.inflightRequestUrls.get(reqId);
       this.inflightRequestUrls.delete(reqId);
       if (ev.params.canceled === true) return;
@@ -1100,6 +1196,113 @@ export class BrowserPageController {
       .catch(() => {});
   }
 
+  private finishRequest(requestId: string): void {
+    const request = this.pendingRequests.get(requestId);
+    if (!request) return;
+    this.pendingRequests.delete(requestId);
+    if (Date.now() - request.startedAt < UNRETURNED_REQUEST_MS) this.hangingRequests.delete(request.key);
+    for (const fn of this.requestWaiters) fn();
+  }
+
+  /**
+   * How much longer the requests started after `startedAfter` are worth waiting for,
+   * or 0 when none are. Also notes requests of any age that are not returning.
+   */
+  private requestWaitMs(startedAfter: number): number {
+    const now = Date.now();
+    let wait = 0;
+    for (const request of this.pendingRequests.values()) {
+      if (this.hangingRequests.has(request.key)) continue;
+      const unreturned = request.startedAt + UNRETURNED_REQUEST_MS;
+      const deadline = request.stream
+        ? 0
+        : request.respondedAt === undefined
+          ? unreturned
+          : Math.max(unreturned, request.respondedAt + RESPONSE_BODY_MS);
+      if (deadline <= now) {
+        if (request.seq > startedAfter) this.requestsAbandoned = true;
+        // Said once for these: later ones are skipped without waiting or remarking on it.
+        if (request.stream || READ_REQUEST.test(request.key)) {
+          this.hangingRequests.add(request.key);
+          if (this.hangingRequests.size > MAX_HANGING_REQUESTS) {
+            this.hangingRequests.delete(this.hangingRequests.values().next().value!);
+          }
+        }
+      } else if (request.seq > startedAfter) {
+        wait = Math.max(wait, deadline - now);
+      }
+    }
+    return wait;
+  }
+
+  private async evaluateQuietly(
+    expression: string,
+    frame: SettleFrame,
+    timeoutMs: number,
+  ): Promise<void> {
+    // A navigation destroys the context mid-wait; the caller waits for the load instead.
+    await this.options.connection
+      .send(
+        "Runtime.evaluate",
+        {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+          ...(frame.executionContextId !== undefined ? { contextId: frame.executionContextId } : {}),
+        },
+        { sessionId: frame.cdpSessionId, timeoutMs },
+      )
+      .catch(() => {});
+  }
+
+  private waitForSignal(waiters: Set<() => void>, timeoutMs: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        waiters.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      waiters.add(done);
+    });
+  }
+
+  /**
+   * Runs `input`, then returns once what it set off has landed: DOM changes,
+   * short timers, requests and navigation. Bounded even if the page never rests.
+   */
+  private async settleAfter(input: () => Promise<unknown>, target?: SettleFrame): Promise<void> {
+    const main: SettleFrame = { cdpSessionId: this.mainSessionId };
+    const frames =
+      target && (target.cdpSessionId !== main.cdpSessionId || target.executionContextId !== undefined)
+        ? [main, target]
+        : [main];
+    const startedAfter = this.requestSeq;
+    this.requestsAbandoned = false;
+    await Promise.all(frames.map((f) => this.evaluateQuietly(SETTLE_ARM_SCRIPT, f, 1_000)));
+    try {
+      await input();
+      const deadline = Date.now() + SETTLE_LIMIT_MS;
+      for (;;) {
+        await Promise.all(frames.map((f) => this.evaluateQuietly(SETTLE_WAIT_SCRIPT, f, 1_500)));
+        const left = deadline - Date.now();
+        if (left <= 0) {
+          this.noteUnfinishedRequests(startedAfter);
+          return;
+        }
+        if (this.loading) {
+          await this.waitForSignal(this.loadWaiters, left);
+          continue;
+        }
+        const requests = this.requestWaitMs(startedAfter);
+        if (requests <= 0) return;
+        await this.waitForSignal(this.requestWaiters, Math.min(left, requests));
+      }
+    } finally {
+      await Promise.all(frames.map((f) => this.evaluateQuietly(SETTLE_DISPOSE_SCRIPT, f, 1_000)));
+    }
+  }
+
   async navigate(
     url: string,
     options?: { readonly allowLoadError?: boolean; readonly bypassCache?: boolean },
@@ -1128,6 +1331,7 @@ export class BrowserPageController {
         .send("Network.setCacheDisabled", { cacheDisabled: true }, { sessionId: this.mainSessionId })
         .catch(() => {});
     }
+    const startedAfter = this.requestSeq;
     try {
       const navRes = await this.options.connection.send<{ errorText?: string }>(
         "Page.navigate",
@@ -1161,7 +1365,7 @@ export class BrowserPageController {
         };
       }
       await loadDone;
-      await new Promise((r) => setTimeout(r, 150));
+      await this.settleLoaded(startedAfter);
       if (this.loadErrorState) {
         this.currentUrl = url;
         this.currentTitle = "";
@@ -1204,12 +1408,13 @@ export class BrowserPageController {
     const target = hist.entries[hist.currentIndex - 1]!;
     this.clearNavigationErrorState();
     this.pendingNavUrl = target.url;
-    await this.options.connection.send(
-      "Page.navigateToHistoryEntry",
-      { entryId: target.id },
-      { sessionId: this.mainSessionId },
+    await this.settleAfter(() =>
+      this.options.connection.send(
+        "Page.navigateToHistoryEntry",
+        { entryId: target.id },
+        { sessionId: this.mainSessionId },
+      ),
     );
-    await new Promise((r) => setTimeout(r, 200));
     return this.snapshot();
   }
 
@@ -1224,24 +1429,26 @@ export class BrowserPageController {
     const target = hist.entries[hist.currentIndex + 1]!;
     this.clearNavigationErrorState();
     this.pendingNavUrl = target.url;
-    await this.options.connection.send(
-      "Page.navigateToHistoryEntry",
-      { entryId: target.id },
-      { sessionId: this.mainSessionId },
+    await this.settleAfter(() =>
+      this.options.connection.send(
+        "Page.navigateToHistoryEntry",
+        { entryId: target.id },
+        { sessionId: this.mainSessionId },
+      ),
     );
-    await new Promise((r) => setTimeout(r, 200));
     return this.snapshot();
   }
 
   async reload(options?: { readonly ignoreCache?: boolean }): Promise<PageSnapshotOutput> {
     this.clearNavigationErrorState();
     this.pendingNavUrl = this.currentUrl;
-    await this.options.connection.send(
-      "Page.reload",
-      options?.ignoreCache ? { ignoreCache: true } : {},
-      { sessionId: this.mainSessionId },
+    await this.settleAfter(() =>
+      this.options.connection.send(
+        "Page.reload",
+        options?.ignoreCache ? { ignoreCache: true } : {},
+        { sessionId: this.mainSessionId },
+      ),
     );
-    await new Promise((r) => setTimeout(r, 250));
     return this.snapshot();
   }
 
@@ -1288,34 +1495,81 @@ export class BrowserPageController {
     }
   }
 
-  private async resolveBackendNodeId(
+  /** The settle limit ran out: notes whether requests of this action are still expected. */
+  private noteUnfinishedRequests(startedAfter: number): void {
+    for (const request of this.pendingRequests.values()) {
+      if (request.seq > startedAfter && !this.hangingRequests.has(request.key)) {
+        this.requestsAbandoned = true;
+      }
+    }
+  }
+
+  /** Settle for a document that has just loaded: there is no input to run. */
+  private async settleLoaded(startedAfter: number): Promise<void> {
+    const main: SettleFrame = { cdpSessionId: this.mainSessionId };
+    const deadline = Date.now() + SETTLE_LIMIT_MS;
+    this.requestsAbandoned = false;
+    for (;;) {
+      await this.evaluateQuietly(SETTLE_WAIT_SCRIPT, main, 1_500);
+      const left = deadline - Date.now();
+      const requests = this.requestWaitMs(startedAfter);
+      if (left <= 0) this.noteUnfinishedRequests(startedAfter);
+      if (left <= 0 || requests <= 0) break;
+      await this.waitForSignal(this.requestWaiters, Math.min(left, requests));
+    }
+    await this.evaluateQuietly(SETTLE_DISPOSE_SCRIPT, main, 1_000);
+  }
+
+  /** Backend node ids of the frame's last walk, keyed by `localIdx`, resolved in one batch. */
+  private async resolveBackendNodeIds(
     sessionId: string,
-    localIdx: number,
     contextId?: number,
-  ): Promise<number | undefined> {
+  ): Promise<Map<number, number>> {
+    const ids = new Map<number, number>();
+    const objectGroup = "mira-snap";
+    const conn = this.options.connection;
     try {
-      const objRes = await this.options.connection.send<{
-        result?: { objectId?: string };
-      }>(
+      const array = await conn.send<{ result?: { objectId?: string } }>(
         "Runtime.evaluate",
         {
-          expression: `window.__mira_snap_nodes__ && window.__mira_snap_nodes__.get(${localIdx})`,
+          expression: `Array.from(window.__mira_snap_nodes__?.entries() ?? [], ([, node]) => node)`,
           ...(contextId !== undefined ? { contextId } : {}),
+          objectGroup,
           returnByValue: false,
         },
         { sessionId, timeoutMs: 2_500 },
       );
-      const objectId = objRes.result?.objectId;
-      if (!objectId) return undefined;
-      const desc = await this.options.connection.send<{
-        node?: { backendNodeId?: number };
-      }>("DOM.describeNode", { objectId }, { sessionId, timeoutMs: 2_500 });
-      await this.options.connection
-        .send("Runtime.releaseObject", { objectId }, { sessionId })
-        .catch(() => {});
-      return desc.node?.backendNodeId;
+      if (!array.result?.objectId) return ids;
+      const props = await conn.send<{
+        result?: Array<{ name: string; value?: { objectId?: string } }>;
+      }>(
+        "Runtime.getProperties",
+        { objectId: array.result.objectId, ownProperties: true },
+        { sessionId, timeoutMs: 2_500 },
+      );
+      await Promise.all(
+        (props.result ?? []).map(async ({ name, value }) => {
+          if (!/^\d+$/.test(name) || !value?.objectId) return;
+          const desc = await conn
+            .send<{ node?: { backendNodeId?: number } }>(
+              "DOM.describeNode",
+              { objectId: value.objectId },
+              { sessionId, timeoutMs: 2_500 },
+            )
+            .catch(() => undefined);
+          // `localIdx` is 1-based and follows insertion order.
+          if (desc?.node?.backendNodeId !== undefined) {
+            ids.set(Number(name) + 1, desc.node.backendNodeId);
+          }
+        }),
+      );
+      return ids;
     } catch {
-      return undefined;
+      return ids;
+    } finally {
+      await conn
+        .send("Runtime.releaseObjectGroup", { objectGroup }, { sessionId })
+        .catch(() => {});
     }
   }
 
@@ -1326,6 +1580,8 @@ export class BrowserPageController {
   async snapshot(options?: { readonly silentScan?: boolean }): Promise<PageSnapshotOutput> {
     // Built aside and swapped in at the end, so existing refs keep resolving meanwhile.
     const refMap = new Map<string, SnapshotElementRef>();
+    const requestsPending = this.requestsAbandoned;
+    this.requestsAbandoned = false;
     const mainWalk = await this.evaluateFrameWalk(this.mainSessionId);
     if (!mainWalk) {
       this.refMap = refMap;
@@ -1352,6 +1608,8 @@ export class BrowserPageController {
     }
 
     const elements: SnapshotElementRef[] = [];
+    let documentId: string | undefined;
+    let moreElements = false;
 
     const collectFromFrame = async (
       sessionId: string,
@@ -1360,12 +1618,11 @@ export class BrowserPageController {
       offsetY: number,
       executionContextId?: number,
     ) => {
+      if (walk.more) moreElements = true;
+      if (walk.items.length === 0) return;
+      const backendNodeIds = await this.resolveBackendNodeIds(sessionId, executionContextId);
       for (const item of walk.items) {
-        const backendNodeId = await this.resolveBackendNodeId(
-          sessionId,
-          item.localIdx,
-          executionContextId,
-        );
+        const backendNodeId = backendNodeIds.get(item.localIdx);
         const nodeKey =
           backendNodeId !== undefined ? `${sessionId}:${backendNodeId}` : undefined;
         let ref = nodeKey ? this.nodeKeyToRef.get(nodeKey) : undefined;
@@ -1390,6 +1647,8 @@ export class BrowserPageController {
           ...(item.isPassword ? { isPassword: true } : {}),
           ...(item.isCaptcha ? { isCaptcha: true } : {}),
           ...(item.isPaymentSubmit ? { isPaymentSubmit: true } : {}),
+          ...(item.context ? { context: item.context } : {}),
+          ...(item.offscreen ? { offscreen: true } : {}),
           frameOffsetX: offsetX,
           frameOffsetY: offsetY,
           box: {
@@ -1412,7 +1671,13 @@ export class BrowserPageController {
     // 1. Traverse same-process child iframes (same-origin, sandboxed, and same-site cross-port iframes) via `Page.getFrameTree` + `Page.createIsolatedWorld`
     try {
       type CdpFrameTreeNode = {
-        frame: { id: string; parentId?: string; url?: string; name?: string };
+        frame: {
+          id: string;
+          parentId?: string;
+          url?: string;
+          name?: string;
+          loaderId?: string;
+        };
         childFrames?: CdpFrameTreeNode[];
       };
       const treeRes = await this.options.connection.send<{
@@ -1477,6 +1742,7 @@ export class BrowserPageController {
         }
       };
 
+      documentId = treeRes.frameTree?.frame.loaderId;
       await walkChildFrameNodes(treeRes.frameTree?.childFrames, mainWalk.iframes, 0, 0);
     } catch {
       // ignore if getFrameTree unsupported
@@ -1515,6 +1781,9 @@ export class BrowserPageController {
       title: this.currentTitle,
       text: textSections.filter(Boolean).join("\n\n"),
       elements,
+      ...(documentId ? { documentId } : {}),
+      ...(moreElements ? { moreElements: true } : {}),
+      ...(requestsPending ? { requestsPending: true } : {}),
     };
   }
 
@@ -1912,20 +2181,20 @@ export class BrowserPageController {
         box: pt.box,
       });
 
-      for (let c = 1; c <= clickCount; c++) {
-        await this.options.connection.send(
-          "Input.dispatchMouseEvent",
-          { type: "mousePressed", x: pt.x, y: pt.y, button, clickCount: c },
-          { sessionId: this.mainSessionId },
-        );
-        await this.options.connection.send(
-          "Input.dispatchMouseEvent",
-          { type: "mouseReleased", x: pt.x, y: pt.y, button, clickCount: c },
-          { sessionId: this.mainSessionId },
-        );
-      }
-
-      await new Promise((r) => setTimeout(r, 140));
+      await this.settleAfter(async () => {
+        for (let c = 1; c <= clickCount; c++) {
+          await this.options.connection.send(
+            "Input.dispatchMouseEvent",
+            { type: "mousePressed", x: pt.x, y: pt.y, button, clickCount: c },
+            { sessionId: this.mainSessionId },
+          );
+          await this.options.connection.send(
+            "Input.dispatchMouseEvent",
+            { type: "mouseReleased", x: pt.x, y: pt.y, button, clickCount: c },
+            { sessionId: this.mainSessionId },
+          );
+        }
+      }, resolved);
       return this.snapshot({ silentScan: true });
     } finally {
       await this.options.connection
@@ -1955,12 +2224,15 @@ export class BrowserPageController {
       if (await this.options.settlePointer?.()) {
         pt = await this.verifyActionableAndGetPoint({ ...resolved, checkHitTest: true });
       }
-      await this.options.connection.send(
-        "Input.dispatchMouseEvent",
-        { type: "mouseMoved", x: pt.x, y: pt.y, button: "none" },
-        { sessionId: this.mainSessionId },
+      await this.settleAfter(
+        () =>
+          this.options.connection.send(
+            "Input.dispatchMouseEvent",
+            { type: "mouseMoved", x: pt.x, y: pt.y, button: "none" },
+            { sessionId: this.mainSessionId },
+          ),
+        resolved,
       );
-      await new Promise((r) => setTimeout(r, 120));
       return this.snapshot({ silentScan: true });
     } finally {
       await this.options.connection
@@ -2021,73 +2293,74 @@ export class BrowserPageController {
         pt = await this.verifyActionableAndGetPoint({ ...resolved, checkHitTest: true });
       }
 
-      // Click to focus
-      await this.options.connection.send(
-        "Input.dispatchMouseEvent",
-        { type: "mouseMoved", x: pt.x, y: pt.y },
-        { sessionId: this.mainSessionId },
-      );
-      await this.options.connection.send(
-        "Input.dispatchMouseEvent",
-        { type: "mousePressed", x: pt.x, y: pt.y, button: "left", clickCount: 1 },
-        { sessionId: this.mainSessionId },
-      );
-      await this.options.connection.send(
-        "Input.dispatchMouseEvent",
-        { type: "mouseReleased", x: pt.x, y: pt.y, button: "left", clickCount: 1 },
-        { sessionId: this.mainSessionId },
-      );
+      await this.settleAfter(async () => {
+        // Click to focus
+        await this.options.connection.send(
+          "Input.dispatchMouseEvent",
+          { type: "mouseMoved", x: pt.x, y: pt.y },
+          { sessionId: this.mainSessionId },
+        );
+        await this.options.connection.send(
+          "Input.dispatchMouseEvent",
+          { type: "mousePressed", x: pt.x, y: pt.y, button: "left", clickCount: 1 },
+          { sessionId: this.mainSessionId },
+        );
+        await this.options.connection.send(
+          "Input.dispatchMouseEvent",
+          { type: "mouseReleased", x: pt.x, y: pt.y, button: "left", clickCount: 1 },
+          { sessionId: this.mainSessionId },
+        );
 
-      // Select all + Backspace to clear existing text cleanly
-      const selectMod = process.platform === "darwin" ? 4 : 2; // 4 = Meta, 2 = Ctrl
-      await this.options.connection.send(
-        "Input.dispatchKeyEvent",
-        {
-          type: "rawKeyDown",
-          key: "a",
-          code: "KeyA",
-          windowsVirtualKeyCode: 65,
-          modifiers: selectMod,
-          commands: ["selectAll"],
-        },
-        { sessionId: this.mainSessionId },
-      );
-      await this.options.connection.send(
-        "Input.dispatchKeyEvent",
-        {
-          type: "keyUp",
-          key: "a",
-          code: "KeyA",
-          windowsVirtualKeyCode: 65,
-          modifiers: 0,
-        },
-        { sessionId: this.mainSessionId },
-      );
-      await this.dispatchKeyCombo("Backspace");
+        // Select all + Backspace to clear existing text cleanly
+        const selectMod = process.platform === "darwin" ? 4 : 2; // 4 = Meta, 2 = Ctrl
+        await this.options.connection.send(
+          "Input.dispatchKeyEvent",
+          {
+            type: "rawKeyDown",
+            key: "a",
+            code: "KeyA",
+            windowsVirtualKeyCode: 65,
+            modifiers: selectMod,
+            commands: ["selectAll"],
+          },
+          { sessionId: this.mainSessionId },
+        );
+        await this.options.connection.send(
+          "Input.dispatchKeyEvent",
+          {
+            type: "keyUp",
+            key: "a",
+            code: "KeyA",
+            windowsVirtualKeyCode: 65,
+            modifiers: 0,
+          },
+          { sessionId: this.mainSessionId },
+        );
+        await this.dispatchKeyCombo("Backspace");
 
-      const effectiveMode = pt.isContentEditable ? "type" : mode;
-      if (effectiveMode === "type") {
-        for (const ch of value) {
+        const effectiveMode = pt.isContentEditable ? "type" : mode;
+        if (effectiveMode === "type") {
+          for (const ch of value) {
+            await this.options.connection.send(
+              "Input.dispatchKeyEvent",
+              { type: "keyDown", key: ch, text: ch },
+              { sessionId: this.mainSessionId },
+            );
+            await this.options.connection.send(
+              "Input.dispatchKeyEvent",
+              { type: "keyUp", key: ch },
+              { sessionId: this.mainSessionId },
+            );
+          }
+        } else if (value.length > 0) {
           await this.options.connection.send(
-            "Input.dispatchKeyEvent",
-            { type: "keyDown", key: ch, text: ch },
-            { sessionId: this.mainSessionId },
-          );
-          await this.options.connection.send(
-            "Input.dispatchKeyEvent",
-            { type: "keyUp", key: ch },
+            "Input.insertText",
+            { text: value },
             { sessionId: this.mainSessionId },
           );
         }
-      } else if (value.length > 0) {
-        await this.options.connection.send(
-          "Input.insertText",
-          { text: value },
-          { sessionId: this.mainSessionId },
-        );
-      }
+      }, resolved);
 
-      await new Promise((r) => setTimeout(r, 100));
       return this.snapshot({ silentScan: true });
     } finally {
       await this.options.connection
@@ -2156,8 +2429,7 @@ export class BrowserPageController {
   }
 
   async press(key: string): Promise<PageSnapshotOutput> {
-    await this.dispatchKeyCombo(key);
-    await new Promise((r) => setTimeout(r, 100));
+    await this.settleAfter(() => this.dispatchKeyCombo(key));
     return this.snapshot();
   }
 
@@ -2172,36 +2444,38 @@ export class BrowserPageController {
         box: pt.box,
       });
 
-      const res = await this.options.connection.send<{
-        result?: { value?: { ok: boolean; error?: string } };
-      }>(
-        "Runtime.callFunctionOn",
-        {
-          objectId: resolved.objectId,
-          functionDeclaration: `function(want) {
-            const el = this;
-            if (!(el instanceof HTMLSelectElement)) {
-              return { ok: false, error: "Target is not a <select> element; use click instead." };
-            }
-            const opts = Array.from(el.options);
-            const found = opts.find((o) => o.value === want || (o.textContent || "").trim() === want);
-            if (!found) {
-              return { ok: false, error: "Option not found: " + want };
-            }
-            el.value = found.value;
-            el.dispatchEvent(new Event("input", { bubbles: true }));
-            el.dispatchEvent(new Event("change", { bubbles: true }));
-            return { ok: true };
-          }`,
-          arguments: [{ value: optionValueOrLabel }],
-          returnByValue: true,
-        },
-        { sessionId: resolved.cdpSessionId },
-      );
+      let res: { result?: { value?: { ok: boolean; error?: string } } } = {};
+      await this.settleAfter(async () => {
+        res = await this.options.connection.send<{
+          result?: { value?: { ok: boolean; error?: string } };
+        }>(
+          "Runtime.callFunctionOn",
+          {
+            objectId: resolved.objectId,
+            functionDeclaration: `function(want) {
+              const el = this;
+              if (!(el instanceof HTMLSelectElement)) {
+                return { ok: false, error: "Target is not a <select> element; use click instead." };
+              }
+              const opts = Array.from(el.options);
+              const found = opts.find((o) => o.value === want || (o.textContent || "").trim() === want);
+              if (!found) {
+                return { ok: false, error: "Option not found: " + want };
+              }
+              el.value = found.value;
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+              el.dispatchEvent(new Event("change", { bubbles: true }));
+              return { ok: true };
+            }`,
+            arguments: [{ value: optionValueOrLabel }],
+            returnByValue: true,
+          },
+          { sessionId: resolved.cdpSessionId },
+        );
+      }, resolved);
       if (!res.result?.value?.ok) {
         throw new Error(res.result?.value?.error ?? `Failed selecting "${optionValueOrLabel}"`);
       }
-      await new Promise((r) => setTimeout(r, 100));
       return this.snapshot({ silentScan: true });
     } finally {
       await this.options.connection
@@ -2231,12 +2505,13 @@ export class BrowserPageController {
       deltaY >= 0 ? "Scrolling down" : "Scrolling up",
       { deltaY },
     );
-    await this.options.connection.send(
-      "Input.dispatchMouseEvent",
-      { type: "mouseWheel", x, y, deltaX, deltaY },
-      { sessionId: this.mainSessionId },
+    await this.settleAfter(() =>
+      this.options.connection.send(
+        "Input.dispatchMouseEvent",
+        { type: "mouseWheel", x, y, deltaX, deltaY },
+        { sessionId: this.mainSessionId },
+      ),
     );
-    await new Promise((r) => setTimeout(r, 140));
     return this.snapshot({ silentScan: true });
   }
 
@@ -2352,15 +2627,18 @@ export class BrowserPageController {
   async uploadFiles(target: string, absoluteFilePaths: readonly string[]): Promise<PageSnapshotOutput> {
     const resolved = await this.resolveTargetObject(target);
     try {
-      await this.options.connection.send(
-        "DOM.setFileInputFiles",
-        {
-          objectId: resolved.objectId,
-          files: [...absoluteFilePaths],
-        },
-        { sessionId: resolved.cdpSessionId },
+      await this.settleAfter(
+        () =>
+          this.options.connection.send(
+            "DOM.setFileInputFiles",
+            {
+              objectId: resolved.objectId,
+              files: [...absoluteFilePaths],
+            },
+            { sessionId: resolved.cdpSessionId },
+          ),
+        resolved,
       );
-      await new Promise((r) => setTimeout(r, 120));
       return this.snapshot();
     } finally {
       await this.options.connection

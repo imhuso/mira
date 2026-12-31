@@ -56,6 +56,7 @@ import {
   type PageSnapshotOutput,
   scrubSensitiveUrl,
 } from "./action-engine.ts";
+import { renderFullView } from "./snapshot-view.ts";
 import {
   CdpWebSocketConnection,
   type CdpConnection,
@@ -268,35 +269,7 @@ export function formatPageSnapshotForAgent(
   snap: PageSnapshotOutput,
   maxChars = 12_000,
 ): string {
-  const cleanUrl = scrubSensitiveUrl(snap.url);
-  const clipped =
-    snap.text.length > maxChars
-      ? `${snap.text.slice(0, maxChars)}\n... (truncated ${snap.text.length - maxChars} chars)`
-      : snap.text || "(empty page text)";
-
-  const elemLines = snap.elements.map((el) => {
-    const labelPart = el.name ? ` "${el.name}"` : "";
-    const valPart = el.value !== undefined ? ` value=${JSON.stringify(el.value)}` : "";
-    const hrefPart = el.href ? ` -> ${scrubSensitiveUrl(el.href)}` : "";
-    const flags = [
-      el.disabled ? "disabled" : "",
-      el.isPassword ? "password" : "",
-      el.isCaptcha ? "captcha" : "",
-    ]
-      .filter(Boolean)
-      .join(",");
-    const flagPart = flags ? ` (${flags})` : "";
-    return `  @${el.ref} [${el.role}]${labelPart}${valPart}${hrefPart}${flagPart}`;
-  });
-
-  const parts = [
-    `[browser: ${cleanUrl}] ${snap.title ? `${snap.title} — ` : ""}${snap.elements.length} interactive element(s)`,
-    clipped,
-  ];
-  if (elemLines.length > 0) {
-    parts.push(`Interactive elements:\n${elemLines.join("\n")}`);
-  }
-  return parts.join("\n\n");
+  return renderFullView(snap, maxChars, true).text;
 }
 
 export class BrowserService {

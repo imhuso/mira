@@ -124,7 +124,7 @@ export function buildCoreToolPolicy(options?: ToolPolicyOptions): string {
   }
   if (hasBrowser) {
     lines.push(
-      "- Research vs. real browser: for looking things up, reading docs/news, or extracting page content, use `web_search` to find sources and `web_fetch` to read them; do **not** open `browser` for that. Use `browser` only when a real page interaction is needed: front-end UI/responsive verification, click and form flows, pages behind a sign-in, screenshot evidence, console/network debugging, or when the user explicitly asks to look in a browser. To verify a local dev server you started, delegate to the `browser` subagent role (put target URL, profile, and context in the task prompt since `browser` has no `read` tool). If the subagent's prose conflicts with `hostFacts`, always trust `hostFacts`.",
+      "- Research vs. real browser: for looking things up, reading docs/news, or extracting page content, use `web_search` to find sources and `web_fetch` to read them; do **not** open `browser` for that. Use `browser` only when a real page interaction is needed: front-end UI/responsive verification, click and form flows, pages behind a sign-in, screenshot evidence, console/network debugging, or when the user explicitly asks to look in a browser. Delegate longer browser flows, including verifying a local dev server you started, to the `browser` subagent role (put target URL, profile, and context in the task prompt since `browser` has no `read` tool). If the subagent's prose conflicts with `hostFacts`, always trust `hostFacts`.",
     );
   }
   lines.push(
