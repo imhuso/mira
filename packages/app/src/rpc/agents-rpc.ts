@@ -141,6 +141,11 @@ export function registerAgentsRpcCommands(ctx: RpcContext): void {
               effort: { type: "string" },
               model: { type: "string" },
               isolated: { type: "boolean" },
+              readOnly: {
+                type: "boolean",
+                description:
+                  "Run this task read-only (no file edits, shell commands, or write tools), even on a writable role; also skips issue claim checks.",
+              },
               outputSchema: { type: "object" },
             },
           },
@@ -169,6 +174,11 @@ export function registerAgentsRpcCommands(ctx: RpcContext): void {
           type: "boolean",
           description:
             "Run task in an isolated git worktree. When omitted, writable roles dispatched from a main checkout with strict main-checkout protection are isolated automatically; pass false to opt out.",
+        },
+        readOnly: {
+          type: "boolean",
+          description:
+            "Run task read-only (no file edits, shell commands, or write tools), even on a writable role; also skips issue claim checks.",
         },
         supersedesAgentId: {
           type: "string",
@@ -221,6 +231,7 @@ export function registerAgentsRpcCommands(ctx: RpcContext): void {
             ...(typeof rec.effort === "string" ? { effort: rec.effort } : {}),
             ...(typeof rec.model === "string" ? { model: rec.model } : {}),
             ...(typeof rec.isolated === "boolean" ? { isolated: rec.isolated } : {}),
+            ...(typeof rec.readOnly === "boolean" ? { readOnly: rec.readOnly } : {}),
             ...(rec.outputSchema &&
             typeof rec.outputSchema === "object" &&
             !Array.isArray(rec.outputSchema)
@@ -275,6 +286,7 @@ export function registerAgentsRpcCommands(ctx: RpcContext): void {
             ...(effort ? { effort } : {}),
             ...(model ? { model } : {}),
             ...(typeof p.isolated === "boolean" ? { isolated: p.isolated } : {}),
+            ...(typeof p.readOnly === "boolean" ? { readOnly: p.readOnly } : {}),
           },
         ],
       });
