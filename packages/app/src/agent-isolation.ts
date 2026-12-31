@@ -54,6 +54,13 @@ export interface AgentIsolationInfo {
   readonly linesAdded?: number;
   readonly linesRemoved?: number;
   readonly error?: string;
+  /** Where a clean worktree ended when it was removed, to recognise a PR merged after that. */
+  readonly removedHead?: RemovedWorktreeHead;
+}
+
+export interface RemovedWorktreeHead {
+  readonly sha: string;
+  readonly branch?: string;
 }
 
 export interface AgentIsolationApplyOptions {

@@ -67,6 +67,7 @@ import {
   type SessionActivity,
   type SessionInterruptedBy,
   type SessionDeliveryChangedPayload,
+  type SessionDeliveryPrCheckInput,
   type SessionDeliveryPrChecker,
   type SessionDeliveryPrInfo,
   type SessionDeliveryRequirement,
@@ -879,6 +880,12 @@ const WORKTREE_MERGE_CHECK_TIMEOUT_MS = 5_000;
 interface WorktreeMergeCheck {
   readonly signal: AbortSignal;
   readonly originDefaultByRepo: OriginDefaultByRepo;
+}
+
+interface CleanWorktree {
+  readonly inspected: GitWorktreeInspectResult;
+  readonly headSha: string;
+  readonly defaultBranch: GitDefaultBranch;
 }
 
 function createWorktreeMergeCheck(
@@ -22436,6 +22443,80 @@ export class SessionService {
     | { readonly inspected: GitWorktreeInspectResult; readonly approvedHeadSha: string }
     | undefined
   > {
+    const clean = await this.inspectCleanWorktree(repoRoot, worktreePath, check);
+    if (!clean) return undefined;
+    const { inspected, headSha } = clean;
+    const merged =
+      inspected.unpushedCommits === 0 ||
+      (await this.getGitService().isSquashMerged(worktreePath, inspected)) ||
+      (await this.hasMergedPrAtHead(repoRoot, worktreePath, clean, check));
+    return merged ? { inspected, approvedHeadSha: headSha } : undefined;
+  }
+
+  /**
+   * Which of these worktrees are clean and have their commits merged into origin's default
+   * branch or through a merged PR that ends at exactly their HEAD. Being pushed is not enough,
+   * and neither is a HEAD still at `baseCommit`: its changes were never committed. For a
+   * worktree that is gone, only a merged PR ending at its `removedHead` counts.
+   */
+  async findMergedWorktrees(
+    worktrees: readonly {
+      readonly repoRoot: string;
+      readonly worktreePath: string;
+      readonly baseCommit: string;
+      readonly removedHead?: { readonly sha: string; readonly branch?: string };
+    }[],
+  ): Promise<readonly boolean[]> {
+    const originDefaultByRepo: OriginDefaultByRepo = new Map();
+    const results: boolean[] = [];
+    for (const { repoRoot, worktreePath, baseCommit, removedHead } of worktrees) {
+      const check = createWorktreeMergeCheck(originDefaultByRepo);
+      if (!fs.existsSync(worktreePath)) {
+        results.push(
+          removedHead !== undefined &&
+            (await this.isRemovedHeadMerged(repoRoot, removedHead, check)),
+        );
+        continue;
+      }
+      const clean = await this.inspectCleanWorktree(repoRoot, worktreePath, check);
+      results.push(
+        clean !== undefined &&
+          clean.headSha !== baseCommit &&
+          (clean.inspected.merged ||
+            (await this.getGitService().isSquashMerged(worktreePath, clean.inspected)) ||
+            (await this.hasMergedPrAtHead(repoRoot, worktreePath, clean, check))),
+      );
+    }
+    return results;
+  }
+
+  private async isRemovedHeadMerged(
+    repoRoot: string,
+    head: { readonly sha: string; readonly branch?: string },
+    check: WorktreeMergeCheck,
+  ): Promise<boolean> {
+    const { defaultBranch, remoteUrl } =
+      await this.getGitService().resolveSharedWorktreeInspectContext(repoRoot);
+    if (!defaultBranch) return false;
+    return this.isPrMergedAt(
+      {
+        repoRoot,
+        worktreePath: repoRoot,
+        branch: head.branch ?? "HEAD",
+        headSha: head.sha,
+        defaultBranch: defaultBranch.localName,
+        ...(remoteUrl ? { remoteUrl } : {}),
+      },
+      check,
+    );
+  }
+
+  /** Inspects a worktree against origin's fresh default branch; `undefined` unless it is clean. */
+  private async inspectCleanWorktree(
+    repoRoot: string,
+    worktreePath: string,
+    check: WorktreeMergeCheck,
+  ): Promise<CleanWorktree | undefined> {
     const git = this.getGitService();
     const key = this.safeRealpath(repoRoot);
     let refresh = check.originDefaultByRepo.get(key);
@@ -22457,28 +22538,35 @@ export class SessionService {
     ) {
       return undefined;
     }
-    if (
-      inspected.unpushedCommits === 0 ||
-      (await git.isSquashMerged(worktreePath, inspected))
-    ) {
-      return { inspected, approvedHeadSha: headSha };
-    }
+    return { inspected, headSha, defaultBranch };
+  }
 
-    const lookup = await settleBefore(
-      this.lookupDeliveryPr({
+  private hasMergedPrAtHead(
+    repoRoot: string,
+    worktreePath: string,
+    { inspected, headSha, defaultBranch }: CleanWorktree,
+    check: WorktreeMergeCheck,
+  ): Promise<boolean> {
+    return this.isPrMergedAt(
+      {
         repoRoot,
         worktreePath,
         branch: inspected.branch ?? "HEAD",
         headSha,
         defaultBranch: defaultBranch.localName,
         ...(inspected.remoteUrl ? { remoteUrl: inspected.remoteUrl } : {}),
-      }),
-      check.signal,
+      },
+      check,
     );
-    if (!lookup || "error" in lookup) return undefined;
-    return lookup.pr?.state === "merged" && lookup.pr.headSha === headSha
-      ? { inspected, approvedHeadSha: headSha }
-      : undefined;
+  }
+
+  private async isPrMergedAt(
+    input: SessionDeliveryPrCheckInput & { readonly headSha: string },
+    check: WorktreeMergeCheck,
+  ): Promise<boolean> {
+    const lookup = await settleBefore(this.lookupDeliveryPr(input), check.signal);
+    if (!lookup || "error" in lookup) return false;
+    return lookup.pr?.state === "merged" && lookup.pr.headSha === input.headSha;
   }
 
   private isRetainedFor(managed: ManagedSession, retained: SessionWorktreeRetainedInfo): boolean {
