@@ -316,6 +316,32 @@ describe("scheduled/unattended approval notification & timeout auto-deny", () =>
     expect((await approvalPromise).kind).toBe("allow");
   });
 
+  it("auto-denies a teammate approval in an interactive session while the lead keeps waiting", async () => {
+    const kernel = createKernel();
+    const runtime = new BlockingApprovalRuntime();
+    kernel.services.register("runtime", runtime);
+
+    const sessions = new SessionService(kernel, "runtime", {
+      teammateApprovalTimeoutMs: 40,
+    });
+    disposables.push(sessions);
+
+    const lead = await sessions.createSession({ cwd: process.cwd(), permissionMode: "auto" });
+    const teammate = await sessions.createSession({
+      cwd: process.cwd(),
+      permissionMode: "auto",
+      metadata: { parentSessionId: lead.id },
+    });
+
+    void sessions.requestInteractiveApproval(lead.id, { action: "bash" });
+    await sessions.prompt(teammate.id, { text: "write outside" }, { programmatic: true });
+
+    expect(runtime.responded).toHaveLength(1);
+    expect(runtime.responded[0]?.decision).toMatchObject({ kind: "deny", automatic: true });
+    expect(sessions.listPendingApprovals(teammate.id)).toHaveLength(0);
+    expect(sessions.listPendingApprovals(lead.id)).toHaveLength(1);
+  });
+
   it("includes Mira tmp directory in session allowedWriteRoots and spills outputs under Mira tmp", async () => {
     const kernel = createKernel();
     const runtime = new BlockingApprovalRuntime();

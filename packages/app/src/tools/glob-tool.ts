@@ -13,6 +13,7 @@ import {
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_GLOB_LIMIT = 200;
+const GLOB_TIMEOUT_MS = 60_000;
 
 export const GLOB_TOOL_DEFINITION: ToolDefinition = {
   name: "glob",
@@ -123,6 +124,7 @@ export async function executeGlobTool(
       cwd: baseDir,
       maxBuffer: 16 * 1024 * 1024,
       signal: ctx?.signal,
+      timeout: GLOB_TIMEOUT_MS,
     });
     files = stdout
       .replace(/\r\n/g, "\n")
@@ -131,7 +133,18 @@ export async function executeGlobTool(
       .filter((l) => l.length > 0);
     sortedByRg = true;
   } catch (err: unknown) {
-    const e = err as { code?: number | string };
+    const e = err as { code?: number | string; killed?: boolean };
+    if (e.killed && !ctx?.signal?.aborted && typeof e.code !== "string") {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `glob stopped after ${GLOB_TIMEOUT_MS / 1000}s: the search root is too large. Pass a narrower \`path\`.`,
+          },
+        ],
+        isError: true,
+      };
+    }
     if (e.code === 1) {
       return { content: [{ type: "text", text: "No files matched." }] };
     }
