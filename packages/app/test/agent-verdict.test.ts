@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { addQaRole } from "./qa-role.ts";
 import { createKernel } from "@mira/kernel";
 import type {
   AgentRuntime,
@@ -58,6 +59,7 @@ function makeAgentHarness() {
   kernel.services.register("config.layered", layered);
   const sessions = new SessionService(kernel);
   const inbox = new SessionInboxService(kernel, sessions);
+  addQaRole(kernel);
   const roles = new RoleRegistry(kernel);
   if (!kernel.services.has("teamMode")) {
     kernel.services.register("teamMode", new TeamModeService(kernel));
@@ -225,6 +227,7 @@ describe("agent-verdict", () => {
       kernel.services.register("config.layered", layered);
       const sessions = new SessionService(kernel);
       const inbox = new SessionInboxService(kernel, sessions);
+      addQaRole(kernel);
       const roles = new RoleRegistry(kernel);
       const teamMode = new TeamModeService(kernel);
       if (!kernel.services.has("teamMode")) {

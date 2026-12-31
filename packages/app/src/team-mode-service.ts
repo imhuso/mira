@@ -62,6 +62,7 @@ import {
 import {
   captureGitTargetSnapshot,
   collectWorkspaceChanges,
+  isGateRole,
   resolveCommitTreeHash,
   verdictMatchesCommit,
 } from "./agent-verdict.ts";
@@ -3088,7 +3089,7 @@ export class TeamModeService {
     const cwd = this.resolveSessionCwd(rootId, options?.cwd);
     const { team } = this.resolveTeamConfig(cwd);
     const config = team?.rigor ?? {
-      default: "standard" as const,
+      default: "self" as const,
       selfPaths: ["**/*.md", "docs/**"],
     };
     const raised = rootId ? this.rigorRaisedBySession.get(rootId) : undefined;
@@ -3748,8 +3749,9 @@ export class TeamModeService {
     const peerReviewRoles = discovered.length > 0
       ? discovered.filter((r) => r.reviewsPeers === true && isAllowed(r.name)).map((r) => r.name)
       : ["qa", "reviewer", "security-reviewer"].filter(isAllowed);
-    const availableGateRoles = peerReviewRoles.filter((r) => r.toLowerCase() === "qa");
-    const availableReviewRoles = peerReviewRoles.filter((r) => r.toLowerCase() !== "qa");
+    const availableGateRoles = peerReviewRoles.filter((r) => isGateRole(r));
+    const availableReviewRoles = peerReviewRoles.filter((r) => !isGateRole(r));
+    const gateRoleDefined = discovered.length === 0 || discovered.some((r) => isGateRole(r.name));
 
     // Verdicts recorded by other hosts count the same
     // for readiness; they carry no Mira session, so author attribution below uses local ones.
@@ -3887,6 +3889,7 @@ export class TeamModeService {
       verdicts: [...verdicts, ...sharedVerdicts],
       availableReviewRoles,
       availableGateRoles,
+      gateRoleDefined,
       ...(authorVendorList.length > 0 ? { authorVendors: authorVendorList } : {}),
       ...(authorAttributions.length > 0 ? { authorAttributions } : {}),
       ...(raised ? { raised } : {}),

@@ -205,7 +205,7 @@ export interface ComputeRigorResult {
 }
 
 export function computeRigor(input: ComputeRigorInput): ComputeRigorResult {
-  const defaultLevel: TeamRigorLevel = input.config?.default ?? "standard";
+  const defaultLevel: TeamRigorLevel = input.config?.default ?? "self";
   const selfPaths =
     input.config?.selfPaths && input.config.selfPaths.length > 0
       ? input.config.selfPaths
@@ -424,6 +424,8 @@ export interface CheckMergeReadinessInput {
   readonly verdicts: readonly VerdictCandidate[];
   readonly availableReviewRoles: readonly string[];
   readonly availableGateRoles: readonly string[];
+  /** False when no gate role is defined at all (not merely disabled): review roles then cover the gate. */
+  readonly gateRoleDefined?: boolean;
   readonly authorVendor?: string;
   readonly authorVendors?: readonly string[];
   readonly authorAttributions?: readonly CommitAuthorAttribution[];
@@ -445,11 +447,12 @@ export function evaluateMergeReadiness(
   });
 
   const teamEnabled = input.teamEnabled !== false;
+  const gateByReview = input.gateRoleDefined === false;
   const required: AgentVerdictKind[] = [];
   if (rigor.level === "standard") {
     if (teamEnabled) required.push("gate");
   } else if (rigor.level === "strict") {
-    if (teamEnabled) required.push("gate");
+    if (teamEnabled && !gateByReview) required.push("gate");
     required.push("review");
   }
 
@@ -497,7 +500,7 @@ export function evaluateMergeReadiness(
 
   for (const kind of required) {
     if (kind === "gate") {
-      const hit = matchingVerdicts.find((c) => c.verdict.kind === "gate");
+      const hit = matchingVerdicts.find((c) => c.verdict.kind === "gate" || gateByReview);
       if (hit) {
         present.push({
           kind: "gate",
@@ -509,20 +512,23 @@ export function evaluateMergeReadiness(
           ...(hit.verdict.treeHash ? { treeHash: hit.verdict.treeHash } : {}),
         });
       } else {
-        const roles = input.availableGateRoles;
+        const roles = gateByReview ? input.availableReviewRoles : input.availableGateRoles;
+        const noRoleCommand = gateByReview
+          ? "没有 qa 角色，评审角色也均被禁用：请用户本人新建 qa 角色或恢复评审角色，再派发核验"
+          : "qa 角色已被禁用：请用户本人解除禁用（用户专属操作，代理不得自行执行：`mira config unset team.guard.forbidRoles`），再派发 qa 提交 gate 结论";
         const command =
           roles.length > 0
             ? `派发 ${roles[0]} 核验当前提交 ${shortSha}，并通过 yield 提交 verdict: { outcome: "pass", findings: [] }`
-            : `qa 角色已被禁用：请用户本人解除禁用（用户专属操作，代理不得自行执行：\`mira config unset team.guard.forbidRoles\`），再派发 qa 提交 gate 结论`;
+            : noRoleCommand;
         missing.push({
           kind: "gate",
           roles,
           command,
           reason:
-            versionMismatch("gate", roles) ??
+            versionMismatch(gateByReview ? "review" : "gate", roles) ??
             (roles.length > 0
-              ? `缺少门禁结论（gate）：当前提交 ${shortSha} 尚未有 qa 的 pass 结论`
-              : `缺少门禁结论（gate），且 qa 角色已被禁用`),
+              ? `缺少门禁结论（gate）：当前提交 ${shortSha} 尚未有 ${roles.join(" / ")} 的 pass 结论`
+              : `缺少门禁结论（gate），且没有可用的核验角色`),
         });
       }
     } else if (kind === "review") {

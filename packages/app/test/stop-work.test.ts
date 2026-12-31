@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { addQaRole } from "./qa-role.ts";
 import { createKernel } from "@mira/kernel";
 import type {
   AgentRuntime,
@@ -185,6 +186,7 @@ function setupHarness(options?: { maxConcurrent?: number; cwd?: string }) {
     kernel.services.register("sessions", sessions);
   }
 
+  addQaRole(kernel);
   const roles = new RoleRegistry(kernel);
   if (!kernel.services.has("roles")) {
     kernel.services.register("roles", roles);

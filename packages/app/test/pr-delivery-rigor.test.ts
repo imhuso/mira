@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { addQaRole } from "./qa-role.ts";
 import { createKernel } from "@mira/kernel";
 import type {
   AgentRuntime,
@@ -216,6 +217,7 @@ describe("opening rigor prediction persistence, sizing linkage, and PR-delivery 
       kernel.services.register("mira.config.store", configStore, "core");
       const sessions = new SessionService(kernel);
       const inbox = new SessionInboxService(kernel, sessions);
+      addQaRole(kernel);
       const roles = new RoleRegistry(kernel);
       const teamMode = new TeamModeService(kernel);
       if (!kernel.services.has("teamMode")) {
@@ -376,6 +378,7 @@ describe("opening rigor prediction persistence, sizing linkage, and PR-delivery 
     kernel.services.register("mira.config.store", configStore, "core");
     const sessions = new SessionService(kernel);
     const inbox = new SessionInboxService(kernel, sessions);
+    addQaRole(kernel);
     const roles = new RoleRegistry(kernel);
     const teamMode = new TeamModeService(kernel);
     if (!kernel.services.has("teamMode")) {
@@ -624,6 +627,7 @@ describe("opening rigor prediction persistence, sizing linkage, and PR-delivery 
     kernel.services.register("config.layered", layered, "core");
     const sessions = new SessionService(kernel);
     const inbox = new SessionInboxService(kernel, sessions);
+    addQaRole(kernel);
     const roles = new RoleRegistry(kernel);
     const teamMode = new TeamModeService(kernel);
     if (!kernel.services.has("teamMode")) {
@@ -715,6 +719,7 @@ describe("opening rigor prediction persistence, sizing linkage, and PR-delivery 
     kernel.services.register("config.layered", layered, "core");
     const sessions = new SessionService(kernel);
     const inbox = new SessionInboxService(kernel, sessions);
+    addQaRole(kernel);
     const roles = new RoleRegistry(kernel);
     const teamMode = new TeamModeService(kernel);
     if (!kernel.services.has("teamMode")) {

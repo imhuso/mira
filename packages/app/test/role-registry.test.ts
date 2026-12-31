@@ -468,7 +468,7 @@ body`,
       const configStore = new MiraConfigStore(path.join(tmpRoot, "config.yml"));
       const kernel = createKernel();
       const registry = new RoleRegistry(kernel, { configStore, homeDir: tmpRoot });
-      const targetRoles = ["task", "security-reviewer", "sonic", "browser"] as const;
+      const targetRoles = ["task", "security-reviewer", "sonic"] as const;
 
       configStore.write({ ...configStore.read(), language: "zh-CN" });
       const zhRolesFirst = await registry.discoverRoles(tmpRoot);

@@ -111,8 +111,15 @@ function tryParseJsonVerdictString(raw: string): Record<string, unknown> | undef
   return undefined;
 }
 
+/** Role whose verdicts count as the quality gate. Not built in: users define it when they want one. */
+export const GATE_ROLE = "qa";
+
+export function isGateRole(role: string): boolean {
+  return role.trim().toLowerCase() === GATE_ROLE;
+}
+
 export function inferVerdictKindForRole(role: string): AgentVerdictKind {
-  return role.trim().toLowerCase() === "qa" ? "gate" : "review";
+  return isGateRole(role) ? "gate" : "review";
 }
 
 export function parseRawVerdictInput(raw: unknown): ParseVerdictResult {

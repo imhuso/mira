@@ -378,23 +378,6 @@ describe("pre-dispatch capability validation", () => {
       // Atomic rejection: 0 agents created, no failed card
       expect(h.agents.listAgents({ sessionId: lead.id })).toHaveLength(0);
 
-      // Browser role has browser only, lacks write/exec/network
-      await expect(
-        h.agents.spawn({
-          parentSessionId: lead.id,
-          cwd: h.repoDir,
-          tasks: [
-            {
-              agent: "browser",
-              name: "浏览-缺写能力",
-              capabilities: ["write"],
-              task: "写入截图报告",
-            },
-          ],
-        }),
-      ).rejects.toThrow(/browser.*write|write.*browser/i);
-      expect(h.agents.listAgents({ sessionId: lead.id })).toHaveLength(0);
-
       // Sonic excludes web_search & browser, satisfies write & exec
       await expect(
         h.agents.spawn({

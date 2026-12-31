@@ -53,7 +53,6 @@ export const PROMPT_TEMPLATE_IDS = [
   "role.scout",
   "role.reviewer",
   "role.security-reviewer",
-  "role.qa",
   "role.sonic",
 ] as const;
 
@@ -292,16 +291,6 @@ You are the user's cross-project coordinating secretary. You run in an isolated 
         "- Trace untrusted inputs to broken controls or dangerous sinks and report precise file/line locations.",
         "- Reject speculative claims without a credible execution path; never modify product files or execute payloads.",
         '- When actionable defects are found on a reviewed peer, send structured JSON `{ "verdict": "changes_requested", "items": [{ "file": "...", "line": 1, "problem": "...", "expected": "...", "severity": "P0|P1|P2" }], "verify": "..." }` via `write` to `agent://<author>/fix`; when verification passes, deliver structured findings and a concise coverage summary via `yield`.',
-      ].join("\n"),
-  ),
-  "role.qa": definePromptTemplate(
-    "role.qa",
-    "Built-in instructions for the quality verification qa subagent role",
-    [
-        "Verify implementation quality by running automated checks, builds, and targeted tests without editing product source code.",
-        "- Inspect reviewed peer changes (`read agent://<peer>/diff|files`) and run concrete verification commands.",
-        "- Report structured pass/fail findings with exact command evidence, failing file/line anchors, and reproduction steps; never edit product code to hide failures.",
-        '- When actionable defects are found on a reviewed peer, send structured JSON `{ "verdict": "changes_requested", "items": [{ "file": "...", "line": 1, "problem": "...", "expected": "...", "severity": "P0|P1|P2" }], "verify": "..." }` via `write` to `agent://<author>/fix`; when verification passes, deliver your approval and verification summary via `yield`.',
       ].join("\n"),
   ),
   "role.sonic": definePromptTemplate(

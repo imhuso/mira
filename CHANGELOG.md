@@ -19,6 +19,8 @@ This is the first public version of Mira. Changes made before it are not listed.
 
 ### Changed
 
+- Agent teams: Mira now ships five roles: `task`, `scout`, `reviewer`, `security-reviewer` and `sonic`. The built-in `qa` and `browser` roles are gone; roles you defined yourself, including your own `qa`, keep working. To keep using them, create a role with that name in **Settings**. The browser tool is still available, and `/browser` now uses any role that has it.
+- Agent teams: merges need no review verdict by default (`team.rigor.default` is now `self`). Risk labels, strict rules and destructive SQL still require a review. Run `mira config set team.rigor.default standard` for the previous behavior. Without a `qa` role, a reviewer's verdict counts instead.
 - Tool steps: tools such as `run_command`, `list_dir` and `write_to_file` show a readable name in the interface language instead of their internal name.
 - Background reports: a finished command shows its result, output and duration, with the command itself folded away. Reports of the same command are grouped. Notices about the browser, Issues, contracts, decisions, proposals and worktrees follow the interface language.
 - Plugin settings: each field is saved on its own, so saving one keeps unsaved text in the others. Enter saves and Esc undoes. A stored key is never shown, only that it is set.
