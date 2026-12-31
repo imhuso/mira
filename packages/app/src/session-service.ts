@@ -2861,7 +2861,7 @@ export class SessionService {
   private readonly autoArchivingSessionIds = new Set<string>();
   /** Finished sessions waiting for running or pending work to clear before auto-archive. */
   private readonly autoArchiveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Sessions whose next queued prompt has left the queue but not started its turn yet. */
+  /** Sessions whose next queued prompt or restart resume has not started its turn yet. */
   private readonly startingQueuedPrompts = new Set<string>();
   /** Archives waiting for running work to finish (`whenSettled`). */
   private readonly deferredArchives = new Map<
@@ -8480,6 +8480,14 @@ export class SessionService {
    * Sessions manually aborted by the user (`interruptReason === "user"`) are never resumed.
    */
   triggerAutoResume(): readonly string[] {
+    // Restored signals emit no change event, so sessions already due are checked here. The
+    // delay lets the resumes and queued prompts below start first.
+    for (const managed of this.sessions.values()) {
+      if (!this.isAutoArchiveDue(managed)) continue;
+      // The saved activity may still wait for agents that ended with the previous process.
+      this.refreshActivity(managed, Date.now(), false);
+      this.scheduleAutoArchiveCheck(managed);
+    }
     // Prompts queued before the restart (e.g. during an upgrade drain) start now on
     // sessions that are not about to auto-resume; resumed ones dequeue after their turn.
     for (const managed of this.sessions.values()) {
@@ -8532,10 +8540,12 @@ export class SessionService {
       }
       resumed.push(id);
       const recoveryBrief = agentSvc?.consumeRestartRecoveryBrief?.(id);
+      this.startingQueuedPrompts.add(id);
       void this.continueSession(id, {
         noticeKind: "restart-resume",
         ...(recoveryBrief ? { promptSuffix: recoveryBrief } : {}),
       })
+        .finally(() => this.startingQueuedPrompts.delete(id))
         .then((res) =>
           res?.turn?.catch((err: unknown) => {
             logIgnoredError("session.autoResume.turn", err);
@@ -14021,8 +14031,7 @@ export class SessionService {
    */
   private maybeAutoArchive(managed: ManagedSession): void {
     if (this.autoArchivingSessionIds.has(managed.id)) return;
-    clearTimeout(this.autoArchiveTimers.get(managed.id));
-    this.autoArchiveTimers.delete(managed.id);
+    this.cancelAutoArchiveCheck(managed.id);
     if (this.shuttingDown || !this.isAutoArchiveDue(managed)) return;
     if (this.isAutoArchiveBlocked(managed)) {
       this.scheduleAutoArchiveCheck(managed);
@@ -14042,8 +14051,13 @@ export class SessionService {
     });
   }
 
+  private cancelAutoArchiveCheck(sessionId: string): void {
+    clearTimeout(this.autoArchiveTimers.get(sessionId));
+    this.autoArchiveTimers.delete(sessionId);
+  }
+
   private scheduleAutoArchiveCheck(managed: ManagedSession): void {
-    clearTimeout(this.autoArchiveTimers.get(managed.id));
+    this.cancelAutoArchiveCheck(managed.id);
     const timer = setTimeout(() => this.maybeAutoArchive(managed), DEFERRED_ARCHIVE_SETTLE_MS);
     timer.unref?.();
     this.autoArchiveTimers.set(managed.id, timer);
@@ -14664,6 +14678,7 @@ export class SessionService {
       if (target.archived) continue;
       target.archived = true;
       target.archivedAt = now;
+      this.cancelAutoArchiveCheck(target.id);
       target.interrupted = undefined;
       target.interruptReason = undefined;
       this.clearStallState(target);
@@ -22103,6 +22118,7 @@ export class SessionService {
       }
     }
     managed.status = "disposed";
+    this.cancelAutoArchiveCheck(sessionId);
     managed.pendingHandoffSettlement = undefined;
     this.clearStallState(managed);
     this.clearCoreApprovalsForSession(sessionId, "Session disposed");

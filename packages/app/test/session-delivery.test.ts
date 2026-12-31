@@ -268,8 +268,15 @@ describe("autopilot language wiring", () => {
   });
 });
 
-function setup(prResult?: () => PrResult, options?: { readonly store?: boolean }) {
-  const repo = initRepo();
+function setup(
+  prResult?: () => PrResult,
+  options?: {
+    readonly store?: boolean;
+    /** Starts a new Core on the repo, config and store of an earlier one. */
+    readonly restartOf?: ReturnType<typeof initRepo> & { readonly store: TestMemoryStore };
+  },
+) {
+  const repo = options?.restartOf ?? initRepo();
   const kernel = createKernel();
   const configStore = new MiraConfigStore(repo.configPath);
   configStore.update((cur) => ({ ...cur, worktreeDir: repo.managedBase }));
@@ -277,7 +284,7 @@ function setup(prResult?: () => PrResult, options?: { readonly store?: boolean }
   kernel.services.register("runtime", stubRuntime(), "test");
   const gitService = new GitService(configStore);
   kernel.services.register("git", gitService, "test");
-  const store = options?.store ? createMemoryStore() : undefined;
+  const store = options?.restartOf?.store ?? (options?.store ? createMemoryStore() : undefined);
   if (store) kernel.services.register("store", store, "test");
   if (prResult) {
     const checker: SessionDeliveryPrChecker = {
@@ -945,9 +952,9 @@ describe("session delivery state", () => {
     });
 
   /** A session with a pushed branch, automatic archiving on, and an open PR to flip. */
-  async function setupAutoArchive(branch: string) {
+  async function setupAutoArchive(branch: string, options?: { readonly store?: boolean }) {
     let pr: PrResult = openPr;
-    const h = setup(() => pr);
+    const h = setup(() => pr, options);
     const s = await h.newSession(branch);
     h.commit(s.path, "auto.txt");
     git(s.path, ["push", "-u", "origin", branch]);
@@ -1050,6 +1057,147 @@ describe("session delivery state", () => {
         await h.untilArchived();
       } finally {
         vi.useRealTimers();
+        await h.cleanup();
+      }
+    });
+  }
+
+  type AutoArchiveInternals = {
+    readonly autoArchiveTimers: Map<string, unknown>;
+    countRunningBashJobs(id: string): number;
+  };
+
+  /** Restarts Core with the given signals persisted; a running job kept the session open. */
+  async function setupAutoArchiveRestart(
+    branch: string,
+    signals: readonly ("merge" | "outcome")[],
+    patch?: Record<string, unknown>,
+  ) {
+    const h = await setupAutoArchive(branch, { store: true });
+    const before = h.sessions as unknown as AutoArchiveInternals;
+    vi.spyOn(before, "countRunningBashJobs").mockReturnValue(1);
+    if (signals.includes("merge")) await h.merge();
+    if (signals.includes("outcome")) reportOutcome(h, h.s.id, "can_close");
+    await h.cleanup();
+    const store = h.store!;
+    const key = (await store.kv.list("")).find((k) => k === `session:${h.s.id}`)!;
+    if (patch) await store.kv.set(key, { ...(await store.kv.get<object>(key)), ...patch });
+
+    const restarted = setup(
+      () => (signals.includes("merge") ? mergedPr : openPr),
+      { restartOf: { ...h, store } },
+    );
+    await restarted.sessions.hydrateFromStore();
+    await restarted.router.waitForHydration();
+    const summary = restarted.sessions.getSession(h.s.id);
+    expect(summary).toBeDefined();
+    expect(summary?.archived).not.toBe(true);
+    expect(summary?.delivery?.pr?.state).toBe(signals.includes("merge") ? "merged" : "open");
+    expect(summary?.outcome?.state).toBe(signals.includes("outcome") ? "can_close" : undefined);
+    return {
+      ...restarted,
+      id: h.s.id,
+      internals: restarted.sessions as unknown as AutoArchiveInternals,
+      archived: () => restarted.sessions.getSession(h.s.id)?.archived === true,
+    };
+  }
+
+  it("auto-archives a restored session once its blocker is gone", async () => {
+    const h = await setupAutoArchiveRestart("feat/auto-restart", ["merge", "outcome"], {
+      // Saved while an agent was running; that agent is gone after the restart.
+      activity: { state: "waiting_agents", detail: "1", since: 1, lastEventAt: 1 },
+    });
+    try {
+      let active = 1;
+      vi.spyOn(h.internals, "countRunningBashJobs").mockImplementation(() => active);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      h.sessions.triggerAutoResume();
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(h.archived()).toBe(false);
+
+      active = 0;
+      await vi.advanceTimersByTimeAsync(31_000);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(h.archived()).toBe(true), { timeout: 5_000 });
+    } finally {
+      vi.useRealTimers();
+      await h.cleanup();
+    }
+  });
+
+  for (const signal of ["merge", "outcome"] as const) {
+    it(`does not auto-archive a restored session with only the ${signal} signal`, async () => {
+      const h = await setupAutoArchiveRestart(`feat/auto-restart-${signal}`, [signal]);
+      try {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        h.sessions.triggerAutoResume();
+        expect(h.internals.autoArchiveTimers.size).toBe(0);
+        await vi.advanceTimersByTimeAsync(31_000);
+        vi.useRealTimers();
+        await settle();
+        expect(h.archived()).toBe(false);
+      } finally {
+        vi.useRealTimers();
+        await h.cleanup();
+      }
+    });
+  }
+
+  for (const pending of ["resume", "queue"] as const) {
+    it(`does not auto-archive a restored session while its ${pending} is starting`, async () => {
+      const h = await setupAutoArchiveRestart(
+        `feat/auto-restart-${pending}`,
+        ["merge", "outcome"],
+        pending === "resume"
+          ? { status: "running" }
+          : { queuedPrompts: [{ id: "q", text: "next", createdAt: Date.now() }] },
+      );
+      const gate = makeGate();
+      try {
+        const internals = h.sessions as unknown as {
+          ensureSessionModel(id: string): Promise<unknown>;
+        };
+        const start =
+          pending === "resume"
+            ? vi
+                .spyOn(h.sessions, "continueSession")
+                .mockImplementation(async (sessionId) => {
+                  await gate.promise;
+                  return { ok: true, sessionId, turn: Promise.resolve() };
+                })
+            : vi
+                .spyOn(internals, "ensureSessionModel")
+                .mockImplementation(() => gate.promise);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        expect(h.sessions.triggerAutoResume()).toEqual(pending === "resume" ? [h.id] : []);
+        expect(start).toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(62_000);
+        vi.useRealTimers();
+        await settle();
+        expect(h.archived()).toBe(false);
+      } finally {
+        vi.useRealTimers();
+        gate.resolve();
+        await h.cleanup();
+      }
+    });
+  }
+
+  for (const end of ["dispose", "archive", "shutdown"] as const) {
+    it(`${end} clears the timer of a session waiting for auto-archive`, async () => {
+      const h = await setupAutoArchive(`feat/auto-timer-${end}`);
+      try {
+        const internals = h.sessions as unknown as AutoArchiveInternals;
+        vi.spyOn(internals, "countRunningBashJobs").mockReturnValue(1);
+        await h.merge();
+        reportOutcome(h, h.s.id, "can_close");
+        expect(internals.autoArchiveTimers.has(h.s.id)).toBe(true);
+
+        if (end === "dispose") await h.sessions.disposeSession(h.s.id);
+        else if (end === "archive") await h.sessions.archiveSession(h.s.id, { force: true });
+        else await h.sessions.disposeAll();
+        expect(internals.autoArchiveTimers.size).toBe(0);
+      } finally {
         await h.cleanup();
       }
     });
