@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Checks an unpacked or installed desktop package: it contains the Core with `desktop-dist` next to
- * it and the third-party notices, Electron cookie encryption is enabled, and the Core starts
+ * it and the third-party notices, Electron cookie encryption is on (off on macOS), and the Core starts
  * (`serve --self-check`, in a throwaway home).
  */
 import { execFileSync } from "node:child_process";
@@ -12,6 +12,7 @@ import * as path from "node:path";
 const FUSE_SENTINEL = Buffer.from("dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX", "ascii");
 const FUSE_VERSION_V1 = 1;
 const FUSE_COOKIE_ENCRYPTION_INDEX = 1;
+const FUSE_STATE_DISABLE = 48; // ASCII '0'
 const FUSE_STATE_ENABLE = 49; // ASCII '1'
 
 /** Finds the binary that carries Electron's fuse wire inside an unpacked package directory. */
@@ -33,8 +34,9 @@ export function findElectronFuseBinary(root: string, files?: readonly string[]):
   throw new Error(`[verify-package] Electron binary is missing from ${root}`);
 }
 
-/** Asserts that FuseV1 EnableCookieEncryption is enabled in every fuse sentinel slice of `data`. */
-export function assertCookieEncryptionFuseEnabled(data: Buffer, label: string): void {
+/** Asserts the state of FuseV1 EnableCookieEncryption in every fuse sentinel slice of `data`. */
+export function assertCookieEncryptionFuse(data: Buffer, label: string, enabled: boolean): void {
+  const expected = enabled ? FUSE_STATE_ENABLE : FUSE_STATE_DISABLE;
   let offset = 0;
   let found = 0;
   while (true) {
@@ -56,9 +58,9 @@ export function assertCookieEncryptionFuseEnabled(data: Buffer, label: string): 
       throw new Error(`[verify-package] Electron fuse wire too short in ${label} (slice ${found})`);
     }
     const state = data[wirePos + 2 + FUSE_COOKIE_ENCRYPTION_INDEX]!;
-    if (state !== FUSE_STATE_ENABLE) {
+    if (state !== expected) {
       throw new Error(
-        `[verify-package] Electron cookie encryption fuse is not enabled in ${label} (slice ${found}, state=${state})`,
+        `[verify-package] Electron cookie encryption fuse is not ${enabled ? "enabled" : "disabled"} in ${label} (slice ${found}, state=${state})`,
       );
     }
     offset = sentinelIndex + FUSE_SENTINEL.length;
@@ -83,8 +85,9 @@ function main(): void {
   find(core);
   find("THIRD_PARTY_NOTICES.txt");
   const fuseBinary = findElectronFuseBinary(root, files);
-  assertCookieEncryptionFuseEnabled(fs.readFileSync(fuseBinary), fuseBinary);
-  console.log(`[verify-package] ${root}: cookie encryption fuse enabled (${fuseBinary})`);
+  const encryptCookies = process.platform !== "darwin";
+  assertCookieEncryptionFuse(fs.readFileSync(fuseBinary), fuseBinary, encryptCookies);
+  console.log(`[verify-package] ${root}: cookie encryption fuse ${encryptCookies ? "enabled" : "disabled"} (${fuseBinary})`);
 
   // macOS also has the real executable inside the helper app; `desktop-dist` is next to the link to it.
   const entry = files.find(

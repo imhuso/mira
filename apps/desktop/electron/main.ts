@@ -52,6 +52,7 @@ import {
   type TraySessionEntry,
   type TraySyncPayload,
 } from "./contracts.ts";
+import { removeEncryptedCookies } from "./cookie-store.ts";
 import { CoreSupervisor } from "./core-supervisor.ts";
 import {
   escapeAppleScriptString,
@@ -1661,6 +1662,15 @@ async function bootstrap(): Promise<void> {
   }
   if (outcome?.kind === "primary") {
     singleInstanceGuard = outcome.guard;
+  }
+
+  if (IS_PACKAGED && process.platform === "darwin") {
+    const removed = removeEncryptedCookies(app.getPath("userData"), (file, err) => {
+      console.warn(`[mira:electron] could not clean the cookie store ${file}:`, err);
+    });
+    if (removed > 0) {
+      console.info(`[mira:electron] removed ${removed} cookies encrypted by an earlier version`);
+    }
   }
 
   await app.whenReady();

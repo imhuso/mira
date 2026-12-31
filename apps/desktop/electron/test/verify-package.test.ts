@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { assertCookieEncryptionFuseEnabled, findElectronFuseBinary } from "../../../../scripts/verify-package";
+import { assertCookieEncryptionFuse, findElectronFuseBinary } from "../../../../scripts/verify-package";
 
 const SENTINEL = Buffer.from("dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX", "ascii");
 
@@ -18,42 +18,49 @@ function makeFuseWire(states: string, version = 1): Buffer {
 
 describe("verify-package cookie encryption fuse check", () => {
   it("passes when EnableCookieEncryption (index 1) is enabled", () => {
-    expect(() => assertCookieEncryptionFuseEnabled(makeFuseWire("11110001"), "test-bin")).not.toThrow();
+    expect(() => assertCookieEncryptionFuse(makeFuseWire("11110001"), "test-bin", true)).not.toThrow();
   });
 
   it("fails when EnableCookieEncryption is disabled", () => {
-    expect(() => assertCookieEncryptionFuseEnabled(makeFuseWire("10110001"), "test-bin")).toThrow(
+    expect(() => assertCookieEncryptionFuse(makeFuseWire("10110001"), "test-bin", true)).toThrow(
       /not enabled.*state=48/,
     );
   });
 
+  it("checks that EnableCookieEncryption is disabled when the package must not use it", () => {
+    expect(() => assertCookieEncryptionFuse(makeFuseWire("10110001"), "test-bin", false)).not.toThrow();
+    expect(() => assertCookieEncryptionFuse(makeFuseWire("11110001"), "test-bin", false)).toThrow(
+      /not disabled.*state=49/,
+    );
+  });
+
   it("fails when EnableCookieEncryption is removed", () => {
-    expect(() => assertCookieEncryptionFuseEnabled(makeFuseWire("1r110001"), "test-bin")).toThrow(
+    expect(() => assertCookieEncryptionFuse(makeFuseWire("1r110001"), "test-bin", true)).toThrow(
       /not enabled.*state=114/,
     );
   });
 
   it("fails when the sentinel is missing", () => {
-    expect(() => assertCookieEncryptionFuseEnabled(Buffer.from("no sentinel here"), "test-bin")).toThrow(
+    expect(() => assertCookieEncryptionFuse(Buffer.from("no sentinel here"), "test-bin", true)).toThrow(
       /sentinel not found/,
     );
   });
 
   it("fails when the fuse wire version is unsupported", () => {
-    expect(() => assertCookieEncryptionFuseEnabled(makeFuseWire("11110001", 2), "test-bin")).toThrow(
+    expect(() => assertCookieEncryptionFuse(makeFuseWire("11110001", 2), "test-bin", true)).toThrow(
       /Unsupported Electron fuse wire version 2/,
     );
   });
 
   it("fails when the fuse wire is too short", () => {
-    expect(() => assertCookieEncryptionFuseEnabled(makeFuseWire("1"), "test-bin")).toThrow(
+    expect(() => assertCookieEncryptionFuse(makeFuseWire("1"), "test-bin", true)).toThrow(
       /fuse wire too short/,
     );
   });
 
   it("fails if any slice of a universal binary has cookie encryption disabled", () => {
     const universal = Buffer.concat([makeFuseWire("11110001"), makeFuseWire("10110001")]);
-    expect(() => assertCookieEncryptionFuseEnabled(universal, "universal-bin")).toThrow(
+    expect(() => assertCookieEncryptionFuse(universal, "universal-bin", true)).toThrow(
       /slice 2, state=48/,
     );
   });

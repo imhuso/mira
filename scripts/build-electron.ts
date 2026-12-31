@@ -320,6 +320,10 @@ try {
         ? ["--win", "--x64"]
         : ["--linux", "--x64"];
 
+  // Not on macOS: the key would be in the login keychain, which identifies an app without an Apple
+  // team ID by its exact build, so every update would ask for the keychain password again.
+  const fuseFlags = platform === "mac" ? [] : ["-c.electronFuses.enableCookieEncryption=true"];
+
   run(
     "node",
     [
@@ -331,6 +335,7 @@ try {
       "--publish",
       "never",
       ...platformFlags,
+      ...fuseFlags,
       `-c.directories.app=${stageAppDir}`,
       `-c.directories.output=${outDir}`,
       `-c.electronVersion=${electronVersion}`,
