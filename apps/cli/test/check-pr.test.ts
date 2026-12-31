@@ -48,8 +48,10 @@ describe("PR claim check", () => {
     expect(check("Closes #1", { "1": held() })[0]).toMatch(/names no branch/);
   });
 
-  it("fails a description that links no issue", () => {
-    expect(check("See #1", { "1": held("ci/topic") })[0]).toMatch(/links no issue/);
+  it("passes when the description links no issue", () => {
+    expect(check("See #1", { "1": held("ci/topic") })).toEqual([]);
+    expect(check("", {})).toEqual([]);
+    expect(check("Closes other/repo#1", {})).toEqual([]);
   });
 
   it("skips forks", () => {

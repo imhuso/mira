@@ -1,3 +1,4 @@
+<!-- Optional. Remove this line if there is no linked issue. -->
 Closes #
 
 ## Changes
