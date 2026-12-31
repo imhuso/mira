@@ -334,6 +334,7 @@ describe("DaemonService self-upgrade & auto-rollback", () => {
       supervisor: new MockUpgradeSupervisor(),
       sessions: {
         hasRunningTurns: () => running,
+        hasLongRunningCommands: () => false,
         setDraining: (v: boolean) => drainCalls.push(v),
       } as unknown as SessionService,
       homeDir,
@@ -351,6 +352,34 @@ describe("DaemonService self-upgrade & auto-rollback", () => {
     expect(done).toBe(false);
     expect(drainCalls).toEqual([true]);
     running = false;
+    clock.advance(500);
+    await wait;
+    expect(drainCalls).toEqual([true, false]);
+  });
+
+  it("waits for a long command without holding new turns, then drains", async () => {
+    const { homeDir, miraHome } = makeEnv();
+    const clock = new FakeClock();
+    const drainCalls: boolean[] = [];
+    let testing = true;
+    const svc = new DaemonService(createKernel(), {
+      supervisor: new MockUpgradeSupervisor(),
+      sessions: {
+        hasRunningTurns: () => false,
+        hasLongRunningCommands: () => testing,
+        setDraining: (v: boolean) => drainCalls.push(v),
+      } as unknown as SessionService,
+      homeDir,
+      miraHome,
+      version: "0.1.0",
+      mode: "sidecar",
+      clock,
+    });
+    const wait = svc.waitForRunningTurns();
+    clock.advance(60_000);
+    await new Promise((r) => setImmediate(r));
+    expect(drainCalls).toEqual([]);
+    testing = false;
     clock.advance(500);
     await wait;
     expect(drainCalls).toEqual([true, false]);
@@ -425,6 +454,7 @@ describe("DaemonService self-upgrade & auto-rollback", () => {
       hasBusySessions: () => busy,
       listSessions: () => (busy ? [{ id: "s1", status: "running" }] : []),
       hasRunningTurns: () => busy,
+      hasLongRunningCommands: () => false,
       setDraining: () => {},
       isDraining: () => false,
     } as unknown as import("../session-service.ts").SessionService;
@@ -480,6 +510,7 @@ describe("DaemonService self-upgrade & auto-rollback", () => {
       hasBusySessions: () => true,
       listSessions: () => [{ id: "s1", status: "running" }],
       hasRunningTurns: () => true,
+      hasLongRunningCommands: () => false,
       setDraining: (v: boolean) => drainCalls.push(v),
       isDraining: () => drainCalls.at(-1) === true,
     } as unknown as SessionService;
@@ -519,6 +550,7 @@ describe("DaemonService self-upgrade & auto-rollback", () => {
         hasBusySessions: () => true,
         listSessions: () => [{ id: "s1", status: "running" }],
         hasRunningTurns: () => true,
+        hasLongRunningCommands: () => true,
         setDraining: () => {},
         isDraining: () => true,
       } as unknown as SessionService,
@@ -700,6 +732,7 @@ describe("DaemonService self-upgrade & auto-rollback", () => {
     const mockSessions = {
       setDraining: vi.fn(),
       hasRunningTurns: () => running,
+      hasLongRunningCommands: () => false,
       hasBusySessions: () => running,
       listSessions: () => [],
     } as unknown as SessionService;

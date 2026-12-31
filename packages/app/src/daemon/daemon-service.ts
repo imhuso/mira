@@ -79,6 +79,10 @@ export const DEFAULT_DAEMON_IDLE_WAIT_TIMEOUT_MS = 30 * 60_000;
  * new messages are held meanwhile; it only lets turns that are about to end finish cleanly.
  */
 export const DEFAULT_DAEMON_DRAIN_TIMEOUT_MS = 10_000;
+/** Commands running at least this long are worth waiting for; younger ones are cheap to rerun. */
+export const DAEMON_LONG_COMMAND_MS = 30_000;
+/** Longest an upgrade waits for running commands. New turns still start meanwhile. */
+export const DAEMON_COMMAND_WAIT_TIMEOUT_MS = 30 * 60_000;
 export const DEFAULT_DAEMON_CONFIRM_SECONDS = 60;
 export const DEFAULT_DAEMON_KEEP_VERSIONS = 3;
 export const DEFAULT_MIRA_CORE_VERSION = "0.0.1";
@@ -1083,13 +1087,33 @@ export class DaemonService {
   }
 
   /**
-   * Lets in-flight turns finish before the desktop app that hosts this Core restarts. Ends early
-   * on `cutoverNow` or at the upgrade drain deadline.
+   * Waits, without holding new turns, until no long command (such as a test suite) is running.
+   * Ends early on `cutoverNow` or at the deadline.
+   */
+  private async waitForLongCommands(
+    sessions: SessionService,
+    timeoutMs = DAEMON_COMMAND_WAIT_TIMEOUT_MS,
+  ): Promise<boolean> {
+    try {
+      return await this.waitForIdle({
+        timeoutMs,
+        isBusy: () => !this.skipDrainWait && sessions.hasLongRunningCommands(DAEMON_LONG_COMMAND_MS),
+      });
+    } catch (err) {
+      if (this.disposed) throw err;
+      return true;
+    }
+  }
+
+  /**
+   * Lets long commands and in-flight turns finish before the desktop app that hosts this Core
+   * restarts. Ends early on `cutoverNow` or at the deadlines.
    */
   async waitForRunningTurns(): Promise<void> {
     const sessions = this.getSessions();
     if (this.headless || !sessions) return;
     this.skipDrainWait = false;
+    await this.waitForLongCommands(sessions);
     sessions.setDraining(true);
     try {
       await this.waitForIdle({
@@ -1193,12 +1217,19 @@ export class DaemonService {
 
     try {
       options.onSelfCheckPassed?.();
-      // 3. Drain (unless `--no-wait-idle`): start no new turns, let in-flight turns
+      // 3. Let long commands finish while work goes on, so a restart does not discard a test run.
+      //    Then drain (unless `--no-wait-idle`): start no new turns, let in-flight turns
       //    finish. Prompts/automations/teammates/inbox wait in persistent queues for the
       //    new Core. At the deadline cut over anyway; interrupted turns auto-resume.
       let waitedForIdle = false;
       const sessions = this.getSessions();
       if (!this.headless && options.waitIdle !== false && sessions) {
+        if (!this.skipDrainWait && sessions.hasLongRunningCommands(DAEMON_LONG_COMMAND_MS)) {
+          this.pendingRestart = true;
+          await this.emitChanged();
+          waitedForIdle = await this.waitForLongCommands(sessions, options.timeoutMs);
+          this.pendingRestart = false;
+        }
         sessions.setDraining(true);
         const mustWait = () => !this.skipDrainWait && sessions.hasRunningTurns();
         if (mustWait()) {
