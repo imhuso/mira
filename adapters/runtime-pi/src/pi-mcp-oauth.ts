@@ -151,7 +151,7 @@ function escapeHtml(text: string): string {
  */
 export class PiMcpCredentialStore {
   readonly filePath: string;
-  private fileLock: Promise<unknown> = Promise.resolve();
+  private readonly refreshLocks = new Map<string, Promise<unknown>>();
 
   constructor(agentDir: string) {
     this.filePath = path.join(agentDir, "mcp-auth.json");
@@ -187,14 +187,19 @@ export class PiMcpCredentialStore {
   }
 
   private async withRefreshLock<T>(
-    _key: string,
+    key: string,
     fn: () => Promise<T>,
   ): Promise<T> {
-    // Serialize read-modify-write refresh cycles across the shared credential file.
-    const prior = this.fileLock;
+    const prior = this.refreshLocks.get(key) ?? Promise.resolve();
     const run = prior.catch(() => undefined).then(() => fn());
-    this.fileLock = run;
-    return await run;
+    this.refreshLocks.set(key, run);
+    try {
+      return await run;
+    } finally {
+      if (this.refreshLocks.get(key) === run) {
+        this.refreshLocks.delete(key);
+      }
+    }
   }
 
   forServer(name: string, serverUrl: string): McpOAuthServerStore {
