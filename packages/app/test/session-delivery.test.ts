@@ -936,25 +936,142 @@ describe("session delivery state", () => {
     }
   });
 
-  it("auto-archives once the PR merges when autoArchiveOnMerged is on", async () => {
+  const reportOutcome = (h: ReturnType<typeof setup>, id: string, state: "done" | "can_close") =>
+    h.sessions.setSessionOutcome(id, {
+      state,
+      summary: "finished",
+      source: "reported",
+      updatedAt: Date.now(),
+    });
+
+  /** A session with a pushed branch, automatic archiving on, and an open PR to flip. */
+  async function setupAutoArchive(branch: string) {
     let pr: PrResult = openPr;
     const h = setup(() => pr);
+    const s = await h.newSession(branch);
+    h.commit(s.path, "auto.txt");
+    git(s.path, ["push", "-u", "origin", branch]);
+    await h.router.dispatch("config.set", {
+      key: "session.delivery.autoArchiveOnMerged",
+      value: true,
+    });
+    expect((await h.delivery(s.id)).state).toBe("pr_open");
+    return {
+      ...h,
+      s,
+      merge: async () => {
+        pr = mergedPr;
+        expect((await h.delivery(s.id)).state).toBe("delivered");
+      },
+      archived: () => h.sessions.getSession(s.id)?.archived === true,
+      untilArchived: () => h.waitForSession(s.id, (summary) => summary?.archived === true),
+    };
+  }
+
+  /** Long enough for an archive that was wrongly started to finish. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+
+  for (const first of ["merge", "outcome"] as const) {
+    it(`auto-archives only with a merged PR and can_close (${first} first)`, async () => {
+      const h = await setupAutoArchive(`feat/auto-${first}`);
+      try {
+        const steps = [() => h.merge(), async () => reportOutcome(h, h.s.id, "can_close")];
+        if (first === "outcome") steps.reverse();
+        await steps[0]!();
+        await settle();
+        expect(h.archived()).toBe(false);
+        await steps[1]!();
+        await h.untilArchived();
+      } finally {
+        await h.cleanup();
+      }
+    });
+  }
+
+  it("does not auto-archive a done, pinned or opted-out session", async () => {
+    const h = await setupAutoArchive("feat/auto-no");
     try {
-      const s = await h.newSession("feat/auto");
-      h.commit(s.path, "auto.txt");
-      git(s.path, ["push", "-u", "origin", "feat/auto"]);
-      expect((await h.delivery(s.id)).state).toBe("pr_open");
-      await h.router.dispatch("config.set", {
-        key: "session.delivery.autoArchiveOnMerged",
-        value: true,
+      await h.merge();
+      reportOutcome(h, h.s.id, "done");
+      await settle();
+      expect(h.archived()).toBe(false);
+
+      await h.sessions.updateSession(h.s.id, { pinned: true });
+      reportOutcome(h, h.s.id, "can_close");
+      await settle();
+      expect(h.archived()).toBe(false);
+
+      await h.sessions.updateSession(h.s.id, { pinned: false });
+      await h.router.dispatch("config.unset", { key: "session.delivery.autoArchiveOnMerged" });
+      reportOutcome(h, h.s.id, "can_close");
+      await settle();
+      expect(h.archived()).toBe(false);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  for (const blocker of ["agent", "job", "queue", "question", "approval"] as const) {
+    it(`auto-archive waits for a pending ${blocker}`, async () => {
+      const h = await setupAutoArchive(`feat/auto-${blocker}`);
+      try {
+        const internals = h.sessions as unknown as {
+          sessions: Map<
+            string,
+            { queuedPrompts: unknown[]; pendingAsks: Set<string>; pendingApprovals: Set<string> }
+          >;
+          countActiveSubagents(id: string): number;
+          countRunningBashJobs(id: string): number;
+        };
+        const managed = internals.sessions.get(h.s.id)!;
+        let active = 1;
+        if (blocker === "agent" || blocker === "job") {
+          vi.spyOn(
+            internals,
+            blocker === "agent" ? "countActiveSubagents" : "countRunningBashJobs",
+          ).mockImplementation(() => active);
+        } else if (blocker === "queue") {
+          managed.queuedPrompts.push({ id: "q", text: "next", createdAt: Date.now() });
+        } else {
+          (blocker === "question" ? managed.pendingAsks : managed.pendingApprovals).add("p");
+        }
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        reportOutcome(h, h.s.id, "can_close");
+        await h.merge();
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(h.archived()).toBe(false);
+
+        active = 0;
+        managed.queuedPrompts.length = 0;
+        managed.pendingAsks.clear();
+        managed.pendingApprovals.clear();
+        await vi.advanceTimersByTimeAsync(31_000);
+        vi.useRealTimers();
+        await h.untilArchived();
+      } finally {
+        vi.useRealTimers();
+        await h.cleanup();
+      }
+    });
+  }
+
+  it("checks again right before auto-archiving", async () => {
+    const h = await setupAutoArchive("feat/auto-recheck");
+    try {
+      await h.merge();
+      const inspect = h.sessions.inspectSessionDelivery.bind(h.sessions);
+      let inspected = false;
+      vi.spyOn(h.sessions, "inspectSessionDelivery").mockImplementation(async (...args) => {
+        const delivery = await inspect(...args);
+        // The user writes again while the delivery check is running.
+        await h.sessions.prompt(h.s.id, { text: "one more thing" });
+        inspected = true;
+        return delivery;
       });
-      pr = mergedPr;
-      expect((await h.delivery(s.id)).state).toBe("delivered");
-      const archivedSummary = await h.waitForSession(
-        s.id,
-        (summary) => summary?.archived === true,
-      );
-      expect(archivedSummary.archived).toBe(true);
+      reportOutcome(h, h.s.id, "can_close");
+      await vi.waitFor(() => expect(inspected).toBe(true));
+      await settle();
+      expect(h.archived()).toBe(false);
     } finally {
       await h.cleanup();
     }

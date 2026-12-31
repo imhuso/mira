@@ -930,7 +930,8 @@ export const sessionExperienceConfigSchema = z.object({
     .default(() => ({ enabled: true })),
   /**
    * Whether an open (unmerged) PR is enough to archive a session.
-   * `autoArchiveOnMerged` archives a session automatically once its PR merges.
+   * `autoArchiveOnMerged` archives a session automatically once its PR is merged, its
+   * outcome is `can_close`, and nothing in it is running, queued or waiting for the user.
    */
   delivery: z
     .object({
@@ -2166,7 +2167,7 @@ export const CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
     // session
     keyDoc("session.outcome.enabled", GPL, "会话结束时生成结果摘要卡片。", "Produce an outcome card when a session finishes.", { values: BOOL_VALUES, example: "true" }),
     keyDoc("session.delivery.archiveOnPrOpen", GPL, "PR 创建（未合并）即可归档会话。", "Archive a session as soon as its PR is opened (not merged).", { values: BOOL_VALUES, example: "false" }),
-    keyDoc("session.delivery.autoArchiveOnMerged", GPL, "会话关联的 PR 合并后自动归档。", "Archive a session automatically once its PR merges.", { values: BOOL_VALUES, example: "false" }),
+    keyDoc("session.delivery.autoArchiveOnMerged", GPL, "会话的 PR 已合并、结果为「可关闭」，且没有运行中的代理或后台作业、排队消息、待回答的问题或待审批操作时，自动归档（默认关闭）。", "Archive a session automatically once its PR is merged, its outcome is can_close, and it has no running agents or background jobs, queued prompts, or pending questions or approvals (default off).", { values: BOOL_VALUES, example: "false" }),
     keyDoc("session.stallMinutes", GPL, "会话无进展多少分钟视为停滞（默认 10）。", "Minutes without progress before a session counts as stalled (default 10).", { example: "10" }),
     keyDoc("session.autoResume", G, "应用重启后自动恢复中断的会话。", "Resume interrupted sessions after an app restart.", { values: BOOL_VALUES, example: "true" }),
     keyDoc("session.continueShortcut", G, "输入该字符即发送「继续」（默认 .）。", "Typing this alone sends 'continue' (default .).", { example: "." }),

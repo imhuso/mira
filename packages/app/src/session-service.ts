@@ -139,9 +139,12 @@ const SESSION_LOCALE_CATALOGS = {
 } as const;
 import {
   GitService,
+  WORKTREE_RETAIN_REASONS,
   WORKTREE_TRASH_DIR,
+  type GitDefaultBranch,
   type GitSnapshotResult,
   type GitWorktreeEntry,
+  type GitWorktreeInspectResult,
   type GitWorktreeListResult,
   type WorktreeRetainReason,
 } from "./git-service.ts";
@@ -854,13 +857,59 @@ interface BatchWorktreeCleanupContext {
       readonly remoteUrl?: string;
     }>
   >;
+  readonly originDefaultByRepo: OriginDefaultByRepo;
 }
+
+/** One fetch of origin's default branch per repository, shared by a batch or scan. */
+type OriginDefaultByRepo = Map<string, Promise<GitDefaultBranch | undefined>>;
 
 function createBatchWorktreeCleanupContext(): BatchWorktreeCleanupContext {
   return {
     managedCheckerByRepo: new Map(),
     worktreeListByRepo: new Map(),
     sharedInspectByRepo: new Map(),
+    originDefaultByRepo: new Map(),
+  };
+}
+
+/** Overall limit for the fetch and PR lookup that may prove a worktree's commits are merged. */
+const WORKTREE_MERGE_CHECK_TIMEOUT_MS = 5_000;
+
+interface WorktreeMergeCheck {
+  readonly signal: AbortSignal;
+  readonly originDefaultByRepo: OriginDefaultByRepo;
+}
+
+function createWorktreeMergeCheck(
+  originDefaultByRepo: OriginDefaultByRepo = new Map(),
+): WorktreeMergeCheck {
+  return {
+    signal: AbortSignal.timeout(WORKTREE_MERGE_CHECK_TIMEOUT_MS),
+    originDefaultByRepo,
+  };
+}
+
+/** Resolves to `undefined` when `promise` rejects or `signal` aborts first. */
+function settleBefore<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    const onAbort = () => resolve(undefined);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+    promise
+      .then(resolve, onAbort)
+      .finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+function readWorktreeRetained(value: unknown): SessionWorktreeRetainedInfo | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const raw = value as Readonly<Record<string, unknown>>;
+  const reason = WORKTREE_RETAIN_REASONS.find((known) => known === raw.reason);
+  if (typeof raw.path !== "string" || !raw.path || !reason) return undefined;
+  return {
+    path: raw.path,
+    ...(typeof raw.branch === "string" && raw.branch ? { branch: raw.branch } : {}),
+    reason,
   };
 }
 
@@ -918,6 +967,10 @@ export function applyDeliveryRequirement(
     archivable,
     ...(!archivable && raw.reason ? { reason: raw.reason } : {}),
   };
+}
+
+function hasMergedPr(delivery: SessionDeliveryStatus | undefined): boolean {
+  return delivery?.state === "delivered" && delivery.pr?.state === "merged";
 }
 
 function deliveryFingerprint(d: SessionDeliveryStatus): string {
@@ -2806,6 +2859,10 @@ export class SessionService {
   private readonly checkedGitWorktreesSig = new WeakMap<object, string>();
   /** Root sessions with an in-flight `autoArchiveOnMerged` archive. */
   private readonly autoArchivingSessionIds = new Set<string>();
+  /** Finished sessions waiting for running or pending work to clear before auto-archive. */
+  private readonly autoArchiveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Sessions whose next queued prompt has left the queue but not started its turn yet. */
+  private readonly startingQueuedPrompts = new Set<string>();
   /** Archives waiting for running work to finish (`whenSettled`). */
   private readonly deferredArchives = new Map<
     string,
@@ -4045,6 +4102,7 @@ export class SessionService {
     };
     this.kernel.events.emit(SESSION_OUTCOME_CHANGED_TOPIC, payload);
     this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(managed));
+    this.maybeAutoArchive(managed);
   }
 
   getSessionNote(sessionId: string): SessionNote | null {
@@ -8085,6 +8143,7 @@ export class SessionService {
       if (lazyPrefixSnapshotBlobKey) {
         this.persistedPrefixBlobKeys.add(lazyPrefixSnapshotBlobKey);
       }
+      const worktreeRetained = readWorktreeRetained(summary.worktreeRetained);
       const managed: ManagedSession = {
         id: summary.id,
         runtimeId: summary.runtimeId,
@@ -8108,6 +8167,7 @@ export class SessionService {
           ? { projectCwdExplicit: true }
           : {}),
         ...(summary.worktree ? { worktree: summary.worktree } : {}),
+        ...(worktreeRetained ? { worktreeRetained } : {}),
         ...(summary.worktreeInstructionSent === true ||
         summary.worktree?.path ||
         (hasActivity && summary.worktree?.enabled)
@@ -13889,8 +13949,8 @@ export class SessionService {
       sessionId: managed.id,
       delivery: next,
     } satisfies SessionDeliveryChangedPayload);
-    if (prev?.state !== "delivered") {
-      this.maybeAutoArchiveOnMerged(managed, next);
+    if (!hasMergedPr(prev)) {
+      this.maybeAutoArchive(managed);
     }
     if (next.shared && next.dirty === false && next.path) {
       this.refreshStaleSharedUncommittedSessions(managed.id, next.path);
@@ -13918,44 +13978,87 @@ export class SessionService {
     }
   }
 
-  /**
-   * `session.delivery.autoArchiveOnMerged`: once a root session's PR is merged and
-   * delivery flips to `delivered`, archive it in the background (no force — the
-   * archive path re-checks delivery itself).
-   */
-  private maybeAutoArchiveOnMerged(
-    managed: ManagedSession,
-    delivery: SessionDeliveryStatus,
-  ): void {
-    if (delivery.state !== "delivered" || delivery.pr?.state !== "merged") {
-      return;
-    }
+  /** Both signals that the work is finished, for a session automatic archiving may touch. */
+  private isAutoArchiveDue(managed: ManagedSession): boolean {
     if (
       managed.parentSessionId ||
       managed.pinned ||
       managed.archived ||
-      managed.status === "disposed"
+      managed.status === "disposed" ||
+      managed.outcome?.state !== "can_close" ||
+      !hasMergedPr(managed.delivery)
     ) {
-      return;
+      return false;
     }
-    let enabled = false;
     try {
-      enabled =
-        this.getLayeredConfig()?.getEffectiveConfig(managed.projectCwd).session
-          .delivery.autoArchiveOnMerged === true;
+      return (
+        this.getLayeredConfig()?.getEffectiveConfig(managed.projectCwd).session.delivery
+          .autoArchiveOnMerged === true
+      );
     } catch (err) {
       logIgnoredError("autoArchiveOnMerged.config", err);
+      return false;
     }
-    if (!enabled) return;
+  }
+
+  private isAutoArchiveBlocked(managed: ManagedSession): boolean {
+    if (this.getSessionBusyReason(managed) || this.getPendingWork(managed)?.reminder) {
+      return true;
+    }
+    return [managed, ...this.collectDescendantSessions(managed.id)].some(
+      (s) =>
+        this.startingQueuedPrompts.has(s.id) ||
+        this.hasPendingAutoContinuation(s.id) ||
+        s.contextHandoffInProgress !== undefined ||
+        (s.pendingTurnAdditions?.length ?? 0) > 0,
+    );
+  }
+
+  /**
+   * `session.delivery.autoArchiveOnMerged`: archives a root session once its PR is merged and
+   * its outcome is `can_close`, whichever comes last. While anything is still running, queued
+   * or waiting for the user, it is checked again later.
+   */
+  private maybeAutoArchive(managed: ManagedSession): void {
     if (this.autoArchivingSessionIds.has(managed.id)) return;
+    clearTimeout(this.autoArchiveTimers.get(managed.id));
+    this.autoArchiveTimers.delete(managed.id);
+    if (this.shuttingDown || !this.isAutoArchiveDue(managed)) return;
+    if (this.isAutoArchiveBlocked(managed)) {
+      this.scheduleAutoArchiveCheck(managed);
+      return;
+    }
     this.autoArchivingSessionIds.add(managed.id);
     queueMicrotask(() => {
-      void this.archiveSession(managed.id, { whenSettled: true })
-        .catch((err: unknown) => logIgnoredError("autoArchiveOnMerged", err))
-        .finally(() => {
+      void this.autoArchive(managed)
+        .catch((err: unknown) => {
+          logIgnoredError("autoArchiveOnMerged", err);
+          return false;
+        })
+        .then((recheck) => {
           this.autoArchivingSessionIds.delete(managed.id);
+          if (recheck) this.maybeAutoArchive(managed);
         });
     });
+  }
+
+  private scheduleAutoArchiveCheck(managed: ManagedSession): void {
+    clearTimeout(this.autoArchiveTimers.get(managed.id));
+    const timer = setTimeout(() => this.maybeAutoArchive(managed), DEFERRED_ARCHIVE_SETTLE_MS);
+    timer.unref?.();
+    this.autoArchiveTimers.set(managed.id, timer);
+  }
+
+  /** Returns true when something started meanwhile, so the session must be checked again. */
+  private async autoArchive(managed: ManagedSession): Promise<boolean> {
+    const delivery = await this.inspectSessionDelivery(managed.id);
+    if (this.shuttingDown || !delivery.archivable || !this.isAutoArchiveDue(managed)) {
+      return false;
+    }
+    if (this.isAutoArchiveBlocked(managed)) return true;
+    // Delivery was checked just now: `force` skips a second check that would open a gap here.
+    await this.archiveSessionInternal(managed.id, { force: true });
+    return false;
   }
 
   private async computeRawSessionDelivery(
@@ -14579,23 +14682,32 @@ export class SessionService {
       this.persistSessionSummary(target);
       this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(target));
     }
+    const mergeCheck = createWorktreeMergeCheck(batchCtx?.originDefaultByRepo);
+    // The root and its subagents usually share one worktree.
+    const byWorktree = new Map<string, ManagedSession[]>();
+    for (const target of targets) {
+      const key = this.safeRealpath(
+        target.worktree?.path && target.worktree.repoRoot ? target.worktree.path : target.cwd,
+      );
+      const group = byWorktree.get(key);
+      if (group) group.push(target);
+      else byWorktree.set(key, [target]);
+    }
     await mapWithConcurrency(
-      targets,
+      [...byWorktree],
       WORKTREE_CLEANUP_CONCURRENCY,
-      async (target) => {
+      async ([worktreePath, group]) => {
         const cleanup = await this.cleanupSessionWorktree(
-          target,
+          group[0]!,
           "archive",
           batchCtx,
+          mergeCheck,
         );
+        const sharers = new Set([...group, ...this.findReferencingSessions(worktreePath)]);
         if (cleanup.retained) {
-          target.worktreeRetained = cleanup.retained;
-          this.persistSessionSummary(target);
-          this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(target));
-        } else if (cleanup.removed) {
-          target.worktreeRetained = undefined;
-          this.persistSessionSummary(target);
-          this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(target));
+          this.recordWorktreeRetained(sharers, cleanup.retained, cleanup.error);
+        } else if (cleanup.goneFrom) {
+          this.recordWorktreeGone(sharers, worktreePath, cleanup.goneFrom);
         }
       },
     );
@@ -17745,7 +17857,12 @@ export class SessionService {
     item: QueuedPromptItem,
   ): Promise<void> {
     try {
-      await this.ensureSessionModel(sessionId);
+      this.startingQueuedPrompts.add(sessionId);
+      try {
+        await this.ensureSessionModel(sessionId);
+      } finally {
+        this.startingQueuedPrompts.delete(sessionId);
+      }
       const queuedOrigin = extractTurnOrigin(item);
       const promptOptions: PromptTurnOptions | undefined =
         queuedOrigin || item.runtimeText !== undefined
@@ -22028,6 +22145,7 @@ export class SessionService {
       readonly removed: boolean;
       readonly branchDeleted: boolean;
       readonly retained?: SessionWorktreeRetainedInfo;
+      readonly error?: string;
     } = { removed: false, branchDeleted: false };
 
     try {
@@ -22121,6 +22239,7 @@ export class SessionService {
           .catch(ignoreError("dispose.cleanupSnapshots"));
         cleanupResult = await this.cleanupSessionWorktree(managed, "dispose");
         if (cleanupResult.retained) {
+          this.logWorktreeRetained([managed], cleanupResult.retained, cleanupResult.error);
           managed.worktreeRetained = cleanupResult.retained;
         }
         const storageSvc = this.kernel.services.tryGet<{
@@ -22255,14 +22374,152 @@ export class SessionService {
     return matches;
   }
 
+  /**
+   * Proof that a clean worktree whose commits look unpushed is merged: its content is on the
+   * freshly fetched default branch, or a merged PR ends at exactly its HEAD. Anything
+   * uncertain (failed fetch or lookup, timeout, unknown PR head) yields `undefined`.
+   */
+  private async findWorktreeMergeEvidence(
+    repoRoot: string,
+    worktreePath: string,
+    check: WorktreeMergeCheck,
+  ): Promise<
+    | { readonly inspected: GitWorktreeInspectResult; readonly approvedHeadSha: string }
+    | undefined
+  > {
+    const git = this.getGitService();
+    const key = this.safeRealpath(repoRoot);
+    let refresh = check.originDefaultByRepo.get(key);
+    if (!refresh) {
+      refresh = git.refreshOriginDefaultBranch(repoRoot, check.signal);
+      check.originDefaultByRepo.set(key, refresh);
+    }
+    const defaultBranch = await settleBefore(refresh, check.signal);
+    if (!defaultBranch) return undefined;
+
+    const inspected = await git.worktreeInspect(worktreePath, { defaultBranch });
+    const { headSha } = inspected;
+    if (
+      !inspected.exists ||
+      inspected.gitError ||
+      inspected.dirty ||
+      inspected.untracked ||
+      !headSha
+    ) {
+      return undefined;
+    }
+    if (
+      inspected.unpushedCommits === 0 ||
+      (await git.isSquashMerged(worktreePath, inspected))
+    ) {
+      return { inspected, approvedHeadSha: headSha };
+    }
+
+    const lookup = await settleBefore(
+      this.lookupDeliveryPr({
+        repoRoot,
+        worktreePath,
+        branch: inspected.branch ?? "HEAD",
+        headSha,
+        defaultBranch: defaultBranch.localName,
+        ...(inspected.remoteUrl ? { remoteUrl: inspected.remoteUrl } : {}),
+      }),
+      check.signal,
+    );
+    if (!lookup || "error" in lookup) return undefined;
+    return lookup.pr?.state === "merged" && lookup.pr.headSha === headSha
+      ? { inspected, approvedHeadSha: headSha }
+      : undefined;
+  }
+
+  private isRetainedFor(managed: ManagedSession, retained: SessionWorktreeRetainedInfo): boolean {
+    const known = managed.worktreeRetained;
+    return (
+      known?.reason === retained.reason &&
+      this.safeRealpath(known.path) === this.safeRealpath(retained.path)
+    );
+  }
+
+  /** Logs why a worktree is kept, unless one of the sessions already carries that reason. */
+  private logWorktreeRetained(
+    sessions: readonly ManagedSession[],
+    retained: SessionWorktreeRetainedInfo,
+    error?: string,
+  ): void {
+    if (sessions.some((s) => this.isRetainedFor(s, retained))) return;
+    console.debug(
+      `[session-service] kept worktree ${retained.path}: ${retained.reason}${error ? ` (${error})` : ""}`,
+    );
+  }
+
+  /** Records on the archived sessions of a worktree why cleanup kept it. */
+  private recordWorktreeRetained(
+    sessions: Iterable<ManagedSession>,
+    retained: SessionWorktreeRetainedInfo,
+    error?: string,
+  ): void {
+    const archived = [...sessions].filter((s) => s.archived && s.status !== "disposed");
+    if (archived.length === 0) return;
+    this.logWorktreeRetained(archived, retained, error);
+    for (const s of archived) {
+      if (this.isRetainedFor(s, retained)) continue;
+      s.worktreeRetained = retained;
+      this.persistSessionSummary(s);
+      this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(s));
+    }
+  }
+
+  /** Updates the archived sessions of a worktree that no longer exists. */
+  private recordWorktreeGone(
+    sessions: Iterable<ManagedSession>,
+    worktreePath: string,
+    repoRoot: string,
+  ): void {
+    const pathReal = this.safeRealpath(worktreePath);
+    for (const s of sessions) {
+      if (!s.archived || s.status === "disposed") continue;
+      const isProject = this.safeRealpath(s.projectCwd) === pathReal;
+      if (!isProject && !s.worktreeRetained) continue;
+      if (isProject) s.projectCwd = repoRoot;
+      s.worktreeRetained = undefined;
+      this.persistSessionSummary(s);
+      this.kernel.events.emit(SESSION_UPDATED_TOPIC, this.toSummary(s));
+    }
+  }
+
+  /** Updates the sessions of a worktree that a scan kept. */
+  private recordScanRetained(
+    entry: { readonly path: string; readonly branch?: string },
+    reason: WorktreeRetainReason,
+    options: { readonly due: boolean; readonly error?: string },
+  ): void {
+    const refs = this.findReferencingSessions(entry.path);
+    // Still inside `archivedDays`: recording a reason would skip the rest of the wait.
+    if (reason === "in_use" && refs.every((s) => s.archived)) return;
+    this.recordWorktreeRetained(
+      options.due ? refs : refs.filter((s) => s.worktreeRetained),
+      {
+        path: entry.path,
+        ...(entry.branch ? { branch: entry.branch } : {}),
+        reason,
+      },
+      options.error,
+    );
+  }
+
   private async cleanupSessionWorktree(
     managed: ManagedSession,
     trigger: "dispose" | "archive",
     batchCtx?: BatchWorktreeCleanupContext,
+    mergeCheck?: WorktreeMergeCheck,
   ): Promise<{
     readonly removed: boolean;
     readonly branchDeleted: boolean;
     readonly retained?: SessionWorktreeRetainedInfo;
+    /** Detail for `retained.reason === "remove_failed"`. */
+    readonly error?: string;
+    /** Repository of the worktree, set when the worktree no longer exists. */
+    readonly goneFrom?: string;
   }> {
     let wtPath = managed.worktree?.path;
     let repoRoot = managed.worktree?.repoRoot;
@@ -22331,15 +22588,21 @@ export class SessionService {
     }
 
     const branch = managed.worktree?.branch;
-    const retain = (reason: WorktreeRetainReason) => ({
-      removed: false,
-      branchDeleted: false,
-      retained: {
-        path: wtPath,
-        ...(branch ? { branch } : {}),
-        reason,
-      },
-    });
+    const gone = { removed: false, branchDeleted: false, goneFrom: repoRoot };
+    const retain = (reason: WorktreeRetainReason, error?: string) => {
+      // Another archive or scan may have removed it while this one was checking.
+      if (reason !== "not_managed" && !fs.existsSync(wtPath)) return gone;
+      return {
+        removed: false,
+        branchDeleted: false,
+        retained: {
+          path: wtPath,
+          ...(branch ? { branch } : {}),
+          reason,
+        },
+        ...(error ? { error } : {}),
+      };
+    };
 
     try {
       // Invariant 2: only delete Mira-managed worktree directories, never main checkout or user manual worktrees.
@@ -22374,10 +22637,10 @@ export class SessionService {
       const sharedInspectCtx = batchCtx
         ? await getSharedInspectCtx(repoRoot)
         : undefined;
-      const inspected = await git.worktreeInspect(wtPath, sharedInspectCtx);
+      let inspected = await git.worktreeInspect(wtPath, sharedInspectCtx);
       if (!inspected.exists) {
         await git.worktreePrune(repoRoot).catch(ignoreError("worktreeCleanup.prune"));
-        return { removed: false, branchDeleted: false };
+        return gone;
       }
       if (inspected.dirty) {
         return retain("dirty");
@@ -22385,17 +22648,20 @@ export class SessionService {
       if (inspected.untracked) {
         return retain("untracked");
       }
+      let approvedHeadSha: string | undefined;
       if (
         inspected.unpushedCommits > 0 &&
         !(await git.isSquashMerged(wtPath, inspected))
       ) {
-        return retain("unpushed");
+        const evidence =
+          mergeCheck && (await this.findWorktreeMergeEvidence(repoRoot, wtPath, mergeCheck));
+        if (!evidence) {
+          return retain("unpushed");
+        }
+        ({ inspected, approvedHeadSha } = evidence);
       }
 
       // All safety invariants satisfied: remove worktree (and optionally branch per Invariant 4).
-      const projectCwdMatchesWt =
-        this.safeRealpath(managed.projectCwd) === wtReal ||
-        path.resolve(managed.projectCwd) === path.resolve(wtPath);
       const defaultBranch =
         inspected.defaultBranchRef && inspected.defaultBranch
           ? {
@@ -22408,8 +22674,13 @@ export class SessionService {
         branch: branch ?? inspected.branch,
         inspected,
         ...(defaultBranch ? { defaultBranch } : {}),
+        ...(approvedHeadSha ? { approvedHeadSha } : {}),
         verifyCleanBeforeRemove: true,
         recheck: () => {
+          // Restored while the checks above were running.
+          if (trigger === "archive" && !managed.archived) {
+            return "in_use";
+          }
           const latestOthers = this.findReferencingSessions(wtPath, managed.id);
           if (latestOthers.some((s) => this.isSessionBusyForCleanup(s))) {
             return "running";
@@ -22421,28 +22692,19 @@ export class SessionService {
         },
       });
       if (!rmRes.removed) {
-        const reason =
-          (rmRes.skippedReason as WorktreeRetainReason | undefined) ??
-          "remove_failed";
-        if (reason === "remove_failed") {
-          logIgnoredError(
-            `worktreeCleanup.${trigger}.remove`,
-            new Error(rmRes.error || "worktreeRemove failed"),
-          );
-        }
-        return retain(reason);
-      }
-      if (trigger === "archive" && projectCwdMatchesWt) {
-        managed.projectCwd = repoRoot;
+        return retain(
+          (rmRes.skippedReason as WorktreeRetainReason | undefined) ?? "remove_failed",
+          rmRes.error,
+        );
       }
       return {
         removed: true,
         branchDeleted: rmRes.branchDeleted,
+        goneFrom: repoRoot,
       };
     } catch (err: unknown) {
       // Invariant 5: fail-open — never block session archive/dispose.
-      logIgnoredError(`worktreeCleanup.${trigger}`, err);
-      return retain("remove_failed");
+      return retain("remove_failed", err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -22753,6 +23015,13 @@ export class SessionService {
           retainReason = "in_use";
         } else {
           const allOldEnough = refs.every((s) => {
+            // Archive cleanup already tried this worktree, so there is nothing to wait for.
+            if (
+              s.worktreeRetained &&
+              this.safeRealpath(s.worktreeRetained.path) === entryReal
+            ) {
+              return true;
+            }
             const archivedAt = s.archivedAt ?? s.lastActiveAt ?? s.createdAt;
             return now - archivedAt >= archivedCutoffMs;
           });
@@ -22785,6 +23054,7 @@ export class SessionService {
     const repoRoots = await this.collectKnownRepoRoots(options?.project);
     const items: WorktreePruneItem[] = [];
     const prunedRepos: string[] = [];
+    const originDefaultByRepo: OriginDefaultByRepo = new Map();
     let removed = 0;
     let retained = 0;
 
@@ -22820,7 +23090,8 @@ export class SessionService {
         let retainReason = liveCheck.retainReason;
         const primarySession = liveCheck.refs[0];
 
-        const inspected = await git.worktreeInspect(entry.path);
+        let inspected = await git.worktreeInspect(entry.path);
+        let approvedHeadSha: string | undefined;
         if (!retainReason && inspected.exists) {
           if (inspected.dirty) {
             retainReason = "dirty";
@@ -22830,7 +23101,19 @@ export class SessionService {
             inspected.unpushedCommits > 0 &&
             !(await git.isSquashMerged(entry.path, inspected))
           ) {
-            retainReason = "unpushed";
+            const evidence =
+              respectArchivedAge && !dryRun
+                ? await this.findWorktreeMergeEvidence(
+                    repoRoot,
+                    entry.path,
+                    createWorktreeMergeCheck(originDefaultByRepo),
+                  )
+                : undefined;
+            if (evidence) {
+              ({ inspected, approvedHeadSha } = evidence);
+            } else {
+              retainReason = "unpushed";
+            }
           }
         }
 
@@ -22846,8 +23129,11 @@ export class SessionService {
         }
 
         const orphan = liveCheck.orphan;
+        // The daily scan got past the `archivedDays` wait and really tried this worktree.
+        const due = respectArchivedAge && !liveCheck.retainReason;
         if (retainReason) {
           retained += 1;
+          if (!dryRun) this.recordScanRetained(entry, retainReason, { due });
           items.push({
             repoRoot,
             path: entry.path,
@@ -22887,6 +23173,7 @@ export class SessionService {
             branch: entry.branch ?? inspected.branch,
             inspected,
             ...(defaultBranch ? { defaultBranch } : {}),
+            ...(approvedHeadSha ? { approvedHeadSha } : {}),
             verifyCleanBeforeRemove: true,
             recheck: () => {
               const latest = this.checkWorktreeLiveReferencesSync(
@@ -22898,8 +23185,15 @@ export class SessionService {
               return latest.retainReason;
             },
           });
-          if (!rmRes.removed) {
+          // A concurrent archive may have removed it first.
+          if (!rmRes.removed && fs.existsSync(entry.path)) {
+            const reason =
+              (rmRes.skippedReason as WorktreeRetainReason | undefined) ?? "remove_failed";
             retained += 1;
+            this.recordScanRetained(entry, reason, {
+              due,
+              ...(rmRes.error ? { error: rmRes.error } : {}),
+            });
             items.push({
               repoRoot,
               path: entry.path,
@@ -22908,14 +23202,13 @@ export class SessionService {
               managed: true,
               orphan,
               action: "retained",
-              retainReason:
-                (rmRes.skippedReason as WorktreeRetainReason | undefined) ??
-                "remove_failed",
+              retainReason: reason,
               ...(rmRes.error ? { error: rmRes.error } : {}),
             });
             continue;
           }
           removed += 1;
+          this.recordWorktreeGone(this.findReferencingSessions(entry.path), entry.path, repoRoot);
           items.push({
             repoRoot,
             path: entry.path,
@@ -22929,6 +23222,7 @@ export class SessionService {
         } else {
           // Prunable missing worktree directory — git worktree prune cleans metadata below.
           removed += 1;
+          this.recordWorktreeGone(this.findReferencingSessions(entry.path), entry.path, repoRoot);
           items.push({
             repoRoot,
             path: entry.path,
@@ -22952,8 +23246,23 @@ export class SessionService {
 
     if (!pathAllowlist) {
       const broken = this.findBrokenWorktrees(options?.project);
+      if (!dryRun) {
+        for (const item of broken) {
+          this.recordScanRetained(item, "broken_metadata", { due: false });
+        }
+      }
       items.push(...broken);
       retained += broken.length;
+    }
+
+    if (!dryRun) {
+      // Removed by hand, together with their git metadata.
+      for (const s of this.sessions.values()) {
+        const known = s.worktreeRetained;
+        if (known && !fs.existsSync(known.path)) {
+          this.recordWorktreeGone([s], known.path, s.worktree?.repoRoot ?? s.projectCwd);
+        }
+      }
     }
 
     if (!dryRun && !pathAllowlist) {
@@ -22975,6 +23284,8 @@ export class SessionService {
   async disposeAll(): Promise<void> {
     this.shuttingDown = true;
     for (const id of [...this.deferredArchives.keys()]) this.cancelDeferredArchive(id);
+    for (const timer of this.autoArchiveTimers.values()) clearTimeout(timer);
+    this.autoArchiveTimers.clear();
     await this.flushDirtySessionSummariesAsync();
     if (this.stallCheckTimer) {
       clearInterval(this.stallCheckTimer);
