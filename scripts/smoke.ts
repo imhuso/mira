@@ -62,6 +62,8 @@ function assert(cond: unknown, message: string): asserts cond {
   if (!cond) throw new SmokeFailure(message);
 }
 
+// Inherited by every Core and worker, so Chrome never touches the system keychain during smoke.
+process.env.MIRA_BROWSER_MOCK_KEYCHAIN = "1";
 let env: NodeJS.ProcessEnv = process.env;
 
 function buildSmokeEnv(homeDir: string): NodeJS.ProcessEnv {
