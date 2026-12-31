@@ -409,17 +409,13 @@ export function App() {
       setOpenSkillReq(null);
     }
   }, [activeSessionId]);
-  const sessions = useSessionStore((s) => s.sessions);
-  const sessionTitles = useSessionStore((s) => s.sessionTitles);
-  const hasMessagesBySession = useSessionStore((s) => s.hasMessagesBySession);
-  const approvalsBySession = useSessionStore((s) => s.approvalsBySession);
   const activeAgentForSession = useAgentHubStore((s) =>
     activeSessionId ? (s.agentByChildSession[activeSessionId] ?? null) : null,
   );
   const isEmpty = useSessionStore((s) => {
     if (!s.activeSessionId) return true;
     if (s.loadingHistoryBySession[s.activeSessionId]) return false;
-    const sess = s.sessions.find((x) => x.id === s.activeSessionId);
+    const sess = s.sessionsById[s.activeSessionId];
     if (sess?.parentSessionId) return false;
     return !s.hasMessagesBySession[s.activeSessionId];
   }) && !activeAgentForSession;
@@ -483,15 +479,15 @@ export function App() {
       .catch(() => {});
   }, [connectionState, activeSessionId]);
 
-  const firstBackgroundWaitingSessionId = useMemo(() => {
-    for (const [sid, list] of Object.entries(approvalsBySession)) {
-      if (sid === activeSessionId) continue;
+  const firstBackgroundWaitingSessionId = useSessionStore((s) => {
+    for (const [sid, list] of Object.entries(s.approvalsBySession)) {
+      if (sid === s.activeSessionId) continue;
       if (list.some((a) => a.status === "pending")) {
         return sid;
       }
     }
     return null;
-  }, [approvalsBySession, activeSessionId]);
+  });
   const hasBackgroundWaiting = firstBackgroundWaitingSessionId !== null;
 
   const defaultCwd = useSettingsStore((s) => s.defaultCwd);
@@ -509,20 +505,17 @@ export function App() {
   const fetchSessionTeamState = useAgentHubStore((s) => s.fetchSessionTeamState);
   const subscribeAgentHubEvents = useAgentHubStore((s) => s.subscribeCoreEvents);
 
-  const currentActiveSession = useMemo(
-    () => sessions.find((s) => s.id === activeSessionId) ?? null,
-    [sessions, activeSessionId],
+  const currentActiveSession = useSessionStore((s) =>
+    s.activeSessionId ? (s.sessionsById[s.activeSessionId] ?? null) : null,
   );
   const activeParentSessionId =
     currentActiveSession?.parentSessionId ??
     activeAgentForSession?.parentSessionId ??
     null;
-  const activeParentSession = useMemo(
-    () =>
-      activeParentSessionId
-        ? sessions.find((s) => s.id === activeParentSessionId) ?? null
-        : null,
-    [sessions, activeParentSessionId],
+  const activeParentSession = useSessionStore((s) =>
+    activeParentSessionId
+      ? (s.sessionsById[activeParentSessionId] ?? null)
+      : null,
   );
   const activeWorktreePath =
     currentActiveSession?.worktree?.path ?? activeParentSession?.worktree?.path;
@@ -1140,10 +1133,7 @@ export function App() {
     updateSettings,
   ]);
 
-  const activeSession = useMemo(
-    () => sessions.find((x) => x.id === activeSessionId),
-    [sessions, activeSessionId],
-  );
+  const activeSession = currentActiveSession ?? undefined;
   const globalRuntimeId = useSessionStore((s) => s.runtimeId);
   const runtimes = useSessionStore((s) => s.runtimes);
   const activeSessionRuntimeBadge = useMemo(() => {
@@ -1185,49 +1175,44 @@ export function App() {
     return "";
   }, [activeSessionId, activeParentSession, activeSession, projects]);
 
-  const waitingSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const [sid, list] of Object.entries(approvalsBySession)) {
+  const canLocateActiveSession = useSessionStore((s) => {
+    if (!s.activeSessionId) return false;
+    const waitingSessionIds = new Set<string>();
+    for (const [sid, list] of Object.entries(s.approvalsBySession)) {
       if (list.some((a) => a.status === "pending")) {
-        ids.add(sid);
+        waitingSessionIds.add(sid);
       }
     }
-    return ids;
-  }, [approvalsBySession]);
-
-  const canLocateActiveSession = useMemo(
-    () =>
-      canRevealSessionInSidebar({
-        targetSessionId: activeSessionId,
-        sessions,
-        sessionsById: useSessionStore.getState().sessionsById,
-        projects,
-        sessionTitles,
-        hasMessagesBySession,
-        waitingSessionIds,
-      }),
-    [
-      activeSessionId,
-      sessions,
+    return canRevealSessionInSidebar({
+      targetSessionId: s.activeSessionId,
+      sessions: s.sessions,
+      sessionsById: s.sessionsById,
       projects,
-      sessionTitles,
-      hasMessagesBySession,
+      sessionTitles: s.sessionTitles,
+      hasMessagesBySession: s.hasMessagesBySession,
       waitingSessionIds,
-    ],
-  );
+    });
+  });
 
   const jumpStack = useSyncExternalStore(
     subscribeSessionJumpStack,
     getSessionJumpStackSnapshot,
     getSessionJumpStackSnapshot,
   );
-  const jumpReturnSession = useMemo(() => {
-    const returnId = resolveSessionJumpReturnTarget(activeSessionId, jumpStack);
-    if (!returnId) return undefined;
-    return sessions.find((s) => s.id === returnId && s.status !== "disposed");
-  }, [activeSessionId, jumpStack, sessions]);
+  const jumpReturnId = useMemo(
+    () => resolveSessionJumpReturnTarget(activeSessionId, jumpStack),
+    [activeSessionId, jumpStack],
+  );
+  const jumpReturnSession = useSessionStore((s) => {
+    if (!jumpReturnId) return undefined;
+    const found = s.sessionsById[jumpReturnId];
+    return found && found.status !== "disposed" ? found : undefined;
+  });
+  const jumpReturnTitleOverride = useSessionStore((s) =>
+    jumpReturnSession ? s.sessionTitles[jumpReturnSession.id] : undefined,
+  );
   const jumpReturnTitle = jumpReturnSession
-    ? (sessionTitles[jumpReturnSession.id] ??
+    ? (jumpReturnTitleOverride ??
       jumpReturnSession.title ??
       t("common.newThread"))
     : undefined;
@@ -1376,11 +1361,14 @@ export function App() {
       toggleInspectorPluginPage,
     ],
   );
+  const rootThreadTitleOverride = useSessionStore((s) =>
+    rootThreadSessionId ? s.sessionTitles[rootThreadSessionId] : undefined,
+  );
   const threadTitle =
     activeSession?.metadata?.role === "secretary"
       ? t("secretary.title")
       : !isEmpty && rootThreadSessionId
-        ? (sessionTitles[rootThreadSessionId] ??
+        ? (rootThreadTitleOverride ??
           activeParentSession?.title ??
           activeSession?.title ??
           t("common.newThread"))

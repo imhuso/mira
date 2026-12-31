@@ -1926,10 +1926,10 @@ export const Sidebar = memo(function Sidebar({
                   }}
                   onToggleCollapse={() => toggleProjectCollapsed(project.id)}
                   onMoveUp={() =>
-                    moveProjectByOffset(project.id, -1, visibleProjectIds)
+                    moveProjectByOffset(project.id, -1, visibleIdsRef.current)
                   }
                   onMoveDown={() =>
-                    moveProjectByOffset(project.id, 1, visibleProjectIds)
+                    moveProjectByOffset(project.id, 1, visibleIdsRef.current)
                   }
                   onNewSession={() => {
                     void startThreadInProject(project);
