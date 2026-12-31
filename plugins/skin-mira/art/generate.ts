@@ -152,6 +152,8 @@ const STATES: Record<string, { frames: number; fps: number; pose(t: number, i: n
     pose: (t) => ({
       lift: 7 * Math.abs(wave(t)),
       lean: 5,
+      // Looks where it runs; Mira mirrors the strip for the way back.
+      eyes: "right",
       feet: [Math.max(0, 9 * wave(t)), Math.max(0, -9 * wave(t))],
       mouth: "open",
       dot: [164 + 6 * wave(t), 62 - 6 * wave(t * 2)],

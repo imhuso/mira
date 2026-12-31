@@ -96,11 +96,31 @@ export const SKIN_FIGURE_STATES = [
 ] as const;
 export type SkinFigureState = (typeof SKIN_FIGURE_STATES)[number];
 
+/** The states that mean Mira is working. */
+export const SKIN_WORK_STATES = [
+  "running",
+  "thinking",
+  "reading",
+  "editing",
+  "command",
+] as const satisfies readonly SkinFigureState[];
+
 /** A horizontal strip of equally wide frames. */
 export interface SkinAnimation {
   readonly image: string;
   readonly frames: number;
   readonly fps: number;
+  /**
+   * The character goes back and forth along the top of the message box while this plays; draw a
+   * side-on walk or run cycle. Only for the work states of `composer.figure`. A state that falls
+   * back to `running` takes this with it.
+   */
+  readonly roam?: boolean;
+  /**
+   * Which way the character faces in the picture, "right" if not set; it is mirrored to go the
+   * other way. Allowed where `roam` is.
+   */
+  readonly facing?: "left" | "right";
 }
 
 export interface SkinFigure {

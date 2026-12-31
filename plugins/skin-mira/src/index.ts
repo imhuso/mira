@@ -130,7 +130,12 @@ export const STARLET: SkinManifest = {
       fit: "cover",
       dim: 0.4,
     },
-    "composer.figure": { width: 80, height: 72, states },
+    // Only `running` moves along the message box; the other work states act where they are.
+    "composer.figure": {
+      width: 80,
+      height: 72,
+      states: { ...states, running: { ...states.running!, roam: true } },
+    },
     "home.figure": { width: 200, height: 180, states },
   },
 };

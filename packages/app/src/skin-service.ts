@@ -3,6 +3,7 @@ import {
   isSkinId,
   SKIN_COLOR_TOKENS,
   SKIN_FIGURE_STATES,
+  SKIN_WORK_STATES,
   THEME_UPDATED_TOPIC,
   UI_SKIN_CONTRIBUTION_POINT,
   type SkinAsset,
@@ -179,8 +180,24 @@ function checkFigure(value: unknown, at: string, maxHeight: number, found: Inspe
   if (states.idle === undefined) found.problems.push(`${at}.states needs "idle"`);
   for (const [state, raw] of Object.entries(states)) {
     const where = `${at}.states.${state}`;
-    const animation = fields(raw, where, ["image", "frames", "fps"], found);
+    const animation = fields(raw, where, ["image", "frames", "fps", "roam", "facing"], found);
     if (!animation) continue;
+    const { roam, facing } = animation;
+    const canRoam =
+      at === "composer.figure" && (SKIN_WORK_STATES as readonly string[]).includes(state);
+    for (const key of ["roam", "facing"] as const) {
+      if (!canRoam && animation[key] !== undefined) {
+        found.problems.push(
+          `${where}.${key} only works in composer.figure on ${SKIN_WORK_STATES.join(", ")}; remove it`,
+        );
+      }
+    }
+    if (canRoam && roam !== undefined && typeof roam !== "boolean") {
+      found.problems.push(`${where}.roam must be true or false`);
+    }
+    if (canRoam && facing !== undefined && facing !== "left" && facing !== "right") {
+      found.problems.push(`${where}.facing must be "left" or "right"`);
+    }
     const frames = numberIn(animation.frames, `${where}.frames`, found, 1, 60, true);
     numberIn(animation.fps, `${where}.fps`, found, 1, 30);
     const strip = frames && width && height ? { frames, width, height } : undefined;

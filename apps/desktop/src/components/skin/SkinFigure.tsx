@@ -6,6 +6,7 @@ import {
   figureState,
   type FigureActivity,
 } from "../../lib/skin-figure-state.ts";
+import { useSkinRoam } from "../../lib/skin-roam.ts";
 import { useSettingsStore } from "../../store/settings-store.ts";
 import { useSkinPresenceStore, watchPresence } from "../../store/skin-presence-store.ts";
 import { findActiveSkin, useSkinStore } from "../../store/skin-store.ts";
@@ -175,6 +176,7 @@ function Character({
   );
 
   const element = useRef<HTMLDivElement>(null);
+  const [startAt] = useState(() => (arriving ? Date.now() + TRAVEL_MS : 0));
 
   useLayoutEffect(() => {
     if (arriving && element.current) return travelFromHome(element.current);
@@ -206,29 +208,35 @@ function Character({
       sleeping: asleep,
     }),
   );
+  const { roamer, flip, shown } = useSkinRoam(figure.states, state, startAt);
 
   return (
-    // Decoration only: hidden from screen readers, out of the tab order, and it never takes focus.
-    <div
-      ref={element}
-      aria-hidden="true"
-      className="skin-character pointer-events-auto relative max-w-full select-none"
-      onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => setHovered(false)}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => {
-        setMotion("squash");
-        poke();
-      }}
-    >
+    // Moving along the box, travelling from home, reacting and facing each transform their own node.
+    <div ref={roamer} className="skin-roamer max-w-full">
+      {/* Decoration only: hidden from screen readers, out of the tab order, never takes focus. */}
       <div
-        className="skin-motion"
-        data-motion={motion}
-        onAnimationEnd={(event) => {
-          if (event.target === event.currentTarget) setMotion(undefined);
+        ref={element}
+        aria-hidden="true"
+        className="skin-character pointer-events-auto relative max-w-full select-none"
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => {
+          setMotion("squash");
+          poke();
         }}
       >
-        <Sprite figure={figure} state={state} scale={scale} />
+        <div
+          className="skin-motion"
+          data-motion={motion}
+          onAnimationEnd={(event) => {
+            if (event.target === event.currentTarget) setMotion(undefined);
+          }}
+        >
+          <div ref={flip} className="skin-flip">
+            <Sprite figure={figure} state={shown} scale={scale} />
+          </div>
+        </div>
       </div>
     </div>
   );

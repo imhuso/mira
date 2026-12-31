@@ -10,6 +10,7 @@ import {
   figureAnimation,
   figureState,
 } from "../src/lib/skin-figure-state.ts";
+import { ROAM_SPEED, roamStep } from "../src/lib/skin-roam.ts";
 import type { ChatMessage } from "../src/store/session-store.ts";
 import { useSettingsStore } from "../src/store/settings-store.ts";
 import { AWAY_MS } from "../src/store/skin-presence-store.ts";
@@ -107,6 +108,122 @@ describe("figure state", () => {
     expect(dwellDelay("reading", "editing", 200)).toBe(DWELL_MS - 200);
     expect(dwellDelay("reading", "editing", DWELL_MS)).toBe(0);
     expect(dwellDelay("reading", "waiting", 0)).toBe(0);
+  });
+});
+
+describe("roaming", () => {
+  it("goes left to the end, turns, comes back and turns again", () => {
+    const second = ROAM_SPEED;
+    let at = roamStep({ x: 0, direction: "left" }, "roam", 1, second * 1.5);
+    expect(at).toEqual({ x: second, direction: "left" });
+    at = roamStep(at, "roam", 1, second * 1.5);
+    expect(at).toEqual({ x: second * 1.5, direction: "right" });
+    at = roamStep(at, "roam", 1, second * 1.5);
+    expect(at).toEqual({ x: second * 0.5, direction: "right" });
+    expect(roamStep(at, "roam", 1, second * 1.5)).toEqual({ x: 0, direction: "left" });
+  });
+
+  it("stays inside a row that got narrower, and walks home from wherever it is", () => {
+    expect(roamStep({ x: 500, direction: "left" }, "roam", 0, 100).x).toBe(100);
+    expect(roamStep({ x: 500, direction: "left" }, "return", 0, -1).x).toBe(0);
+    expect(roamStep({ x: 100, direction: "left" }, "return", 1, 400)).toEqual({
+      x: 100 - ROAM_SPEED,
+      direction: "right",
+    });
+  });
+});
+
+describe("roaming figure", () => {
+  const roaming: SkinManifest = {
+    ...skin,
+    slots: {
+      "composer.figure": {
+        ...figure,
+        states: {
+          ...figure.states,
+          running: { ...strip("running.png"), roam: true },
+          editing: strip("editing.png"),
+        },
+      },
+    },
+  };
+  let reduce = false;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    reduce = false;
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(600);
+    vi.stubGlobal("matchMedia", () => ({
+      matches: reduce,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    useSkinStore.setState({ skins: [roaming] });
+    useSettingsStore.setState({ colorTheme: roaming.id });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  const props = {
+    home: false,
+    waiting: false,
+    failed: false,
+    answerId: undefined,
+    draft: "",
+  } as const;
+  const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+  const view = (container: HTMLElement) => {
+    const node = (selector: string) => container.querySelector<HTMLElement>(selector)!;
+    return {
+      x: 0 - Number(/-?[\d.]+/.exec(node(".skin-roamer").style.transform)?.[0] ?? 0),
+      flipped: node(".skin-flip").style.transform === "scaleX(-1)",
+      state: node("[data-skin-figure]:last-child").dataset.skinFigure,
+    };
+  };
+
+  it("keeps its place between kinds of work and walks home once calm", () => {
+    const screen = render(<ComposerFigure {...props} activity="running" />);
+    wait(2000);
+    const running = view(screen.container);
+    expect(running.x).toBeGreaterThan(100);
+    // Faces right in the picture, so it is mirrored while going left.
+    expect(running.flipped).toBe(true);
+
+    screen.rerender(<ComposerFigure {...props} activity="editing" />);
+    wait(2000);
+    const editing = view(screen.container);
+    expect(editing).toMatchObject({ state: "editing", flipped: false });
+    wait(1000);
+    expect(view(screen.container).x).toBe(editing.x);
+
+    screen.rerender(<ComposerFigure {...props} activity="running" />);
+    wait(1500);
+    expect(view(screen.container).x).toBeGreaterThan(editing.x);
+
+    screen.rerender(<ComposerFigure {...props} activity={undefined} />);
+    wait(200);
+    expect(view(screen.container)).toMatchObject({ state: "running", flipped: false });
+    wait(8000);
+    expect(view(screen.container)).toEqual({ x: 0, flipped: false, state: "idle" });
+  });
+
+  it("waits for approval where it stands", () => {
+    const screen = render(<ComposerFigure {...props} activity="running" />);
+    wait(2000);
+    screen.rerender(<ComposerFigure {...props} activity="running" waiting />);
+    const { x } = view(screen.container);
+    wait(3000);
+    expect(view(screen.container)).toEqual({ x, flipped: false, state: "waiting" });
+  });
+
+  it("does not move when motion is reduced", () => {
+    reduce = true;
+    const screen = render(<ComposerFigure {...props} activity="running" />);
+    wait(2000);
+    expect(view(screen.container)).toMatchObject({ x: 0, flipped: false });
   });
 });
 

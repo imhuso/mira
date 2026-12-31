@@ -159,6 +159,21 @@ When several apply at once, the one higher in this table wins. So a click plays 
 | `sleeping` | Nothing has happened for 5 minutes | `idle` |
 | `idle` | The rest of the time | required |
 
+### Running along the message box
+
+A character can go back and forth on the top edge of the message box while Mira works. Add `roam` to a working animation:
+
+```json
+"running": { "image": "assets/running.webp", "frames": 8, "fps": 12, "roam": true, "facing": "right" }
+```
+
+- Use a side-on walking or running cycle. A front-facing picture that slides sideways looks wrong.
+- `facing` is the way the character faces in your picture, `right` (the default) or `left`. Mira mirrors it for the way back.
+- Only `running`, `thinking`, `reading`, `editing` and `command` in `composer.figure` accept these two. A state you leave out uses your `running` picture, so it roams too; a state with its own picture and no `roam` acts where the character happens to be.
+- When the work pauses or ends, the character stays where it is for `waiting`, `done` or `error`, then walks back using `running`. It does not move if your system is set to reduce motion.
+
+Starlet roams only for `running`, so you can see both kinds.
+
 `home.figure` only uses `idle`, `poke`, `greet`, `hover` and `sleeping`. When a skin has a `home.figure`, the empty home page shows that one and not the character on the message box. Sending the first message moves the character to the message box. In a narrow window the character on the message box shrinks to 56 px high.
 
 The character also lifts when pointed at, squashes when clicked and hops when you send a message, without any extra pictures. It stands still if your system is set to reduce motion.

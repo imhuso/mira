@@ -153,6 +153,37 @@ describe("SkinService", () => {
     ]);
   });
 
+  it("allows roaming only for the work states on the message box", () => {
+    const manifest = (slot: string, state: string, extra: object) => ({
+      schema: 1,
+      id: "test.roam",
+      name: "Roam",
+      extends: "graphite",
+      slots: {
+        [slot]: {
+          width: 80,
+          height: 72,
+          states: {
+            idle: { image: "idle.png", frames: 1, fps: 1 },
+            [state]: { image: "a.png", frames: 1, fps: 1, ...extra },
+          },
+        },
+      },
+    });
+    expect(() =>
+      parseSkinManifest(manifest("composer.figure", "editing", { roam: true, facing: "left" })),
+    ).not.toThrow();
+    expect(() => parseSkinManifest(manifest("composer.figure", "done", { roam: true }))).toThrow(
+      /done\.roam only works in composer\.figure/,
+    );
+    expect(() => parseSkinManifest(manifest("home.figure", "running", { facing: "left" }))).toThrow(
+      /home\.figure\.states\.running\.facing only works/,
+    );
+    expect(() =>
+      parseSkinManifest(manifest("composer.figure", "running", { facing: "up" })),
+    ).toThrow(/facing must be/);
+  });
+
   it("reports why a source could not read a skin", async () => {
     const kernel = createKernel();
     const service = new SkinService(kernel);

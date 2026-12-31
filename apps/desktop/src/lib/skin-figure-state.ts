@@ -1,12 +1,9 @@
-import type { SkinFigure, SkinFigureState } from "@mira/ui-api";
+import { SKIN_WORK_STATES, type SkinFigure, type SkinFigureState } from "@mira/ui-api";
 import type { ChatMessage } from "../store/session-store.ts";
 import { classifyTool, type ToolKind } from "./tool-display.ts";
 
 /** What the running turn is doing; `running` when it cannot be told. */
-export type FigureActivity = Extract<
-  SkinFigureState,
-  "running" | "thinking" | "reading" | "editing" | "command"
->;
+export type FigureActivity = (typeof SKIN_WORK_STATES)[number];
 
 /** A working figure keeps an animation at least this long before showing other work. */
 export const DWELL_MS = 1200;
@@ -22,13 +19,7 @@ const TOOL_ACTIVITY: Partial<Record<ToolKind, FigureActivity>> = {
   bash: "command",
 };
 
-const ACTIVITIES: ReadonlySet<SkinFigureState> = new Set<FigureActivity>([
-  "running",
-  "thinking",
-  "reading",
-  "editing",
-  "command",
-]);
+const ACTIVITIES: ReadonlySet<SkinFigureState> = new Set(SKIN_WORK_STATES);
 
 export function activityOf(messages: readonly ChatMessage[] | undefined): FigureActivity {
   const reply = messages?.findLast((m) => m.role === "assistant" && m.status === "streaming");

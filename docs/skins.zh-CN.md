@@ -159,6 +159,21 @@ magick identify -format "%T\n" my.gif      # 每帧停留几个百分之一秒�
 | `sleeping` | 5 分钟没有任何操作 | `idle` |
 | `idle` | 其余时间 | 必须提供 |
 
+### 沿输入框来回跑
+
+Mira 工作时，形象可以在输入框上沿来回走动。给工作中的动画加上 `roam`：
+
+```json
+"running": { "image": "assets/running.webp", "frames": 8, "fps": 12, "roam": true, "facing": "right" }
+```
+
+- 要用侧面走或跑的循环图。正面图横着平移会很怪。
+- `facing` 是图里角色朝哪边，`right`（默认）或 `left`。往回走时 Mira 会水平翻转。
+- 只有 `composer.figure` 里的 `running`、`thinking`、`reading`、`editing`、`command` 能写这两项。没提供的状态用 `running` 的图，也跟着跑；有自己的图但没写 `roam` 的状态，走到哪就在哪做动作。
+- 工作暂停或结束时，形象停在原地播 `waiting`、`done`、`error`，之后用 `running` 的图走回原位。系统设置了减少动态效果时不移动。
+
+小星星只有 `running` 会跑，两种效果都能看到。
+
 `home.figure` 只会用到 `idle`、`poke`、`greet`、`hover`、`sleeping`。皮肤有 `home.figure` 时，空白首页只显示它，不再显示输入框上的形象。发出第一条消息时，形象会移动到输入框上。窄窗口下，输入框上的形象缩小到 56 像素高。
 
 形象还会在鼠标指向时抬起、点击时压扁、发送消息时跳一下，不需要额外的图。系统设置了减少动态效果时，形象静止不动。
