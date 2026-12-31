@@ -9,9 +9,10 @@
  *
  * A version is built once, by `.github/workflows/release.yml`, and becoming stable only changes the
  * marks of its GitHub Release. Tags are never deleted or reused, so a withdrawn version is not issued
- * twice. Every command can be repeated after an interruption.
+ * twice. Every command can be repeated after an interruption. While a release runs, its progress is in
+ * `.mira/release-progress.json`.
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -37,6 +38,7 @@ import {
   releaseNotes,
   WITHDRAW_FLAGS,
 } from "./release-plan.ts";
+import { ReleaseProgress, type ReleaseStep } from "./release-progress.ts";
 import { type BumpKind, nextVersion, VERSION_FILES } from "./version.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
@@ -44,6 +46,9 @@ const RUN_LOOKUP_ATTEMPTS = 24;
 const FEED_ATTEMPTS = 12;
 const RETRY_DELAY_MS = 5_000;
 const CHECK_INTERVAL_MS = 30_000;
+const BETA_STEPS: readonly ReleaseStep[] = ["checks", "push", "build", "verify"];
+
+const progress = new ReleaseProgress(path.join(repoRoot, ".mira", "release-progress.json"));
 
 function git(args: readonly string[], cwd = repoRoot): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -176,7 +181,22 @@ async function offeredRelease(channel: UpdateChannel, tag: string): Promise<Upda
   return offered;
 }
 
+/** Waits without blocking, so that progress is still reported during a long build. */
+function watchRun(runId: string): Promise<void> {
+  const args = ["run", "watch", runId, "--repo", MIRA_REPOSITORY, "--exit-status", "--interval", "30"];
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const child = spawn("gh", args, { stdio: ["ignore", "ignore", "inherit"] });
+  child.on("error", reject);
+  child.on("close", (code) => {
+    if (code === 0) resolve();
+    else reject(new Error(`Command failed: gh ${args.join(" ")}`));
+  });
+  return promise;
+}
+
 async function verify(tag: string): Promise<void> {
+  progress.begin(`Mira ${tag}`, ["build", "verify"]);
+  progress.step("build");
   const version = tag.slice(1);
   let runId = "";
   for (let i = 0; !runId; i++) {
@@ -189,10 +209,9 @@ async function verify(tag: string): Promise<void> {
     await sleep(RETRY_DELAY_MS);
   }
   console.log(`[release] Waiting for https://github.com/${MIRA_REPOSITORY}/actions/runs/${runId}`);
-  execFileSync("gh", ["run", "watch", runId, "--repo", MIRA_REPOSITORY, "--exit-status", "--interval", "30"], {
-    stdio: ["ignore", "ignore", "inherit"],
-  });
+  await watchRun(runId);
 
+  progress.step("verify");
   const release = publicRelease(githubReleases(), tag);
   if (!release) throw new Error(`${tag} is not public`);
   const channel = release.isPrerelease ? "beta" : "stable";
@@ -215,6 +234,8 @@ async function verify(tag: string): Promise<void> {
 
 /** Checks the files of a release, marks it stable unless it is already, and checks what stable offers. */
 async function makeStable(tag: string, edit: { readonly notes: string } | undefined): Promise<void> {
+  progress.begin(`Mira ${tag}`, ["stable"]);
+  progress.step("stable");
   const version = tag.slice(1);
   const manifest = checkReleaseAssets({
     version,
@@ -241,7 +262,12 @@ function status(): void {
 }
 
 /** Releases what is new on main and returns its tag; undefined when there is nothing new. */
-async function releaseBeta(kind: BumpKind, yes: boolean, question: (tag: string) => string): Promise<string | undefined> {
+async function releaseBeta(
+  kind: BumpKind,
+  yes: boolean,
+  steps: readonly ReleaseStep[],
+  question: (tag: string) => string,
+): Promise<string | undefined> {
   const last = latestTag(releaseTags());
   const notes = changes(last, "origin/main");
   if (!notes) {
@@ -252,11 +278,13 @@ async function releaseBeta(kind: BumpKind, yes: boolean, question: (tag: string)
   const base = git(["rev-parse", "origin/main"]);
   console.log(`[release] ${last ?? "first release"} -> v${version}\n${notes}\n`);
   confirm(question(`v${version}`), yes);
+  progress.begin(`Mira v${version}`, steps);
   await waitForChecks(base);
   releaseTags();
   if (git(["rev-parse", "origin/main"]) !== base) {
     throw new Error("main moved while the checks ran; run the command again");
   }
+  progress.step("push");
   return pushRelease(base, version, notes);
 }
 
@@ -270,7 +298,8 @@ async function releaseStable(requested: string | undefined, yes: boolean): Promi
     unreleased: changes(latestTag(tags), "origin/main") !== "",
   });
   if (plan.action === "release") {
-    const tag = await releaseBeta("patch", yes, (next) => `Release ${next} and make it stable?`);
+    const steps: readonly ReleaseStep[] = [...BETA_STEPS, "stable"];
+    const tag = await releaseBeta("patch", yes, steps, (next) => `Release ${next} and make it stable?`);
     if (!tag) return;
     await verify(tag);
     return releaseStable(tag, true);
@@ -314,7 +343,7 @@ async function main(argv: readonly string[]): Promise<void> {
     case "withdraw":
       return withdraw(command.tag, command.yes);
     case "beta": {
-      const tag = await releaseBeta(command.kind, command.yes, (next) => `Release prerelease ${next}?`);
+      const tag = await releaseBeta(command.kind, command.yes, BETA_STEPS, (next) => `Release prerelease ${next}?`);
       if (tag) await verify(tag);
       return;
     }
@@ -324,8 +353,18 @@ async function main(argv: readonly string[]): Promise<void> {
 }
 
 if (import.meta.main) {
-  main(process.argv.slice(2)).catch((err: unknown) => {
-    console.error(`[release] ${err instanceof Error ? err.message : String(err)}`);
-    process.exit(1);
-  });
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+    process.on(signal, () => {
+      progress.finish("failed");
+      process.exit(code);
+    });
+  }
+  main(process.argv.slice(2)).then(
+    () => progress.finish("done"),
+    (err: unknown) => {
+      progress.finish("failed");
+      console.error(`[release] ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    },
+  );
 }
