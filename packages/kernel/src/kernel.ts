@@ -112,26 +112,30 @@ export class Kernel {
    * Replaces an existing plugin manifest (used for external plugin hot-reload).
    * Deactivates the previous instance cleanly before registering the updated manifest.
    */
-  async replace(manifest: PluginManifest): Promise<void> {
-    const existing = this.plugins.get(manifest.id);
-    if (existing) {
-      if (existing.state === "active") {
-        await this.disposePlugin(existing);
+  replace(manifest: PluginManifest): Promise<void> {
+    return this.enqueueLifecycle(async () => {
+      const existing = this.plugins.get(manifest.id);
+      if (existing) {
+        if (existing.state === "active") {
+          await this.disposePlugin(existing);
+        }
+        this.plugins.delete(manifest.id);
       }
-      this.plugins.delete(manifest.id);
-    }
-    this.register(manifest);
+      this.register(manifest);
+    });
   }
 
   /** Deactivates and forgets a plugin. Its saved enabled state and settings are kept. */
-  async unregister(id: string): Promise<void> {
-    const existing = this.plugins.get(id);
-    if (!existing) return;
-    if (existing.state === "active") {
-      await this.disposePlugin(existing);
-    }
-    this.transition(existing, "off");
-    this.plugins.delete(id);
+  unregister(id: string): Promise<void> {
+    return this.enqueueLifecycle(async () => {
+      const existing = this.plugins.get(id);
+      if (!existing) return;
+      if (existing.state === "active") {
+        await this.disposePlugin(existing);
+      }
+      this.transition(existing, "off");
+      this.plugins.delete(id);
+    });
   }
 
   setPluginsConfig(config: PluginsFileConfig): void {

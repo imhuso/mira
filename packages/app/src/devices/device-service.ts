@@ -195,13 +195,14 @@ export class DeviceService {
     readonly port?: number;
     readonly scopes?: RemoteScopeTier;
   }): Promise<RemoteAccessStatus> {
+    // Validate all fields before persisting any so a failing patch never writes partial config.
+    let normalizedBind: string | undefined;
     if (patch.bind !== undefined) {
-      const normalized = patch.bind.trim() || "auto";
-      if (normalized.toLowerCase() !== "auto") {
+      normalizedBind = patch.bind.trim() || "auto";
+      if (normalizedBind.toLowerCase() !== "auto") {
         // Validate immediately so invalid / 0.0.0.0 binds fail before persisting.
-        validateAndResolveRemoteBind(normalized);
+        validateAndResolveRemoteBind(normalizedBind);
       }
-      this.configService.set("remote.bind", normalized, { scope: "global" });
     }
     if (patch.port !== undefined) {
       if (
@@ -215,7 +216,6 @@ export class DeviceService {
           `Invalid remote port "${String(patch.port)}": expected integer 1..65535`,
         );
       }
-      this.configService.set("remote.port", patch.port, { scope: "global" });
     }
     if (patch.scopes !== undefined) {
       if (
@@ -229,6 +229,15 @@ export class DeviceService {
           `Invalid remote scopes "${String(patch.scopes)}": expected "operate" | "browser-control" | "full"`,
         );
       }
+    }
+
+    if (normalizedBind !== undefined) {
+      this.configService.set("remote.bind", normalizedBind, { scope: "global" });
+    }
+    if (patch.port !== undefined) {
+      this.configService.set("remote.port", patch.port, { scope: "global" });
+    }
+    if (patch.scopes !== undefined) {
       this.configService.set("remote.scopes", patch.scopes, { scope: "global" });
     }
     if (patch.enabled !== undefined) {
@@ -261,12 +270,24 @@ export class DeviceService {
   }
 
   recordFailedPairingProbe(code: string | null | undefined): void {
-    if (!code) return;
-    const entry = this.pendingCodes.get(code.trim());
-    if (entry) {
+    this.pruneExpiredCodes();
+    const trimmed = code?.trim();
+    if (trimmed) {
+      const exact = this.pendingCodes.get(trimmed);
+      if (exact) {
+        exact.failedAttempts += 1;
+        if (exact.failedAttempts >= MAX_PAIRING_ATTEMPTS) {
+          this.pendingCodes.delete(trimmed);
+        }
+        return;
+      }
+    }
+    // Failed probe with an unknown/wrong code counts against all active pairing windows
+    // so brute-force guesses lock out active codes after MAX_PAIRING_ATTEMPTS failures.
+    for (const [pendingCode, entry] of this.pendingCodes) {
       entry.failedAttempts += 1;
       if (entry.failedAttempts >= MAX_PAIRING_ATTEMPTS) {
-        this.pendingCodes.delete(code.trim());
+        this.pendingCodes.delete(pendingCode);
       }
     }
   }
@@ -330,6 +351,7 @@ export class DeviceService {
     const pending = this.pendingCodes.get(trimmedCode);
     if (!pending || pending.expiresAt <= this.now()) {
       this.pendingCodes.delete(trimmedCode);
+      this.recordFailedPairingProbe(trimmedCode);
       throw new AppError(
         "PAIRING_CODE_INVALID",
         -32041,

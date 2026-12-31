@@ -472,6 +472,7 @@ class RemoteWsListenerController {
   private listeningHost: string | null = null;
   private listeningPort: number | null = null;
   private lastError: string | undefined;
+  private applyConfigChain: Promise<unknown> = Promise.resolve();
   private readonly authenticatedClients = new Set<WebSocket>();
   private readonly allClients = new Set<WebSocket>();
   private readonly socketsByDevice = new Map<string, Set<WebSocket>>();
@@ -552,7 +553,18 @@ class RemoteWsListenerController {
     this.router.devices.notifyConnectionsChanged();
   }
 
-  async applyConfig(config: RemoteAccessConfig): Promise<RemoteListenerRuntimeState> {
+  applyConfig(config: RemoteAccessConfig): Promise<RemoteListenerRuntimeState> {
+    const run = this.applyConfigChain.then(
+      () => this.runApplyConfig(config),
+      () => this.runApplyConfig(config),
+    );
+    this.applyConfigChain = run.catch(() => {});
+    return run;
+  }
+
+  private async runApplyConfig(
+    config: RemoteAccessConfig,
+  ): Promise<RemoteListenerRuntimeState> {
     if (!config.enabled) {
       await this.stop();
       this.lastError = undefined;
@@ -687,7 +699,18 @@ class RemoteWsListenerController {
 
   private async startOn(host: string, port: number): Promise<void> {
     const httpServer = createServer((req, res) => {
-      void this.handleRemoteHttp(req, res);
+      void this.handleRemoteHttp(req, res).catch(() => {
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            if (!res.headersSent) {
+              res.writeHead(500, { "content-type": "application/json" });
+            }
+            res.end(JSON.stringify({ error: "Internal Server Error" }));
+          } catch {
+            // ignore
+          }
+        }
+      });
     });
     const wss = new WebSocketServer({
       noServer: true,
@@ -696,182 +719,202 @@ class RemoteWsListenerController {
 
     httpServer.on("upgrade", (req, socket, head) => {
       void (async () => {
-        let parsedUrl: URL;
         try {
-          parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-        } catch {
-          rejectUpgrade(socket, 400, "Bad Request");
-          return;
-        }
-        const pathname = parsedUrl.pathname;
-
-        if (pathname !== "/ws" && pathname !== "/browser-stream") {
-          rejectUpgrade(socket, 404, "Not Found");
-          return;
-        }
-
-        if (!isAllowedOrigin(req.headers.origin, this.getWsAllowedOrigins())) {
-          rejectUpgrade(socket, 403, "Forbidden Origin");
-          return;
-        }
-
-        if (pathname === "/browser-stream") {
-          // Token must arrive in the first WS frame, never in the URL query string.
-          if (parsedUrl.searchParams.has("token")) {
-            rejectUpgrade(socket, 400, "Token in URL is forbidden");
+          let parsedUrl: URL;
+          try {
+            parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+          } catch {
+            rejectUpgrade(socket, 400, "Bad Request");
             return;
           }
+          const pathname = parsedUrl.pathname;
+
+          if (pathname !== "/ws" && pathname !== "/browser-stream") {
+            rejectUpgrade(socket, 404, "Not Found");
+            return;
+          }
+
+          if (!isAllowedOrigin(req.headers.origin, this.getWsAllowedOrigins())) {
+            rejectUpgrade(socket, 403, "Forbidden Origin");
+            return;
+          }
+
+          if (pathname === "/browser-stream") {
+            // Token must arrive in the first WS frame, never in the URL query string.
+            if (parsedUrl.searchParams.has("token")) {
+              rejectUpgrade(socket, 400, "Token in URL is forbidden");
+              return;
+            }
+            wss.handleUpgrade(req, socket, head, (ws) => {
+              this.allClients.add(ws);
+              let authedDeviceId: string | undefined;
+              attachBrowserStreamSocket(
+                ws,
+                this.router,
+                async (rawToken) => {
+                  if (!rawToken) return null;
+                  const device = await this.router.devices.authenticateToken(rawToken);
+                  if (!device || ws.readyState !== WebSocket.OPEN) return null;
+                  authedDeviceId = device.id;
+                  this.trackAuthenticatedSocket(device.id, ws);
+                  return {
+                    kind: "remote",
+                    surface: device.platform === "cli" ? "cli" : "mobile-ui",
+                    deviceId: device.id,
+                    deviceName: device.name,
+                    platform: device.platform,
+                    scopes: device.scopes,
+                  };
+                },
+                () => {
+                  this.untrackSocket(ws, authedDeviceId);
+                },
+              );
+            });
+            return;
+          }
+
+          const deviceToken = extractToken(req);
+          const pairCode = extractPairCode(req);
+
+          let initialCaller: CallerContext | null = null;
+          if (deviceToken) {
+            const device = await this.router.devices.authenticateToken(deviceToken);
+            if (!device) {
+              rejectUpgrade(socket, 401, "Unauthorized");
+              return;
+            }
+            initialCaller = {
+              kind: "remote",
+              surface: device.platform === "cli" ? "cli" : "mobile-ui",
+              deviceId: device.id,
+              deviceName: device.name,
+              platform: device.platform,
+              scopes: device.scopes,
+            };
+          } else if (pairCode) {
+            if (!this.router.devices.peekValidPairingCode(pairCode)) {
+              this.router.devices.recordFailedPairingProbe(pairCode);
+              rejectUpgrade(socket, 401, "Unauthorized");
+              return;
+            }
+            initialCaller = {
+              kind: "pairing",
+              pairCode,
+            };
+          } else {
+            rejectUpgrade(socket, 401, "Unauthorized");
+            return;
+          }
+
+          const callerState: { current: CallerContext } = {
+            current: initialCaller,
+          };
+
           wss.handleUpgrade(req, socket, head, (ws) => {
             this.allClients.add(ws);
-            let authedDeviceId: string | undefined;
-            attachBrowserStreamSocket(
-              ws,
-              this.router,
-              async (rawToken) => {
-                if (!rawToken) return null;
-                const device = await this.router.devices.authenticateToken(rawToken);
-                if (!device) return null;
-                authedDeviceId = device.id;
-                this.trackAuthenticatedSocket(device.id, ws);
-                return {
-                  kind: "remote",
-                  surface: device.platform === "cli" ? "cli" : "mobile-ui",
-                  deviceId: device.id,
-                  deviceName: device.name,
-                  platform: device.platform,
-                  scopes: device.scopes,
-                };
-              },
-              () => {
-                this.untrackSocket(ws, authedDeviceId);
-              },
-            );
-          });
-          return;
-        }
+            if (
+              callerState.current.kind === "remote" &&
+              callerState.current.deviceId
+            ) {
+              this.trackAuthenticatedSocket(callerState.current.deviceId, ws);
+            }
 
-        const deviceToken = extractToken(req);
-        const pairCode = extractPairCode(req);
+            ws.on("error", () => {
+              this.untrackSocket(ws, callerState.current.deviceId);
+            });
+            ws.on("close", () => {
+              this.untrackSocket(ws, callerState.current.deviceId);
+            });
+            ws.on("message", (data) => {
+              void (async () => {
+                try {
+                  let parsed: unknown;
+                  try {
+                    parsed = JSON.parse(String(data));
+                  } catch {
+                    if (ws.readyState === WebSocket.OPEN) {
+                      ws.send(
+                        JSON.stringify({
+                          jsonrpc: "2.0",
+                          id: null,
+                          error: { code: -32700, message: "Parse error" },
+                        }),
+                      );
+                    }
+                    return;
+                  }
 
-        let initialCaller: CallerContext | null = null;
-        if (deviceToken) {
-          const device = await this.router.devices.authenticateToken(deviceToken);
-          if (!device) {
-            rejectUpgrade(socket, 401, "Unauthorized");
-            return;
-          }
-          initialCaller = {
-            kind: "remote",
-            surface: device.platform === "cli" ? "cli" : "mobile-ui",
-            deviceId: device.id,
-            deviceName: device.name,
-            platform: device.platform,
-            scopes: device.scopes,
-          };
-        } else if (pairCode) {
-          if (!this.router.devices.peekValidPairingCode(pairCode)) {
-            this.router.devices.recordFailedPairingProbe(pairCode);
-            rejectUpgrade(socket, 401, "Unauthorized");
-            return;
-          }
-          initialCaller = {
-            kind: "pairing",
-            pairCode,
-          };
-        } else {
-          rejectUpgrade(socket, 401, "Unauthorized");
-          return;
-        }
+                  if (
+                    callerState.current.kind === "remote" &&
+                    tryHandleFocusRpc(ws, parsed)
+                  ) {
+                    return;
+                  }
 
-        const callerState: { current: CallerContext } = {
-          current: initialCaller,
-        };
-
-        wss.handleUpgrade(req, socket, head, (ws) => {
-          this.allClients.add(ws);
-          if (
-            callerState.current.kind === "remote" &&
-            callerState.current.deviceId
-          ) {
-            this.trackAuthenticatedSocket(callerState.current.deviceId, ws);
-          }
-
-          ws.on("error", () => {
-            this.untrackSocket(ws, callerState.current.deviceId);
-          });
-          ws.on("close", () => {
-            this.untrackSocket(ws, callerState.current.deviceId);
-          });
-          ws.on("message", (data) => {
-            void (async () => {
-              let parsed: unknown;
-              try {
-                parsed = JSON.parse(String(data));
-              } catch {
-                if (ws.readyState === WebSocket.OPEN) {
-                  ws.send(
-                    JSON.stringify({
-                      jsonrpc: "2.0",
-                      id: null,
-                      error: { code: -32700, message: "Parse error" },
-                    }),
+                  const wasPairing = callerState.current.kind === "pairing";
+                  const response = await this.router.handleRaw(
+                    parsed,
+                    callerState.current,
                   );
+
+                  // If a pairing socket just completed `device.pair.complete`, promote it to an authenticated remote device connection.
+                  if (
+                    wasPairing &&
+                    response &&
+                    "result" in response &&
+                    response.result &&
+                    typeof response.result === "object"
+                  ) {
+                    const dev = (response.result as { device?: Record<string, unknown> }).device;
+                    if (dev && typeof dev.id === "string") {
+                      const platform =
+                        dev.platform === "ios" ||
+                        dev.platform === "macos" ||
+                        dev.platform === "cli" ||
+                        dev.platform === "other"
+                          ? dev.platform
+                          : undefined;
+                      callerState.current = {
+                        kind: "remote",
+                        surface: platform === "cli" ? "cli" : "mobile-ui",
+                        deviceId: dev.id,
+                        ...(typeof dev.name === "string" ? { deviceName: dev.name } : {}),
+                        ...(platform ? { platform } : {}),
+                        ...(dev.scopes === "full" ||
+                        dev.scopes === "browser-control" ||
+                        dev.scopes === "operate"
+                          ? { scopes: dev.scopes }
+                          : {}),
+                      };
+                      this.trackAuthenticatedSocket(dev.id, ws);
+                    }
+                  }
+
+                  if (response && ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify(response));
+                  }
+                } catch {
+                  if (ws.readyState === WebSocket.OPEN) {
+                    try {
+                      ws.send(
+                        JSON.stringify({
+                          jsonrpc: "2.0",
+                          id: null,
+                          error: { code: -32603, message: "Internal error" },
+                        }),
+                      );
+                    } catch {
+                      // ignore
+                    }
+                  }
                 }
-                return;
-              }
-
-              if (
-                callerState.current.kind === "remote" &&
-                tryHandleFocusRpc(ws, parsed)
-              ) {
-                return;
-              }
-
-              const wasPairing = callerState.current.kind === "pairing";
-              const response = await this.router.handleRaw(
-                parsed,
-                callerState.current,
-              );
-
-              // If a pairing socket just completed `device.pair.complete`, promote it to an authenticated remote device connection.
-              if (
-                wasPairing &&
-                response &&
-                "result" in response &&
-                response.result &&
-                typeof response.result === "object"
-              ) {
-                const dev = (response.result as { device?: Record<string, unknown> }).device;
-                if (dev && typeof dev.id === "string") {
-                  const platform =
-                    dev.platform === "ios" ||
-                    dev.platform === "macos" ||
-                    dev.platform === "cli" ||
-                    dev.platform === "other"
-                      ? dev.platform
-                      : undefined;
-                  callerState.current = {
-                    kind: "remote",
-                    surface: platform === "cli" ? "cli" : "mobile-ui",
-                    deviceId: dev.id,
-                    ...(typeof dev.name === "string" ? { deviceName: dev.name } : {}),
-                    ...(platform ? { platform } : {}),
-                    ...(dev.scopes === "full" ||
-                    dev.scopes === "browser-control" ||
-                    dev.scopes === "operate"
-                      ? { scopes: dev.scopes }
-                      : {}),
-                  };
-                  this.trackAuthenticatedSocket(dev.id, ws);
-                }
-              }
-
-              if (response && ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify(response));
-              }
-            })();
+              })();
+            });
           });
-        });
+        } catch {
+          rejectUpgrade(socket, 500, "Internal Server Error");
+        }
       })();
     });
 
@@ -943,6 +986,8 @@ function attachBrowserStreamSocket(
   onCleanup?: () => void,
 ): void {
   let authedCaller: CallerContext | null = null;
+  let authenticating = false;
+  let closed = false;
   const adapter = {
     get readyState() {
       return ws.readyState;
@@ -973,6 +1018,8 @@ function attachBrowserStreamSocket(
   authTimer.unref?.();
 
   const cleanup = () => {
+    if (closed) return;
+    closed = true;
     clearTimeout(authTimer);
     router.browser.frameHub.detachSocket(adapter);
     onCleanup?.();
@@ -982,57 +1029,84 @@ function attachBrowserStreamSocket(
   ws.on("close", cleanup);
   ws.on("message", (data, isBinary) => {
     void (async () => {
-      const text = isBinary
-        ? new TextDecoder().decode(
-            data instanceof Buffer
-              ? data
-              : Array.isArray(data)
-                ? Buffer.concat(data)
-                : new Uint8Array(data as ArrayBuffer),
-          )
-        : String(data);
+      try {
+        if (closed || ws.readyState !== WebSocket.OPEN) return;
+        const text = isBinary
+          ? new TextDecoder().decode(
+              data instanceof Buffer
+                ? data
+                : Array.isArray(data)
+                  ? Buffer.concat(data)
+                  : new Uint8Array(data as ArrayBuffer),
+            )
+          : String(data);
 
-      if (!authedCaller) {
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(text) as Record<string, unknown>;
-        } catch {
-          ws.close(4400, "Expected JSON auth frame");
-          return;
-        }
-        if (parsed.type !== "auth" || typeof parsed.tabId !== "string") {
-          ws.close(4400, "First frame must be { type: 'auth', token, tabId }");
-          return;
-        }
-        const caller = await authenticate(
-          typeof parsed.token === "string" ? parsed.token : undefined,
-        );
-        if (!caller) {
-          ws.close(4401, "Unauthorized");
-          return;
-        }
-        clearTimeout(authTimer);
-        authedCaller = caller;
-        await router.browser.frameHub.attachViewer(adapter, parsed.tabId, caller);
-        return;
-      }
-
-      if (text.startsWith("{")) {
-        try {
-          const parsed = JSON.parse(text) as Record<string, unknown>;
-          if (parsed.type === "subscribe" && typeof parsed.tabId === "string") {
-            await router.browser.frameHub.attachViewer(
-              adapter,
-              parsed.tabId,
-              authedCaller,
-            );
+        if (!authedCaller) {
+          if (authenticating) return;
+          let parsed: Record<string, unknown>;
+          try {
+            parsed = JSON.parse(text) as Record<string, unknown>;
+          } catch {
+            ws.close(4400, "Expected JSON auth frame");
             return;
           }
+          if (parsed.type !== "auth" || typeof parsed.tabId !== "string") {
+            ws.close(4400, "First frame must be { type: 'auth', token, tabId }");
+            return;
+          }
+          authenticating = true;
+          let caller: CallerContext | null;
+          try {
+            caller = await authenticate(
+              typeof parsed.token === "string" ? parsed.token : undefined,
+            );
+          } finally {
+            authenticating = false;
+          }
+          if (closed || ws.readyState !== WebSocket.OPEN) {
+            return;
+          }
+          if (!caller) {
+            ws.close(4401, "Unauthorized");
+            return;
+          }
+          clearTimeout(authTimer);
+          authedCaller = caller;
+          await router.browser.frameHub.attachViewer(adapter, parsed.tabId, caller);
+          if (closed || ws.readyState !== WebSocket.OPEN) {
+            router.browser.frameHub.detachSocket(adapter);
+          }
+          return;
+        }
+
+        if (text.startsWith("{")) {
+          try {
+            const parsed = JSON.parse(text) as Record<string, unknown>;
+            if (parsed.type === "subscribe" && typeof parsed.tabId === "string") {
+              await router.browser.frameHub.attachViewer(
+                adapter,
+                parsed.tabId,
+                authedCaller,
+              );
+              if (closed || ws.readyState !== WebSocket.OPEN) {
+                router.browser.frameHub.detachSocket(adapter);
+              }
+              return;
+            }
+          } catch {
+            // fall through
+          }
+        }
+        router.browser.frameHub.handleSocketMessage(adapter, text);
+      } catch {
+        try {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.close(1011, "Internal error");
+          }
         } catch {
-          // fall through
+          // ignore
         }
       }
-      router.browser.frameHub.handleSocketMessage(adapter, text);
     })();
   });
 }
@@ -1482,41 +1556,57 @@ export async function startCoreWsServer(
     });
     ws.on("message", (data) => {
       void (async () => {
-        let parsed: unknown;
         try {
-          parsed = JSON.parse(String(data));
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(String(data));
+          } catch {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: null,
+                  error: { code: -32700, message: "Parse error" },
+                }),
+              );
+            }
+            return;
+          }
+          if (tryHandleFocusRpc(ws, parsed)) {
+            return;
+          }
+          const response = await router.handleRaw(parsed, localCaller);
+          if (response && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify(response));
+          }
+          if (
+            !checkedPendingNav &&
+            isWebViewOrigin &&
+            ws.readyState === WebSocket.OPEN
+          ) {
+            checkedPendingNav = true;
+            if (
+              lastExternalNavigate &&
+              Date.now() - lastExternalNavigate.at < 10_000 &&
+              !lastExternalNavigate.delivered.has(ws)
+            ) {
+              lastExternalNavigate.delivered.add(ws);
+              ws.send(lastExternalNavigate.serialized);
+            }
+          }
         } catch {
           if (ws.readyState === WebSocket.OPEN) {
-            ws.send(
-              JSON.stringify({
-                jsonrpc: "2.0",
-                id: null,
-                error: { code: -32700, message: "Parse error" },
-              }),
-            );
-          }
-          return;
-        }
-        if (tryHandleFocusRpc(ws, parsed)) {
-          return;
-        }
-        const response = await router.handleRaw(parsed, localCaller);
-        if (response && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(response));
-        }
-        if (
-          !checkedPendingNav &&
-          isWebViewOrigin &&
-          ws.readyState === WebSocket.OPEN
-        ) {
-          checkedPendingNav = true;
-          if (
-            lastExternalNavigate &&
-            Date.now() - lastExternalNavigate.at < 10_000 &&
-            !lastExternalNavigate.delivered.has(ws)
-          ) {
-            lastExternalNavigate.delivered.add(ws);
-            ws.send(lastExternalNavigate.serialized);
+            try {
+              ws.send(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: null,
+                  error: { code: -32603, message: "Internal error" },
+                }),
+              );
+            } catch {
+              // ignore
+            }
           }
         }
       })();
