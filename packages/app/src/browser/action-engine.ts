@@ -442,7 +442,7 @@ export interface PageControllerOptions {
 
 /** Longest wait for the requests and navigation an action started. */
 const SETTLE_LIMIT_MS = 3_000;
-/** A request not finished this long after it was sent is taken for a long poll, not awaited. */
+/** How long after it was sent a request is awaited; a read that takes longer is a long poll. */
 const UNRETURNED_REQUEST_MS = 2_000;
 /** The least a response body gets once its headers are in, however late they were. */
 const RESPONSE_BODY_MS = 1_000;
@@ -450,6 +450,8 @@ const RESPONSE_BODY_MS = 1_000;
 const STREAM_CONTENT_TYPE =
   /^(text\/event-stream|application\/(x-)?ndjson|application\/(stream\+json|jsonl)|multipart\/x-mixed-replace)\b/i;
 const MAX_HANGING_REQUESTS = 100;
+/** Keys of requests that only read. A write is always awaited: skipping one invites a resubmit. */
+const READ_REQUEST = /^(GET|HEAD) /;
 /** Request kinds whose response can still change the page. */
 const PAGE_CHANGING_REQUESTS: Record<string, true> = {
   Document: true,
@@ -520,7 +522,7 @@ export class BrowserPageController {
     string,
     { seq: number; key: string; startedAt: number; respondedAt?: number; stream?: boolean }
   >();
-  /** Method and path of requests that did not return in time; later ones are not awaited. */
+  /** Method and path of reads and streams that did not return in time; later ones are not awaited. */
   private readonly hangingRequests = new Set<string>();
   private requestSeq = 0;
   /** The last action gave up on a request; reported by the next snapshot. */
@@ -1218,11 +1220,13 @@ export class BrowserPageController {
           ? unreturned
           : Math.max(unreturned, request.respondedAt + RESPONSE_BODY_MS);
       if (deadline <= now) {
-        // Said once: later actions skip this request without waiting or remarking on it.
         if (request.seq > startedAfter) this.requestsAbandoned = true;
-        this.hangingRequests.add(request.key);
-        if (this.hangingRequests.size > MAX_HANGING_REQUESTS) {
-          this.hangingRequests.delete(this.hangingRequests.values().next().value!);
+        // Said once for these: later ones are skipped without waiting or remarking on it.
+        if (request.stream || READ_REQUEST.test(request.key)) {
+          this.hangingRequests.add(request.key);
+          if (this.hangingRequests.size > MAX_HANGING_REQUESTS) {
+            this.hangingRequests.delete(this.hangingRequests.values().next().value!);
+          }
         }
       } else if (request.seq > startedAfter) {
         wait = Math.max(wait, deadline - now);

@@ -34,6 +34,7 @@ const PAGE = `<!doctype html><title>Orders</title>
 <button id="later" onclick="Promise.resolve().then(()=>setTimeout(()=>{document.getElementById('status').textContent='Deferred render'},300))">Defer</button>
 <button id="save" onclick="fetch('/save').then(r=>r.text()).then(t=>{document.getElementById('status').textContent=t})">Save</button>
 <button id="poll" onclick="this.dataset.n=Number(this.dataset.n||0)+1;document.getElementById('status').textContent='Polling '+this.dataset.n;fetch('/hang')">Poll</button>
+<button id="post" onclick="fetch('/slow-post',{method:'POST'})">Post</button>
 <a href="/next">Next page</a>
 <div id="status"></div>
 <div id="detail"></div>
@@ -62,6 +63,10 @@ describe("browser tool page updates", () => {
         return;
       }
       if (req.url === "/hang") return;
+      if (req.url === "/slow-post") {
+        setTimeout(() => res.end("Posted"), 2_500);
+        return;
+      }
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(req.url === "/next" ? "<!doctype html><title>Next</title><h1>Second page</h1>" : PAGE);
     });
@@ -172,6 +177,13 @@ describe("browser tool page updates", () => {
     expect(Date.now() - started).toBeLessThan(1_500);
     expect(again).toContain("+ Polling 2");
     expect(again).not.toContain("have not returned");
+  }, 60_000);
+
+  it.skipIf(!binary)("says so every time a write request has not returned", async () => {
+    await call("g", { action: "open", url: `${origin}/` });
+    for (let n = 0; n < 2; n += 1) {
+      expect(await call("g", { action: "click", target: "#post" })).toContain("have not returned");
+    }
   }, 60_000);
 
   it.skipIf(!binary)("waits for a delayed update and returns when the page stops painting", async () => {
