@@ -4,7 +4,7 @@ Issues and pull requests are welcome in English or Chinese.
 
 ## Before you start
 
-- For anything beyond a small fix, open an issue first and wait for a maintainer to agree on the approach.
+- For anything beyond a small fix, open an issue first and wait for a maintainer to agree on the approach. Maintainers can open a pull request for their own work without an issue.
 - Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 - Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 - Contributions are accepted under the repository's [MIT License](LICENSE).
@@ -63,7 +63,7 @@ The rules that most often affect a review (`bun run check` enforces the dependen
 4. Wait for the checks. Workflows from first-time contributors start after a maintainer approves them.
 5. A maintainer reviews every pull request, including those written with AI tools, and merges it by squash. New commits need a new review.
 
-Linking an issue is optional. When a pull request from a branch of this repository links an issue with `Closes #N` or `Refs #N`, its claim (`refs/claims/issue-N`) must name that branch: every closed issue, or at least one referenced issue when none is closed. Pull requests from forks are not affected.
+Linking an issue is optional when none exists for the work. If one does, link it in the pull request, and claim it before you start when you work on a branch of this repository, so that nobody does the same work twice. The checks cannot detect a missing link. When a pull request from a branch of this repository links an issue with `Closes #N` or `Refs #N`, its claim (`refs/claims/issue-N`) must name that branch: every closed issue, or at least one referenced issue when none is closed. Pull requests from forks are not affected.
 
 You are responsible for everything you submit, including generated code. Do not include credentials, personal data or code you cannot license.
 
