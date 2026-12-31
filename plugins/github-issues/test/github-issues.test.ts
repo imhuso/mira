@@ -20,6 +20,7 @@ import {
   parseIssueNumberList,
   parseRepoSlug,
 } from "../src/index.ts";
+import { createGithubIssueProvider } from "../src/provider.ts";
 
 describe("@mira/plugin-github-issues", () => {
   it("classifies startable vs non-startable issues (open, blocked label, closed, done, in_progress)", () => {
@@ -596,8 +597,8 @@ describe("@mira/plugin-github-issues", () => {
       issueKeys: ["acme/demo#42"],
       issueTitle: expect.any(String),
       source: {
-        pluginId: "issue-board",
-        pageId: "issue.board",
+        pluginId: "github-issues",
+        pageId: "github.issues",
         itemId: "github:acme/demo#42",
         kind: "issue",
         repo: "acme/demo",
@@ -949,6 +950,66 @@ describe("@mira/plugin-github-issues", () => {
     expect(startedSessions[1]?.worktree).toBe(true);
 
     await kernel.dispose();
+  });
+
+  it("accepts bare number and owner/repo#N keys in provider.get and falls back to cached data offline", async () => {
+    const cachedIssue = {
+      number: 42,
+      title: "Cached offline issue",
+      body: "Body from cache",
+      state: "open" as const,
+      url: "https://github.com/acme/demo/issues/42",
+      author: "alice",
+      labels: ["bug"],
+      updatedAt: "2026-01-01T00:00:00Z",
+      workStatus: "open",
+    };
+    let syncMode: "throw" | "partial" = "throw";
+    const provider = createGithubIssueProvider({
+      resolveRepo: (cwd) =>
+        cwd === "/tmp/acme-demo"
+          ? { owner: "acme", repo: "demo", slug: "acme/demo" }
+          : null,
+      getApiBaseUrl: () => "https://api.github.com",
+      buildHeaders: () => ({}),
+      fetchImpl: async () => {
+        throw new Error("offline");
+      },
+      loadIssues: async (slug) =>
+        slug === "acme/demo"
+          ? syncMode === "throw"
+            ? [cachedIssue]
+            : []
+          : [],
+      syncIssues: async () => ({ ok: false, message: "offline" }),
+      syncIssueDetail: async (num) => {
+        if (syncMode === "throw") {
+          throw new Error("ENOTFOUND");
+        }
+        return {
+          ok: false,
+          issue: { ...cachedIssue, number: num, title: "Partial offline issue" },
+          message: "comments fetch failed",
+        };
+      },
+      markIssueStatus: async () => {},
+      patchLocalIssue: async () => {},
+      getPolicy: async () => ({ blockingLabels: [], claimMode: "local" }),
+    });
+
+    const fromBare = await provider.get({ cwd: "/tmp/acme-demo" }, "42");
+    expect(fromBare.title).toBe("Cached offline issue");
+    expect(fromBare.id).toBe("github:acme/demo#42");
+
+    const fromPadded = await provider.get({ cwd: "/tmp/acme-demo" }, " #42 ");
+    expect(fromPadded.id).toBe("github:acme/demo#42");
+
+    const fromSlug = await provider.get({ cwd: "/tmp/other" }, "acme/demo#42");
+    expect(fromSlug.title).toBe("Cached offline issue");
+
+    syncMode = "partial";
+    const fromPartial = await provider.get({ cwd: "/tmp/acme-demo" }, "42");
+    expect(fromPartial.title).toBe("Partial offline issue");
   });
 
 });

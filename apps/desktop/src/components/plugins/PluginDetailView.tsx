@@ -37,12 +37,10 @@ import {
   PluginStatePill,
   RecommendedBadge,
 } from "./plugin-visuals.tsx";
-import { GithubAppIdentitySection } from "./GithubAppIdentitySection.tsx";
-import { GithubPreflightSection } from "./GithubPreflightSection.tsx";
 import { PluginManageActions } from "./PluginManageActions.tsx";
 import { PluginOriginRow } from "./PluginOriginRow.tsx";
 import { PluginSettingsForm } from "./PluginSettingsForm.tsx";
-import { PluginChannelSection } from "../settings/RemoteBindDialogs.tsx";
+import { resolvePluginSettingsSections } from "./plugin-settings-sections.tsx";
 
 export type PluginDetailTab = "readme" | "console" | "settings" | "manifest";
 
@@ -91,11 +89,9 @@ export function PluginDetailView({
   const rawTab = activeTab ?? internalTab;
   const hasConsole = Boolean(plugin.enabled && contributedPage);
   const hasFields = Object.keys(snapshot?.schema?.properties ?? {}).length > 0;
+  const settingsSections = resolvePluginSettingsSections(plugin);
   const hasSettingsTab =
-    plugin.hasSettings !== false ||
-    hasFields ||
-    plugin.id === "github-issues" ||
-    Boolean(plugin.extensionPoints?.includes("channel"));
+    plugin.hasSettings !== false || hasFields || settingsSections.length > 0;
   const tab: PluginDetailTab =
     (rawTab === "console" && !hasConsole) || (rawTab === "settings" && !hasSettingsTab)
       ? "readme"
@@ -317,12 +313,10 @@ export function PluginDetailView({
         </SettingsCard>
       )}
 
-      {tab === "settings" && plugin.extensionPoints?.includes("channel") && (
-        <PluginChannelSection pluginId={plugin.id} />
-      )}
-
-      {tab === "settings" && plugin.id === "github-issues" && <GithubAppIdentitySection />}
-      {tab === "settings" && plugin.id === "github-issues" && <GithubPreflightSection />}
+      {tab === "settings" &&
+        settingsSections.map(({ id, component: Section }) => (
+          <Section key={id} plugin={plugin} />
+        ))}
 
       {tab === "settings" &&
         (hasFields && snapshot ? (

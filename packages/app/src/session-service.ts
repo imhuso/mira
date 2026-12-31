@@ -2,6 +2,12 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import {
+  ISSUE_PROVIDER_POINT,
+  extractRepoIssueNumbersFromMetadata,
+  isIssueSessionMetadata,
+  type IssueProvider,
+} from "@mira/issue-api";
 import type { Kernel, Unsubscribe } from "@mira/kernel";
 import type { ModelUsageReport } from "@mira/model-api";
 import {
@@ -680,41 +686,6 @@ function toPositiveIntList(raw: unknown): number[] {
   return raw
     .map((n) => Number(n))
     .filter((n) => Number.isInteger(n) && n > 0);
-}
-
-/** Read issue numbers from legacy `metadata.issueNumbers` or unified `issueId(issueKey)` fields. */
-function readMetadataIssueNumbers(
-  metadata: Readonly<Record<string, unknown>> | undefined,
-): number[] {
-  const direct = toPositiveIntList(metadata?.issueNumbers);
-  if (direct.length > 0) return direct;
-  const found = new Set<number>();
-  const pushNumber = (raw: unknown) => {
-    if (typeof raw !== "string") return;
-    const match = /#(\d+)\s*$/.exec(raw.trim());
-    if (!match) return;
-    const n = Number(match[1]);
-    if (Number.isInteger(n) && n > 0) found.add(n);
-  };
-  const pushId = (raw: unknown) => {
-    if (typeof raw !== "string" || !raw.trim().startsWith("github:")) return;
-    pushNumber(raw);
-  };
-  const providerId =
-    typeof metadata?.issueProviderId === "string" ? metadata.issueProviderId : undefined;
-  const pushKey = (raw: unknown) => {
-    if (providerId !== undefined && providerId !== "github") return;
-    pushNumber(raw);
-  };
-  pushId(metadata?.issueId);
-  if (Array.isArray(metadata?.issueIds)) {
-    for (const item of metadata.issueIds) pushId(item);
-  }
-  pushKey(metadata?.issueKey);
-  if (Array.isArray(metadata?.issueKeys)) {
-    for (const item of metadata.issueKeys) pushKey(item);
-  }
-  return [...found];
 }
 
 /** Read `metadata.pullRequests` (falling back to `metadata.pullRequest`). */
@@ -4163,47 +4134,43 @@ export class SessionService {
     if (isToolLessServedModel(managed.servedModel)) return false;
     if (turn.noticeKind === "outcome-reminder") return true;
     // The user asked interactively while present and got a direct answer: nothing left unreported.
-    // Programmatic turns (automation, GitHub Issue start, secretary dispatch) still require a report.
+    // Programmatic turns (automation, issue start, secretary dispatch) still require a report.
     if (turn.source === "user" && !turn.programmatic && !turn.away && turn.replied) return false;
-    if (this.isAutomationOrGithubIssueSession(managed)) return true;
+    if (this.isAutomationOrIssueSession(managed)) return true;
     if (typeof meta?.dispatchedBySecretary === "string" && meta.dispatchedBySecretary.trim()) {
       return true;
     }
     return turn.away && turn.source === "system" && turn.noticeKind === "unattended-resume";
   }
 
-  private isAutomationOrGithubIssueSession(managed: ManagedSession): boolean {
+  private getNonPrIssueProviderIds(): ReadonlySet<string> | undefined {
+    const providers =
+      this.kernel.contributions.getAll<IssueProvider>(ISSUE_PROVIDER_POINT);
+    let excluded: Set<string> | undefined;
+    for (const provider of providers) {
+      if (provider?.capabilities?.delivery !== "pr") {
+        excluded ??= new Set<string>();
+        excluded.add(provider.id);
+      }
+    }
+    return excluded;
+  }
+
+  private readMetadataIssueNumbers(
+    metadata: Readonly<Record<string, unknown>> | undefined,
+  ): number[] {
+    return extractRepoIssueNumbersFromMetadata(metadata, {
+      excludeProviderIds: this.getNonPrIssueProviderIds(),
+    });
+  }
+
+  private isAutomationOrIssueSession(managed: ManagedSession): boolean {
     const meta = managed.metadata;
     if (!meta) return false;
     if (typeof meta.automationId === "string" && meta.automationId.trim().length > 0) {
       return true;
     }
-    const isIssueBoardGithubSource = (raw: unknown): boolean => {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
-      const rec = raw as Record<string, unknown>;
-      if (rec.pluginId === "github-issues" || rec.kind === "github-issue") {
-        return true;
-      }
-      return (
-        (rec.pluginId === "issue-board" && rec.kind === "issue") ||
-        rec.pageId === "issue.board"
-      );
-    };
-    if (isIssueBoardGithubSource(meta.source)) return true;
-    if (Array.isArray(meta.sources) && meta.sources.some(isIssueBoardGithubSource)) {
-      return true;
-    }
-    if (
-      meta.issueProviderId === "github" ||
-      (typeof meta.issueId === "string" && meta.issueId.startsWith("github:")) ||
-      (Array.isArray(meta.issueIds) &&
-        meta.issueIds.some(
-          (id) => typeof id === "string" && id.startsWith("github:"),
-        ))
-    ) {
-      return true;
-    }
-    return false;
+    return isIssueSessionMetadata(meta);
   }
 
   /** The session is asked once to report its own result before the user is bothered about it. */
@@ -4719,7 +4686,7 @@ export class SessionService {
         }
       }
       if (!created) {
-        const issues = readMetadataIssueNumbers(managed.metadata);
+        const issues = this.readMetadataIssueNumbers(managed.metadata);
         const matches = new Set(ownedEntries);
         if (!suggested) {
           for (const entry of candidates) {
@@ -14609,13 +14576,13 @@ export class SessionService {
     candidate: ManagedSession,
     liveRoots: readonly ManagedSession[],
   ): boolean {
-    const issues = readMetadataIssueNumbers(candidate.metadata);
+    const issues = this.readMetadataIssueNumbers(candidate.metadata);
     if (issues.length === 0) return false;
     return liveRoots.some(
       (other) =>
         other.id !== candidate.id &&
         other.createdAt > candidate.createdAt &&
-        readMetadataIssueNumbers(other.metadata).some((n) => issues.includes(n)),
+        this.readMetadataIssueNumbers(other.metadata).some((n) => issues.includes(n)),
     );
   }
 
@@ -14633,7 +14600,7 @@ export class SessionService {
     );
     if (openPrs.length === 0) return false;
     const urls = new Set(openPrs.map((pr) => pr.url));
-    const issues = new Set<number>(readMetadataIssueNumbers(candidate.metadata));
+    const issues = new Set<number>(this.readMetadataIssueNumbers(candidate.metadata));
     for (const pr of openPrs) for (const n of pr.issueNumbers) issues.add(n);
     return !liveRoots.some((other) => {
       if (other.id === candidate.id) return false;
@@ -14642,7 +14609,7 @@ export class SessionService {
       ) {
         return true;
       }
-      return readMetadataIssueNumbers(other.metadata).some((n) => issues.has(n));
+      return this.readMetadataIssueNumbers(other.metadata).some((n) => issues.has(n));
     });
   }
 
@@ -22213,7 +22180,7 @@ export class SessionService {
           const suggestedBase = suggested
             ? path.basename(suggested)
             : undefined;
-          const metaIssues = readMetadataIssueNumbers(s.metadata);
+          const metaIssues = this.readMetadataIssueNumbers(s.metadata);
           const matchesSuggested =
             Boolean(suggestedBase) &&
             (targetBase === suggestedBase ||

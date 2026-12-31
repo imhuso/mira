@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { ISSUE_PROVIDER_POINT, type IssueProvider } from "@mira/issue-api";
 import { createKernel } from "@mira/kernel";
 import type {
   AgentRuntime,
@@ -349,20 +350,37 @@ describe("Native Core Team State Injection & Read-Only team:// Endpoints", () =>
         "core",
       );
 
-      // Decoupled github.show & github.policy.get contributions (zero plugin imports)
-      const fakeGithubShow: CommandDefinition = {
-        id: "github.show",
-        domain: "github",
-        action: "show",
-        kind: "query",
-        description: "Fake github.show",
-        inputSchema: { type: "object" },
-        handler: async (p) => ({
-          number: p.number,
-          title: "[Issue 571] 代理原生状态入口与命令卡片可读化",
-          body: "分别改动 `packages/app/src/` 状态入口与 `apps/desktop/src/components/` 命令卡片组件。",
-          labels: ["enhancement"],
-        }),
+      // Decoupled issue.provider & github.policy.get contributions (zero plugin imports)
+      const fakeIssueProvider: IssueProvider = {
+        id: "fake",
+        label: "Fake Issues",
+        capabilities: {
+          create: false,
+          edit: false,
+          comment: false,
+          dependencies: false,
+          claim: "none",
+          delivery: "pr",
+        },
+        async detect() {
+          return true;
+        },
+        async list() {
+          return [];
+        },
+        async get(_scope, key) {
+          return {
+            id: `fake:${key}`,
+            ref: { providerId: "fake", key },
+            title: "[Issue 571] 代理原生状态入口与命令卡片可读化",
+            body: "分别改动 `packages/app/src/` 状态入口与 `apps/desktop/src/components/` 命令卡片组件。",
+            status: "ready",
+            labels: ["enhancement"],
+            blockedBy: [],
+            updatedAt: "2026-01-01T00:00:00Z",
+            comments: [],
+          };
+        },
       };
       const fakeGithubPolicyGet: CommandDefinition = {
         id: "github.policy.get",
@@ -380,7 +398,7 @@ describe("Native Core Team State Injection & Read-Only team:// Endpoints", () =>
           },
         }),
       };
-      kernel.contributions.add(COMMAND_CONTRIBUTION_POINT, fakeGithubShow, "github-issues");
+      kernel.contributions.add(ISSUE_PROVIDER_POINT, fakeIssueProvider, "fake-issues");
       kernel.contributions.add(COMMAND_CONTRIBUTION_POINT, fakeGithubPolicyGet, "github-issues");
 
       const hooks = new HookService(kernel);
