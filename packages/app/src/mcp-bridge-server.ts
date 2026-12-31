@@ -265,34 +265,61 @@ export class LocalMcpBridgeServer {
   private readonly token = crypto.randomBytes(24).toString("hex");
   private readonly sessions = new Map<string, SessionToolRegistration>();
   private nextGeneration = 1;
+  private lifecycleGeneration = 0;
+  private closed = false;
   private server?: http.Server;
   private startPromise?: Promise<number>;
   private port?: number;
 
   private async ensureStarted(): Promise<number> {
+    if (this.closed) {
+      throw new Error("Local MCP bridge server is closed");
+    }
     if (this.port !== undefined) {
       return this.port;
     }
     if (this.startPromise) {
       return this.startPromise;
     }
+    const gen = this.lifecycleGeneration;
     this.startPromise = new Promise<number>((resolve, reject) => {
       const server = http.createServer((req, res) => {
-        void this.handleRequest(req, res);
+        void this.handleRequest(req, res).catch(() => {
+          if (!res.writableEnded && !res.destroyed) {
+            try {
+              if (!res.headersSent) {
+                res.writeHead(500, { "Content-Type": "application/json" });
+              }
+              res.end(JSON.stringify({ error: "Internal Server Error" }));
+            } catch {
+              // ignore
+            }
+          }
+        });
       });
       // Interactive tools like `ask` and `wait` may block indefinitely waiting
       // for human confirmation; disable Node's default 5-minute request timeout.
       server.requestTimeout = 0;
       server.setTimeout(0);
       server.once("error", (err) => {
-        this.startPromise = undefined;
+        if (this.lifecycleGeneration === gen) {
+          this.startPromise = undefined;
+        }
         reject(err);
       });
       server.listen(0, "127.0.0.1", () => {
+        if (this.closed || this.lifecycleGeneration !== gen) {
+          server.close(() => {
+            reject(new Error("Local MCP bridge server closed during startup"));
+          });
+          return;
+        }
         const addr = server.address() as AddressInfo | null;
         if (!addr || typeof addr.port !== "number") {
           this.startPromise = undefined;
-          reject(new Error("Failed to bind local MCP bridge server"));
+          server.close(() => {
+            reject(new Error("Failed to bind local MCP bridge server"));
+          });
           return;
         }
         this.server = server;
@@ -360,17 +387,23 @@ export class LocalMcpBridgeServer {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    this.lifecycleGeneration++;
     this.sessions.clear();
     const server = this.server;
+    const pendingStart = this.startPromise;
     this.server = undefined;
     this.port = undefined;
     this.startPromise = undefined;
-    if (!server) {
+    if (server) {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
       return;
     }
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-    });
+    if (pendingStart) {
+      await pendingStart.catch(() => {});
+    }
   }
 
   private async handleRequest(
@@ -384,7 +417,14 @@ export class LocalMcpBridgeServer {
       return;
     }
 
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Bad Request" }));
+      return;
+    }
     const match = /^\/mcp\/([a-f0-9]+)$/.exec(url.pathname);
     if (!match) {
       res.writeHead(404, { "Content-Type": "application/json" });

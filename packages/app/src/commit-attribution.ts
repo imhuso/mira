@@ -1,6 +1,39 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+const MAX_GIT_DIR_CACHE_ENTRIES = 256;
+const GIT_DIR_CACHE_TTL_MS = 60_000;
+const gitDirCanonicalCache = new Map<
+  string,
+  { readonly gitDir: string; readonly expiresAt: number }
+>();
+
+function getCachedGitDir(dirKey: string): string | undefined {
+  const entry = gitDirCanonicalCache.get(dirKey);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    gitDirCanonicalCache.delete(dirKey);
+    return undefined;
+  }
+  return entry.gitDir;
+}
+
+function setCachedGitDir(dirKey: string, gitDir: string): void {
+  if (
+    !gitDirCanonicalCache.has(dirKey) &&
+    gitDirCanonicalCache.size >= MAX_GIT_DIR_CACHE_ENTRIES
+  ) {
+    const oldest = gitDirCanonicalCache.keys().next().value;
+    if (oldest !== undefined) gitDirCanonicalCache.delete(oldest);
+  }
+  gitDirCanonicalCache.set(dirKey, {
+    gitDir,
+    expiresAt: Date.now() + GIT_DIR_CACHE_TTL_MS,
+  });
+}
 
 export type GitCommitCommandKind =
   | "commit"
@@ -324,13 +357,25 @@ export function resolveGitCommandTargetDir(
 }
 
 export function resolveGitDirCanonicalSync(dir: string): string {
+  const cacheKey = path.resolve(dir);
+  const cached = getCachedGitDir(cacheKey);
+  if (cached !== undefined) return cached;
+
   const resolvedDir = (() => {
     try {
       return fs.realpathSync(dir);
     } catch {
-      return path.resolve(dir);
+      return cacheKey;
     }
   })();
+  const cachedResolved =
+    resolvedDir !== cacheKey ? getCachedGitDir(resolvedDir) : undefined;
+  if (cachedResolved !== undefined) {
+    setCachedGitDir(cacheKey, cachedResolved);
+    return cachedResolved;
+  }
+
+  let canonical = resolvedDir;
   try {
     const res = spawnSync("git", ["-C", resolvedDir, "rev-parse", "--git-dir"], {
       encoding: "utf8",
@@ -343,16 +388,66 @@ export function resolveGitDirCanonicalSync(dir: string): string {
           ? rawGitDir
           : path.resolve(resolvedDir, rawGitDir);
         try {
-          return fs.realpathSync(absGitDir);
+          canonical = fs.realpathSync(absGitDir);
         } catch {
-          return path.resolve(absGitDir);
+          canonical = path.resolve(absGitDir);
         }
       }
     }
   } catch {
     // fall back to resolvedDir
   }
-  return resolvedDir;
+  setCachedGitDir(cacheKey, canonical);
+  if (resolvedDir !== cacheKey) {
+    setCachedGitDir(resolvedDir, canonical);
+  }
+  return canonical;
+}
+
+export async function resolveGitDirCanonical(dir: string): Promise<string> {
+  const cacheKey = path.resolve(dir);
+  const cached = getCachedGitDir(cacheKey);
+  if (cached !== undefined) return cached;
+
+  let resolvedDir = cacheKey;
+  try {
+    resolvedDir = await fs.promises.realpath(dir);
+  } catch {
+    resolvedDir = cacheKey;
+  }
+  const cachedResolved =
+    resolvedDir !== cacheKey ? getCachedGitDir(resolvedDir) : undefined;
+  if (cachedResolved !== undefined) {
+    setCachedGitDir(cacheKey, cachedResolved);
+    return cachedResolved;
+  }
+
+  let canonical = resolvedDir;
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["-C", resolvedDir, "rev-parse", "--git-dir"],
+      { encoding: "utf8", timeout: 1500 },
+    );
+    const rawGitDir = (stdout ?? "").trim();
+    if (rawGitDir) {
+      const absGitDir = path.isAbsolute(rawGitDir)
+        ? rawGitDir
+        : path.resolve(resolvedDir, rawGitDir);
+      try {
+        canonical = await fs.promises.realpath(absGitDir);
+      } catch {
+        canonical = path.resolve(absGitDir);
+      }
+    }
+  } catch {
+    // fall back to resolvedDir
+  }
+  setCachedGitDir(cacheKey, canonical);
+  if (resolvedDir !== cacheKey) {
+    setCachedGitDir(resolvedDir, canonical);
+  }
+  return canonical;
 }
 
 export function readGitHeadShaSync(dir: string): string | undefined {
@@ -363,6 +458,20 @@ export function readGitHeadShaSync(dir: string): string | undefined {
     });
     if (res.status !== 0) return undefined;
     const sha = (res.stdout ?? "").trim();
+    return SHA_RE.test(sha) ? sha : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function readGitHeadSha(dir: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["-C", dir, "rev-parse", "--verify", "HEAD"],
+      { encoding: "utf8", timeout: 1500 },
+    );
+    const sha = (stdout ?? "").trim();
     return SHA_RE.test(sha) ? sha : undefined;
   } catch {
     return undefined;
@@ -446,6 +555,43 @@ export function classifyReflogEntry(
   return { isAuthored: false, matchedKinds: empty };
 }
 
+function parseGitReflogOutput(
+  stdout: string,
+  totalCount: number,
+): GitReflogSnapshot {
+  const rawLines = stdout.split(/\r?\n/).filter((l) => l.length > 0);
+  const entries: GitReflogEntry[] = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const parts = rawLines[i]!.split("\x1f");
+    if (parts.length < 5) continue;
+    const sha = parts[0]!.trim();
+    if (!SHA_RE.test(sha)) continue;
+    const parents = parts[1]!
+      .trim()
+      .split(/\s+/)
+      .filter((p) => SHA_RE.test(p));
+    const committerTime = Number.parseInt(parts[2]!.trim(), 10) || 0;
+    const subject = parts[3]!.trim();
+    const action = parts.slice(4).join("\x1f").trim();
+    const classified = classifyReflogEntry(action, parents);
+    entries.push({
+      index: i,
+      sha,
+      parents,
+      committerTime,
+      subject,
+      action,
+      isAuthored: classified.isAuthored,
+      matchedKinds: classified.matchedKinds,
+    });
+  }
+  return {
+    totalCount: totalCount > 0 ? totalCount : entries.length,
+    entries,
+    ...(entries[0]?.sha ? { headSha: entries[0].sha } : {}),
+  };
+}
+
 export function readGitReflogSnapshotSync(
   dir: string,
   maxCount = 120,
@@ -483,37 +629,47 @@ export function readGitReflogSnapshotSync(
       { encoding: "utf8", timeout: 1500 },
     );
     if (res.status !== 0) return undefined;
-    const rawLines = (res.stdout ?? "").split(/\r?\n/).filter((l) => l.length > 0);
-    const entries: GitReflogEntry[] = [];
-    for (let i = 0; i < rawLines.length; i++) {
-      const parts = rawLines[i]!.split("\x1f");
-      if (parts.length < 5) continue;
-      const sha = parts[0]!.trim();
-      if (!SHA_RE.test(sha)) continue;
-      const parents = parts[1]!
-        .trim()
-        .split(/\s+/)
-        .filter((p) => SHA_RE.test(p));
-      const committerTime = Number.parseInt(parts[2]!.trim(), 10) || 0;
-      const subject = parts[3]!.trim();
-      const action = parts.slice(4).join("\x1f").trim();
-      const classified = classifyReflogEntry(action, parents);
-      entries.push({
-        index: i,
-        sha,
-        parents,
-        committerTime,
-        subject,
-        action,
-        isAuthored: classified.isAuthored,
-        matchedKinds: classified.matchedKinds,
-      });
+    return parseGitReflogOutput(res.stdout ?? "", totalCount);
+  } catch {
+    return undefined;
+  }
+}
+
+export async function readGitReflogSnapshot(
+  dir: string,
+  maxCount = 120,
+): Promise<GitReflogSnapshot | undefined> {
+  let totalCount = 0;
+  try {
+    const { stdout: countOut } = await execFileAsync(
+      "git",
+      ["-C", dir, "rev-list", "-g", "--count", "HEAD"],
+      { encoding: "utf8", timeout: 1500 },
+    );
+    const parsed = Number.parseInt((countOut ?? "").trim(), 10);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      totalCount = parsed;
     }
-    return {
-      totalCount: totalCount > 0 ? totalCount : entries.length,
-      entries,
-      ...(entries[0]?.sha ? { headSha: entries[0].sha } : {}),
-    };
+  } catch {
+    // proceed with 0 totalCount
+  }
+
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      [
+        "-C",
+        dir,
+        "reflog",
+        "show",
+        `--format=%H%x1f%P%x1f%at%x1f%s%x1f%gs`,
+        "-n",
+        String(maxCount),
+        "HEAD",
+      ],
+      { encoding: "utf8", timeout: 1500 },
+    );
+    return parseGitReflogOutput(stdout ?? "", totalCount);
   } catch {
     return undefined;
   }
@@ -636,6 +792,49 @@ export function listAuthoredCommitsSinceBaselineSync(
           .map((s) => s.trim())
           .filter((s) => SHA_RE.test(s));
       }
+    } catch {
+      // fall through
+    }
+  }
+  return [afterHead];
+}
+
+export async function listAuthoredCommitsSinceBaseline(
+  dir: string,
+  beforeHead: string | undefined,
+  afterHead: string,
+): Promise<string[]> {
+  const snapshot = await readGitReflogSnapshot(dir, 120);
+  if (snapshot && snapshot.entries.length > 0 && beforeHead) {
+    const baseIdx = snapshot.entries.findIndex((e) =>
+      isSameCommitSha(e.sha, beforeHead),
+    );
+    if (baseIdx >= 0) {
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const entry of snapshot.entries.slice(0, baseIdx).reverse()) {
+        if (!entry.isAuthored) continue;
+        if (seen.has(entry.sha)) continue;
+        seen.add(entry.sha);
+        out.push(entry.sha);
+      }
+      return out;
+    }
+  }
+  if (beforeHead) {
+    try {
+      const { stdout } = await execFileAsync(
+        "git",
+        ["-C", dir, "rev-list", "--first-parent", "--reverse", `${beforeHead}..${afterHead}`],
+        {
+          encoding: "utf8",
+          timeout: 1500,
+        },
+      );
+      return (stdout ?? "")
+        .split("\n")
+        .map((s) => s.trim())
+        .filter((s) => SHA_RE.test(s));
     } catch {
       // fall through
     }
