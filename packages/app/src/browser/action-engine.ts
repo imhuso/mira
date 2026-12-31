@@ -90,6 +90,10 @@ export interface SnapshotElementRef {
   readonly isPassword?: boolean;
   readonly isCaptcha?: boolean;
   readonly isPaymentSubmit?: boolean;
+  /** Text of the row or block around the element, to tell same-named ones apart. */
+  readonly context?: string;
+  /** Outside the viewport when it was read. */
+  readonly offscreen?: boolean;
   readonly frameOffsetX: number;
   readonly frameOffsetY: number;
   readonly box: {
@@ -105,6 +109,10 @@ export interface PageSnapshotOutput {
   readonly title: string;
   readonly text: string;
   readonly elements: readonly SnapshotElementRef[];
+  /** Identifies the loaded document; a navigation changes it. */
+  readonly documentId?: string;
+  /** A frame held more elements than one scan reads. */
+  readonly moreElements?: boolean;
 }
 
 export class HumanHandoffRequiredError extends Error {
@@ -127,6 +135,8 @@ interface RawFrameDomItem {
   readonly isPassword?: boolean;
   readonly isCaptcha?: boolean;
   readonly isPaymentSubmit?: boolean;
+  readonly context?: string;
+  readonly offscreen?: boolean;
   readonly box: { x: number; y: number; width: number; height: number };
 }
 
@@ -135,6 +145,7 @@ interface RawFrameWalkResult {
   readonly title: string;
   readonly text: string;
   readonly items: readonly RawFrameDomItem[];
+  readonly more?: boolean;
   readonly iframes: readonly {
     readonly src: string;
     readonly name: string;
@@ -145,7 +156,7 @@ interface RawFrameWalkResult {
 }
 
 const FRAME_SNAPSHOT_WALKER_SCRIPT = `(() => {
-  const MAX_ITEMS = 140;
+  const MAX_ITEMS = 500;
   const CAPTCHA_RE = /turnstile|recaptcha|hcaptcha|cf-chl|g-recaptcha|h-captcha/i;
   const PAYMENT_RE = /^(?:pay(?:\\s+now)?|complete\\s+purchase|place\\s+order|confirm\\s+payment|立即支付|确认支付|去付款)$/i;
 
@@ -177,11 +188,27 @@ const FRAME_SNAPSHOT_WALKER_SCRIPT = `(() => {
     writable: true,
   });
 
+  let more = false;
+  const rowTexts = new Map();
+  const rowContext = (el, name) => {
+    const row = el.closest("tr,li,[role=row],[role=listitem]") || el.parentElement;
+    if (!row || row === document.body) return "";
+    let text = rowTexts.get(row);
+    if (text === undefined) {
+      text = (row.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 200);
+      rowTexts.set(row, text);
+    }
+    return (name ? text.split(name).join(" ") : text).replace(/\\s+/g, " ").trim().slice(0, 60);
+  };
+
   const walk = (root) => {
-    if (!root || collected.length >= MAX_ITEMS) return;
+    if (!root || more) return;
     const children = root.children || [];
     for (let i = 0; i < children.length; i++) {
-      if (collected.length >= MAX_ITEMS) break;
+      if (collected.length >= MAX_ITEMS) {
+        more = true;
+        break;
+      }
       const el = children[i];
       const tag = el.tagName ? el.tagName.toLowerCase() : "";
 
@@ -263,10 +290,13 @@ const FRAME_SNAPSHOT_WALKER_SCRIPT = `(() => {
           val = inner.slice(0, 80);
         }
 
+        const context = rowContext(el, name);
         const idx = ++localIdx;
         liveMap.set(idx, el);
         collected.push({
           localIdx: idx,
+          ...(context ? { context } : {}),
+          ...(r.bottom < 0 || r.top > window.innerHeight ? { offscreen: true } : {}),
           tag,
           role,
           name,
@@ -303,6 +333,7 @@ const FRAME_SNAPSHOT_WALKER_SCRIPT = `(() => {
     title: document.title || "",
     text: bodyText,
     items: collected,
+    more,
     iframes,
   };
 })()`;
@@ -1159,15 +1190,15 @@ export class BrowserPageController {
   }
 
   private waitForSignal(waiters: Set<() => void>, timeoutMs: number): Promise<void> {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    const done = () => {
-      clearTimeout(timer);
-      waiters.delete(done);
-      resolve();
-    };
-    const timer = setTimeout(done, timeoutMs);
-    waiters.add(done);
-    return promise;
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        waiters.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      waiters.add(done);
+    });
   }
 
   /**
@@ -1493,6 +1524,8 @@ export class BrowserPageController {
     }
 
     const elements: SnapshotElementRef[] = [];
+    let documentId: string | undefined;
+    let moreElements = false;
 
     const collectFromFrame = async (
       sessionId: string,
@@ -1501,6 +1534,7 @@ export class BrowserPageController {
       offsetY: number,
       executionContextId?: number,
     ) => {
+      if (walk.more) moreElements = true;
       if (walk.items.length === 0) return;
       const backendNodeIds = await this.resolveBackendNodeIds(sessionId, executionContextId);
       for (const item of walk.items) {
@@ -1529,6 +1563,8 @@ export class BrowserPageController {
           ...(item.isPassword ? { isPassword: true } : {}),
           ...(item.isCaptcha ? { isCaptcha: true } : {}),
           ...(item.isPaymentSubmit ? { isPaymentSubmit: true } : {}),
+          ...(item.context ? { context: item.context } : {}),
+          ...(item.offscreen ? { offscreen: true } : {}),
           frameOffsetX: offsetX,
           frameOffsetY: offsetY,
           box: {
@@ -1551,7 +1587,13 @@ export class BrowserPageController {
     // 1. Traverse same-process child iframes (same-origin, sandboxed, and same-site cross-port iframes) via `Page.getFrameTree` + `Page.createIsolatedWorld`
     try {
       type CdpFrameTreeNode = {
-        frame: { id: string; parentId?: string; url?: string; name?: string };
+        frame: {
+          id: string;
+          parentId?: string;
+          url?: string;
+          name?: string;
+          loaderId?: string;
+        };
         childFrames?: CdpFrameTreeNode[];
       };
       const treeRes = await this.options.connection.send<{
@@ -1616,6 +1658,7 @@ export class BrowserPageController {
         }
       };
 
+      documentId = treeRes.frameTree?.frame.loaderId;
       await walkChildFrameNodes(treeRes.frameTree?.childFrames, mainWalk.iframes, 0, 0);
     } catch {
       // ignore if getFrameTree unsupported
@@ -1654,6 +1697,8 @@ export class BrowserPageController {
       title: this.currentTitle,
       text: textSections.filter(Boolean).join("\n\n"),
       elements,
+      ...(documentId ? { documentId } : {}),
+      ...(moreElements ? { moreElements: true } : {}),
     };
   }
 

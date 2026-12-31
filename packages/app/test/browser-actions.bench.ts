@@ -272,9 +272,7 @@ async function main(): Promise<void> {
     res.writeHead(body ? 200 : 404, { "Content-Type": "text/html; charset=utf-8" });
     res.end(body ?? "not found");
   });
-  const listening = Promise.withResolvers<void>();
-  server.listen(0, "127.0.0.1", listening.resolve);
-  await listening.promise;
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   const kernel = createKernel();

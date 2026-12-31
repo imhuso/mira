@@ -10,10 +10,17 @@ import {
   BROWSER_SERVICE_NAME,
   BrowserService,
   BrowserWaitingForUserError,
-  formatPageSnapshotForAgent,
   resolvePreferredBrowserBinary,
   scrubSensitiveUrl,
 } from "../browser/index.ts";
+import {
+  renderFullView,
+  renderMatchingElements,
+  renderPageUpdate,
+  toPageView,
+  type PageView,
+} from "../browser/snapshot-view.ts";
+import type { PageSnapshotOutput } from "../browser/action-engine.ts";
 import type { MiraConfigStore } from "../mira-config.ts";
 import { htmlToReadableText } from "./read-tool.ts";
 import { refuseUntrustedTool } from "./untrusted-tools.ts";
@@ -21,6 +28,8 @@ import { refuseUntrustedTool } from "./untrusted-tools.ts";
 export const CORE_BROWSER_TOOL_PROVIDER_ID = "mira.core.browser";
 export const CORE_WEB_FETCH_TOOL_PROVIDER_ID = "mira.core.web-fetch";
 const FETCH_TIMEOUT_MS = 15_000;
+/** Session and tab pairs whose last view is remembered; older ones get a full view again. */
+const MAX_PAGE_VIEWS = 200;
 
 export function findLocalChromiumBinary(): string | undefined {
   return resolvePreferredBrowserBinary().binary;
@@ -405,6 +414,8 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Pro
 
 export class BrowserToolManager {
   private standaloneService: BrowserService | null = null;
+  /** What each session last received of each tab, oldest first. */
+  private readonly pageViews = new Map<string, PageView>();
 
   constructor(private readonly serviceGetter?: () => BrowserService | undefined) {}
 
@@ -421,6 +432,15 @@ export class BrowserToolManager {
       this.standaloneService = new BrowserService({ kernel: dummyKernel });
     }
     return this.standaloneService;
+  }
+
+  private rememberView(key: string | undefined, snapshot: PageSnapshotOutput): void {
+    if (!key) return;
+    this.pageViews.delete(key);
+    this.pageViews.set(key, toPageView(snapshot));
+    if (this.pageViews.size > MAX_PAGE_VIEWS) {
+      this.pageViews.delete(this.pageViews.keys().next().value!);
+    }
   }
 
   async execute(
@@ -499,11 +519,12 @@ export class BrowserToolManager {
           }
           throw err;
         });
+        this.rememberView(sessionId && `${sessionId}\u0000${opened.tab.id}`, opened.snapshot);
         return {
           content: [
             {
               type: "text",
-              text: `[tab: ${opened.tab.id} | profile: ${opened.tab.profileName} (${opened.tab.contextKind})]\n${formatPageSnapshotForAgent(opened.snapshot, maxChars)}`,
+              text: `[tab: ${opened.tab.id} | profile: ${opened.tab.profileName} (${opened.tab.contextKind})]\n${renderFullView(opened.snapshot, maxChars)}`,
             },
           ],
         };
@@ -632,14 +653,24 @@ export class BrowserToolManager {
         const opened = res.openedTabIds
           ? `\n\n[The page opened ${res.openedTabIds.join(", ")}; snapshot that tab to continue there.]`
           : "";
-        return {
-          content: [
-            {
-              type: "text",
-              text: `${prefix}${formatPageSnapshotForAgent(res.snapshot, maxChars)}${opened}`,
-            },
-          ],
-        };
+        const filter = normalizedAction === "snapshot" ? args.text : undefined;
+        let body: string;
+        if (typeof filter === "string" && filter.trim()) {
+          // A partial answer: what the session knows of the page stays as it was.
+          body = renderMatchingElements(res.snapshot, filter.trim());
+        } else {
+          const key = sessionId && `${sessionId}\u0000${res.tab.id}`;
+          const full =
+            res.resumedFromHuman ||
+            ["snapshot", "back", "forward", "reload"].includes(normalizedAction);
+          body = renderPageUpdate(
+            res.snapshot,
+            full || !key ? undefined : this.pageViews.get(key),
+            maxChars,
+          );
+          this.rememberView(key, res.snapshot);
+        }
+        return { content: [{ type: "text", text: `${prefix}${body}${opened}` }] };
       }
 
       return { content: [{ type: "text", text: "OK" }] };
