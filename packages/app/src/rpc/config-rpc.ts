@@ -2620,6 +2620,21 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
   });
 
   ctx.commands.register({
+    id: "skin.check",
+    domain: "skin",
+    action: "check",
+    kind: "query",
+    description: "Find problems in a skin, or in every skin: the field, the file and how to fix it",
+    positionalArgs: ["id"],
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string", description: "Skin ID; leave out to check all" } },
+    },
+    outputSchema: { type: "object", required: ["checked", "problems"] },
+    handler: (p) => ctx.skins.check(typeof p.id === "string" ? p.id : undefined),
+  });
+
+  ctx.commands.register({
     id: "theme.get",
     domain: "theme",
     action: "get",

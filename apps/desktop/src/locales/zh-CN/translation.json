@@ -2991,6 +2991,8 @@
       "colorThemeLabel": "主题配色",
       "colorThemeUnavailable": "皮肤不可用",
       "colorThemeHint": "选择内置配色，或插件提供的皮肤。",
+      "makeSkin": "制作自己的皮肤",
+      "skinGuideUrl": "https://github.com/imhuso/mira/blob/main/docs/skins.zh-CN.md",
       "themes": {
         "graphite": {
           "label": "石墨",

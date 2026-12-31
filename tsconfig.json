@@ -30,6 +30,7 @@
       "@mira/plugin-models-pi": ["./plugins/models-pi/src/index.ts"],
       "@mira/plugin-ecosystem-discovery": ["./plugins/ecosystem-discovery/src/index.ts"],
       "@mira/plugin-web-search": ["./plugins/web-search/src/index.ts"],
+      "@mira/plugin-skin-mira": ["./plugins/skin-mira/src/index.ts"],
       "@mira/plugin-skins-local": ["./plugins/skins-local/src/index.ts"],
       "@mira/plugin-word-completion": ["./plugins/word-completion/src/index.ts"],
       "@mira/plugins-all": ["./plugins/all/src/index.ts"],

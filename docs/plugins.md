@@ -138,44 +138,7 @@ The types are in `packages/*-api`.
 
 ### Skins
 
-A skin is a color theme with optional artwork. It is data only: no CSS and no scripts. To make one without writing a plugin, turn on the built-in **Local skins** plugin and run `mira skin create alice.forest`. A plugin contributes `{ manifest, readAsset(path) }` to `ui.skin`.
-
-```json
-{
-  "schema": 1,
-  "id": "alice.forest",
-  "name": { "en": "Forest", "zh": "森林" },
-  "extends": "sage",
-  "colors": {
-    "light": { "brand": "#2f7a4f", "brand-fg": "#ffffff" },
-    "dark": { "brand": "#6fcf97", "brand-fg": "#0c1510" }
-  },
-  "slots": {
-    "window.background": { "light": "assets/light.webp", "dark": "assets/dark.webp", "fit": "cover", "dim": 0.7 },
-    "composer.figure": {
-      "width": 84,
-      "height": 60,
-      "states": { "idle": { "image": "assets/idle.webp", "frames": 24, "fps": 12 } }
-    }
-  }
-}
-```
-
-- `extends` names a built-in theme, which supplies every color the skin leaves out. Status colors cannot be changed.
-- A text color and the color behind it are set together and must have enough contrast.
-- Slots: `window.background`, `sidebar.background`, `composer.figure` (on the message box, up to 96 px high) and `home.figure` (on the empty home page, up to 240 px high).
-- `dim` is how much of the background color covers the image, from 0.3 to 1.
-- An animation is one horizontal strip of equally wide frames. Only `idle` is required. Figures stand still when the system asks for reduced motion.
-- States, highest priority first:
-  - `waiting` (needs your approval).
-  - While working: `thinking` (thinking or writing), `reading` (reading files, searching, browsing), `editing`, `command`; `running` when the work is none of these. A missing one shows `running`, then `idle`. A working animation stays for at least 1.2 seconds.
-  - `poke` (clicked, plays once).
-  - `error`, `done` (the reply just failed or completed; shown for about 4 seconds. Opening a session that failed earlier does not replay it).
-  - `greet` (the app opens, or you come back after a while, plays once), `hover`, `typing`, `sleeping` (no input for 5 minutes). A missing one shows `idle`.
-- `home.figure` uses `idle`, `poke`, `greet`, `hover` and `sleeping`.
-- In the narrow layout the figure on the message box shrinks to 56 px high. It stands on the top edge of the box with a soft contact shadow, so draw the feet on the bottom edge of the frame. Sending the first message from the home page moves the figure to the message box.
-- Every figure also lifts on hover, squashes when clicked and hops when you send a message or a reply completes; skins need no images for this.
-- Images are PNG, WebP or JPEG, up to 4 MB each, inside the skin.
+A skin is a color theme with optional backgrounds and animated figures. It is data only: no CSS and no scripts. A plugin contributes `{ manifest, readAsset(path) }` to `ui.skin`; without writing a plugin, the built-in **Local skins** plugin reads skin folders. The format, the figure states and step-by-step instructions are in [How to make a skin](skins.md).
 
 ### Application services
 

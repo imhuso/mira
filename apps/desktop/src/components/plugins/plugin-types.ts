@@ -108,6 +108,7 @@ const KNOWN_BUILTIN_IDS = new Set([
   "ecosystem-discovery",
   "word-completion",
   "skins-local",
+  "skin-mira",
 ]);
 
 export type PluginTranslateFn = TFunction;

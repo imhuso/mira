@@ -254,6 +254,7 @@
         "@mira/plugin-models-pi": "workspace:*",
         "@mira/plugin-privacy-model": "workspace:*",
         "@mira/plugin-privacy-rules": "workspace:*",
+        "@mira/plugin-skin-mira": "workspace:*",
         "@mira/plugin-skins-local": "workspace:*",
         "@mira/plugin-task-flow": "workspace:*",
         "@mira/plugin-web-search": "workspace:*",
@@ -349,12 +350,22 @@
         "zod": "^4.0.0",
       },
     },
+    "plugins/skin-mira": {
+      "name": "@mira/plugin-skin-mira",
+      "version": "0.1.0",
+      "dependencies": {
+        "@mira/kernel": "workspace:*",
+        "@mira/ui-api": "workspace:*",
+        "zod": "^4.0.0",
+      },
+    },
     "plugins/skins-local": {
       "name": "@mira/plugin-skins-local",
       "version": "0.1.0",
       "dependencies": {
         "@mira/kernel": "workspace:*",
         "@mira/ui-api": "workspace:*",
+        "jsonc-parser": "^3.3.1",
         "zod": "^4.0.0",
       },
     },
@@ -708,6 +719,8 @@
     "@mira/plugin-privacy-model": ["@mira/plugin-privacy-model@workspace:plugins/privacy-model"],
 
     "@mira/plugin-privacy-rules": ["@mira/plugin-privacy-rules@workspace:plugins/privacy-rules"],
+
+    "@mira/plugin-skin-mira": ["@mira/plugin-skin-mira@workspace:plugins/skin-mira"],
 
     "@mira/plugin-skins-local": ["@mira/plugin-skins-local@workspace:plugins/skins-local"],
 
@@ -1392,6 +1405,8 @@
     "json-stringify-safe": ["json-stringify-safe@5.0.1", "", {}, "sha512-ZClg6AaYvamvYEE82d3Iyd3vSSIjQ+odgjaTzRuO3s7toCdFKczob2i0zCh7JE8kWn17yvAWhUVxvqGwUalsRA=="],
 
     "json5": ["json5@2.2.3", "", { "bin": { "json5": "lib/cli.js" } }, "sha512-XmOWe7eyHYH14cLdVPoyg+GOH3rYX++KpzrylJwSW98t3Nk+U8XOl8FWKOgwtzdb8lXGf6zYwDUzeHMWfxasyg=="],
+
+    "jsonc-parser": ["jsonc-parser@3.3.1", "", {}, "sha512-HUgH65KyejrUFPvHFPbqOY0rsFip3Bo5wb4ngvdi1EpCYWUQDC5V+Y7mZws+DLkr4M//zQJoanu1SP+87Dv1oQ=="],
 
     "jsonfile": ["jsonfile@6.2.1", "", { "dependencies": { "universalify": "^2.0.0" }, "optionalDependencies": { "graceful-fs": "^4.1.6" } }, "sha512-zwOTdL3rFQ/lRdBnntKVOX6k5cKJwEc1HdilT71BWEu7J41gXIB2MRp+vxduPSwZJPWBxEzv4yH1wYLJGUHX4Q=="],
 

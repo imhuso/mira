@@ -14,6 +14,7 @@
   "dependencies": {
     "@mira/kernel": "workspace:*",
     "@mira/ui-api": "workspace:*",
+    "jsonc-parser": "^3.3.1",
     "zod": "^4.0.0"
   }
 }
