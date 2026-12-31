@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useBrowserPanelAutoOpen } from "../src/lib/browser-panel-auto-open.ts";
-import type { LayoutMode } from "../src/lib/layout-mode.ts";
+import { layoutModeForWidth, type LayoutMode } from "../src/lib/layout-mode.ts";
 
 const { sessions, browser } = vi.hoisted(() => ({
   sessions: { approvalsBySession: {} as Record<string, unknown[]> },
@@ -101,5 +101,49 @@ describe("browser panel auto-open", () => {
     view.rerender({ sessionId: "b", layoutMode: "wide" });
     view.rerender({ sessionId: "a", layoutMode: "wide" });
     expect(browser.requestOpenBrowserInspector).toHaveBeenCalledOnce();
+  });
+});
+
+describe("browser panel by window width (#173)", () => {
+  it.each([900, 390])("does not open by itself for a new agent tab at %ipx", (width) => {
+    const layoutMode = layoutModeForWidth(width);
+    const view = mount("a", layoutMode);
+    openAgentTab();
+    view.rerender({ sessionId: "a", layoutMode });
+    expect(browser.requestOpenBrowserInspector).not.toHaveBeenCalled();
+    expect(view.result.current.open).toBe(false);
+  });
+
+  it.each([900, 390])("leaves a pending site approval uncovered at %ipx", (width) => {
+    const layoutMode = layoutModeForWidth(width);
+    browser.tabs = [{ id: "t1", controlState: "agent", rootSessionId: "a" }];
+    sessions.approvalsBySession = { a: [siteApproval("r1")] };
+    const view = mount("a", layoutMode);
+    expect(browser.requestOpenBrowserInspector).not.toHaveBeenCalled();
+    expect(view.result.current.open).toBe(false);
+  });
+
+  it("still opens by itself for a pending site approval at 1440px", () => {
+    sessions.approvalsBySession = { a: [siteApproval("r1")] };
+    mount("a", layoutModeForWidth(1440));
+    expect(browser.requestOpenBrowserInspector).toHaveBeenCalledOnce();
+  });
+
+  it.each([1440, 900, 390])("keeps a panel the user opened by hand at %ipx", async (width) => {
+    const layoutMode = layoutModeForWidth(width);
+    const view = mount("a", layoutMode);
+    act(() => view.result.current.setOpen(true));
+    expect(view.result.current.open).toBe(true);
+
+    // The explicit request behind the manual entry points does not depend on the layout.
+    const { useBrowserStore } = await vi.importActual<
+      typeof import("../src/store/browser-store.ts")
+    >("../src/store/browser-store.ts");
+    const nonce = useBrowserStore.getState().explicitOpenRequestNonce;
+    useBrowserStore.getState().requestOpenBrowserInspector("t1");
+    expect(useBrowserStore.getState()).toMatchObject({
+      explicitOpenRequestNonce: nonce + 1,
+      selectedTabId: "t1",
+    });
   });
 });
