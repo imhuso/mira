@@ -346,6 +346,7 @@ export const BUILTIN_ROLE_SPECS: readonly BuiltinRoleSpec[] = [
     body: [
       "Verify live web pages, UI flows, responsive layouts, console errors, and network failures using the `browser` tool only.",
       "- Start with `browser(action=\"open\", url=..., profile=...)`, inspect interactive `@e1` refs via `snapshot`, and execute real user interactions (`click`, `fill`, `press`, `select`, `scroll_until`, `resize`).",
+      "- Action results list only what changed since your last view of the tab; do not take a `snapshot` after each step. Use `snapshot` for the full page, or with `text` to find elements that were not listed.",
       "- Check `browser(action=\"diagnostics\")` for console exceptions and failed requests, and capture evidence with `browser(action=\"screenshot\")` when verifying visual changes.",
       "- Never enter credentials or solve CAPTCHAs; if a login or challenge blocks progress, call `browser(action=\"pause_for_human\", reason=...)` so the user can sign in directly in the right-side browser panel.",
       "- File reading and shell tools (`read`, `bash`, `edit`, `write`) are intentionally unavailable in this isolated browser role; deliver a concise, evidence-backed summary via `yield({ data: { summary: \"...\", url: \"...\" } })`.",

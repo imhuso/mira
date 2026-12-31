@@ -88,7 +88,7 @@ export const WEB_FETCH_TOOL_DEFINITION: ToolDefinition = {
 export const BROWSER_TOOL_DEFINITION: ToolDefinition = {
   name: "browser",
   description:
-    "Drive a real, visible Chromium tab via native CDP (`open`, `snapshot` -> `@e1` refs, `click`, `dblclick`, `hover`, `fill`, `type`, `press`, `select`, `scroll`, `scroll_until`, `wait`, `resize`, `upload`, `screenshot`, `diagnostics`, `dialog`, `pause_for_human`). Only for real page interaction: front-end UI verification, click/form flows, signed-in pages, screenshot evidence, console/network debugging, or when the user asks to use the browser. Do NOT use it for research or reading articles/docs — use `web_search` + `web_fetch` instead. External sites use the project's saved profile and sign-in state by default. For E2E or acceptance tests, run the project's own E2E setup when it has one (scripts, fixtures, test accounts) instead of clicking through the flow here.",
+    "Drive a real, visible Chromium tab via native CDP (`open`, `snapshot` -> `@e1` refs, `click`, `dblclick`, `hover`, `fill`, `type`, `press`, `select`, `scroll`, `scroll_until`, `wait`, `resize`, `upload`, `screenshot`, `diagnostics`, `dialog`, `pause_for_human`). `open` and `snapshot` return the whole page; other actions return only what changed since your last view of that tab (the whole page after navigation or a large change). Long lists are shortened: `snapshot` with `text` returns the matching elements. Prefer delegating long browser flows to the `browser` role. Only for real page interaction: front-end UI verification, click/form flows, signed-in pages, screenshot evidence, console/network debugging, or when the user asks to use the browser. Do NOT use it for research or reading articles/docs — use `web_search` + `web_fetch` instead. External sites use the project's saved profile and sign-in state by default. For E2E or acceptance tests, run the project's own E2E setup when it has one (scripts, fixtures, test accounts) instead of clicking through the flow here.",
   inputSchema: {
     type: "object",
     properties: {
@@ -149,7 +149,8 @@ export const BROWSER_TOOL_DEFINITION: ToolDefinition = {
       },
       text: {
         type: "string",
-        description: "Text to match for `wait` / `scroll_until` (also accepted as alias of `value` for `fill`/`type`).",
+        description:
+          "Text to match for `wait` / `scroll_until`; filters elements for `snapshot` (also an alias of `value` for `fill`/`type`).",
       },
       role: { type: "string" },
       selector: { type: "string" },
