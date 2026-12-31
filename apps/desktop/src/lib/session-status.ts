@@ -19,6 +19,14 @@ export interface SessionStatusBadge {
   readonly needsWrapUp: boolean;
 }
 
+/** A turn or a subagent is in flight. */
+export function isSessionWorking(session: {
+  readonly status: string;
+  readonly activity?: { readonly state: string };
+}): boolean {
+  return session.status === "running" || session.activity?.state === "waiting_agents";
+}
+
 export function sessionStatusBadge(session: {
   readonly status: string;
   readonly activity?: { readonly state: string };
@@ -27,7 +35,7 @@ export function sessionStatusBadge(session: {
 }): SessionStatusBadge | null {
   const d = session.delivery;
   const wroteFiles = d !== undefined && d.state !== "none";
-  if (session.status === "running" || session.activity?.state === "waiting_agents") {
+  if (isSessionWorking(session)) {
     return {
       kind: "running",
       tone: "running",

@@ -33,6 +33,11 @@ export interface TodoBarProps {
   /** Whether the active session is currently running/streaming. */
   readonly isRunning?: boolean;
   /**
+   * Whether work is in flight, including subagents the session waits for.
+   * Without it the in-progress task is shown as paused.
+   */
+  readonly isWorking?: boolean;
+  /**
    * Monotonic counter incremented on live `session.todo.updated` pushes
    * (not on initial historical session hydration).
    */
@@ -84,16 +89,38 @@ function Spinner() {
   );
 }
 
+/** The in-progress task while nothing is working on it. */
+function PausedGlyph({ id }: { readonly id: string | undefined }) {
+  const { t } = useTranslation();
+  const label = t("todo.paused");
+  return (
+    <Tooltip content={label} side="top">
+      <span id={id} role="img" aria-label={label} className="flex size-3.5 text-[var(--fg-muted)]">
+        <svg aria-hidden="true" viewBox="0 0 14 14" className="size-3.5">
+          <circle cx="7" cy="7" r="5.75" fill="color-mix(in srgb, currentColor 10%, transparent)" stroke="currentColor" strokeWidth="1.25" />
+          <path d="M5.5 5V9M8.5 5V9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+        <span className="sr-only">{label}</span>
+      </span>
+    </Tooltip>
+  );
+}
+
 /** 14px status glyph shared by rows and the header. */
 function StatusGlyph({
   status,
   celebrate,
+  isWorking,
+  pausedId,
 }: {
   readonly status: Status;
   /** Plays pop + halo + stroke draw — only on a real transition to done. */
   readonly celebrate?: boolean;
+  readonly isWorking: boolean;
+  /** Lets the enclosing button, which has its own name, describe itself as paused. */
+  readonly pausedId?: string;
 }) {
-  if (status === "active") return <Spinner />;
+  if (status === "active") return isWorking ? <Spinner /> : <PausedGlyph id={pausedId} />;
   if (status === "done") {
     return (
       <span className={cn("relative flex size-3.5", celebrate && "todo-halo")}>
@@ -125,12 +152,14 @@ function StatusGlyph({
   );
 }
 
-/** One soft segment per task: green done, breathing brand active, faint pending. */
+/** One soft segment per task: green done, breathing brand (still grey when paused) active, faint pending. */
 function SegmentedProgress({
   items,
   ratio,
   allDone,
+  isWorking,
 }: {
+  readonly isWorking: boolean;
   readonly items: readonly ToolProgressTodoItem[];
   readonly ratio: number;
   readonly allDone: boolean;
@@ -163,7 +192,8 @@ function SegmentedProgress({
               (allDone
                 ? "bg-[var(--success)]"
                 : "bg-[color-mix(in_srgb,var(--success)_70%,transparent)]"),
-            item.status === "active" && "todo-seg-active bg-[var(--brand)]",
+            item.status === "active" &&
+              (isWorking ? "todo-seg-active bg-[var(--brand)]" : "bg-[var(--fg-muted)]"),
             item.status === "pending" && "bg-[color-mix(in_srgb,var(--fg)_10%,transparent)]",
           )}
         />
@@ -186,6 +216,7 @@ export const TodoBar = memo(function TodoBar({
   items,
   defaultOpen = false,
   isRunning = false,
+  isWorking = false,
   liveUpdateSeq,
   promptSubmitSeq = 0,
   variant = "standalone",
@@ -197,6 +228,7 @@ export const TodoBar = memo(function TodoBar({
   onFocusTask,
 }: TodoBarProps) {
   const { t } = useTranslation();
+  const pausedId = useId();
   const [foldState, dispatchFold] = useReducer(
     reduceTodoFoldState,
     { items, defaultOpen, isRunning },
@@ -460,10 +492,16 @@ export const TodoBar = memo(function TodoBar({
           onClick={toggleOpen}
           aria-expanded={open}
           aria-label={open ? t("todo.collapse") : t("todo.expand")}
+          aria-describedby={headerStatus === "active" && !isWorking ? `${pausedId}header` : undefined}
           className="relative flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left focus-visible:outline-none"
         >
           <span key={headerStatus} className={cn("flex shrink-0", swap)}>
-            <StatusGlyph status={headerStatus} celebrate={celebrating} />
+            <StatusGlyph
+              status={headerStatus}
+              celebrate={celebrating}
+              isWorking={isWorking}
+              pausedId={`${pausedId}header`}
+            />
           </span>
           <span
             key={headerLabel}
@@ -514,7 +552,7 @@ export const TodoBar = memo(function TodoBar({
 
         <Tooltip content={progressTooltip} side="top">
           <span className="relative flex shrink-0 cursor-default items-center gap-2">
-            <SegmentedProgress items={items} ratio={ratio} allDone={allDone} />
+            <SegmentedProgress items={items} ratio={ratio} allDone={allDone} isWorking={isWorking} />
             <span className="min-w-[26px] text-right font-mono text-[11px] text-[var(--fg-muted)] tabular-nums">
               {doneCount}/{total}
             </span>
@@ -588,7 +626,9 @@ export const TodoBar = memo(function TodoBar({
                       "group relative flex h-7 items-center gap-2 rounded-[8px] px-2 transition-colors duration-[180ms] [transition-timing-function:var(--ease)]",
                       enterIdsRef.current.has(item.id) && "todo-item-enter",
                       isActive
-                        ? "bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]"
+                        ? isWorking
+                          ? "bg-[color-mix(in_srgb,var(--brand)_8%,transparent)]"
+                          : "bg-[var(--hover)]"
                         : "hover:bg-[var(--hover)]",
                     )}
                   >
@@ -597,12 +637,18 @@ export const TodoBar = memo(function TodoBar({
                       disabled={!onToggle}
                       onClick={() => onToggle?.(item.id, isDone ? "pending" : "done")}
                       aria-label={isDone ? t("todo.markPending") : t("todo.markDone")}
+                      aria-describedby={isActive && !isWorking ? `${pausedId}${item.id}` : undefined}
                       className={cn(
                         "group/check -m-1 flex shrink-0 items-center justify-center rounded-full p-1 transition-transform duration-[120ms] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-ring)]",
                         onToggle ? "cursor-pointer active:scale-[0.85]" : "cursor-default",
                       )}
                     >
-                      <StatusGlyph status={item.status} celebrate={popIdsRef.current.has(item.id)} />
+                      <StatusGlyph
+                        status={item.status}
+                        celebrate={popIdsRef.current.has(item.id)}
+                        isWorking={isWorking}
+                        pausedId={`${pausedId}${item.id}`}
+                      />
                     </button>
 
                     {isEditing ? (
