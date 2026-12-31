@@ -25,7 +25,7 @@ Mira 在设计上是跨平台的。Windows 和 Linux 版本还处于早期阶段
 | 平台 | 支持情况 | 安装包 | 说明 |
 | --- | --- | --- | --- |
 | macOS 13 或更高版本，Apple 芯片 | 支持 | `.zip` | 支持应用内更新。 |
-| Windows x64 | 早期版本 | `.exe` 安装程序 | 没有代码签名。更新需重新下载。 |
+| Windows x64 | 早期版本 | `.exe` 安装程序 | 没有代码签名。支持应用内更新（按 SHA-256 校验）。 |
 | Linux x64，Ubuntu 22.04 或更高版本 | 早期版本 | `.AppImage`、`.deb` | 保存 API 密钥需要 `secret-tool` 和密钥环服务。更新需重新下载。 |
 | macOS，Intel 芯片 | 没有安装包，未经验证 | | |
 
@@ -64,7 +64,7 @@ chmod +x Mira-vX.Y.Z-linux-x64.AppImage
 
 使用 AppImage 需要自行安装 `secret-tool`（Ubuntu 上的软件包是 `libsecret-tools`）。要保存 API 密钥，还需要 GNOME Keyring 或 KWallet 这类密钥环服务在运行。缺少它们时，Mira 只把密钥保存在内存中并给出提示，退出后密钥丢失。
 
-应用内更新只支持 Apple 芯片的 Mac。更新通过 HTTPS 从本仓库的 GitHub Releases 获取，并按发布清单中的 SHA-256 校验；更新没有签名，因此其安全性取决于本仓库的安全。Windows 和 Linux 需要自行下载新安装包并安装。
+应用内更新支持 Apple 芯片的 Mac 和 Windows x64。更新通过 HTTPS 从本仓库的 GitHub Releases 获取，并按发布清单中的 SHA-256 校验；更新没有签名，因此其安全性取决于本仓库的安全。Linux 需要自行下载新安装包并安装。
 
 ### 从源码构建
 

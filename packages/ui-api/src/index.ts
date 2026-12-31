@@ -583,6 +583,8 @@ export interface UpdateStatus {
     /** The new version is ready; Core restarts once running turns finish or time out. */
     | "switching"
     | "restart-required";
+  /** How the desktop app finishes a `restart-required` update; defaults to `"reopen"`. */
+  readonly restartMode?: "reopen" | "quit";
   /** Download progress in bytes. */
   readonly progress?: { readonly received: number; readonly total: number };
   readonly available?: UpdateInfo;

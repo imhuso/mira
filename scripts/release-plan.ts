@@ -1,6 +1,10 @@
 /** Pure helpers of `bun run release`, kept free of Bun globals so tests can import them. */
 import { UPDATE_MANIFEST_ASSET } from "../packages/app/src/update/update-asset.ts";
-import { parseUpdateManifest, type UpdateManifest } from "../packages/app/src/update/update-manifest.ts";
+import {
+  parseUpdateManifest,
+  resolveManifestPackage,
+  type UpdateManifest,
+} from "../packages/app/src/update/update-manifest.ts";
 import { compareReleaseVersions, parseReleaseVersion } from "../packages/ui-api/src/release-version.ts";
 import type { BumpKind } from "./version.ts";
 
@@ -232,6 +236,21 @@ export function checkReleaseAssets(options: {
     `sha256:${manifest.sha256}` !== asset.digest
   ) {
     throw new Error(`${UPDATE_MANIFEST_ASSET} does not describe ${zip} built from ${commit}`);
+  }
+  const macPkg = manifest.packages?.["macos-arm64"];
+  if (
+    macPkg &&
+    (macPkg.file !== zip || macPkg.size !== asset.size || `sha256:${macPkg.sha256}` !== asset.digest)
+  ) {
+    throw new Error(`${UPDATE_MANIFEST_ASSET} packages.macos-arm64 does not describe ${zip}`);
+  }
+  const winPkg = resolveManifestPackage(manifest, "windows-x64");
+  if (winPkg) {
+    const exe = `Mira-v${version}-windows-x64.exe`;
+    const winAsset = find(exe);
+    if (winPkg.file !== exe || winPkg.size !== winAsset.size || `sha256:${winPkg.sha256}` !== winAsset.digest) {
+      throw new Error(`${UPDATE_MANIFEST_ASSET} packages.windows-x64 does not describe ${exe}`);
+    }
   }
   return manifest;
 }
