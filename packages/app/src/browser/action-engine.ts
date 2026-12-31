@@ -14,6 +14,7 @@ import type {
   BrowserViewportSize,
 } from "@mira/ui-api";
 import type { CdpConnection, CdpEventMessage } from "./cdp-pipe.ts";
+import { SETTLE_ARM_SCRIPT, SETTLE_DISPOSE_SCRIPT, SETTLE_WAIT_SCRIPT } from "./page-settle.ts";
 
 const MAX_DIAGNOSTIC_ITEMS = 120;
 const BLOCKED_DOWNLOAD_EXTENSIONS = new Set([
@@ -406,6 +407,22 @@ export interface PageControllerOptions {
   readonly onFailedRequest?: () => void;
 }
 
+/** Longest wait for the requests and navigation an action started. */
+const SETTLE_LIMIT_MS = 3_000;
+/** Request kinds whose response can still change the page. */
+const PAGE_CHANGING_REQUESTS: Record<string, true> = {
+  Document: true,
+  Script: true,
+  XHR: true,
+  Fetch: true,
+};
+
+/** A frame other than the main document that an action is aimed at. */
+interface SettleFrame {
+  readonly cdpSessionId: string;
+  readonly executionContextId?: number;
+}
+
 /** Minimum spacing between page-cursor probes on `mouseMoved`. */
 export const CURSOR_PROBE_INTERVAL_MS = 60;
 const MAX_SELECTION_CHARS = 20_000;
@@ -457,6 +474,10 @@ export class BrowserPageController {
   private pendingNavUrl: string | undefined;
   private lastFailedDocUrl: string | undefined;
   private readonly loadWaiters = new Set<() => void>();
+  /** Page-changing requests still in flight, by id, with the order they started in. */
+  private readonly pendingRequests = new Map<string, number>();
+  private requestSeq = 0;
+  private readonly requestWaiters = new Set<() => void>();
   private nextDialogPolicy: { accept: boolean; promptText?: string } | null = null;
   private activeModifiers = 0;
   private lastCursorProbeAt = 0;
@@ -854,6 +875,12 @@ export class BrowserPageController {
       const req = (ev.params.request ?? {}) as { method?: string; url?: string };
       const reqType = typeof ev.params.type === "string" ? ev.params.type : undefined;
       const frameId = typeof ev.params.frameId === "string" ? ev.params.frameId : undefined;
+      if (reqId && reqType && PAGE_CHANGING_REQUESTS[reqType]) {
+        this.pendingRequests.set(reqId, ++this.requestSeq);
+        if (this.pendingRequests.size > 500) {
+          this.pendingRequests.delete(this.pendingRequests.keys().next().value!);
+        }
+      }
       if (reqId && typeof req.url === "string" && /^https?:\/\//i.test(req.url)) {
         this.inflightRequestUrls.set(reqId, {
           method: req.method ?? "GET",
@@ -866,6 +893,11 @@ export class BrowserPageController {
           if (firstKey) this.inflightRequestUrls.delete(firstKey);
         }
       }
+      return;
+    }
+
+    if (ev.method === "Network.loadingFinished" && typeof ev.params?.requestId === "string") {
+      this.finishRequest(ev.params.requestId);
       return;
     }
 
@@ -926,6 +958,7 @@ export class BrowserPageController {
 
     if (ev.method === "Network.loadingFailed" && ev.params) {
       const reqId = typeof ev.params.requestId === "string" ? ev.params.requestId : "";
+      this.finishRequest(reqId);
       const tracked = this.inflightRequestUrls.get(reqId);
       this.inflightRequestUrls.delete(reqId);
       if (ev.params.canceled === true) return;
@@ -1100,6 +1133,75 @@ export class BrowserPageController {
       .catch(() => {});
   }
 
+  private finishRequest(requestId: string): void {
+    if (!this.pendingRequests.delete(requestId)) return;
+    for (const fn of this.requestWaiters) fn();
+  }
+
+  private async evaluateQuietly(
+    expression: string,
+    frame: SettleFrame,
+    timeoutMs: number,
+  ): Promise<void> {
+    // A navigation destroys the context mid-wait; the caller waits for the load instead.
+    await this.options.connection
+      .send(
+        "Runtime.evaluate",
+        {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+          ...(frame.executionContextId !== undefined ? { contextId: frame.executionContextId } : {}),
+        },
+        { sessionId: frame.cdpSessionId, timeoutMs },
+      )
+      .catch(() => {});
+  }
+
+  private waitForSignal(waiters: Set<() => void>, timeoutMs: number): Promise<void> {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const done = () => {
+      clearTimeout(timer);
+      waiters.delete(done);
+      resolve();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    waiters.add(done);
+    return promise;
+  }
+
+  /**
+   * Runs `input`, then returns once what it set off has landed: DOM changes,
+   * short timers, requests and navigation. Bounded even if the page never rests.
+   */
+  private async settleAfter(input: () => Promise<unknown>, target?: SettleFrame): Promise<void> {
+    const main: SettleFrame = { cdpSessionId: this.mainSessionId };
+    const frames =
+      target && (target.cdpSessionId !== main.cdpSessionId || target.executionContextId !== undefined)
+        ? [main, target]
+        : [main];
+    const startedAfter = this.requestSeq;
+    await Promise.all(frames.map((f) => this.evaluateQuietly(SETTLE_ARM_SCRIPT, f, 1_000)));
+    try {
+      await input();
+      const deadline = Date.now() + SETTLE_LIMIT_MS;
+      for (;;) {
+        await Promise.all(frames.map((f) => this.evaluateQuietly(SETTLE_WAIT_SCRIPT, f, 1_500)));
+        const left = deadline - Date.now();
+        if (left <= 0) return;
+        if (this.loading) {
+          await this.waitForSignal(this.loadWaiters, left);
+        } else if ([...this.pendingRequests.values()].some((seq) => seq > startedAfter)) {
+          await this.waitForSignal(this.requestWaiters, left);
+        } else {
+          return;
+        }
+      }
+    } finally {
+      await Promise.all(frames.map((f) => this.evaluateQuietly(SETTLE_DISPOSE_SCRIPT, f, 1_000)));
+    }
+  }
+
   async navigate(
     url: string,
     options?: { readonly allowLoadError?: boolean; readonly bypassCache?: boolean },
@@ -1128,6 +1230,7 @@ export class BrowserPageController {
         .send("Network.setCacheDisabled", { cacheDisabled: true }, { sessionId: this.mainSessionId })
         .catch(() => {});
     }
+    const startedAfter = this.requestSeq;
     try {
       const navRes = await this.options.connection.send<{ errorText?: string }>(
         "Page.navigate",
@@ -1161,7 +1264,7 @@ export class BrowserPageController {
         };
       }
       await loadDone;
-      await new Promise((r) => setTimeout(r, 150));
+      await this.settleLoaded(startedAfter);
       if (this.loadErrorState) {
         this.currentUrl = url;
         this.currentTitle = "";
@@ -1204,12 +1307,13 @@ export class BrowserPageController {
     const target = hist.entries[hist.currentIndex - 1]!;
     this.clearNavigationErrorState();
     this.pendingNavUrl = target.url;
-    await this.options.connection.send(
-      "Page.navigateToHistoryEntry",
-      { entryId: target.id },
-      { sessionId: this.mainSessionId },
+    await this.settleAfter(() =>
+      this.options.connection.send(
+        "Page.navigateToHistoryEntry",
+        { entryId: target.id },
+        { sessionId: this.mainSessionId },
+      ),
     );
-    await new Promise((r) => setTimeout(r, 200));
     return this.snapshot();
   }
 
@@ -1224,24 +1328,26 @@ export class BrowserPageController {
     const target = hist.entries[hist.currentIndex + 1]!;
     this.clearNavigationErrorState();
     this.pendingNavUrl = target.url;
-    await this.options.connection.send(
-      "Page.navigateToHistoryEntry",
-      { entryId: target.id },
-      { sessionId: this.mainSessionId },
+    await this.settleAfter(() =>
+      this.options.connection.send(
+        "Page.navigateToHistoryEntry",
+        { entryId: target.id },
+        { sessionId: this.mainSessionId },
+      ),
     );
-    await new Promise((r) => setTimeout(r, 200));
     return this.snapshot();
   }
 
   async reload(options?: { readonly ignoreCache?: boolean }): Promise<PageSnapshotOutput> {
     this.clearNavigationErrorState();
     this.pendingNavUrl = this.currentUrl;
-    await this.options.connection.send(
-      "Page.reload",
-      options?.ignoreCache ? { ignoreCache: true } : {},
-      { sessionId: this.mainSessionId },
+    await this.settleAfter(() =>
+      this.options.connection.send(
+        "Page.reload",
+        options?.ignoreCache ? { ignoreCache: true } : {},
+        { sessionId: this.mainSessionId },
+      ),
     );
-    await new Promise((r) => setTimeout(r, 250));
     return this.snapshot();
   }
 
@@ -1288,34 +1394,69 @@ export class BrowserPageController {
     }
   }
 
-  private async resolveBackendNodeId(
+  /** Settle for a document that has just loaded: there is no input to run. */
+  private async settleLoaded(startedAfter: number): Promise<void> {
+    const main: SettleFrame = { cdpSessionId: this.mainSessionId };
+    const deadline = Date.now() + SETTLE_LIMIT_MS;
+    for (;;) {
+      await this.evaluateQuietly(SETTLE_WAIT_SCRIPT, main, 1_500);
+      const left = deadline - Date.now();
+      if (left <= 0 || ![...this.pendingRequests.values()].some((seq) => seq > startedAfter)) break;
+      await this.waitForSignal(this.requestWaiters, left);
+    }
+    await this.evaluateQuietly(SETTLE_DISPOSE_SCRIPT, main, 1_000);
+  }
+
+  /** Backend node ids of the frame's last walk, keyed by `localIdx`, resolved in one batch. */
+  private async resolveBackendNodeIds(
     sessionId: string,
-    localIdx: number,
     contextId?: number,
-  ): Promise<number | undefined> {
+  ): Promise<Map<number, number>> {
+    const ids = new Map<number, number>();
+    const objectGroup = "mira-snap";
+    const conn = this.options.connection;
     try {
-      const objRes = await this.options.connection.send<{
-        result?: { objectId?: string };
-      }>(
+      const array = await conn.send<{ result?: { objectId?: string } }>(
         "Runtime.evaluate",
         {
-          expression: `window.__mira_snap_nodes__ && window.__mira_snap_nodes__.get(${localIdx})`,
+          expression: `Array.from(window.__mira_snap_nodes__?.entries() ?? [], ([, node]) => node)`,
           ...(contextId !== undefined ? { contextId } : {}),
+          objectGroup,
           returnByValue: false,
         },
         { sessionId, timeoutMs: 2_500 },
       );
-      const objectId = objRes.result?.objectId;
-      if (!objectId) return undefined;
-      const desc = await this.options.connection.send<{
-        node?: { backendNodeId?: number };
-      }>("DOM.describeNode", { objectId }, { sessionId, timeoutMs: 2_500 });
-      await this.options.connection
-        .send("Runtime.releaseObject", { objectId }, { sessionId })
-        .catch(() => {});
-      return desc.node?.backendNodeId;
+      if (!array.result?.objectId) return ids;
+      const props = await conn.send<{
+        result?: Array<{ name: string; value?: { objectId?: string } }>;
+      }>(
+        "Runtime.getProperties",
+        { objectId: array.result.objectId, ownProperties: true },
+        { sessionId, timeoutMs: 2_500 },
+      );
+      await Promise.all(
+        (props.result ?? []).map(async ({ name, value }) => {
+          if (!/^\d+$/.test(name) || !value?.objectId) return;
+          const desc = await conn
+            .send<{ node?: { backendNodeId?: number } }>(
+              "DOM.describeNode",
+              { objectId: value.objectId },
+              { sessionId, timeoutMs: 2_500 },
+            )
+            .catch(() => undefined);
+          // `localIdx` is 1-based and follows insertion order.
+          if (desc?.node?.backendNodeId !== undefined) {
+            ids.set(Number(name) + 1, desc.node.backendNodeId);
+          }
+        }),
+      );
+      return ids;
     } catch {
-      return undefined;
+      return ids;
+    } finally {
+      await conn
+        .send("Runtime.releaseObjectGroup", { objectGroup }, { sessionId })
+        .catch(() => {});
     }
   }
 
@@ -1360,12 +1501,10 @@ export class BrowserPageController {
       offsetY: number,
       executionContextId?: number,
     ) => {
+      if (walk.items.length === 0) return;
+      const backendNodeIds = await this.resolveBackendNodeIds(sessionId, executionContextId);
       for (const item of walk.items) {
-        const backendNodeId = await this.resolveBackendNodeId(
-          sessionId,
-          item.localIdx,
-          executionContextId,
-        );
+        const backendNodeId = backendNodeIds.get(item.localIdx);
         const nodeKey =
           backendNodeId !== undefined ? `${sessionId}:${backendNodeId}` : undefined;
         let ref = nodeKey ? this.nodeKeyToRef.get(nodeKey) : undefined;
@@ -1912,20 +2051,20 @@ export class BrowserPageController {
         box: pt.box,
       });
 
-      for (let c = 1; c <= clickCount; c++) {
-        await this.options.connection.send(
-          "Input.dispatchMouseEvent",
-          { type: "mousePressed", x: pt.x, y: pt.y, button, clickCount: c },
-          { sessionId: this.mainSessionId },
-        );
-        await this.options.connection.send(
-          "Input.dispatchMouseEvent",
-          { type: "mouseReleased", x: pt.x, y: pt.y, button, clickCount: c },
-          { sessionId: this.mainSessionId },
-        );
-      }
-
-      await new Promise((r) => setTimeout(r, 140));
+      await this.settleAfter(async () => {
+        for (let c = 1; c <= clickCount; c++) {
+          await this.options.connection.send(
+            "Input.dispatchMouseEvent",
+            { type: "mousePressed", x: pt.x, y: pt.y, button, clickCount: c },
+            { sessionId: this.mainSessionId },
+          );
+          await this.options.connection.send(
+            "Input.dispatchMouseEvent",
+            { type: "mouseReleased", x: pt.x, y: pt.y, button, clickCount: c },
+            { sessionId: this.mainSessionId },
+          );
+        }
+      }, resolved);
       return this.snapshot({ silentScan: true });
     } finally {
       await this.options.connection
@@ -1955,12 +2094,15 @@ export class BrowserPageController {
       if (await this.options.settlePointer?.()) {
         pt = await this.verifyActionableAndGetPoint({ ...resolved, checkHitTest: true });
       }
-      await this.options.connection.send(
-        "Input.dispatchMouseEvent",
-        { type: "mouseMoved", x: pt.x, y: pt.y, button: "none" },
-        { sessionId: this.mainSessionId },
+      await this.settleAfter(
+        () =>
+          this.options.connection.send(
+            "Input.dispatchMouseEvent",
+            { type: "mouseMoved", x: pt.x, y: pt.y, button: "none" },
+            { sessionId: this.mainSessionId },
+          ),
+        resolved,
       );
-      await new Promise((r) => setTimeout(r, 120));
       return this.snapshot({ silentScan: true });
     } finally {
       await this.options.connection
@@ -2021,6 +2163,7 @@ export class BrowserPageController {
         pt = await this.verifyActionableAndGetPoint({ ...resolved, checkHitTest: true });
       }
 
+      await this.settleAfter(async () => {
       // Click to focus
       await this.options.connection.send(
         "Input.dispatchMouseEvent",
@@ -2086,8 +2229,8 @@ export class BrowserPageController {
           { sessionId: this.mainSessionId },
         );
       }
+      }, resolved);
 
-      await new Promise((r) => setTimeout(r, 100));
       return this.snapshot({ silentScan: true });
     } finally {
       await this.options.connection
@@ -2156,8 +2299,7 @@ export class BrowserPageController {
   }
 
   async press(key: string): Promise<PageSnapshotOutput> {
-    await this.dispatchKeyCombo(key);
-    await new Promise((r) => setTimeout(r, 100));
+    await this.settleAfter(() => this.dispatchKeyCombo(key));
     return this.snapshot();
   }
 
@@ -2172,7 +2314,9 @@ export class BrowserPageController {
         box: pt.box,
       });
 
-      const res = await this.options.connection.send<{
+      let res: { result?: { value?: { ok: boolean; error?: string } } } = {};
+      await this.settleAfter(async () => {
+      res = await this.options.connection.send<{
         result?: { value?: { ok: boolean; error?: string } };
       }>(
         "Runtime.callFunctionOn",
@@ -2198,10 +2342,10 @@ export class BrowserPageController {
         },
         { sessionId: resolved.cdpSessionId },
       );
+      }, resolved);
       if (!res.result?.value?.ok) {
         throw new Error(res.result?.value?.error ?? `Failed selecting "${optionValueOrLabel}"`);
       }
-      await new Promise((r) => setTimeout(r, 100));
       return this.snapshot({ silentScan: true });
     } finally {
       await this.options.connection
@@ -2231,12 +2375,13 @@ export class BrowserPageController {
       deltaY >= 0 ? "Scrolling down" : "Scrolling up",
       { deltaY },
     );
-    await this.options.connection.send(
-      "Input.dispatchMouseEvent",
-      { type: "mouseWheel", x, y, deltaX, deltaY },
-      { sessionId: this.mainSessionId },
+    await this.settleAfter(() =>
+      this.options.connection.send(
+        "Input.dispatchMouseEvent",
+        { type: "mouseWheel", x, y, deltaX, deltaY },
+        { sessionId: this.mainSessionId },
+      ),
     );
-    await new Promise((r) => setTimeout(r, 140));
     return this.snapshot({ silentScan: true });
   }
 
@@ -2352,15 +2497,18 @@ export class BrowserPageController {
   async uploadFiles(target: string, absoluteFilePaths: readonly string[]): Promise<PageSnapshotOutput> {
     const resolved = await this.resolveTargetObject(target);
     try {
-      await this.options.connection.send(
-        "DOM.setFileInputFiles",
-        {
-          objectId: resolved.objectId,
-          files: [...absoluteFilePaths],
-        },
-        { sessionId: resolved.cdpSessionId },
+      await this.settleAfter(
+        () =>
+          this.options.connection.send(
+            "DOM.setFileInputFiles",
+            {
+              objectId: resolved.objectId,
+              files: [...absoluteFilePaths],
+            },
+            { sessionId: resolved.cdpSessionId },
+          ),
+        resolved,
       );
-      await new Promise((r) => setTimeout(r, 120));
       return this.snapshot();
     } finally {
       await this.options.connection
