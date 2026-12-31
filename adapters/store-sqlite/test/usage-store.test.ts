@@ -508,7 +508,7 @@ describe("SqliteUsageStore", () => {
     // Open upgraded v26 store: additive migration must not set min_reader_version.
     const store1 = createSqliteStore({ filename: dbPath });
     const rawCheck = new DatabaseSync(dbPath);
-    expect(Number((rawCheck.prepare("PRAGMA user_version").get() as { user_version: number }).user_version)).toBe(26);
+    expect(Number((rawCheck.prepare("PRAGMA user_version").get() as { user_version: number }).user_version)).toBe(27);
     const hasMinReader = rawCheck
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_meta'")
       .get();
@@ -634,7 +634,7 @@ describe("SqliteUsageStore", () => {
     const afterRetry = new DatabaseSync(dbPath);
     expect(
       Number((afterRetry.prepare("PRAGMA user_version").get() as { user_version: number }).user_version),
-    ).toBe(26);
+    ).toBe(27);
     afterRetry.close();
   });
 

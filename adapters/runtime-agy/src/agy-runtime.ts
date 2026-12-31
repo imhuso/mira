@@ -2041,6 +2041,12 @@ class AgyRuntimeSession implements RuntimeSession {
       this.pendingApprovals.delete(id);
       pending.resolve({ kind: "deny", reason: "Session disposed" });
     }
+    if (this.activeTurn && !this.activeTurn.ended) {
+      this.finishTurn(this.activeTurn, {
+        type: "turn.end",
+        reason: "aborted",
+      });
+    }
     if (this.runtime.isClientConnected()) {
       try {
         const client = await this.runtime.ensureConnected();
@@ -2352,29 +2358,34 @@ export class AgyRuntime implements AgentRuntime {
       }
     });
 
-    client.start();
-    if (client.pid !== undefined) {
-      this.lastKnownClientPid = client.pid;
-    }
+    try {
+      client.start();
+      if (client.pid !== undefined) {
+        this.lastKnownClientPid = client.pid;
+      }
 
-    const initResult = await client.request<{
-      readonly agentInfo?: { readonly version?: string };
-    }>("initialize", {
-      protocolVersion: 1,
-      clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
-        terminal: false,
-      },
-      clientInfo: {
-        name: "Mira",
-        version: "1.0.0",
-      },
-    });
-    if (initResult?.agentInfo?.version) {
-      this.lastKnownVersion = initResult.agentInfo.version;
+      const initResult = await client.request<{
+        readonly agentInfo?: { readonly version?: string };
+      }>("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+        },
+        clientInfo: {
+          name: "Mira",
+          version: "1.0.0",
+        },
+      });
+      if (initResult?.agentInfo?.version) {
+        this.lastKnownVersion = initResult.agentInfo.version;
+      }
+      this.client = client;
+      return client;
+    } catch (err) {
+      await client.close().catch(() => {});
+      throw err;
     }
-    this.client = client;
-    return client;
   }
 
   async listModels(options?: RuntimeModelQueryOptions): Promise<readonly ModelInfo[]> {
@@ -2741,14 +2752,22 @@ export class AgyRuntime implements AgentRuntime {
     this.clearIdleClientTimer();
     this.sessions.set(created.sessionId, session);
 
-    // Ensure ACP mode is "default" so tool permissions route through Mira's evaluator.
-    await session.setPermissionMode(opts.permissionMode ?? "default");
+    try {
+      // Ensure ACP mode is "default" so tool permissions route through Mira's evaluator.
+      await session.setPermissionMode(opts.permissionMode ?? "default");
 
-    if (opts.model?.id) {
-      await this.applyInitialSessionModel(session, opts.model);
-    }
-    if (opts.thinkingLevel) {
-      await session.setThinkingLevel(opts.thinkingLevel);
+      if (opts.model?.id) {
+        await this.applyInitialSessionModel(session, opts.model);
+      }
+      if (opts.thinkingLevel) {
+        await session.setThinkingLevel(opts.thinkingLevel);
+      }
+    } catch (err) {
+      this.unregisterSession(created.sessionId);
+      await client
+        .request("session/close", { sessionId: created.sessionId }, 3_000)
+        .catch(() => {});
+      throw err;
     }
 
     return session;
@@ -2801,12 +2820,20 @@ export class AgyRuntime implements AgentRuntime {
     this.clearIdleClientTimer();
     this.sessions.set(ref.sessionId, session);
 
-    await session.setPermissionMode(opts?.permissionMode ?? "default");
-    if (opts?.model?.id) {
-      await this.applyInitialSessionModel(session, opts.model);
-    }
-    if (opts?.thinkingLevel) {
-      await session.setThinkingLevel(opts.thinkingLevel);
+    try {
+      await session.setPermissionMode(opts?.permissionMode ?? "default");
+      if (opts?.model?.id) {
+        await this.applyInitialSessionModel(session, opts.model);
+      }
+      if (opts?.thinkingLevel) {
+        await session.setThinkingLevel(opts.thinkingLevel);
+      }
+    } catch (err) {
+      this.unregisterSession(ref.sessionId);
+      await client
+        .request("session/close", { sessionId: ref.sessionId }, 3_000)
+        .catch(() => {});
+      throw err;
     }
     return session;
   }

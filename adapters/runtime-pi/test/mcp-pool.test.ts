@@ -254,4 +254,166 @@ rl.on("line", (line) => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("times out hung re-initialize handshake, closes physical process, and evicts empty buckets", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-mcp-handshake-"));
+    const scriptPath = path.join(tmpDir, "hang-on-second-init.mjs");
+    const countFile = path.join(tmpDir, "starts.txt");
+    fs.writeFileSync(
+      scriptPath,
+      `
+import fs from "node:fs";
+import readline from "node:readline";
+fs.appendFileSync(${JSON.stringify(countFile)}, "1\\n");
+const startNum = fs.readFileSync(${JSON.stringify(countFile)}, "utf8").trim().split("\\n").length;
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id === undefined) return;
+  if (msg.method === "initialize") {
+    if (startNum >= 2) {
+      // Intentionally hang on re-initialize after hibernation.
+      return;
+    }
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "hang2", version: "1.0.0" } }
+    }) + "\\n");
+  } else if (msg.method === "tools/list") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { tools: [{ name: "ping", description: "ping", inputSchema: { type: "object", properties: {} } }] }
+    }) + "\\n");
+  }
+});
+`,
+      "utf8",
+    );
+
+    const pool = new PiSharedStdioMcpPool({
+      idleTimeoutMs: 250,
+      handshakeTimeoutMs: 250,
+    });
+    const entry = {
+      name: "hang2",
+      config: { command: process.execPath, args: [scriptPath] },
+    };
+
+    const client = new McpClient({
+      name: "pi",
+      version: "1.0.0",
+      requestTimeoutMs: 3_000,
+    });
+    try {
+      await client.connect(pool.createTransport(entry as never, tmpDir, undefined));
+      expect(pool.getBucketCount()).toBe(1);
+      await client.listTools();
+
+      // Wait for physical process to hibernate.
+      const deadline = Date.now() + 2_000;
+      while (pool.getActivePhysicalProcessCount() > 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      expect(pool.getActivePhysicalProcessCount()).toBe(0);
+
+      // Next real tool call wakes the 2nd physical process, which hangs on initialize.
+      await expect(client.callTool("ping", {})).rejects.toThrow(
+        /timed out/i,
+      );
+      expect(pool.getActivePhysicalProcessCount()).toBe(0);
+
+      await client.close();
+      expect(pool.getBucketCount()).toBe(0);
+    } finally {
+      await client.close().catch(() => {});
+      await pool.dispose();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("unblocks a hung re-initialize handshake immediately when the pool is disposed", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-mcp-dispose-"));
+    const scriptPath = path.join(tmpDir, "hang-on-second-init.mjs");
+    const countFile = path.join(tmpDir, "starts.txt");
+    fs.writeFileSync(
+      scriptPath,
+      `
+import fs from "node:fs";
+import readline from "node:readline";
+fs.appendFileSync(${JSON.stringify(countFile)}, "1\\n");
+const startNum = fs.readFileSync(${JSON.stringify(countFile)}, "utf8").trim().split("\\n").length;
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id === undefined) return;
+  if (msg.method === "initialize") {
+    if (startNum >= 2) {
+      return;
+    }
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "hangd", version: "1.0.0" } }
+    }) + "\\n");
+  } else if (msg.method === "tools/list") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { tools: [{ name: "ping", description: "ping", inputSchema: { type: "object", properties: {} } }] }
+    }) + "\\n");
+  }
+});
+`,
+      "utf8",
+    );
+
+    const pool = new PiSharedStdioMcpPool({
+      idleTimeoutMs: 250,
+      handshakeTimeoutMs: 10_000,
+    });
+    const entry = {
+      name: "hangd",
+      config: { command: process.execPath, args: [scriptPath] },
+    };
+    const client = new McpClient({
+      name: "pi",
+      version: "1.0.0",
+      requestTimeoutMs: 10_000,
+    });
+    try {
+      await client.connect(pool.createTransport(entry as never, tmpDir, undefined));
+      await client.listTools();
+
+      const deadline = Date.now() + 2_000;
+      while (pool.getActivePhysicalProcessCount() > 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      expect(pool.getActivePhysicalProcessCount()).toBe(0);
+
+      const startedAt = Date.now();
+      const pendingCall = client.callTool("ping", {}).then(
+        () => null,
+        (err) => err as Error,
+      );
+      const wakeDeadline = Date.now() + 2_000;
+      while (pool.getActivePhysicalProcessCount() === 0 && Date.now() < wakeDeadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(pool.getActivePhysicalProcessCount()).toBe(1);
+
+      await pool.dispose();
+      const callErr = await pendingCall;
+      expect(callErr).toBeInstanceOf(Error);
+      expect(Date.now() - startedAt).toBeLessThan(3_000);
+      expect(pool.getActivePhysicalProcessCount()).toBe(0);
+    } finally {
+      await client.close().catch(() => {});
+      await pool.dispose().catch(() => {});
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -39,6 +39,9 @@ interface PendingRequest {
   readonly timer?: ReturnType<typeof setTimeout>;
 }
 
+const MAX_STDOUT_BUFFER_CHARS = 32 * 1024 * 1024;
+const MAX_STDERR_LINE_CHARS = 64 * 1024;
+
 /**
  * Lightweight NDJSON JSON-RPC 2.0 client over stdio for communicating with an
  * official `agy acp` subprocess.
@@ -48,6 +51,7 @@ export class AcpStdioClient {
   private proc?: ChildProcessWithoutNullStreams;
   private nextId = 1;
   private buffer = "";
+  private stderrBuffer = "";
   private readonly pending = new Map<number, PendingRequest>();
   private readonly notificationHandlers = new Set<AcpNotificationHandler>();
   private readonly closeHandlers = new Set<(err?: Error) => void>();
@@ -74,6 +78,7 @@ export class AcpStdioClient {
     }
     this.closed = false;
     this.buffer = "";
+    this.stderrBuffer = "";
     const child = spawn(this.options.command, [...this.options.args], {
       cwd: this.options.cwd,
       env: this.options.env ?? process.env,
@@ -81,27 +86,34 @@ export class AcpStdioClient {
     });
     this.proc = child;
 
+    child.stdin.on("error", (err) => {
+      if (this.proc !== child) return;
+      this.handleTransportClosed(err);
+    });
+
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
+      if (this.proc !== child) return;
       this.handleStdoutChunk(chunk);
     });
 
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
-      if (!this.options.onStderr) return;
-      for (const line of chunk.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (trimmed) {
-          this.options.onStderr(trimmed);
-        }
-      }
+      if (this.proc !== child) return;
+      this.handleStderrChunk(chunk);
+    });
+    child.stderr.on("end", () => {
+      if (this.proc !== child) return;
+      this.flushStderrBuffer();
     });
 
     child.on("error", (err) => {
+      if (this.proc !== child) return;
       this.handleTransportClosed(err);
     });
 
     child.on("close", (code, signal) => {
+      if (this.proc !== child) return;
       const reason =
         code === 0 || this.closed
           ? undefined
@@ -191,10 +203,17 @@ export class AcpStdioClient {
     } catch {
       // ignore
     }
-    if (child.exitCode !== null) {
+    if (child.exitCode !== null || child.signalCode !== null) {
       return;
     }
-    await new Promise<void>((resolve) => {
+    await this.terminateChild(child);
+  }
+
+  private terminateChild(child: ChildProcessWithoutNullStreams): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
       const killTimer = setTimeout(() => {
         try {
           child.kill("SIGKILL");
@@ -203,13 +222,18 @@ export class AcpStdioClient {
         }
         resolve();
       }, 2_000);
+      killTimer.unref?.();
       child.once("close", () => {
         clearTimeout(killTimer);
         resolve();
       });
+      let sentSigterm = false;
       try {
-        child.kill("SIGTERM");
+        sentSigterm = child.kill("SIGTERM");
       } catch {
+        sentSigterm = false;
+      }
+      if (!sentSigterm) {
         clearTimeout(killTimer);
         resolve();
       }
@@ -231,14 +255,71 @@ export class AcpStdioClient {
 
   private handleStdoutChunk(chunk: string): void {
     this.buffer += chunk;
-    let newlineIdx = this.buffer.indexOf("\n");
-    while (newlineIdx !== -1) {
-      const rawLine = this.buffer.slice(0, newlineIdx).trim();
-      this.buffer = this.buffer.slice(newlineIdx + 1);
+    let start = 0;
+    while (true) {
+      const newlineIdx = this.buffer.indexOf("\n", start);
+      if (newlineIdx === -1) {
+        break;
+      }
+      const rawLine = this.buffer.slice(start, newlineIdx).trim();
+      start = newlineIdx + 1;
       if (rawLine.length > 0) {
         this.handleLine(rawLine);
       }
-      newlineIdx = this.buffer.indexOf("\n");
+    }
+    if (start > 0) {
+      this.buffer = start >= this.buffer.length ? "" : this.buffer.slice(start);
+    }
+    if (this.buffer.length > MAX_STDOUT_BUFFER_CHARS) {
+      const overflowSize = this.buffer.length;
+      this.buffer = "";
+      const child = this.proc;
+      if (child) {
+        void this.terminateChild(child);
+      }
+      this.handleTransportClosed(
+        new Error(`ACP stdout buffer exceeded limit (${overflowSize} chars)`),
+      );
+    }
+  }
+
+  private handleStderrChunk(chunk: string): void {
+    if (!this.options.onStderr) return;
+    this.stderrBuffer += chunk;
+    let start = 0;
+    while (true) {
+      const newlineIdx = this.stderrBuffer.indexOf("\n", start);
+      if (newlineIdx === -1) {
+        break;
+      }
+      const trimmed = this.stderrBuffer.slice(start, newlineIdx).trim();
+      start = newlineIdx + 1;
+      if (trimmed) {
+        this.options.onStderr(trimmed);
+      }
+    }
+    if (start > 0) {
+      this.stderrBuffer =
+        start >= this.stderrBuffer.length ? "" : this.stderrBuffer.slice(start);
+    }
+    if (this.stderrBuffer.length > MAX_STDERR_LINE_CHARS) {
+      const trimmed = this.stderrBuffer.trim();
+      this.stderrBuffer = "";
+      if (trimmed) {
+        this.options.onStderr(trimmed);
+      }
+    }
+  }
+
+  private flushStderrBuffer(): void {
+    if (!this.options.onStderr || !this.stderrBuffer) {
+      this.stderrBuffer = "";
+      return;
+    }
+    const trimmed = this.stderrBuffer.trim();
+    this.stderrBuffer = "";
+    if (trimmed) {
+      this.options.onStderr(trimmed);
     }
   }
 
@@ -344,6 +425,8 @@ export class AcpStdioClient {
     const wasClosed = this.closed;
     this.closed = true;
     this.proc = undefined;
+    this.buffer = "";
+    this.stderrBuffer = "";
     this.rejectAllPending(err ?? new Error("ACP connection closed"));
     if (!wasClosed) {
       for (const handler of this.closeHandlers) {

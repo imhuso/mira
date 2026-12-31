@@ -46,12 +46,6 @@ export const USAGE_TABLES_DDL = `
     PRIMARY KEY (day, session_id, project_cwd, model_source, model)
   );
 
-  CREATE INDEX IF NOT EXISTS idx_usage_daily_day
-    ON usage_daily (day);
-
-  CREATE INDEX IF NOT EXISTS idx_usage_daily_day_session
-    ON usage_daily (day, session_id);
-
   CREATE TABLE IF NOT EXISTS usage_sessions (
     session_id TEXT PRIMARY KEY,
     title TEXT,
@@ -66,6 +60,9 @@ export const USAGE_TABLES_DDL = `
     seq INTEGER,
     counted_at INTEGER NOT NULL
   );
+
+  CREATE INDEX IF NOT EXISTS idx_usage_counted_events_counted_at
+    ON usage_counted_events (counted_at);
 
   CREATE TABLE IF NOT EXISTS usage_meta (
     key TEXT PRIMARY KEY,
@@ -116,6 +113,12 @@ export const USAGE_MIGRATION_INDEXES: readonly UsageMigrationIndexSpec[] = [
     table: "event_log",
     requiredColumns: ["seq", "type", "event_kind"],
     sql: "CREATE INDEX IF NOT EXISTS idx_event_log_usage_seq ON event_log (seq) WHERE type = 'session.event' AND event_kind = 'usage'",
+  },
+  {
+    name: "idx_usage_counted_events_counted_at",
+    table: "usage_counted_events",
+    requiredColumns: ["counted_at"],
+    sql: "CREATE INDEX IF NOT EXISTS idx_usage_counted_events_counted_at ON usage_counted_events (counted_at)",
   },
 ];
 
