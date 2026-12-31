@@ -63,8 +63,11 @@ import { ModelDisplay } from "../models/ModelDisplay.tsx";
 import { ConnectedModelIdentityCard } from "../models/ModelIdentityCard.tsx";
 import type { ProviderBrandIconKey } from "../models/ProviderIcon.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
-import { StatusDot } from "../ui/status-dot.tsx";
-import { hasModelOutput, ModelWaitIndicator } from "./NoResponseNotice.tsx";
+import {
+  hasModelOutput,
+  MidTurnWaitIndicator,
+  ModelWaitIndicator,
+} from "./NoResponseNotice.tsx";
 import { UserSlashToken } from "./UserSlashToken.tsx";
 import { LegacyStartLeading, UserStartMessage } from "./UserStartMessage.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
@@ -1258,11 +1261,12 @@ export function MessageBody({
           showIndicator={showWaitingIndicator}
         />
       ) : (
-        showWaitingIndicator && (
-          <div className="flex min-h-7 items-center gap-2 text-[12.5px] text-[var(--fg-subtle)]">
-            <StatusDot tone="running" />
-            <span className="shimmer-text">{t("stream.working")}</span>
-          </div>
+        isStreaming && (
+          <MidTurnWaitIndicator
+            message={message}
+            blocked={hasPendingApproval || hasRunningTool}
+            showIndicator={showWaitingIndicator}
+          />
         )
       )}
 

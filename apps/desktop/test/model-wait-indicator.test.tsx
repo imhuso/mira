@@ -92,6 +92,91 @@ describe("model wait indicator", () => {
     expect(notice()).toBeNull();
   });
 
+  describe("after the turn already produced output", () => {
+    const waiting = () => screen.queryByText(i18n.t("stream.noNewOutput"), { exact: false });
+    const tool = (patch: object = {}) => ({
+      id: "t",
+      name: "bash",
+      input: {},
+      status: "done" as const,
+      startedAt: START - 5_000,
+      endedAt: START,
+      ...patch,
+    });
+    const afterTool = (patch: Partial<ChatMessage> = {}) =>
+      turn({
+        toolCalls: [tool()],
+        segments: [{ kind: "tools", id: "g", toolIds: ["t"] }],
+        ...patch,
+      });
+
+    it("shows how long nothing new arrived, without a retry that would drop the work", () => {
+      const { rerender } = render(view(afterTool()));
+      advance(14_000);
+      expect(waiting()).toBeNull();
+      advance(1_000);
+      expect(waiting()).not.toBeNull();
+      advance(89_000);
+      expect(screen.queryByText("1:44")).not.toBeNull();
+      expect(screen.queryByRole("button", { name: i18n.t("stream.retry") })).toBeNull();
+
+      // Usage or model events are not output and must not restart the clock.
+      rerender(view(afterTool({ servedModel: "x/y" })));
+      expect(screen.queryByText("1:44")).not.toBeNull();
+
+      rerender(view(afterTool({ thinking: "next" })));
+      expect(waiting()).toBeNull();
+      advance(15_000);
+      expect(screen.queryByText("0:15")).not.toBeNull();
+    });
+
+    it("measures from the last finished step when the session is opened later", () => {
+      vi.setSystemTime(START + 67_000);
+      render(view(afterTool()));
+      expect(screen.queryByText("1:07")).not.toBeNull();
+    });
+
+    it("also covers text or thinking that stops midway", () => {
+      render(view(turn({ text: "hi", segments: [{ kind: "text", id: "x", text: "hi" }] })));
+      advance(15_000);
+      expect(waiting()).not.toBeNull();
+    });
+
+    it("stays hidden while a tool, an approval, a retry or agents hold the turn", () => {
+      const running = render(
+        view(afterTool({ toolCalls: [tool({ status: "running", endedAt: undefined })] })),
+      );
+      advance(60_000);
+      expect(waiting()).toBeNull();
+      // The wait for the model starts only once the tool is done.
+      running.rerender(view(afterTool({ toolCalls: [tool({ endedAt: START + 60_000 })] })));
+      expect(waiting()).toBeNull();
+      advance(15_000);
+      expect(waiting()).not.toBeNull();
+      running.rerender(view(afterTool({ status: "done" })));
+      expect(waiting()).toBeNull();
+      running.unmount();
+
+      const approval = render(view(afterTool(), true));
+      expect(waiting()).toBeNull();
+      approval.unmount();
+
+      useSessionStore.setState({ retryBySession: { s1: { attempt: 1, startedAt: START } } });
+      const retry = render(view(afterTool()));
+      expect(waiting()).toBeNull();
+      retry.unmount();
+
+      useSessionStore.setState({
+        retryBySession: {},
+        sessionsById: {
+          s1: { id: "s1", activity: { state: "waiting_agents", since: 1, lastEventAt: 1 } },
+        } as never,
+      });
+      render(view(afterTool()));
+      expect(waiting()).toBeNull();
+    });
+  });
+
   describe("stop all", () => {
     const stopOptions = { cascade: true, jobs: true, throwOnError: true };
     const agent = (id: string, parentSessionId: string, status: string) => ({
