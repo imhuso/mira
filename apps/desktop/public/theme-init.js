@@ -13,6 +13,7 @@
   };
   var theme = "system";
   var colorTheme = "graphite";
+  var skin = null;
 
   try {
     var raw = window.localStorage && window.localStorage.getItem(STORAGE_KEY);
@@ -32,6 +33,13 @@
         Object.prototype.hasOwnProperty.call(COLOR_THEMES, parsed.colorTheme)
       ) {
         colorTheme = parsed.colorTheme;
+      } else if (parsed && typeof parsed.colorTheme === "string") {
+        // Written by src/lib/skins.ts when a skin is selected.
+        var cached = JSON.parse(window.localStorage.getItem("mira.skin") || "null");
+        if (cached && cached.id === parsed.colorTheme) {
+          skin = cached;
+          colorTheme = cached.extends;
+        }
       }
     }
   } catch (_err) {
@@ -52,5 +60,12 @@
     root.classList.remove("dark", "light");
     root.classList.add(effective);
     root.dataset.theme = colorTheme;
+    if (skin) {
+      root.dataset.skin = skin.id;
+      var colors = (skin.colors && skin.colors[effective]) || {};
+      Object.keys(colors).forEach(function (token) {
+        root.style.setProperty("--" + token, colors[token]);
+      });
+    }
   }
 })();

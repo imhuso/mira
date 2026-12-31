@@ -21,6 +21,8 @@
     "@mira/plugin-models-pi": "workspace:*",
     "@mira/plugin-privacy-model": "workspace:*",
     "@mira/plugin-privacy-rules": "workspace:*",
+    "@mira/plugin-skin-mira": "workspace:*",
+    "@mira/plugin-skins-local": "workspace:*",
     "@mira/plugin-task-flow": "workspace:*",
     "@mira/plugin-ecosystem-discovery": "workspace:*",
     "@mira/plugin-web-search": "workspace:*",

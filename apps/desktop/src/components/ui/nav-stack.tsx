@@ -141,7 +141,7 @@ export function NavStack({ root, className }: NavStackProps) {
   return (
     <NavStackContext.Provider value={api}>
       <div
-        className={cn("relative h-full w-full overflow-hidden bg-[var(--bg)]", className)}
+        className={cn("skin-through relative h-full w-full overflow-hidden bg-[var(--bg)]", className)}
         data-nav-depth={entries.length}
       >
         <div
@@ -231,7 +231,7 @@ export function NavBar({ title, back, actions, menu, className }: NavBarProps) {
   return (
     <header
       className={cn(
-        "flex shrink-0 items-center gap-1 border-b border-[var(--border)] bg-[var(--bg)] pt-[var(--safe-top)] pr-[max(var(--safe-right),8px)] pl-[max(var(--safe-left),8px)]",
+        "skin-through flex shrink-0 items-center gap-1 border-b border-[var(--border)] bg-[var(--bg)] pt-[var(--safe-top)] pr-[max(var(--safe-right),8px)] pl-[max(var(--safe-left),8px)]",
         className,
       )}
     >

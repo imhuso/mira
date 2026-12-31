@@ -102,6 +102,7 @@ import {
   RemoteControlService,
 } from "./remote-control/remote-control-service.ts";
 import { ComposerCompletionService } from "./composer-completion-service.ts";
+import { SkinService } from "./skin-service.ts";
 import { PromptHistoryService } from "./prompt-history-service.ts";
 import { registerAgentsRpcCommands } from "./rpc/agents-rpc.ts";
 import { registerAutomationRpcCommands } from "./rpc/automation-rpc.ts";
@@ -268,6 +269,7 @@ export class CoreRpcRouter {
   readonly keybindings: KeybindingRegistry;
   readonly promptHistory: PromptHistoryService;
   private readonly composerCompletion: ComposerCompletionService;
+  private readonly skins: SkinService;
   readonly slashCommands: SlashCommandRegistry;
   readonly unattended: UnattendedService;
   readonly presence: PresenceService;
@@ -754,6 +756,7 @@ export class CoreRpcRouter {
       kernel.services.register("prompt.history", this.promptHistory, "core");
     }
     this.composerCompletion = new ComposerCompletionService(kernel, this.promptHistory);
+    this.skins = new SkinService(kernel);
     this.slashCommands =
       kernel.services.tryGet<SlashCommandRegistry>("commands.slash") ??
       new SlashCommandRegistry(kernel, {
@@ -1118,6 +1121,7 @@ export class CoreRpcRouter {
       keybindings: this.keybindings,
       promptHistory: this.promptHistory,
       composerCompletion: this.composerCompletion,
+      skins: this.skins,
       slashCommands: this.slashCommands,
       unattended: this.unattended,
       pluginWatcher: this.pluginWatcher,

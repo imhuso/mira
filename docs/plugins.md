@@ -131,9 +131,14 @@ Everything you register is removed when the plugin stops or fails. Plugins do no
 | `secretary` | Turns on the secretary |
 | `ui.page`, `ui.status`, `ui.composer.top`, `ui.content` | A declarative page, a status item, a banner above the session, and rendering of chat content |
 | `composer.completion` | Suggestions for the rest of what is being typed in the message box |
+| `ui.skin` | A [skin](#skins): colors, backgrounds and animated figures |
 | `deeplink.handler` | `mira://plugin/<id>/...` links |
 
 The types are in `packages/*-api`.
+
+### Skins
+
+A skin is a color theme with optional backgrounds and animated figures. It is data only: no CSS and no scripts. A plugin contributes `{ manifest, readAsset(path) }` to `ui.skin`; without writing a plugin, the built-in **Local skins** plugin reads skin folders. The format, the figure states and step-by-step instructions are in [How to make a skin](skins.md).
 
 ### Application services
 

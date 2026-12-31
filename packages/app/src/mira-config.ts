@@ -16,7 +16,9 @@ import {
   type BuiltinFontDescriptor,
   type BuiltinThemeDescriptor,
   type CodeFontPresetId,
+  type BuiltinColorThemeId,
   type ColorThemeId,
+  isSkinId,
   type KeybindingActionId,
   type KeybindingsMap,
   type NotificationEventType,
@@ -47,7 +49,7 @@ export function isValidThemeMode(value: unknown): value is ThemeMode {
   return value === "system" || value === "dark" || value === "light";
 }
 
-export const VALID_COLOR_THEMES: readonly ColorThemeId[] = [
+export const VALID_COLOR_THEMES: readonly BuiltinColorThemeId[] = [
   "graphite",
   "mint",
   "sage",
@@ -59,18 +61,13 @@ export const VALID_COLOR_THEMES: readonly ColorThemeId[] = [
   "sakura",
 ];
 
+export function isBuiltinColorTheme(value: unknown): value is BuiltinColorThemeId {
+  return (VALID_COLOR_THEMES as readonly unknown[]).includes(value);
+}
+
+/** A skin counts as valid even while its plugin is off, so the choice survives. */
 export function isValidColorTheme(value: unknown): value is ColorThemeId {
-  return (
-    value === "graphite" ||
-    value === "mint" ||
-    value === "sage" ||
-    value === "paper" ||
-    value === "amber" ||
-    value === "nord" ||
-    value === "tokyo" ||
-    value === "catppuccin" ||
-    value === "sakura"
-  );
+  return isBuiltinColorTheme(value) || isSkinId(value);
 }
 
 export const BUILTIN_COLOR_THEMES: readonly BuiltinThemeDescriptor[] = [

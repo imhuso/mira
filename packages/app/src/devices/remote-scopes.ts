@@ -158,6 +158,9 @@ const OPERATE_ALLOWED_EXACT: ReadonlySet<string> = new Set([
   "status.get",
   "status.configure",
   "usage.overview",
+  // Skins are public artwork; the remote UI needs them to look the same.
+  "theme.list",
+  "theme.asset",
   "git.status",
   "git.diff",
   "git.log",

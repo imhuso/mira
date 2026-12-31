@@ -1583,6 +1583,141 @@ svg g.status-arc-spin {
   contain: layout style;
 }
 
+/* Skins. The background color always covers part of the image, so text stays readable. */
+/* Pushed pages of narrow layouts stay opaque against each other, so each paints the skin itself. */
+.skin-background,
+.skin-background .ui-nav-page {
+  --skin-image: var(--skin-dark);
+  --skin-cover: color-mix(in srgb, var(--bg) var(--skin-dim), transparent);
+  background-image: linear-gradient(var(--skin-cover), var(--skin-cover)), var(--skin-image);
+  background-position: center;
+  background-repeat: no-repeat, var(--skin-repeat);
+  background-size: 100% 100%, var(--skin-size);
+}
+
+aside.skin-background {
+  --skin-cover: color-mix(in srgb, var(--bg-sidebar) var(--skin-dim), transparent);
+}
+
+html.light .skin-background,
+html.light .skin-background .ui-nav-page {
+  --skin-image: var(--skin-light);
+}
+
+.skin-background .skin-through {
+  background-color: transparent;
+}
+
+@media (max-height: 700px) {
+  .skin-home-figure {
+    zoom: 0.5;
+  }
+}
+
+/* A soft contact shadow, so any skin's character stands on what is below it. */
+.skin-character::before {
+  content: "";
+  position: absolute;
+  inset-inline: 16%;
+  bottom: -3px;
+  height: 7px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgb(0 0 0 / 0.45), transparent);
+  pointer-events: none;
+}
+
+html.light .skin-character::before {
+  background: radial-gradient(closest-side, rgb(60 40 20 / 0.2), transparent);
+}
+
+.skin-motion {
+  position: relative;
+  transform-origin: 50% 100%;
+  transition: transform 120ms ease-out;
+}
+
+.skin-character:hover .skin-motion {
+  transform: translateY(-2px);
+}
+
+/* A change of strip cross-fades; the new one keeps its own frame animation. */
+.skin-figure.skin-figure-in {
+  transition: opacity 120ms linear;
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.skin-figure.skin-figure-out {
+  opacity: 0;
+  animation: skin-fade-out 120ms linear !important;
+}
+
+@keyframes skin-fade-out {
+  from {
+    opacity: 1;
+  }
+}
+
+.skin-motion[data-motion="squash"] {
+  animation: skin-squash 260ms ease-out;
+}
+
+.skin-motion[data-motion="hop"] {
+  animation: skin-hop 320ms ease-out;
+}
+
+.skin-motion[data-motion="cheer"] {
+  animation: skin-hop 320ms ease-out 2;
+}
+
+@keyframes skin-squash {
+  40% {
+    transform: scale(1.08, 0.9);
+  }
+  70% {
+    transform: scale(0.97, 1.03);
+  }
+}
+
+@keyframes skin-hop {
+  45% {
+    transform: translateY(-6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skin-motion,
+  .skin-character:hover .skin-motion {
+    animation: none !important;
+    transform: none;
+    transition: none;
+  }
+
+  .skin-figure-out {
+    display: none;
+  }
+
+  .skin-figure.skin-figure-in {
+    transition: none;
+  }
+}
+
+@keyframes skin-figure {
+  from {
+    background-position: 0% 0;
+  }
+  to {
+    background-position: 100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skin-figure {
+    animation: none !important;
+  }
+}
+
 .mira-thread-gutter {
   padding-inline: 16px;
 }

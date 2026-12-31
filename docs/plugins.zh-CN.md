@@ -131,9 +131,14 @@ bun build src/index.ts --target=bun --outfile dist/index.js
 | `secretary` | 启用秘书 |
 | `ui.page`、`ui.status`、`ui.composer.top`、`ui.content` | 声明式页面、状态项、会话上方横幅、聊天内容渲染 |
 | `composer.completion` | 输入框打字时的补全提示 |
+| `ui.skin` | [皮肤](#皮肤)：配色、背景和会动的形象 |
 | `deeplink.handler` | `mira://plugin/<id>/...` 链接 |
 
 类型定义在 `packages/*-api`。
+
+### 皮肤
+
+皮肤是可以带背景图和会动形象的配色主题，只有数据，不含 CSS 和脚本。插件向 `ui.skin` 贡献 `{ manifest, readAsset(path) }`；不写插件时，内置的**本地皮肤**插件会读取皮肤文件夹。格式、形象状态和分步做法见[皮肤制作说明](skins.zh-CN.md)。
 
 ### 应用服务
 

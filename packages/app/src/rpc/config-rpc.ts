@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ThinkingLevel } from "@mira/runtime-api";
-import type { CallerContext } from "@mira/ui-api";
+import type { CallerContext, SkinText } from "@mira/ui-api";
 import {
   KEYBINDING_ACTIONS,
   MEMORY_CONFIG_KEY_METADATA,
@@ -536,11 +536,11 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
       if (key === "colorTheme") {
         const normalized =
           typeof rawVal === "string" ? rawVal.trim().toLowerCase() : rawVal;
-        if (!isValidColorTheme(normalized)) {
+        if (!isValidColorTheme(normalized) || !ctx.skins.has(normalized)) {
           throw new AppError(
             "INVALID_CONFIG_VALUE",
             -32602,
-            `Invalid colorTheme "${String(rawVal)}": expected ${VALID_COLOR_THEMES.join(" | ")}`,
+            `Invalid colorTheme "${String(rawVal)}": expected ${VALID_COLOR_THEMES.join(" | ")} or an available skin`,
             { key, value: rawVal },
           );
         }
@@ -2568,7 +2568,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
     domain: "theme",
     action: "list",
     kind: "query",
-    description: "List built-in color themes and mark the active selection",
+    description: "List built-in color themes and available skins, and mark the active selection",
     inputSchema: { type: "object", properties: {} },
     outputSchema: { type: "array" },
     handler: () => {
@@ -2577,12 +2577,61 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
         ? cfg.colorTheme
         : "graphite";
       const mode = isValidThemeMode(cfg.theme) ? cfg.theme : "system";
-      return BUILTIN_COLOR_THEMES.map((item) => ({
+      const text = (value: SkinText | undefined) =>
+        typeof value === "object" ? (value.en ?? value.zh ?? "") : (value ?? "");
+      return [
+        ...BUILTIN_COLOR_THEMES,
+        ...ctx.skins.list().map(({ pluginId, manifest }) => ({
+          id: manifest.id,
+          name: text(manifest.name),
+          description: text(manifest.description),
+          pluginId,
+          skin: manifest,
+        })),
+      ].map((item) => ({
         ...item,
         active: item.id === activeId,
         status: item.id === activeId ? `active (${mode})` : "available",
       }));
     },
+  });
+
+  ctx.commands.register({
+    id: "theme.asset",
+    domain: "theme",
+    action: "asset",
+    kind: "query",
+    description: "Read an image that a skin refers to, as a data URL",
+    positionalArgs: ["id", "path"],
+    inputSchema: {
+      type: "object",
+      required: ["id", "path"],
+      properties: {
+        id: { type: "string", description: "Skin ID" },
+        path: { type: "string", description: "Image path from the skin manifest" },
+      },
+    },
+    outputSchema: {
+      type: "object",
+      required: ["dataUrl"],
+      properties: { dataUrl: { type: "string" } },
+    },
+    handler: (p) => ctx.skins.asset(requireString(p, "id"), requireString(p, "path")),
+  });
+
+  ctx.commands.register({
+    id: "skin.check",
+    domain: "skin",
+    action: "check",
+    kind: "query",
+    description: "Find problems in a skin, or in every skin: the field, the file and how to fix it",
+    positionalArgs: ["id"],
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string", description: "Skin ID; leave out to check all" } },
+    },
+    outputSchema: { type: "object", required: ["checked", "problems"] },
+    handler: (p) => ctx.skins.check(typeof p.id === "string" ? p.id : undefined),
   });
 
   ctx.commands.register({
@@ -2596,7 +2645,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
       type: "object",
       required: ["colorTheme", "mode"],
       properties: {
-        colorTheme: { type: "string", enum: VALID_COLOR_THEMES },
+        colorTheme: { type: "string" },
         mode: { type: "string", enum: VALID_THEME_MODES },
       },
     },
@@ -2616,15 +2665,14 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
     domain: "theme",
     action: "set",
     kind: "command",
-    description: "Set the built-in color theme preset and/or appearance mode",
+    description: "Set the color theme or skin and/or the appearance mode",
     positionalArgs: ["colorTheme"],
     inputSchema: {
       type: "object",
       properties: {
         colorTheme: {
           type: "string",
-          enum: VALID_COLOR_THEMES,
-          description: `Built-in color theme (${VALID_COLOR_THEMES.join(" | ")})`,
+          description: `Built-in color theme (${VALID_COLOR_THEMES.join(" | ")}) or skin ID`,
         },
         mode: {
           type: "string",
@@ -2638,7 +2686,7 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
       required: ["ok", "colorTheme", "mode"],
       properties: {
         ok: { type: "boolean" },
-        colorTheme: { type: "string", enum: VALID_COLOR_THEMES },
+        colorTheme: { type: "string" },
         mode: { type: "string", enum: VALID_THEME_MODES },
       },
     },
@@ -2654,11 +2702,14 @@ export function registerConfigRpcCommands(ctx: RpcContext): void {
           'Provide at least one of "colorTheme" or "--mode"',
         );
       }
-      if (rawColor !== undefined && !isValidColorTheme(rawColor)) {
+      if (
+        rawColor !== undefined &&
+        (!isValidColorTheme(rawColor) || !ctx.skins.has(rawColor))
+      ) {
         throw new AppError(
           "INVALID_CONFIG_VALUE",
           -32602,
-          `Invalid colorTheme "${String(p.colorTheme)}": expected ${VALID_COLOR_THEMES.join(" | ")}`,
+          `Invalid colorTheme "${String(p.colorTheme)}": expected ${VALID_COLOR_THEMES.join(" | ")} or an available skin`,
           { key: "colorTheme", value: p.colorTheme },
         );
       }

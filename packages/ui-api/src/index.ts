@@ -1,3 +1,5 @@
+import type { BuiltinColorThemeId } from "./skin.ts";
+
 export interface UiCommand<TPayload = unknown> {
   readonly name: string;
   readonly payload: TPayload;
@@ -359,19 +361,10 @@ export interface StatusItemContributor {
 
 export type ThemeMode = "system" | "dark" | "light";
 
-export type ColorThemeId =
-  | "graphite"
-  | "mint"
-  | "sage"
-  | "paper"
-  | "amber"
-  | "nord"
-  | "tokyo"
-  | "catppuccin"
-  | "sakura";
+export * from "./skin.ts";
 
 export interface BuiltinThemeDescriptor {
-  readonly id: ColorThemeId;
+  readonly id: BuiltinColorThemeId;
   readonly name: string;
   readonly description: string;
 }

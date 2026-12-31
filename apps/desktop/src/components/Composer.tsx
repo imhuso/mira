@@ -150,6 +150,10 @@ import {
 } from "./composer/ComposerTriggerMenu.tsx";
 import { QueuedPromptsBar } from "./composer/QueuedPromptsBar.tsx";
 import { RunningStatusBar } from "./composer/RunningStatusBar.tsx";
+import { ComposerFigure } from "./skin/SkinFigure.tsx";
+import { activityOf } from "../lib/skin-figure-state.ts";
+import { isAgentEffectivelyActive, useAgentHubStore } from "../store/agent-hub-store.ts";
+import { noteMessageSent } from "../store/skin-presence-store.ts";
 import { TeamModeSuggestionBar } from "./composer/TeamModeSuggestionBar.tsx";
 import { PlanSuggestionBar } from "./composer/PlanSuggestionBar.tsx";
 const PlanDock = lazy(() =>
@@ -411,6 +415,29 @@ export const Composer = memo(function Composer() {
     }
     return false;
   });
+  const lastTurnFailed = useSessionStore((s) => {
+    const msgs = s.activeSessionId ? s.messagesBySession[s.activeSessionId] : undefined;
+    const last = msgs?.[msgs.length - 1];
+    return last?.role === "assistant" && last.status === "error";
+  });
+  const completedAnswerId = useSessionStore((s) => {
+    const msgs = s.activeSessionId ? s.messagesBySession[s.activeSessionId] : undefined;
+    const last = msgs?.[msgs.length - 1];
+    return last?.role === "assistant" && last.status === "done" ? last.id : undefined;
+  });
+  const isWaitingAgents = useSessionStore((s) =>
+    s.activeSessionId
+      ? s.sessionsById[s.activeSessionId]?.activity?.state === "waiting_agents"
+      : false,
+  );
+  const hasActiveTeammates = useAgentHubStore((s) =>
+    activeSessionId
+      ? (s.agentsByParent[activeSessionId]?.some(isAgentEffectivelyActive) ?? false)
+      : false,
+  );
+  const turnActivity = useSessionStore((s) =>
+    activityOf(s.activeSessionId ? s.messagesBySession[s.activeSessionId] : undefined),
+  );
   const activePendingApproval = useSessionStore((s) => {
     const activeId = s.activeSessionId;
     if (!activeId) return undefined;
@@ -1645,6 +1672,7 @@ export const Composer = memo(function Composer() {
     const refsToSend = referencedSessions;
     const quotesToSend = quotes;
     clearComposer();
+    noteMessageSent();
 
     const dispatchPrompt = async () => {
       // E11 / E15 / E9 prefix & slash shortcuts
@@ -2673,6 +2701,17 @@ export const Composer = memo(function Composer() {
             />
           </Suspense>
         )}
+
+        <ComposerFigure
+          key={activeSessionId ?? "new"}
+          compact={compactTray}
+          home={isEmpty}
+          activity={isRunning || isWaitingAgents || hasActiveTeammates ? turnActivity : undefined}
+          waiting={hasActivePendingApproval}
+          failed={lastTurnFailed}
+          answerId={completedAnswerId}
+          draft={text}
+        />
 
         {/* Stable wrapper so <textarea> never remounts when isEmpty flips true -> false. */}
         <div

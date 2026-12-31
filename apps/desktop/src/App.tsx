@@ -32,6 +32,9 @@ import { useTranslation } from "react-i18next";
 import { OtherDecisionsBar } from "./components/decision/PendingDecisions.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { EmptyHome } from "./components/EmptyHome.tsx";
+import { useSkinBackground } from "./components/skin/use-skin-background.ts";
+import { useSkinStore } from "./store/skin-store.ts";
+import { cn } from "./lib/cn.ts";
 import { useDelayedLoading } from "./lib/use-ui-motion.ts";
 import { HoldToQuitOverlay } from "./components/HoldToQuitOverlay.tsx";
 import { UpdateIndicator } from "./components/sidebar/UpdateIndicator.tsx";
@@ -700,6 +703,8 @@ export function App() {
   const closePluginPage = usePluginAppsStore((s) => s.closePage);
   const fetchPluginPages = usePluginAppsStore((s) => s.fetchPages);
   const fetchContentRules = useContentRenderStore((s) => s.fetchDescriptors);
+  const fetchSkins = useSkinStore((s) => s.fetchSkins);
+  const windowBackground = useSkinBackground("window.background");
   const fetchToolMetadata = useToolMetadataStore((s) => s.fetchTools);
   const requestedItemTarget = usePluginAppsStore((s) => s.requestedItemTarget);
   const requestOpenItem = usePluginAppsStore((s) => s.requestOpenItem);
@@ -773,6 +778,7 @@ export function App() {
       void fetchPluginPages();
       void refreshBrowserTabs().catch(() => {});
       void fetchContentRules();
+      void fetchSkins();
       void fetchToolMetadata();
       void fetchShortcuts();
       void useOpenInStore.getState().refresh(false);
@@ -791,6 +797,7 @@ export function App() {
     connectionState,
     fetchPluginPages,
     fetchContentRules,
+    fetchSkins,
     fetchToolMetadata,
     fetchShortcuts,
     refreshAgentHub,
@@ -1937,7 +1944,13 @@ export function App() {
 
   return (
     <TooltipProvider delayDuration={400}>
-      <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
+      <div
+        style={windowBackground}
+        className={cn(
+          "flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg)] text-[var(--fg)]",
+          windowBackground && "skin-background",
+        )}
+      >
         <div
           inert={settingsOpen || undefined}
           className={
