@@ -1084,12 +1084,27 @@ function resolveTaskItemRole(
   return topLevelRole ?? "task";
 }
 
-function extractTaskRoles(args: Readonly<Record<string, unknown>>): string[] {
-  const topLevelRole = resolveTopLevelTaskRole(args);
-  if (Array.isArray(args.tasks)) {
-    return args.tasks.map((t) => resolveTaskItemRole(t, topLevelRole));
+function resolveTopLevelReadOnly(args: Readonly<Record<string, unknown>>): boolean {
+  return args.readOnly === true;
+}
+
+function isTaskItemReadOnly(item: unknown, topLevelReadOnly: boolean): boolean {
+  if (item && typeof item === "object" && !Array.isArray(item)) {
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.readOnly === "boolean") return rec.readOnly;
   }
-  return [topLevelRole ?? "task"];
+  return topLevelReadOnly;
+}
+
+function isTaskItemExempt(
+  item: unknown,
+  topLevelRole: string | undefined,
+  topLevelReadOnly: boolean,
+): boolean {
+  return (
+    EXEMPT_SUBAGENT_ROLES.has(resolveTaskItemRole(item, topLevelRole)) ||
+    isTaskItemReadOnly(item, topLevelReadOnly)
+  );
 }
 
 function filterNonExemptTaskPayload(
@@ -1097,8 +1112,9 @@ function filterNonExemptTaskPayload(
 ): Readonly<Record<string, unknown>> {
   if (!Array.isArray(args.tasks)) return args;
   const topLevelRole = resolveTopLevelTaskRole(args);
+  const topLevelReadOnly = resolveTopLevelReadOnly(args);
   const nonExemptTasks = args.tasks.filter(
-    (item) => !EXEMPT_SUBAGENT_ROLES.has(resolveTaskItemRole(item, topLevelRole)),
+    (item) => !isTaskItemExempt(item, topLevelRole, topLevelReadOnly),
   );
   return {
     ...args,
@@ -1134,6 +1150,7 @@ async function checkIssuesConcurrently(
   state: ClaimGuardRunState,
   checkOne: (issueNumber: number) => Promise<HookVerdict>,
   concurrency: number = GITHUB_CLAIM_GUARD_CONCURRENCY,
+  combineUnclaimed?: (issueNumbers: readonly number[]) => HookVerdict,
 ): Promise<HookVerdict> {
   const sortedIssues = [...new Set(issueNumbers)].sort((a, b) => a - b);
   if (sortedIssues.length === 0) return { allow: true };
@@ -1145,6 +1162,7 @@ async function checkIssuesConcurrently(
   const total = sortedIssues.length;
   const workerCount = Math.max(1, Math.min(concurrency, total));
   const results = new Array<HookVerdict | undefined>(total);
+  const unclaimedIssues: number[] = [];
   let nextToDispatch = 0;
   let nextToCommit = 0;
   let firstBlockingIdx = total;
@@ -1168,14 +1186,23 @@ async function checkIssuesConcurrently(
 
     const tryCommit = () => {
       while (nextToCommit < total && results[nextToCommit] !== undefined) {
-        const committed = results[nextToCommit]!;
+        const idx = nextToCommit;
+        const committed = results[idx]!;
         nextToCommit += 1;
         if (!committed.allow) {
+          if (combineUnclaimed && committed.ruleId === "claim-guard.unclaimed") {
+            unclaimedIssues.push(sortedIssues[idx]!);
+            continue;
+          }
           finish(committed);
           return;
         }
       }
       if (nextToCommit >= total) {
+        if (combineUnclaimed && unclaimedIssues.length > 0) {
+          finish(combineUnclaimed(unclaimedIssues));
+          return;
+        }
         finish({ allow: true });
       }
     };
@@ -1196,7 +1223,10 @@ async function checkIssuesConcurrently(
         if (settled || state.timedOut) return;
         if (verdict.allow) {
           state.pendingIssues.delete(issueNumber);
-        } else if (idx < firstBlockingIdx) {
+        } else if (
+          !(combineUnclaimed && verdict.ruleId === "claim-guard.unclaimed") &&
+          idx < firstBlockingIdx
+        ) {
           firstBlockingIdx = idx;
         }
         results[idx] = verdict;
@@ -1476,8 +1506,14 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
       }
 
       if (isSubagentDispatch && input.args) {
-        const roles = extractTaskRoles(input.args);
-        if (roles.every((r) => EXEMPT_SUBAGENT_ROLES.has(r))) {
+        const topLevelRole = resolveTopLevelTaskRole(input.args);
+        const topLevelReadOnly = resolveTopLevelReadOnly(input.args);
+        const allExempt = Array.isArray(input.args.tasks)
+          ? input.args.tasks.every((item) =>
+              isTaskItemExempt(item, topLevelRole, topLevelReadOnly),
+            )
+          : EXEMPT_SUBAGENT_ROLES.has(topLevelRole ?? "task") || topLevelReadOnly;
+        if (allExempt) {
           return { allow: true };
         }
       }
@@ -1518,86 +1554,105 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
             ? policy.claimBudgetMinutes * 60_000
             : undefined;
 
-        return checkIssuesConcurrently(issues, state, async (issueNumber) => {
-          const lookup: ClaimLookupResult = deps.getClaim
-            ? await deps.getClaim(
-                repo,
-                issueNumber,
-                policy,
-                undefined,
-                deps.getSessionCwd(rootSessionId),
-              )
-            : await deps.engine.getClaim(repo, issueNumber, policy);
-          if (state.timedOut) return { allow: false };
-          if (!lookup.ok) {
-            if (lookup.error && /(?:未找到\s*Issue\b|Issue\s*#?\d*\s*not found)/i.test(lookup.error)) {
-              const issueState = await deps.engine.getIssueState(repo, issueNumber);
-              if (issueState.ok && issueState.isPullRequest) {
-                return { allow: true };
+        return checkIssuesConcurrently(
+          issues,
+          state,
+          async (issueNumber) => {
+            const lookup: ClaimLookupResult = deps.getClaim
+              ? await deps.getClaim(
+                  repo,
+                  issueNumber,
+                  policy,
+                  undefined,
+                  deps.getSessionCwd(rootSessionId),
+                )
+              : await deps.engine.getClaim(repo, issueNumber, policy);
+            if (state.timedOut) return { allow: false };
+            if (!lookup.ok) {
+              if (lookup.error && /(?:未找到\s*Issue\b|Issue\s*#?\d*\s*not found)/i.test(lookup.error)) {
+                const issueState = await deps.engine.getIssueState(repo, issueNumber);
+                if (issueState.ok && issueState.isPullRequest) {
+                  return { allow: true };
+                }
               }
-            }
-            return {
-              allow: false,
-              ruleId: "claim-guard.lookup-failed",
-              reason: t("guard.lookupFailed", {
-                number: issueNumber,
-                error: lookup.error ?? t("common.unknownError"),
-              }),
-            };
-          }
-          if (!lookup.claim) {
-            const issueState = await deps.engine.getIssueState(repo, issueNumber);
-            if (
-              issueState.ok &&
-              (issueState.state === "closed" || issueState.isPullRequest)
-            ) {
-              return { allow: true };
-            }
-            return {
-              allow: false,
-              ruleId: "claim-guard.unclaimed",
-              reason: t("guard.unclaimed", {
-                number: issueNumber,
-                tool: claimToolName,
-              }),
-            };
-          }
-          if (lookup.claim.sessionId !== rootSessionId) {
-            // A closed issue is history, not concurrent work: referencing it
-            // (e.g. as a prior fix) must not require owning its stale lock.
-            const issueState = await deps.engine.getIssueState(repo, issueNumber);
-            if (issueState.ok && issueState.state === "closed") {
-              return { allow: true };
-            }
-            return {
-              allow: false,
-              ruleId: "claim-guard.foreign-owner",
-              reason: t("guard.foreignOwner", {
-                number: issueNumber,
-                holder: lookup.claim.holderLabel,
-                sessionId: lookup.claim.sessionId,
-                currentSessionId: rootSessionId,
-              }),
-            };
-          }
-
-          if (budgetMs !== undefined && !hasBudgetOverride) {
-            const sinceMs = Date.parse(lookup.claim.since);
-            if (Number.isFinite(sinceMs) && Date.now() - sinceMs >= budgetMs) {
               return {
                 allow: false,
-                ruleId: "claim-guard.budget-exceeded",
-                reason: t("guard.budgetExceeded", {
+                ruleId: "claim-guard.lookup-failed",
+                reason: t("guard.lookupFailed", {
                   number: issueNumber,
-                  duration: formatHoldDuration(lookup.claim.since, Date.now(), t),
-                  budgetMinutes: policy.claimBudgetMinutes,
+                  error: lookup.error ?? t("common.unknownError"),
                 }),
               };
             }
-          }
+            if (!lookup.claim) {
+              const issueState = await deps.engine.getIssueState(repo, issueNumber);
+              if (
+                issueState.ok &&
+                (issueState.state === "closed" || issueState.isPullRequest)
+              ) {
+                return { allow: true };
+              }
+              return {
+                allow: false,
+                ruleId: "claim-guard.unclaimed",
+                reason: t("guard.unclaimed", {
+                  number: issueNumber,
+                  tool: claimToolName,
+                }),
+              };
+            }
+            if (lookup.claim.sessionId !== rootSessionId) {
+              // A closed issue is history, not concurrent work: referencing it
+              // (e.g. as a prior fix) must not require owning its stale lock.
+              const issueState = await deps.engine.getIssueState(repo, issueNumber);
+              if (issueState.ok && issueState.state === "closed") {
+                return { allow: true };
+              }
+              return {
+                allow: false,
+                ruleId: "claim-guard.foreign-owner",
+                reason: t("guard.foreignOwner", {
+                  number: issueNumber,
+                  holder: lookup.claim.holderLabel,
+                  sessionId: lookup.claim.sessionId,
+                  currentSessionId: rootSessionId,
+                }),
+              };
+            }
 
-          return { allow: true };
-        });
+            if (budgetMs !== undefined && !hasBudgetOverride) {
+              const sinceMs = Date.parse(lookup.claim.since);
+              if (Number.isFinite(sinceMs) && Date.now() - sinceMs >= budgetMs) {
+                return {
+                  allow: false,
+                  ruleId: "claim-guard.budget-exceeded",
+                  reason: t("guard.budgetExceeded", {
+                    number: issueNumber,
+                    duration: formatHoldDuration(lookup.claim.since, Date.now(), t),
+                    budgetMinutes: policy.claimBudgetMinutes,
+                  }),
+                };
+              }
+            }
+
+            return { allow: true };
+          },
+          GITHUB_CLAIM_GUARD_CONCURRENCY,
+          (unclaimed) => ({
+            allow: false,
+            ruleId: "claim-guard.unclaimed",
+            reason:
+              unclaimed.length === 1
+                ? t("guard.unclaimed", {
+                    number: unclaimed[0]!,
+                    tool: claimToolName,
+                  })
+                : t("guard.unclaimedMany", {
+                    issues: unclaimed.map((n) => `#${n}`).join(t("common.listSeparator")),
+                    tool: claimToolName,
+                  }),
+          }),
+        );
       }
 
       // 2. Pull Request create/merge claim verification
@@ -1735,6 +1790,21 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
             }
             return { allow: true };
           },
+          GITHUB_CLAIM_GUARD_CONCURRENCY,
+          (unclaimed) => ({
+            allow: false,
+            ruleId: "claim-guard.unclaimed",
+            reason:
+              unclaimed.length === 1
+                ? t("guard.pr.unclaimed", {
+                    number: unclaimed[0]!,
+                    tool: claimToolName,
+                  })
+                : t("guard.pr.unclaimedMany", {
+                    issues: unclaimed.map((n) => `#${n}`).join(t("common.listSeparator")),
+                    tool: claimToolName,
+                  }),
+          }),
         );
       }
 
