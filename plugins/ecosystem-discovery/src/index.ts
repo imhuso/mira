@@ -64,6 +64,16 @@ export interface EcosystemDiscoveryPluginOptions {
   readonly homeDir?: string;
 }
 
+function resolveRuntimeSourceLabel(
+  runtime: AgentRuntime,
+  builtinLabel: string,
+): string {
+  if (runtime.isBuiltin) {
+    return builtinLabel;
+  }
+  return runtime.displayName ?? runtime.id;
+}
+
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/;
 const VALID_MCP_NAME_RE = /^[A-Za-z0-9._-]+$/;
 
@@ -729,7 +739,10 @@ export function createEcosystemDiscoveryPlugin(
             if (typeof runtime?.listBuiltinSkills === "function") {
               try {
                 const runtimeSkills = await runtime.listBuiltinSkills(cwd);
-                const label = runtime.id === "pi" ? ctx.t("builtinRuntime") : runtime.id;
+                const label = resolveRuntimeSourceLabel(
+                  runtime,
+                  ctx.t("builtinRuntime"),
+                );
                 for (const rs of runtimeSkills) {
                   byName.set(rs.name, {
                     name: rs.name,
@@ -816,7 +829,10 @@ export function createEcosystemDiscoveryPlugin(
             if (typeof runtime?.listBuiltinMcpServers === "function") {
               try {
                 const runtimeServers = runtime.listBuiltinMcpServers(cwd);
-                const label = runtime.id === "pi" ? ctx.t("builtinRuntime") : runtime.id;
+                const label = resolveRuntimeSourceLabel(
+                  runtime,
+                  ctx.t("builtinRuntime"),
+                );
                 for (const srv of runtimeServers) {
                   const cleanName = sanitizeMcpServerName(srv.name);
                   if (!cleanName) continue;

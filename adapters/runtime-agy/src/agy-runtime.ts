@@ -2063,6 +2063,8 @@ const DEFAULT_AGY_CLIENT_IDLE_TIMEOUT_MS = 3 * 60_000;
 
 export class AgyRuntime implements AgentRuntime {
   readonly id = AGY_RUNTIME_ID;
+  readonly isBuiltin = false;
+  readonly displayName = "Antigravity";
   private readonly commandRunner: AgyCommandRunner;
   private readonly loginRunner: AgyLoginRunner;
   private readonly platformKey: RuntimePlatformKey;

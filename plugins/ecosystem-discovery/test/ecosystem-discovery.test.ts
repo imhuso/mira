@@ -421,4 +421,138 @@ describe("@mira/plugin-ecosystem-discovery", () => {
 
     await kernel.dispose();
   });
+
+  it("localizes built-in runtime sourceLabel via AgentRuntime.isBuiltin and falls back to displayName/id", async () => {
+    const fakeHome = makeTempDir("compat-rt-label-home-");
+    const repoDir = makeTempDir("compat-rt-label-repo-");
+    fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+
+    let currentLang: "zh-CN" | "en" = "en";
+    const makeRuntime = (overrides: Partial<AgentRuntime>): AgentRuntime => ({
+      id: "custom-rt",
+      capabilities: () => ({
+        subagents: false,
+        sessionResume: false,
+        thinkingStream: false,
+        approvalCallback: false,
+        mcp: true,
+        modelSwitching: false,
+        modelProviders: false,
+        costTracking: false,
+        rewind: "none",
+        steer: false,
+        listModels: false,
+        modelSwitchInTurn: false,
+        permissionModes: ["default"],
+      }),
+      supportedApis: () => [],
+      listModels: async () => [],
+      createSession: async () => {
+        throw new Error("not needed");
+      },
+      resumeSession: async () => {
+        throw new Error("not needed");
+      },
+      listBuiltinSkills: async () => [
+        {
+          name: "rt-skill",
+          description: "Runtime skill",
+          filePath: "/tmp/rt/SKILL.md",
+          baseDir: "/tmp/rt",
+        },
+      ],
+      listBuiltinMcpServers: () => [
+        {
+          name: "rt-mcp",
+          transport: "stdio",
+          command: "echo",
+        },
+      ],
+      ...overrides,
+    });
+
+    const kernel = createKernel({ language: () => currentLang });
+    kernel.services.register(
+      "runtime",
+      makeRuntime({ id: "custom-builtin", isBuiltin: true, displayName: "Custom" }),
+    );
+    kernel.register(createEcosystemDiscoveryPlugin({ homeDir: fakeHome }));
+    await kernel.reconcile();
+
+    const skillProvider = kernel.contributions.getAll<SkillSourceProvider>(
+      SKILL_SOURCE_EXTENSION_POINT,
+    )[0]!;
+    const mcpProvider = kernel.contributions.getAll<McpSourceProvider>(
+      MCP_SOURCE_EXTENSION_POINT,
+    )[0]!;
+
+    // Built-in runtime uses the plugin locale label in English
+    expect((await skillProvider.listSkills(repoDir))[0]?.sourceLabel).toBe(
+      "Built-in runtime",
+    );
+    expect(mcpProvider.listMcpServers(repoDir)[0]?.sourceLabel).toBe(
+      "Built-in runtime",
+    );
+
+    // Switches to Chinese when kernel language changes
+    currentLang = "zh-CN";
+    expect((await skillProvider.listSkills(repoDir))[0]?.sourceLabel).toBe(
+      "内置运行时",
+    );
+    expect(mcpProvider.listMcpServers(repoDir)[0]?.sourceLabel).toBe(
+      "内置运行时",
+    );
+
+    await kernel.dispose();
+
+    // Non-builtin runtime uses displayName
+    const kernel2 = createKernel({ language: () => currentLang });
+    kernel2.services.register(
+      "runtime",
+      makeRuntime({ id: "agy", isBuiltin: false, displayName: "Antigravity" }),
+    );
+    kernel2.register(createEcosystemDiscoveryPlugin({ homeDir: fakeHome }));
+    await kernel2.reconcile();
+
+    const skillProvider2 = kernel2.contributions.getAll<SkillSourceProvider>(
+      SKILL_SOURCE_EXTENSION_POINT,
+    )[0]!;
+    const mcpProvider2 = kernel2.contributions.getAll<McpSourceProvider>(
+      MCP_SOURCE_EXTENSION_POINT,
+    )[0]!;
+
+    expect((await skillProvider2.listSkills(repoDir))[0]?.sourceLabel).toBe(
+      "Antigravity",
+    );
+    expect(mcpProvider2.listMcpServers(repoDir)[0]?.sourceLabel).toBe(
+      "Antigravity",
+    );
+
+    await kernel2.dispose();
+
+    // Non-builtin runtime without displayName falls back to id
+    const kernel3 = createKernel({ language: () => currentLang });
+    kernel3.services.register(
+      "runtime",
+      makeRuntime({ id: "fallback-rt", isBuiltin: false }),
+    );
+    kernel3.register(createEcosystemDiscoveryPlugin({ homeDir: fakeHome }));
+    await kernel3.reconcile();
+
+    const skillProvider3 = kernel3.contributions.getAll<SkillSourceProvider>(
+      SKILL_SOURCE_EXTENSION_POINT,
+    )[0]!;
+    const mcpProvider3 = kernel3.contributions.getAll<McpSourceProvider>(
+      MCP_SOURCE_EXTENSION_POINT,
+    )[0]!;
+
+    expect((await skillProvider3.listSkills(repoDir))[0]?.sourceLabel).toBe(
+      "fallback-rt",
+    );
+    expect(mcpProvider3.listMcpServers(repoDir)[0]?.sourceLabel).toBe(
+      "fallback-rt",
+    );
+
+    await kernel3.dispose();
+  });
 });
