@@ -240,6 +240,8 @@ const SILENCE_WATCH_MAX_FINGERPRINTS = 64;
 
 /** Re-check interval while a subagent prompt waits for its child session's active turn. */
 const CHILD_IDLE_POLL_MS = 250;
+/** How often a session's unmerged subagent changes are checked against merged PRs. */
+const MERGED_ISOLATION_CHECK_INTERVAL_MS = 5 * 60_000;
 /** Delay before the inbox re-checks a child session once its subagent turn has settled. */
 const INBOX_RESUME_DELAY_MS = 20;
 
@@ -791,6 +793,8 @@ export class AgentService {
     }
   >();
   private readonly remindedWaiters = new Set<string>();
+  private readonly mergedIsolationCheckedAt = new Map<string, number>();
+  private readonly mergedIsolationChecks = new Set<string>();
   private readonly deliveringFailureToParent = new Set<string>();
   private readonly deferredAuthorDeliveries = new Map<
     string,
@@ -1731,6 +1735,10 @@ export class AgentService {
     }
     memo?.set(parentSessionId, hidden);
     return hidden;
+  }
+
+  private hasUnmergedChanges(rec: AgentRecord): boolean {
+    return isAgentIsolationInfo(rec.isolation) && rec.isolation.status === "patch_ready";
   }
 
   private hasPendingIsolationReview(rec: AgentRecord): boolean {
@@ -9371,7 +9379,8 @@ export class AgentService {
         rec.status === "running" ||
         rec.status === "waiting_approval" ||
         rec.status === "idle" ||
-        rec.status === "failed"
+        rec.status === "failed" ||
+        this.hasUnmergedChanges(rec)
       ) {
         hasActionableAgent = true;
         break;
@@ -9389,6 +9398,7 @@ export class AgentService {
       await this.reconcileOrphanedActiveAgents();
       await this.promoteQueuedAgents();
       this.emitQueueUpdatesIfChanged();
+      this.checkMergedIsolations(now);
       for (const rootId of [...this.pendingSilenceChecks]) {
         await this.checkSilenceWatch(rootId);
       }
@@ -10683,6 +10693,9 @@ export class AgentService {
         void this.reconcileExternallyAppliedIsolations(payload.sessionId).catch(
           () => {},
         );
+        void this.reconcileMergedIsolations(
+          this.resolveRootSessionId(payload.sessionId),
+        ).catch(() => {});
       }
       if (
         payload.event.type === "turn.end" &&
@@ -11211,6 +11224,7 @@ export class AgentService {
       });
       return;
     }
+    await this.recordRemovedHead(git, rec.id, rec.isolation);
     const patchPath = await snapshotWorktreeBeforeRemoval({
       record: rec,
       ...(this.configStore ? { configStore: this.configStore } : {}),
@@ -11227,6 +11241,33 @@ export class AgentService {
         },
       });
     }
+  }
+
+  /** Keeps the HEAD of a clean worktree about to be removed; its PR may be merged later. */
+  private async recordRemovedHead(
+    git: GitService,
+    agentId: string,
+    isolation: AgentIsolationInfo,
+  ): Promise<void> {
+    if (isolation.status !== "patch_ready") return;
+    const { exists, gitError, dirty, untracked, headSha, branch } = await git.worktreeInspect(
+      isolation.worktreePath,
+    );
+    const latest = this.cache.get(agentId);
+    if (
+      !exists ||
+      gitError ||
+      dirty ||
+      untracked ||
+      !headSha ||
+      headSha === (isolation.diffBaseCommit ?? isolation.baseCommit) ||
+      !latest ||
+      !this.hasUnmergedChanges(latest)
+    ) {
+      return;
+    }
+    const removedHead = { sha: headSha, ...(branch ? { branch } : {}) };
+    await this.persist({ ...latest, isolation: { ...latest.isolation, removedHead } }, true);
   }
 
   /** Other non-terminal agents whose working directory is inside `worktreePath`. */
@@ -11373,17 +11414,83 @@ export class AgentService {
       ) {
         continue;
       }
-      const nextIsolation = {
-        ...latest.isolation,
-        status: "applied" as const,
-      };
-      await this.persist(
-        {
-          ...latest,
-          isolation: nextIsolation as unknown as Readonly<Record<string, unknown>>,
-        },
-        true,
+      await this.markIsolationApplied(latest, latest.isolation);
+    }
+  }
+
+  private async markIsolationApplied(
+    rec: AgentRecord,
+    isolation: AgentIsolationInfo,
+  ): Promise<void> {
+    const applied = { ...isolation, status: "applied" as const };
+    await this.persist(
+      { ...rec, isolation: applied as unknown as Readonly<Record<string, unknown>> },
+      true,
+    );
+  }
+
+  /** Starts due merge checks: a PR can also be merged while its session is idle. */
+  private checkMergedIsolations(now: number): void {
+    const roots = new Set<string>();
+    for (const rec of this.cache.values()) {
+      if (this.hasUnmergedChanges(rec)) {
+        roots.add(this.resolveRootSessionId(rec.parentSessionId));
+      }
+    }
+    for (const rootId of this.mergedIsolationCheckedAt.keys()) {
+      if (!roots.has(rootId)) this.mergedIsolationCheckedAt.delete(rootId);
+    }
+    for (const rootId of roots) {
+      const checkedAt = this.mergedIsolationCheckedAt.get(rootId);
+      if (checkedAt !== undefined && now - checkedAt < MERGED_ISOLATION_CHECK_INTERVAL_MS) continue;
+      void this.reconcileMergedIsolations(rootId, now).catch(() => {});
+    }
+  }
+
+  /**
+   * Settles isolated changes that were delivered through their own merged PR instead of
+   * `agents.isolation apply`. Uses the network, so it must not run on every session update.
+   */
+  private async reconcileMergedIsolations(rootId: string, now = Date.now()): Promise<void> {
+    if (this.shuttingDown || this.mergedIsolationChecks.has(rootId)) return;
+    const root = this.sessions.getSession(rootId);
+    if (!root || root.archived) return;
+    const candidates = this.collectDescendantAgents(rootId).flatMap((rec) =>
+      isAgentIsolationInfo(rec.isolation) &&
+      this.hasUnmergedChanges(rec) &&
+      !ACTIVE_AGENT_STATUSES.has(rec.status)
+        ? [{ id: rec.id, isolation: rec.isolation }]
+        : [],
+    );
+    if (candidates.length === 0) return;
+    this.mergedIsolationChecks.add(rootId);
+    this.mergedIsolationCheckedAt.set(rootId, now);
+    try {
+      const merged = await this.sessions.findMergedWorktrees(
+        candidates.map(({ isolation }) => ({
+          repoRoot: isolation.repoRoot,
+          worktreePath: isolation.worktreePath,
+          baseCommit: isolation.diffBaseCommit ?? isolation.baseCommit,
+          ...(isolation.removedHead ? { removedHead: isolation.removedHead } : {}),
+        })),
       );
+      for (const [i, { id, isolation }] of candidates.entries()) {
+        const latest = this.cache.get(id);
+        if (
+          !merged[i] ||
+          this.shuttingDown ||
+          !latest ||
+          // The agent was resumed, or its changes were applied or discarded meanwhile.
+          latest.isolation !== (isolation as unknown) ||
+          ACTIVE_AGENT_STATUSES.has(latest.status) ||
+          this.isolationLocks.has(id)
+        ) {
+          continue;
+        }
+        await this.markIsolationApplied(latest, isolation);
+      }
+    } finally {
+      this.mergedIsolationChecks.delete(rootId);
     }
   }
 
