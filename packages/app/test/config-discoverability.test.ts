@@ -184,14 +184,14 @@ describe("config discoverability", () => {
     const setRigor = (value: string) =>
       router.dispatch("config.set", { key: "team.rigor.default", value, cwd: projectDir });
 
-    expect(await rigorSummary()).toContain("standard: requires qa gate verdict");
-    expect(await rigorSummary()).toContain("team.rigor.strict");
-
-    await setRigor("self");
     expect(await rigorSummary()).toContain("self: no mandatory verdict by default");
 
+    await setRigor("standard");
+    expect(await rigorSummary()).toContain("standard: requires a qa gate verdict");
+    expect(await rigorSummary()).toContain("team.rigor.strict");
+
     await setRigor("strict");
-    expect(await rigorSummary()).toContain("strict: requires qa gate and cross-vendor review verdict");
+    expect(await rigorSummary()).toContain("strict: requires a cross-vendor review verdict");
   });
 
   it("memory.config.set with --cwd and no scope changes only this project", async () => {

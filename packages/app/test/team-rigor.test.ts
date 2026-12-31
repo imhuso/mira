@@ -27,8 +27,11 @@ describe("team-rigor", () => {
     expect(computeRigor({ files: [] }).level).toBe("self");
     expect(computeRigor({ files: ["README.md", "docs/guide.md"] }).level).toBe("self");
 
-    // Ordinary code -> standard
-    expect(computeRigor({ files: ["packages/app/src/foo.ts"] }).level).toBe("standard");
+    // Ordinary code -> self by default, standard when configured
+    expect(computeRigor({ files: ["packages/app/src/foo.ts"] }).level).toBe("self");
+    expect(
+      computeRigor({ files: ["packages/app/src/foo.ts"], config: { default: "standard" } }).level,
+    ).toBe("standard");
 
     // Strict path match -> strict
     const authRes = computeRigor({
@@ -162,6 +165,41 @@ describe("team-rigor", () => {
 
     const none = evaluateMergeReadiness({ ...base, verdicts: [] });
     expect(none.missing.find((m) => m.kind === "gate")!.reason).toContain("缺少门禁结论");
+  });
+
+  it("lets a review verdict cover the gate only when no qa role is defined", () => {
+    const headSha = "0123456789abcdef0123456789abcdef01234567";
+    const review = {
+      agentId: "a1",
+      agentName: "rev-1",
+      role: "reviewer",
+      verdict: {
+        outcome: "pass" as const,
+        kind: "review" as const,
+        commit: headSha,
+        findings: [],
+        role: "reviewer",
+        vendor: "openai",
+        at: 1,
+      },
+    };
+    const base = {
+      headSha,
+      files: ["src/foo.ts"],
+      availableGateRoles: [],
+      availableReviewRoles: ["reviewer"],
+    };
+    for (const level of ["standard", "strict"] as const) {
+      const config = { default: level };
+      const noQa = { ...base, config, gateRoleDefined: false };
+      expect(evaluateMergeReadiness({ ...noQa, verdicts: [review] }).ok).toBe(true);
+      const missing = evaluateMergeReadiness({ ...noQa, verdicts: [] });
+      expect(missing.missing).toHaveLength(1);
+      expect(missing.missing[0]!.command).toContain("派发 reviewer");
+      // A qa role that exists but is disabled still blocks.
+      const disabled = evaluateMergeReadiness({ ...base, config, gateRoleDefined: true, verdicts: [review] });
+      expect(disabled.missing.map((m) => m.kind)).toEqual(["gate"]);
+    }
   });
 
   it("blocks merge when required verdicts are missing and passes when verdicts match current commit", () => {
@@ -385,7 +423,7 @@ describe("team-rigor", () => {
         files: [
           "module-catalog/src/main/java/com/acme/catalog/ProductService.java",
         ],
-        config,
+        config: { ...config, default: "standard" },
       }).level,
     ).toBe("standard");
     expect(

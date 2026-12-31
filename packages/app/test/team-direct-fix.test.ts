@@ -13,6 +13,7 @@ import type {
   UserInput,
 } from "@mira/runtime-api";
 import { afterEach, describe, expect, it } from "vitest";
+import { addQaRole } from "./qa-role.ts";
 import { AgentService } from "../src/agent-service.ts";
 import { CoreCommandRegistry } from "../src/command-registry.ts";
 import {
@@ -305,6 +306,7 @@ function setupTeamHarness(options?: {
     kernel.services.register("inbox", inbox, "core");
   }
 
+  addQaRole(kernel);
   const roles = new RoleRegistry(kernel, { configStore, homeDir });
   if (!kernel.services.has("roles")) {
     kernel.services.register("roles", roles, "core");
@@ -389,19 +391,17 @@ async function waitForCondition(
 }
 
 describe("Team Mode v2.1 Direct-Fix Loop, agent.cc, and role capabilities", () => {
-  it("declares reviewsPeers on builtin reviewer, security-reviewer, and qa", async () => {
+  it("lets built-in reviewers and any user-defined qa role review peers", async () => {
     const h = setupTeamHarness();
     try {
       const discovered = await h.roles.discoverRoles(h.repoDir);
       const reviewer = discovered.find((r) => r.name === "reviewer");
       const secReviewer = discovered.find((r) => r.name === "security-reviewer");
-      const qa = discovered.find((r) => r.name === "qa");
       const task = discovered.find((r) => r.name === "task");
       const scout = discovered.find((r) => r.name === "scout");
 
       expect(reviewer?.reviewsPeers).toBe(true);
       expect(secReviewer?.reviewsPeers).toBe(true);
-      expect(qa?.reviewsPeers).toBe(true);
       expect(task?.reviewsPeers).toBeUndefined();
       expect(scout?.reviewsPeers).toBeUndefined();
 
@@ -413,8 +413,17 @@ describe("Team Mode v2.1 Direct-Fix Loop, agent.cc, and role capabilities", () =
         "---\nname: audit-bot\ndescription: Custom peer auditor\nreadOnly: true\nreviewsPeers: true\n---\nAudit code carefully.\n",
         "utf8",
       );
+      // A user-defined qa role that does not mention reviewsPeers still records gate verdicts.
+      fs.writeFileSync(
+        path.join(agentsDir, "qa.md"),
+        "---\nname: qa\ndescription: Custom gate\n---\nRun checks.\n",
+        "utf8",
+      );
       const withCustom = await h.roles.discoverRoles(h.repoDir);
       expect(withCustom.find((r) => r.name === "audit-bot")?.reviewsPeers).toBe(true);
+      const customQa = withCustom.find((r) => r.name === "qa");
+      expect(customQa?.source).toBe("project-mira");
+      expect(customQa?.reviewsPeers).toBe(true);
       const resolvedCustom = await h.roles.resolveForDispatch({
         roleName: "audit-bot",
         cwd: h.repoDir,

@@ -14,6 +14,7 @@ import type {
   UserInput,
 } from "@mira/runtime-api";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { addQaRole } from "../test/qa-role.ts";
 import {
   applyAgentIsolation,
   captureCheckoutDiffBaseline,
@@ -866,6 +867,7 @@ describe("T8 Agent Isolation", () => {
     kernel.services.register("runtime", runtime);
     kernel.services.register("git", git);
     const sessions = new SessionService(kernel);
+    addQaRole(kernel);
     const roles = new RoleRegistry(kernel, { homeDir: miraHome });
     const inbox = new SessionInboxService(kernel, sessions);
     const agents = new AgentService(kernel, sessions, roles, inbox, {
@@ -1388,6 +1390,7 @@ describe("T8 Agent Isolation", () => {
     kernel.services.register("runtime", runtime);
     kernel.services.register("git", git);
     const sessions = new SessionService(kernel);
+    addQaRole(kernel);
     const roles = new RoleRegistry(kernel, { homeDir: miraHome });
     const inbox = new SessionInboxService(kernel, sessions);
     const agents = new AgentService(kernel, sessions, roles, inbox, {
@@ -1633,6 +1636,7 @@ describe("T8 Agent Isolation", () => {
     kernel.services.register("runtime", runtime);
     kernel.services.register("git", git);
     const sessions = new SessionService(kernel);
+    addQaRole(kernel);
     const roles = new RoleRegistry(kernel, { homeDir: miraHome });
     const inbox = new SessionInboxService(kernel, sessions);
     const agents = new AgentService(kernel, sessions, roles, inbox, {
@@ -1858,6 +1862,7 @@ describe("T8 Agent Isolation", () => {
     };
     kernel.services.register("runtime", runtime, "test");
     const sessions = new SessionService(kernel);
+    addQaRole(kernel);
     const roles = new RoleRegistry(kernel, {
       configStore,
       homeDir: miraHome,
@@ -2139,6 +2144,7 @@ describe("T8 Agent Isolation", () => {
     kernel.services.register("runtime", runtime);
     kernel.services.register("git", git);
     const sessions = new SessionService(kernel);
+    addQaRole(kernel);
     const roles = new RoleRegistry(kernel, { homeDir: miraHome });
     const inbox = new SessionInboxService(kernel, sessions);
     const agents = new AgentService(kernel, sessions, roles, inbox, {

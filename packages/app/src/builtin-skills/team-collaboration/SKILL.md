@@ -22,7 +22,7 @@ Coordinate multi-step engineering tasks in Mira with a lead agent orchestrating 
 ## 2. Rigor, Shape, and Staffing
 
 - Inspect/toggle team mode via `team_mode` (`on` / `off` / `status`; `raise_rigor` / `lower_rigor`). Read live state natively via `read("team://roles")` (`team://roles/<role>`), `read("team://sizing")`, `read("team://guard")`, `read("team://rigor")`, `read("team://plan")`, and `read("team://timeline")` — never spawn `mira team ...` in `bash`.
-- **Rigor is decided by Core (`self` / `standard` / `strict`)**: Core predicts opening rigor and recalculates mandatory verdicts from actual diffs across the workspace and unmerged subagent worktrees. `deliveryTarget=pr` never waives verification: before reporting PR delivery or `report_outcome` (`done`), read `team://rigor` and ensure `qa` (`gate`) and a cross-vendor peer reviewer (`review`) both recorded `pass` via top-level `yield.verdict` for `strict` changes (never substitute `scout` or other non-review roles). Lead may raise rigor; `lower_rigor` requires user approval.
+- **Rigor is decided by Core (`self` / `standard` / `strict`)**: Core predicts opening rigor and recalculates mandatory verdicts from actual diffs across the workspace and unmerged subagent worktrees. `deliveryTarget=pr` never waives verification: before reporting PR delivery or `report_outcome` (`done`), read `team://rigor` and ensure every required verdict is recorded as `pass` via top-level `yield.verdict`: for `strict` changes a cross-vendor peer reviewer (`review`), plus `qa` (`gate`) when a `qa` role exists (never substitute `scout` or other non-review roles). Lead may raise rigor; `lower_rigor` requires user approval.
 - **Shape and staffing are decided by the lead**: **`solo`** (self-level small localized change), **`delegate`** (1 focused or read-only side task), **`boost`** (1 author + 1 verifier via `/fix`), **`swarm`** (2-5 independent vertical slices on turn 1 after 1-2 quick read-only checks, ~1 verifier per 2-4 authors), and **`milestone`** (batched swarms with rigor gates per batch); both also follow §5. Respect user `--shape`; otherwise record `deviationReason` in `team://plan` when deviating from `team://sizing`.
 - **Verifier routing & atomic batches**: Core enforces cross-vendor verifier routing from authors' actual `servedModel` — never hardcode vendor rules in briefs. `task` batches are atomic (any role/capability/model/name/duplicate/cross-vendor error rejects the whole batch with 0 agents created).
 
@@ -32,7 +32,7 @@ Coordinate multi-step engineering tasks in Mira with a lead agent orchestrating 
   1. **Path ownership**: Exact editable and off-limits paths.
   2. **Verbatim constraints**: Schemas, formats, edge cases, and compatibility rules.
   3. **Verification command & done bar**: Fast targeted check; deliver immediately via `yield` once passing.
-- **Who runs which tests**: Never make the full test suite an author's done bar.
+- **Who runs which tests**: Never make the full test suite an author's done bar. `qa` is a user-defined role; without one, the lead does its part.
   - Author: the static check plus the tests covering its change.
   - `qa`: the tests covering the diff, and what CI cannot see, such as the real UI.
   - CI: the full suite. Without CI, `qa` runs it once, after everything is merged.

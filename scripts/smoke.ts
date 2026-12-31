@@ -58,6 +58,17 @@ interface RuntimeEntry {
 
 class SmokeFailure extends Error {}
 
+/** Mira ships no `qa` role; scenarios that dispatch one define it in their project. */
+async function writeQaRole(repoDir: string): Promise<void> {
+  const dir = join(repoDir, ".mira", "agents");
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, "qa.md"),
+    "---\nname: qa\ndescription: Verifies peer changes\n---\nVerify the change and follow the task exactly.\n",
+    "utf8",
+  );
+}
+
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) throw new SmokeFailure(message);
 }
@@ -3924,6 +3935,7 @@ const scenarios: { name: string; run(ctx: Ctx): Promise<void> }[] = [
           ].join("\n") + "\n",
           "utf8",
         );
+        await writeQaRole(repoDir);
         await writeFile(join(repoDir, "STATUS.txt"), "init\n", "utf8");
         execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "ignore" });
         execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
@@ -4051,6 +4063,7 @@ const scenarios: { name: string; run(ctx: Ctx): Promise<void> }[] = [
           ].join("\n") + "\n",
           "utf8",
         );
+        await writeQaRole(repoDir);
         await writeFile(join(repoDir, "RETRY.txt"), "base\n", "utf8");
         execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "ignore" });
         execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });

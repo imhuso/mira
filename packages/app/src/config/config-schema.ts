@@ -843,12 +843,12 @@ export const teamConfigSchema = z.object({
     .default(() => ({ team: "off" as const })),
   rigor: z
     .object({
-      default: teamRigorLevelSchema.default("standard"),
+      default: teamRigorLevelSchema.default("self"),
       selfPaths: z.array(z.string().min(1)).default(() => [...DEFAULT_RIGOR_SELF_PATHS]),
       strict: teamRigorStrictSchema.optional(),
     })
     .default(() => ({
-      default: "standard" as const,
+      default: "self" as const,
       selfPaths: [...DEFAULT_RIGOR_SELF_PATHS],
     })),
   verifier: z
@@ -2122,7 +2122,7 @@ export const CONFIG_KEY_METADATA: Readonly<Record<string, ConfigKeyMetadata>> =
     keyDoc("team.isolation.root", GPL, "隔离工作区的根目录。", "Root directory for isolated member workspaces.", { example: "~/.mira/isolation" }),
     keyDoc("team.flow.team", GPL, "新会话是否默认进入团队模式。", "Whether new sessions start in team mode.", { values: [val("on", "总是进入团队模式", "Always use team mode"), val("off", "默认不进入（默认值）", "Do not use team mode (default)"), val("auto", "同时有 2 个以上在途任务时自动进入", "Enter automatically with 2+ in-flight tasks")], example: "auto" }),
     keyDoc("team.flow.allow", GPL, "允许派发的角色白名单；未设置表示不限制。", "Whitelist of roles that may be dispatched; unset means no limit.", { example: '["coder","qa"]' }),
-    keyDoc("team.rigor.default", GPL, "严谨度默认下限：决定合并前默认需要哪些核验结论。", "Default rigor floor: decides which verification verdicts are required before merge.", { values: [val("self", "自检：无强制核验结论", "Self: no mandatory verdict"), val("standard", "标准：需要 qa 质量门禁结论，纯文档改动降为自检（默认值）", "Standard: requires qa gate verdict; docs-only changes drop to self (default)"), val("strict", "严格：需要 qa 门禁与跨厂商核验员评审结论", "Strict: requires qa gate and cross-vendor reviewer verdict")], example: "standard" }),
+    keyDoc("team.rigor.default", GPL, "严谨度默认下限：决定合并前默认需要哪些核验结论。", "Default rigor floor: decides which verification verdicts are required before merge.", { values: [val("self", "自检：无强制核验结论（默认值）", "Self: no mandatory verdict (default)"), val("standard", "标准：需要 qa 质量门禁结论，没有 qa 角色时由评审角色给出；纯文档改动降为自检", "Standard: requires a qa gate verdict, or one from a review role when no qa role exists; docs-only changes drop to self"), val("strict", "严格：需要跨厂商核验员评审结论，有 qa 角色时还需要 qa 门禁", "Strict: requires a cross-vendor reviewer verdict, plus the qa gate when a qa role exists")], example: "standard" }),
     keyDoc("team.rigor.selfPaths", GPL, "仅命中这些路径模式的改动在标准严谨度下自动归为自检（默认 [\"**/*.md\",\"docs/**\"]）。", "Changes touching only these path patterns drop to self rigor under standard default (default [\"**/*.md\",\"docs/**\"]).", { example: '["**/*.md","docs/**"]' }),
     keyDoc("team.rigor.strict", GPL, "严格严谨度触发规则对象（paths、migrations、labels、crossModules）。", "Strict rigor trigger rules object (paths, migrations, labels, crossModules).", { example: '{"paths":["src/auth/**"],"migrations":true}' }),
     keyDoc("team.rigor.strict.paths", GPL, "命中任意路径模式即触发严格严谨度，合并前必须通过跨厂商核验。", "Matching any path pattern triggers strict rigor, requiring a cross-vendor review verdict before merge.", { example: '["src/auth/**","src/billing/**"]' }),

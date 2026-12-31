@@ -12,6 +12,7 @@ import type {
   UserInput,
 } from "@mira/runtime-api";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { addQaRole } from "./qa-role.ts";
 import {
   AgentService,
   isAgentCompleted,
@@ -212,6 +213,7 @@ describe("structured team mode (core contract)", () => {
     const hooks = new HookService(kernel);
     const sessions = new SessionService(kernel);
     const inbox = new SessionInboxService(kernel, sessions);
+    addQaRole(kernel);
     const roles = new RoleRegistry(kernel);
     const agents = new AgentService(kernel, sessions, roles, inbox, {
       getTeamConfig: () => ({

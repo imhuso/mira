@@ -351,8 +351,6 @@ describe("Out-of-repo project overrides, worktree sharing, role CRUD, team profi
     const rolesDefault = new RoleRegistry(kernel, { configStore, homeDir: home });
     const cleanInstallRoles = await rolesDefault.discoverRoles(proj);
     expect(cleanInstallRoles.map((r) => r.name).sort()).toEqual([
-      "browser",
-      "qa",
       "reviewer",
       "scout",
       "security-reviewer",

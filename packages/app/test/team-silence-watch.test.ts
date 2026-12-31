@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { addQaRole } from "./qa-role.ts";
 import { createKernel } from "@mira/kernel";
 import type {
   AgentRuntime,
@@ -143,6 +144,7 @@ async function setupLeadBusyHarness() {
   kernel.services.register("config.layered", layered);
   const sessions = new SessionService(kernel);
   const inbox = new SessionInboxService(kernel, sessions);
+  addQaRole(kernel);
   const roles = new RoleRegistry(kernel);
   kernel.services.register("teamMode", new TeamModeService(kernel));
   const agents = new AgentService(kernel, sessions, roles, inbox, {
@@ -253,6 +255,7 @@ describe("silence-watch & verifier termination", () => {
 
       const sessions = new SessionService(kernel);
       const inbox = new SessionInboxService(kernel, sessions);
+      addQaRole(kernel);
       const roles = new RoleRegistry(kernel);
       const teamMode = new TeamModeService(kernel);
       if (!kernel.services.has("teamMode")) {
@@ -322,6 +325,7 @@ describe("silence-watch & verifier termination", () => {
 
       const sessions = new SessionService(kernel);
       const inbox = new SessionInboxService(kernel, sessions);
+      addQaRole(kernel);
       const roles = new RoleRegistry(kernel);
       const agents = new AgentService(kernel, sessions, roles, inbox, {
         getTeamConfig: () => ({ ...DEFAULT_TEAM_PARITY_CONFIG }),
@@ -650,6 +654,7 @@ async function setupStaleSilenceHarness(options?: {
       steerWhileRunning: options?.steerWhileRunning ?? false,
     }),
   });
+  addQaRole(kernel);
   const roles = new RoleRegistry(kernel);
   const teamMode = new TeamModeService(kernel);
   kernel.services.register("teamMode", teamMode);

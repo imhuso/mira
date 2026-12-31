@@ -4,7 +4,7 @@ import * as path from "node:path";
 import type { Kernel } from "@mira/kernel";
 import type { ModelRef, ThinkingLevel } from "@mira/runtime-api";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { relaxOutputSchemaForVerdictChannel } from "./agent-verdict.ts";
+import { GATE_ROLE, isGateRole, relaxOutputSchemaForVerdictChannel } from "./agent-verdict.ts";
 import {
   externalProjectAgentsDir,
   inferMiraHomeDir,
@@ -300,23 +300,6 @@ export const BUILTIN_ROLE_SPECS: readonly BuiltinRoleSpec[] = [
     tools: READ_ONLY_TOOL_NAMES,
   },
   {
-    name: "qa",
-    label: "qa",
-    labels: { zh: "质量门禁", en: "QA" },
-    description:
-      "Quality verification specialist running automated checks and targeted tests without editing product source code",
-    body: [
-      "Verify implementation quality by running automated checks, builds, and targeted tests without editing product source code.",
-      "- Inspect reviewed peer changes (`read agent://<peer>/diff|files`) and run concrete verification commands.",
-      "- Report structured pass/fail findings with exact command evidence, failing file/line anchors, and reproduction steps; never edit product code to hide failures.",
-      '- When actionable defects are found on a reviewed peer, send structured JSON `{ "verdict": "changes_requested", "items": [{ "file": "...", "line": 1, "problem": "...", "expected": "...", "severity": "P0|P1|P2" }], "verify": "..." }` via `write` to `agent://<author>/fix`; when verification passes, deliver your approval via `yield` with structured `verdict: { "outcome": "pass", "findings": [...] }` (report files are optional).',
-    ].join("\n"),
-    modelSpec: "@fast",
-    readOnly: false,
-    reviewsPeers: true,
-    thinkingLevel: "low",
-  },
-  {
     name: "sonic",
     label: "sonic",
     description:
@@ -333,29 +316,12 @@ export const BUILTIN_ROLE_SPECS: readonly BuiltinRoleSpec[] = [
     modelSpec: "@fast",
     thinkingLevel: "low",
   },
-  {
-    name: "browser",
-    label: "browser",
-    labels: { zh: "浏览器测试", en: "Browser" },
-    description:
-      "Dedicated browser QA and UI verification specialist driving isolated Chromium profiles via native CDP",
-    descriptions: {
-      en: "Dedicated browser QA and UI verification specialist driving isolated Chromium profiles via native CDP",
-      zh: "专用浏览器质量验证与界面测试专家，通过原生 CDP 驱动隔离的 Chromium 配置文件",
-    },
-    body: [
-      "Verify live web pages, UI flows, responsive layouts, console errors, and network failures using the `browser` tool only.",
-      "- Start with `browser(action=\"open\", url=..., profile=...)`, inspect interactive `@e1` refs via `snapshot`, and execute real user interactions (`click`, `fill`, `press`, `select`, `scroll_until`, `resize`).",
-      "- Action results list only what changed since your last view of the tab; do not take a `snapshot` after each step. Use `snapshot` for the full page, or with `text` to find elements that were not listed.",
-      "- Check `browser(action=\"diagnostics\")` for console exceptions and failed requests, and capture evidence with `browser(action=\"screenshot\")` when verifying visual changes.",
-      "- Never enter credentials or solve CAPTCHAs; if a login or challenge blocks progress, call `browser(action=\"pause_for_human\", reason=...)` so the user can sign in directly in the right-side browser panel.",
-      "- File reading and shell tools (`read`, `bash`, `edit`, `write`) are intentionally unavailable in this isolated browser role; deliver a concise, evidence-backed summary via `yield({ data: { summary: \"...\", url: \"...\" } })`.",
-    ].join("\n"),
-    modelSpec: "@fast",
-    thinkingLevel: "medium",
-    tools: ["browser", "ask", "yield"],
-  },
 ];
+
+/** Whether a role reviews peers when its definition does not say: review built-ins and user-defined gate roles. */
+function reviewsPeersByDefault(name: string, builtinBase: BuiltinRoleSpec | undefined): boolean {
+  return builtinBase?.reviewsPeers === true || isGateRole(name) || name.startsWith(`${GATE_ROLE}-`);
+}
 
 export function normalizeEffortToThinkingLevel(
   effort?: string,
@@ -1114,7 +1080,7 @@ export class RoleRegistry {
         const reviewsPeers =
           fm.reviewsPeers !== undefined
             ? fm.reviewsPeers
-            : Boolean(builtinBase?.reviewsPeers);
+            : reviewsPeersByDefault(item.name, builtinBase);
 
         const exactBuiltin = BUILTIN_ROLE_SPECS.find((b) => b.name === item.name);
         const resolvedLabel = fm.label ?? exactBuiltin?.label ?? item.name;
@@ -1428,7 +1394,7 @@ export class RoleRegistry {
         : baseFrontmatter?.reviewsPeers;
     if (reviewsPeersVal === true) {
       fmOut["reviews-peers"] = true;
-    } else if (reviewsPeersVal === false && builtinBase?.reviewsPeers) {
+    } else if (reviewsPeersVal === false && reviewsPeersByDefault(name, builtinBase)) {
       fmOut["reviews-peers"] = false;
     }
 

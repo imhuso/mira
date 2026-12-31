@@ -13,6 +13,7 @@ import type {
   UserInput,
 } from "@mira/runtime-api";
 import { afterEach, describe, expect, it } from "vitest";
+import { addQaRole } from "./qa-role.ts";
 import { AgentService } from "../src/agent-service.ts";
 import { CoreCommandRegistry } from "../src/command-registry.ts";
 import {
@@ -245,6 +246,7 @@ function setupHarness(options?: {
       pauseAfterUserAbort: true,
     }),
   });
+  addQaRole(kernel);
   const roles = new RoleRegistry(kernel, { configStore, homeDir });
   if (!kernel.services.has("inbox")) {
     kernel.services.register("inbox", inbox, "core");

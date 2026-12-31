@@ -140,11 +140,11 @@ export function registerProjectRpcCommands(ctx: RpcContext): void {
         "team.rigor.default",
         { zh: "严谨度默认下限", en: "Default rigor" },
         (() => {
-          const rigorDef = String(unified("team.rigor.default").value ?? "standard");
+          const rigorDef = String(unified("team.rigor.default").value ?? "self");
           if (rigorDef === "strict") {
             return {
-              zh: "严格（strict）：合并前必须具备 qa 门禁与跨厂商核验结论",
-              en: "strict: requires qa gate and cross-vendor review verdict before merge",
+              zh: "严格（strict）：合并前必须具备跨厂商核验结论，有 qa 角色时还需 qa 门禁",
+              en: "strict: requires a cross-vendor review verdict before merge, plus the qa gate when a qa role exists",
             };
           }
           if (rigorDef === "self") {
@@ -154,8 +154,8 @@ export function registerProjectRpcCommands(ctx: RpcContext): void {
             };
           }
           return {
-            zh: "标准（standard）：普通改动需 qa 门禁结论，纯文档降为自检，命中 team.rigor.strict 升为严格",
-            en: "standard: requires qa gate verdict (docs-only drops to self; team.rigor.strict escalates to strict)",
+            zh: "标准（standard）：普通改动需 qa 门禁结论（没有 qa 角色时由评审角色给出），纯文档降为自检，命中 team.rigor.strict 升为严格",
+            en: "standard: requires a qa gate verdict, or one from a review role when no qa role exists (docs-only drops to self; team.rigor.strict escalates to strict)",
           };
         })(),
         unified("team.rigor.default"),

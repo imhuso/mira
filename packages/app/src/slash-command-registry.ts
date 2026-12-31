@@ -85,13 +85,13 @@ export const BUILTIN_PROMPT_COMMANDS: readonly BuiltinPromptCommandDef[] = [
   },
   {
     name: "browser",
-    description: "Delegate live browser UI verification, interaction, and screenshot checks to the browser subagent",
+    description: "Delegate live browser UI verification, interaction, and screenshot checks to a subagent",
     descriptionKey: "composer.slashCommands.browser",
     icon: "globe",
     promptPrefix:
-      "Delegate this live browser verification task to the `browser` subagent role (`task` with `role: \"browser\"`), passing any required local URL, profile, and acceptance criteria in the task description, then verify its returned `hostFacts` and report the result:\n",
+      "Delegate this live browser verification task to a subagent whose role has the `browser` tool (for example `task`; declare `capabilities: [\"browser\"]`), passing any required local URL, profile, and acceptance criteria in the task description, then verify its returned `hostFacts` and report the result:\n",
     defaultPrompt:
-      "Delegate a live browser UI verification check to the `browser` subagent role for the current app, inspect console/network diagnostics and capture a verification screenshot, then report the result.",
+      "Delegate a live browser UI verification check to a subagent whose role has the `browser` tool (for example `task`; declare `capabilities: [\"browser\"]`) for the current app, inspect console/network diagnostics and capture a verification screenshot, then report the result.",
   },
 ];
 

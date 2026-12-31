@@ -9,7 +9,6 @@ import { createKernel } from "@mira/kernel";
 import type { AttentionItem } from "@mira/ui-api";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  BUILTIN_ROLE_SPECS,
   BrowserService,
   computeScreencastParams,
   createCoreBrowserToolProvider,
@@ -18,7 +17,6 @@ import {
   LayeredConfigService,
   MiraConfigStore,
   resolvePreferredBrowserBinary,
-  RoleRegistry,
   sanitizeCssCursor,
   WEB_FETCH_TOOL_DEFINITION,
 } from "../src/index.ts";
@@ -59,21 +57,8 @@ describe("BrowserService, Multi-Profile, EgressProxy & ActionEngine", () => {
     return (srv.address() as AddressInfo).port;
   }
 
-  it("exposes built-in `browser` role (`@fast`, `low`, tools=[browser, ask, yield]) and separates `web_fetch` without `cdp_targets`", async () => {
+  it("separates `web_fetch` from the browser without `cdp_targets`", async () => {
     const configStore = new MiraConfigStore(path.join(miraHome, "config.yml"));
-    const kernel = createKernel();
-    const registry = new RoleRegistry(kernel, { configStore, homeDir: tmpDir });
-    const roles = await registry.discoverRoles(projectDir);
-
-    const browserRole = roles.find((r) => r.name === "browser");
-    const browserBuiltinSpec = BUILTIN_ROLE_SPECS.find((r) => r.name === "browser");
-    expect(browserRole).toBeDefined();
-    expect(browserRole?.source).toBe("builtin");
-    expect(browserBuiltinSpec?.modelSpec).toBe("@fast");
-    expect(browserRole?.thinkingLevel).toBe("medium");
-    expect(browserRole?.tools).toEqual(["browser", "ask", "yield"]);
-    expect(browserRole?.tools).not.toContain("read");
-    expect(browserRole?.tools).not.toContain("bash");
 
     // Verify `web_fetch` schema does not include removed `cdp_targets`
     const actionProp = (
