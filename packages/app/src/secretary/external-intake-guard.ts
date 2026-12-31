@@ -924,6 +924,8 @@ export interface ProposalApprovalHashInput {
   readonly deliveryMode?: "worktree" | "pr";
   /** Content hashes of the submitter's images; omitted from the hash when empty. */
   readonly imageIds?: readonly string[];
+  /** Text of the linked issues; omitted from the hash when empty. */
+  readonly issueContent?: string;
 }
 
 export function computeProposalApprovalHash(input: ProposalApprovalHashInput): string {
@@ -937,6 +939,7 @@ export function computeProposalApprovalHash(input: ProposalApprovalHashInput): s
     targetBranch: input.targetBranch ?? "",
     title: input.title,
     ...(input.imageIds && input.imageIds.length > 0 ? { imageIds: input.imageIds } : {}),
+    ...(input.issueContent ? { issueContent: input.issueContent } : {}),
   });
   return crypto.createHash("sha256").update(canonical).digest("hex");
 }

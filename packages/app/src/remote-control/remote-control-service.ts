@@ -373,9 +373,14 @@ function isProposalScopeFullyShown(
 ): boolean {
   const renderedText = stripCardMarks(sentText);
   const p = prop.payload;
-  if (p.originalTruncated === true || p.descriptionTruncated === true) {
+  if (
+    p.originalTruncated === true ||
+    p.descriptionTruncated === true ||
+    p.issueTruncated === true
+  ) {
     return false;
   }
+  if (typeof p.issueContent === "string" && !renderedText.includes(p.issueContent)) return false;
   const title = typeof p.title === "string" ? p.title.trim() : "";
   const desc =
     typeof p.description === "string" && p.description.trim()
@@ -2682,6 +2687,8 @@ export class RemoteControlService {
       title: text(p.title),
       description: text(p.description) || text(p.prompt),
       original: proposalOriginalText(prop),
+      // Group members may not have access to a private issue; without it the card is not approvable.
+      ...(p.issuePrivate === true ? {} : { issue: text(p.issueContent) }),
       project: shown.project,
       ...(shown.prMode
         ? { repo: { slug: text(p.repoSlug), branch: text(p.targetBranch) || "main" } }
@@ -2697,6 +2704,7 @@ export class RemoteControlService {
     if (
       p.originalTruncated === true ||
       p.descriptionTruncated === true ||
+      p.issueTruncated === true ||
       full.length > EXTERNAL_INTAKE_MAX_STATUS_CHARS
     ) {
       return formatProposalCard(t, { ...card, approval: "truncated" });
@@ -5460,7 +5468,17 @@ export class RemoteControlService {
           originalText,
         },
       });
-      if (!submitted.ok) return;
+      if (!submitted.ok) {
+        if (submitted.status === "issue_unreadable") {
+          await this.sendTextWithReplyFallback(
+            binding,
+            t("intake.issueUnreadableResend", { issues: submitted.issues ?? "" }),
+            event.messageId,
+            lane,
+          );
+        }
+        return;
+      }
       const storedProp = await this.deps.secretary.dispatch
         .getStore()
         .getProposal(submitted.proposalId)

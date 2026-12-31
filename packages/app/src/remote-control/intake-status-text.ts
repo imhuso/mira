@@ -132,6 +132,8 @@ export interface ProposalCardInput {
   readonly title: string;
   readonly description: string;
   readonly original?: string;
+  /** Text of the linked issues, part of what is approved. */
+  readonly issue?: string;
   readonly project?: string;
   readonly repo?: { readonly slug?: string; readonly branch: string };
   readonly submitter?: string;
@@ -173,6 +175,7 @@ export function formatProposalCard(t: SecretaryTranslator, card: ProposalCardInp
     ...(card.headline ? [card.headline, ""] : []),
     t("intake.card.what", { title: markContinuation(card.title) }),
     ...(description && description !== card.title ? [quote(description)] : []),
+    ...(card.issue && !clipped ? [t("intake.card.issue"), quote(card.issue)] : []),
     "",
     ...(card.original && !clipped ? [t("intake.card.original"), quote(card.original)] : []),
     ...(where.length > 0 ? [t("intake.card.where", { where: where.join(" · ") })] : []),
