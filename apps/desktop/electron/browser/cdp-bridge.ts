@@ -24,6 +24,21 @@ export function validatePersistentKey(raw: unknown): string {
   return raw;
 }
 
+/** Websites get nothing else: built-in pages have no user in front of them to ask. */
+const ALLOWED_PERMISSIONS: Record<string, true> = {
+  fullscreen: true,
+  "clipboard-sanitized-write": true,
+};
+
+/** Electron grants every permission by default, so this runs before a session loads anything. */
+function restrictPermissions(ses: ReturnType<typeof session.fromPartition>): void {
+  ses.setPermissionRequestHandler((_wc, permission, done) => {
+    done(ALLOWED_PERMISSIONS[permission] === true);
+  });
+  ses.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS[permission] === true);
+  ses.setDevicePermissionHandler(() => false);
+}
+
 function persistentPartitionForKey(persistentKey: string): string {
   return `persist:mira-browser-profile-${persistentKey}`;
 }
@@ -368,6 +383,7 @@ export class ElectronCdpBridge {
     if (existing) return existing;
     const partition = "persist:mira-browser-default";
     const ses = session.fromPartition(partition);
+    restrictPermissions(ses);
     const rec: ContextRecord = {
       browserContextId: this.defaultContextId,
       partition,
@@ -620,6 +636,7 @@ export class ElectronCdpBridge {
         persistentKey !== undefined
           ? session.fromPartition(partition)
           : session.fromPartition(partition, { cache: false });
+      restrictPermissions(ses);
 
       let proxyApplied = false;
       if (proxyServer) {
@@ -964,6 +981,8 @@ export class ElectronCdpBridge {
         webSecurity: true,
         allowRunningInsecureContent: false,
         backgroundThrottling: false,
+        // A page going fullscreen must not resize or cover the Mira window.
+        disableHtmlFullscreenWindowResize: true,
       },
     });
     const hostWin = this.ensureParkedWindow();

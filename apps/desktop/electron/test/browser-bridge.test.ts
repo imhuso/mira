@@ -13,6 +13,9 @@ interface FakeSessionRecord {
   flushCount: number;
   failNextProxy?: boolean;
   readonly listeners: Map<string, Handler[]>;
+  permissionRequest?: (wc: unknown, permission: string, done: (ok: boolean) => void) => void;
+  permissionCheck?: (wc: unknown, permission: string) => boolean;
+  devicePermission?: (details: unknown) => boolean;
 }
 
 const fakeSessions = new Map<string, FakeSessionRecord>();
@@ -308,6 +311,15 @@ vi.mock("electron", () => ({
         flushStorageData: () => {
           rec.flushCount++;
         },
+        setPermissionRequestHandler: (fn: FakeSessionRecord["permissionRequest"]) => {
+          rec.permissionRequest = fn;
+        },
+        setPermissionCheckHandler: (fn: FakeSessionRecord["permissionCheck"]) => {
+          rec.permissionCheck = fn;
+        },
+        setDevicePermissionHandler: (fn: FakeSessionRecord["devicePermission"]) => {
+          rec.devicePermission = fn;
+        },
         on: (event: string, fn: Handler) => {
           const list = rec.listeners.get(event) ?? [];
           list.push(fn);
@@ -598,6 +610,48 @@ describe("ElectronCdpBridge", () => {
     bridge.setMountedView(first.targetId, { x: 0, y: 0, width: 200, height: 200 });
     await resize;
     expect(view.debuggerCalls.at(-1)?.params).toMatchObject({ width: 419, height: 439 });
+  });
+
+  it("denies sensitive permissions in the default, ephemeral and saved contexts", async () => {
+    await bridge.handleCommand("Target.createTarget", { url: "about:blank" });
+    const { browserContextId } = (await bridge.handleCommand(
+      "Target.createBrowserContext",
+      {},
+    )) as { browserContextId: string };
+    await bridge.handleCommand("Target.createBrowserContext", {
+      persistentKey: "prof_perm",
+      proxyServer: "http://127.0.0.1:8888",
+    });
+
+    for (const partition of [
+      "persist:mira-browser-default",
+      `mira-ephemeral-${browserContextId}`,
+      "persist:mira-browser-profile-prof_perm",
+    ]) {
+      const rec = fakeSessions.get(partition)!;
+      const requested = (permission: string) => {
+        let granted: boolean | undefined;
+        rec.permissionRequest?.(null, permission, (ok) => {
+          granted = ok;
+        });
+        return granted;
+      };
+      for (const permission of [
+        "media",
+        "geolocation",
+        "openExternal",
+        "clipboard-read",
+        "notifications",
+        "display-capture",
+        "local-network-access",
+      ]) {
+        expect([partition, permission, requested(permission)]).toEqual([partition, permission, false]);
+        expect(rec.permissionCheck?.(null, permission)).toBe(false);
+      }
+      expect(requested("fullscreen")).toBe(true);
+      expect(requested("clipboard-sanitized-write")).toBe(true);
+      expect(rec.devicePermission?.({})).toBe(false);
+    }
   });
 
   it("rejects unknown session commands cleanly", async () => {
