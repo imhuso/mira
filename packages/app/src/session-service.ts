@@ -606,6 +606,7 @@ interface AgentServiceLike {
 }
 
 interface BashJobManagerLike {
+  hasCommandRunningSince?(cutoff: number): boolean;
   listJobs(sessionId?: string): ReadonlyArray<{ readonly status: string }>;
   killJobsInSessions?(
     sessionIds: ReadonlySet<string>,
@@ -2180,6 +2181,7 @@ interface ManagedSession {
   /** Set when `recoverMissingCwd` moves a session while a runtime handle is still attached. */
   runtimeCwdStale?: boolean;
   runningToolName?: string;
+  runningToolStartedAt?: number;
   lastApprovalAction?: string;
   lastAskTitle?: string;
   isStalled?: boolean;
@@ -2500,9 +2502,12 @@ const STALL_SLEEP_GAP_MS = Math.max(2 * STALL_CHECK_INTERVAL_MS, 90_000);
 const DEFAULT_HARD_GATE_ONCE_TTL_MS = 10 * 60_000;
 /** Default approval timeout for scheduled (automation) or unattended sessions before auto-deny-and-continue. */
 export const DEFAULT_SCHEDULED_APPROVAL_TIMEOUT_MS = 5 * 60_000;
+/** Approval timeout for teammates of an interactive session; long enough for a present user to answer. */
+export const DEFAULT_TEAMMATE_APPROVAL_TIMEOUT_MS = 10 * 60_000;
 
 export interface SessionServiceOptions {
   readonly scheduledApprovalTimeoutMs?: number;
+  readonly teammateApprovalTimeoutMs?: number;
   readonly persistDebounceEnabled?: boolean;
 }
 
@@ -2849,6 +2854,7 @@ export class SessionService {
     { readonly sessionId: string; readonly timer: ReturnType<typeof setTimeout> }
   >();
   private scheduledApprovalTimeoutMs: number;
+  private readonly teammateApprovalTimeoutMs: number;
   private readonly contextWindowCache = new Map<
     string,
     { readonly at: number; readonly value: number }
@@ -2892,6 +2898,8 @@ export class SessionService {
     this.runtimeServiceName = runtimeServiceName;
     this.scheduledApprovalTimeoutMs =
       options?.scheduledApprovalTimeoutMs ?? DEFAULT_SCHEDULED_APPROVAL_TIMEOUT_MS;
+    this.teammateApprovalTimeoutMs =
+      options?.teammateApprovalTimeoutMs ?? DEFAULT_TEAMMATE_APPROVAL_TIMEOUT_MS;
     this.persistDebounceEnabled =
       options?.persistDebounceEnabled ??
       (process.env.NODE_ENV !== "test" && !process.env.VITEST);
@@ -3600,8 +3608,8 @@ export class SessionService {
     sessionId: string,
     reqId: ApprovalRequestId,
     action: string,
+    timeoutMs: number,
   ): void {
-    const timeoutMs = this.scheduledApprovalTimeoutMs;
     if (timeoutMs <= 0) return;
     this.clearApprovalTimeout(reqId);
     const timer = setTimeout(() => {
@@ -3628,7 +3636,7 @@ export class SessionService {
     if (!stillPending) return;
 
     const timeoutSec = Math.max(1, Math.round(timeoutMs / 1000));
-    const reason = `Approval request for "${action}" timed out after ${timeoutSec}s in a scheduled/unattended session and was automatically denied. Skip this action or choose a non-privileged alternative (avoid writing to /tmp or paths outside the workspace) and continue with the remaining work.`;
+    const reason = `Approval request for "${action}" got no answer within ${timeoutSec}s (timed out) and was automatically denied. Do not request the same action again. Skip this action or choose a non-privileged alternative (avoid writing to /tmp or paths outside the workspace) and continue with the remaining work.`;
 
     try {
       await this.respond(sessionId, reqId, { kind: "deny", reason, automatic: true });
@@ -3690,11 +3698,13 @@ export class SessionService {
         },
         { externalOnly: false, level: "needs-user" },
       );
-      this.scheduleApprovalTimeout(managed.id, reqId, action);
+      this.scheduleApprovalTimeout(managed.id, reqId, action, timeoutMs);
       return;
     }
 
-    if (!managed.parentSessionId) {
+    if (managed.parentSessionId) {
+      this.scheduleApprovalTimeout(managed.id, reqId, action, this.teammateApprovalTimeoutMs);
+    } else {
       this.notifySessionAttention(
         managed,
         "approval",
@@ -4414,6 +4424,28 @@ export class SessionService {
         this.countPendingAsks(managed) === 0 &&
         managed.runningToolName !== "wait" &&
         managed.runningToolName !== "ask"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether a shell command has been running for at least `minMs`, such as a test suite whose
+   * result a restart would throw away. Covers Mira's bash jobs and runtimes with their own shell.
+   */
+  hasLongRunningCommands(minMs: number): boolean {
+    const cutoff = Date.now() - minMs;
+    const bashJobs = this.kernel.services.tryGet<BashJobManagerLike>("bashJobs");
+    if (bashJobs?.hasCommandRunningSince?.(cutoff)) return true;
+    for (const managed of this.sessions.values()) {
+      if (
+        !this.disposedSessionIds.has(managed.id) &&
+        managed.status === "running" &&
+        managed.runningToolName === "run_command" &&
+        managed.pendingApprovals.size === 0 &&
+        (managed.runningToolStartedAt ?? Infinity) <= cutoff
       ) {
         return true;
       }
@@ -17017,6 +17049,7 @@ export class SessionService {
             inFlightToolIds.add(event.id);
             commitPendingPrefixNotice();
             managed.runningToolName = event.name;
+            managed.runningToolStartedAt = eventNow;
             this.recordWorktreeAddEvidence(managed, rootForWorktree, event.id, event.input);
             if (isWorkspaceWriteEvent(event)) {
               this.markSessionWrote(managed);

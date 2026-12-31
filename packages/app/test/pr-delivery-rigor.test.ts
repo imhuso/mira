@@ -531,7 +531,12 @@ describe("opening rigor prediction persistence, sizing linkage, and PR-delivery 
     });
     expect(qaYield.ok).toBe(true);
 
-    // Same-vendor (anthropic) reviewer verdict must NOT satisfy strict readiness
+    // The gate verdict alone does not satisfy strict readiness
+    const stillBlocked = await teamMode.checkSessionRigorReadiness(parent.id);
+    expect(stillBlocked.ok).toBe(false);
+    expect(stillBlocked.missing.map((m) => m.kind)).toEqual(["review"]);
+
+    // A same-vendor (anthropic) review satisfies it, with a note
     const sameVendorRevId = "agent_rev_same";
     (agents as unknown as { cache: Map<string, unknown> }).cache.set(sameVendorRevId, {
       ...qaRec,
@@ -551,11 +556,11 @@ describe("opening rigor prediction persistence, sizing linkage, and PR-delivery 
         at: Date.now(),
       },
     });
-    const stillBlocked = await teamMode.checkSessionRigorReadiness(parent.id);
-    expect(stillBlocked.ok).toBe(false);
-    expect(stillBlocked.missing.map((m) => m.kind)).toEqual(["review"]);
+    const sameVendorReady = await teamMode.checkSessionRigorReadiness(parent.id);
+    expect(sameVendorReady.ok).toBe(true);
+    expect(sameVendorReady.vendorCheckNote).toContain("anthropic");
 
-    // Cross-vendor (openai) reviewer verdict satisfies strict readiness!
+    // A cross-vendor (openai) review is preferred
     const crossVendorRevId = "agent_rev_cross";
     (agents as unknown as { cache: Map<string, unknown> }).cache.set(crossVendorRevId, {
       ...qaRec,

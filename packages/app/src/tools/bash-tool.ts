@@ -511,11 +511,14 @@ function probeTcpPort(port: number, timeoutMs = 400): Promise<boolean> {
  * or `tail -f ... | grep ...`) in a shell command string while ignoring quoted
  * literals, comments, and `timeout`-bounded invocations.
  */
-export function detectUnboundedFollowCommand(command: string): string | null {
+export function detectUnboundedFollowCommand(
+  command: string,
+  options: { readonly includeTimeoutWrapped?: boolean } = {},
+): string | null {
   for (const segment of splitShellCommandSegments(command)) {
     const rawTokens = tokenizeShellSegment(segment.text);
     const { tokens, hasTimeoutWrapper } = unwrapCommandTokens(rawTokens);
-    if (hasTimeoutWrapper || tokens.length === 0) continue;
+    if ((hasTimeoutWrapper && !options.includeTimeoutWrapped) || tokens.length === 0) continue;
     const cmd = path.basename(tokens[0]!);
     if (cmd !== "tail") continue;
     for (let i = 1; i < tokens.length; i++) {
@@ -1237,6 +1240,14 @@ export class BashJobManager {
       }
     }
     return out.sort((a, b) => a.startedAt - b.startedAt);
+  }
+
+  /** Whether a foreground or background command (not a service) has been running since `cutoff`. */
+  hasCommandRunningSince(cutoff: number): boolean {
+    for (const job of this.jobs.values()) {
+      if (job.kind === "job" && job.status === "running" && job.startedAt <= cutoff) return true;
+    }
+    return false;
   }
 
   /** Lists promoted background jobs and services owned by any session in `sessionIds`. */

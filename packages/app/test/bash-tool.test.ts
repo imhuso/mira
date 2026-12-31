@@ -26,6 +26,24 @@ describe("WP-3 Core bash tool (background jobs, services, notify, status, CLI)",
     managers.length = 0;
   });
 
+  it("reports foreground and background commands as running, but not services", async () => {
+    const manager = new BashJobManager();
+    managers.push(manager);
+    const ctx = { cwd: process.cwd(), metadata: { sessionId: "sess-busy" } };
+
+    await manager.execute({ command: "sleep 30", name: "dev-server" }, ctx);
+    expect(manager.hasCommandRunningSince(Date.now())).toBe(false);
+
+    const foreground = manager.execute({ command: "sleep 0.5" }, ctx);
+    await expect.poll(() => manager.hasCommandRunningSince(Date.now())).toBe(true);
+    expect(manager.hasCommandRunningSince(Date.now() - 30_000)).toBe(false);
+    await foreground;
+    expect(manager.hasCommandRunningSince(Date.now())).toBe(false);
+
+    await manager.execute({ command: "sleep 30", async: true }, ctx);
+    expect(manager.hasCommandRunningSince(Date.now())).toBe(true);
+  });
+
   it("promotes long-running foreground commands to background on timeout and notifies on completion", async () => {
     const manager = new BashJobManager();
     managers.push(manager);

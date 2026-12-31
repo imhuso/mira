@@ -191,7 +191,7 @@ describe("config discoverability", () => {
     expect(await rigorSummary()).toContain("team.rigor.strict");
 
     await setRigor("strict");
-    expect(await rigorSummary()).toContain("strict: requires a cross-vendor review verdict");
+    expect(await rigorSummary()).toContain("strict: requires a review verdict before merge");
   });
 
   it("memory.config.set with --cwd and no scope changes only this project", async () => {
