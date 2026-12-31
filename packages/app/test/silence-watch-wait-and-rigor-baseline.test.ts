@@ -713,8 +713,8 @@ describe("silence-watch user-wait pause & session rigor baseline / cross-session
     const silenceB = await agents.checkSilenceWatch(sessionB.id);
     expect(silenceB.woken).toBe(false);
 
-    // Safety check: if Session 1's review was SAME-VENDOR (`openai` reviewing `openai` coder),
-    // cross-session lookup in Session B must STILL reject the same-vendor review!
+    // A same-vendor review (`openai` reviewing the `openai` coder) also counts across sessions,
+    // and the vendor match is recorded for the delivery report.
     await insertCompletedAgent({
       id: "ag_s1_reviewer",
       name: "reviewer-s1",
@@ -734,8 +734,8 @@ describe("silence-watch user-wait pause & session rigor baseline / cross-session
     });
 
     const readinessSameVendor = await teamMode.checkSessionRigorReadiness(sessionB.id);
-    expect(readinessSameVendor.ok).toBe(false);
-    expect(readinessSameVendor.missing.some((m) => m.kind === "review")).toBe(true);
+    expect(readinessSameVendor.ok).toBe(true);
+    expect(readinessSameVendor.missing).toEqual([]);
     expect(readinessSameVendor.vendorCheckNote ?? "").toContain("openai");
   });
 });

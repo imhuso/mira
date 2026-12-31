@@ -191,7 +191,7 @@ describe("config discoverability", () => {
     expect(await rigorSummary()).toContain("self: no mandatory verdict by default");
 
     await setRigor("strict");
-    expect(await rigorSummary()).toContain("strict: requires qa gate and cross-vendor review verdict");
+    expect(await rigorSummary()).toContain("strict: requires qa gate and review verdicts before merge");
   });
 
   it("memory.config.set with --cwd and no scope changes only this project", async () => {

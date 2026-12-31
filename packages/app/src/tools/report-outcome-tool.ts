@@ -429,7 +429,7 @@ export function createCoreOutcomeToolProvider(kernel: Kernel): ToolProvider {
                 content: [
                   {
                     type: "text",
-                    text: `Cannot report "${rawState}" for deliveryTarget=pr: rigor (${readiness.level}) verification is incomplete — PR delivery does not waive verification or offload it to human reviewers.\n${detailLines}\nRead \`team://rigor\`, dispatch the required verifier(s) (\`qa\` and/or cross-vendor \`reviewer\`) to submit structured \`pass\` verdicts via top-level \`yield.verdict\`, or request user approval via \`team_mode\` (\`lower_rigor\`). If genuinely blocked by environment/policy, report "blocked" or "needs_user" instead.`,
+                    text: `Cannot report "${rawState}" for deliveryTarget=pr: rigor (${readiness.level}) verification is incomplete — PR delivery does not waive verification or offload it to human reviewers.\n${detailLines}\nRead \`team://rigor\`, dispatch the required verifier(s) (\`qa\` and/or \`reviewer\`) to submit structured \`pass\` verdicts via top-level \`yield.verdict\`, or request user approval via \`team_mode\` (\`lower_rigor\`). If genuinely blocked by environment/policy, report "blocked" or "needs_user" instead.`,
                   },
                 ],
               };
