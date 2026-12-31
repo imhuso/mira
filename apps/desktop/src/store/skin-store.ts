@@ -14,6 +14,9 @@ interface SkinState {
   readonly skins: readonly SkinManifest[];
   /** Loaded images of the selected skin, by path. */
   readonly images: Readonly<Record<string, string>>;
+  /** The bottom edge of the message list, where the message box figure stands. */
+  readonly figureSlot: HTMLElement | null;
+  setFigureSlot: (slot: HTMLElement | null) => void;
   fetchSkins: () => Promise<void>;
 }
 
@@ -40,6 +43,8 @@ export const useSkinStore = create<SkinState>((set) => ({
   loaded: false,
   skins: [],
   images: {},
+  figureSlot: null,
+  setFigureSlot: (figureSlot) => set({ figureSlot }),
 
   async fetchSkins() {
     if (!coreClientGetter) return;

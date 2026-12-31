@@ -2486,6 +2486,16 @@ export const Composer = memo(function Composer() {
       }
     >
       <div ref={containerRef} className="mira-thread-col relative">
+        <ComposerFigure
+          key={activeSessionId ?? "new"}
+          compact={compactTray}
+          home={isEmpty}
+          activity={isRunning || isWaitingAgents || hasActiveTeammates ? turnActivity : undefined}
+          waiting={hasActivePendingApproval}
+          failed={lastTurnFailed}
+          answerId={completedAnswerId}
+          draft={text}
+        />
         <ComposerTopBanners />
         <BtwNotesPanel
           notes={btwNotes}
@@ -2701,17 +2711,6 @@ export const Composer = memo(function Composer() {
             />
           </Suspense>
         )}
-
-        <ComposerFigure
-          key={activeSessionId ?? "new"}
-          compact={compactTray}
-          home={isEmpty}
-          activity={isRunning || isWaitingAgents || hasActiveTeammates ? turnActivity : undefined}
-          waiting={hasActivePendingApproval}
-          failed={lastTurnFailed}
-          answerId={completedAnswerId}
-          draft={text}
-        />
 
         {/* Stable wrapper so <textarea> never remounts when isEmpty flips true -> false. */}
         <div

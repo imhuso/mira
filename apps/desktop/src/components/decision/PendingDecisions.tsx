@@ -286,7 +286,7 @@ export const DecisionDock = memo(function DecisionDock({
   if (!current) return sheet || null;
   return (
     <>
-      <div className="mira-thread-gutter ui-fade-up shrink-0 pb-2 pt-1">
+      <div className="mira-thread-gutter ui-fade-up shrink-0 pb-2 pt-2">
         <div className="mira-thread-col">
           {compact ? (
             <button
