@@ -257,6 +257,7 @@ export async function isPortOwnedByPidSet(
 }
 
 const DEFAULT_CORE_RESERVED_PORTS = new Set<number>([43190, 43191, 43192]);
+const MAX_RECHECK_PASSES = 8;
 
 const CHROMIUM_BACKGROUND_NOISE_HOSTS = new Set<string>([
   "optimizationguide-pa.googleapis.com",
@@ -608,8 +609,14 @@ export class EgressProxy {
     binding: ContextProxyBinding,
     conn: Pick<ActiveConnection, "host" | "port" | "scheme" | "origin" | "resolvedIps">,
     rules: readonly BrowserActuationRule[],
-    closeUnapprovedForAgent: boolean,
-  ): Promise<{ readonly allowed: boolean; readonly denial?: { readonly category: EgressBlockedEvent["category"]; readonly reason: string } }> {
+    holderKind: "agent" | "human" | undefined,
+    ownerSessionId: string | undefined,
+  ): Promise<{
+    readonly allowed: boolean;
+    readonly authorizedViaSessionLoopback?: { readonly ownerSessionId: string | undefined };
+    readonly denial?: { readonly category: EgressBlockedEvent["category"]; readonly reason: string };
+  }> {
+    const closeUnapprovedForAgent = holderKind !== "human";
     const denial = this.evaluateStaticDeny(
       binding,
       conn.scheme,
@@ -625,7 +632,7 @@ export class EgressProxy {
     const rulePolicy = evaluateBrowserRules(rules, conn.host, conn.port, conn.scheme);
     if (
       rulePolicy === "allow" ||
-      this.options.isOriginApproved?.(binding.state.ownerSessionId, conn.origin)
+      this.options.isOriginApproved?.(ownerSessionId, conn.origin)
     ) {
       return { allowed: true };
     }
@@ -634,7 +641,7 @@ export class EgressProxy {
     const anyPrivate = conn.resolvedIps.some(isPrivateNetworkIp);
     const isExplicitLocalOrLiteralHost = isExplicitLocalOrLiteralHostName(conn.host);
 
-    if (!closeUnapprovedForAgent && binding.state.holderKind === "human") {
+    if (!closeUnapprovedForAgent && holderKind === "human") {
       if (!anyPrivate) return { allowed: true };
       if (anyLoopback && isExplicitLocalOrLiteralHost && rulePolicy !== "ask") {
         return { allowed: true };
@@ -650,12 +657,15 @@ export class EgressProxy {
       isExplicitLocalOrLiteralHost &&
       rulePolicy !== "ask" &&
       ((await this.options.isSessionOwnedListeningPort?.(
-        binding.state.ownerSessionId,
+        ownerSessionId,
         conn.port,
       )) ??
         false)
     ) {
-      return { allowed: true };
+      return {
+        allowed: true,
+        authorizedViaSessionLoopback: { ownerSessionId },
+      };
     }
 
     return {
@@ -665,6 +675,80 @@ export class EgressProxy {
         reason: `Origin ${conn.origin} is not approved for agent control`,
       },
     };
+  }
+
+  /**
+   * Re-validates a connection until `binding.stateVersion` is stable across the
+   * async check, then invokes `openConnection` synchronously with no `await` or
+   * microtask gap between the final version check and `activeConnections.add`.
+   */
+  private async guardConnectionOpen(
+    binding: ContextProxyBinding,
+    versionBefore: number,
+    conn: Pick<ActiveConnection, "host" | "port" | "scheme" | "origin" | "resolvedIps">,
+    initialAuthorizedViaSessionLoopback:
+      | { readonly ownerSessionId: string | undefined }
+      | undefined,
+    isClientClosed: () => boolean,
+    openConnection: (
+      authorizedViaSessionLoopback:
+        | { readonly ownerSessionId: string | undefined }
+        | undefined,
+    ) => void,
+    onDenied: (
+      denial: { readonly category: EgressBlockedEvent["category"]; readonly reason: string },
+      emitBlocked: boolean,
+    ) => void,
+  ): Promise<void> {
+    if (isClientClosed()) {
+      return;
+    }
+    if (!binding.released && binding.stateVersion === versionBefore) {
+      openConnection(initialAuthorizedViaSessionLoopback);
+      return;
+    }
+
+    for (let pass = 0; pass < MAX_RECHECK_PASSES; pass++) {
+      if (isClientClosed()) {
+        return;
+      }
+      if (binding.released) {
+        onDenied({ category: "rule_deny", reason: "Proxy context released" }, false);
+        return;
+      }
+      const versionAtStart = binding.stateVersion;
+      const latestRules = this.options.getRules?.(binding.state.projectCwd) ?? [];
+      const holderKind = binding.state.holderKind;
+      const ownerSessionId = binding.state.ownerSessionId;
+      const recheck = await this.isConnectionStillAllowedAsync(
+        binding,
+        conn,
+        latestRules,
+        holderKind,
+        ownerSessionId,
+      );
+      if (isClientClosed()) {
+        return;
+      }
+      if (binding.released) {
+        onDenied({ category: "rule_deny", reason: "Proxy context released" }, false);
+        return;
+      }
+      if (binding.stateVersion !== versionAtStart) {
+        continue;
+      }
+      if (!recheck.allowed) {
+        onDenied(recheck.denial ?? { category: "rule_deny", reason: "Forbidden" }, true);
+        return;
+      }
+      openConnection(recheck.authorizedViaSessionLoopback);
+      return;
+    }
+
+    onDenied(
+      { category: "rule_deny", reason: "Policy changed repeatedly during recheck" },
+      true,
+    );
   }
 
   private closeRevokedConnections(
@@ -971,115 +1055,95 @@ export class EgressProxy {
       return;
     }
 
-    if (binding.released || binding.stateVersion !== versionBefore) {
-      const latestRules = this.options.getRules?.(binding.state.projectCwd) ?? [];
-      const recheck = binding.released
-        ? {
-            allowed: false as const,
-            denial: { category: "rule_deny" as const, reason: "Proxy context released" },
+    const connectIp = verdict.connectIp;
+    const connectPort = verdict.connectPort;
+    const resolvedIps = verdict.resolvedIps ?? [connectIp];
+    await this.guardConnectionOpen(
+      binding,
+      versionBefore,
+      { host: cleanHost, port, scheme, origin, resolvedIps },
+      verdict.authorizedViaSessionLoopback,
+      () => req.destroyed || res.destroyed || res.writableEnded,
+      (authorizedViaSessionLoopback) => {
+        const fwdHeaders: http.OutgoingHttpHeaders = { ...req.headers, host: parsed.host };
+        delete fwdHeaders["proxy-authorization"];
+        delete fwdHeaders["proxy-connection"];
+
+        const upstreamReq = http.request(
+          {
+            host: connectIp,
+            port: connectPort,
+            method: req.method,
+            path: `${parsed.pathname}${parsed.search}`,
+            headers: fwdHeaders,
+          },
+          (upstreamRes) => {
+            if (res.destroyed || res.writableEnded) {
+              upstreamRes.destroy();
+              return;
+            }
+            res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+            upstreamRes.pipe(res);
+          },
+        );
+        const activeConn: ActiveConnection = {
+          host: cleanHost,
+          port,
+          scheme,
+          origin,
+          resolvedIps,
+          ...(authorizedViaSessionLoopback ? { authorizedViaSessionLoopback } : {}),
+          destroy: () => {
+            upstreamReq.destroy();
+            if (!res.headersSent) {
+              res.destroy();
+            } else {
+              res.end();
+            }
+            req.socket.destroy();
+          },
+        };
+        binding.activeConnections.add(activeConn);
+        const cleanup = () => {
+          binding.activeConnections.delete(activeConn);
+        };
+        upstreamReq.once("error", (err) => {
+          cleanup();
+          if (res.destroyed || res.writableEnded) return;
+          if (!res.headersSent) {
+            res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
           }
-        : await this.isConnectionStillAllowedAsync(
-            binding,
-            {
-              host: cleanHost,
-              port,
-              scheme,
-              origin,
-              resolvedIps: verdict.resolvedIps ?? [verdict.connectIp],
-            },
-            latestRules,
-            binding.state.holderKind !== "human",
-          );
-      if (req.destroyed || res.destroyed || res.writableEnded) {
-        return;
-      }
-      if (binding.released) {
-        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
-        res.end("Blocked by Mira EgressProxy: Proxy context released");
-        return;
-      }
-      if (!recheck.allowed) {
-        if (recheck.denial && !binding.released) {
+          res.end(`Upstream connection failed: ${err.message}`);
+        });
+        req.on("close", () => {
+          if (!req.complete) {
+            upstreamReq.destroy();
+          }
+        });
+        req.on("error", () => upstreamReq.destroy());
+        res.once("close", () => {
+          cleanup();
+          if (!res.writableEnded) {
+            upstreamReq.destroy();
+          }
+        });
+        req.pipe(upstreamReq);
+      },
+      (denial, emitBlocked) => {
+        if (emitBlocked) {
           this.emitBlocked({
             contextId: binding.state.contextId,
-            category: recheck.denial.category,
+            category: denial.category,
             method: req.method ?? "GET",
             url: parsed.toString(),
-            resolvedIps: verdict.resolvedIps ?? [verdict.connectIp],
-            reason: recheck.denial.reason,
+            resolvedIps,
+            reason: denial.reason,
           });
         }
         res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
-        res.end(`Blocked by Mira EgressProxy: ${recheck.denial?.reason ?? "Forbidden"}`);
-        return;
-      }
-    }
-
-    const fwdHeaders: http.OutgoingHttpHeaders = { ...req.headers, host: parsed.host };
-    delete fwdHeaders["proxy-authorization"];
-    delete fwdHeaders["proxy-connection"];
-
-    const upstreamReq = http.request(
-      {
-        host: verdict.connectIp,
-        port: verdict.connectPort,
-        method: req.method,
-        path: `${parsed.pathname}${parsed.search}`,
-        headers: fwdHeaders,
-      },
-      (upstreamRes) => {
-        if (res.destroyed || res.writableEnded) {
-          upstreamRes.destroy();
-          return;
-        }
-        res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
-        upstreamRes.pipe(res);
+        res.end(`Blocked by Mira EgressProxy: ${denial.reason}`);
       },
     );
-    const activeConn: ActiveConnection = {
-      host: cleanHost,
-      port,
-      scheme,
-      origin,
-      resolvedIps: verdict.resolvedIps ?? [verdict.connectIp],
-      ...(verdict.authorizedViaSessionLoopback
-        ? { authorizedViaSessionLoopback: verdict.authorizedViaSessionLoopback }
-        : {}),
-      destroy: () => {
-        upstreamReq.destroy();
-        if (!res.headersSent) {
-          res.destroy();
-        } else {
-          res.end();
-        }
-        req.socket.destroy();
-      },
-    };
-    binding.activeConnections.add(activeConn);
-    const cleanup = () => {
-      binding.activeConnections.delete(activeConn);
-    };
-    upstreamReq.once("error", (err) => {
-      cleanup();
-      if (res.destroyed || res.writableEnded) return;
-      if (!res.headersSent) {
-        res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
-      }
-      res.end(`Upstream connection failed: ${err.message}`);
-    });
-    req.on("close", () => {
-      if (!req.complete) {
-        upstreamReq.destroy();
-      }
-    });
-    req.on("error", () => upstreamReq.destroy());
-    res.once("close", () => {
-      cleanup();
-      if (!res.writableEnded) {
-        upstreamReq.destroy();
-      }
-    });
-    req.pipe(upstreamReq);
   }
 
   private async handleConnect(
@@ -1133,104 +1197,82 @@ export class EgressProxy {
       return;
     }
 
-    if (binding.released || binding.stateVersion !== versionBefore) {
-      const latestRules = this.options.getRules?.(binding.state.projectCwd) ?? [];
-      const recheck = binding.released
-        ? {
-            allowed: false as const,
-            denial: { category: "rule_deny" as const, reason: "Proxy context released" },
+    const connectIp = verdict.connectIp;
+    const connectPort = verdict.connectPort;
+    const resolvedIps = verdict.resolvedIps ?? [connectIp];
+    await this.guardConnectionOpen(
+      binding,
+      versionBefore,
+      { host: cleanHost, port, scheme, origin, resolvedIps },
+      verdict.authorizedViaSessionLoopback,
+      () => clientSocket.destroyed,
+      (authorizedViaSessionLoopback) => {
+        const upstream = net.connect(connectPort, connectIp);
+        const activeConn: ActiveConnection = {
+          host: cleanHost,
+          port,
+          scheme,
+          origin,
+          resolvedIps,
+          ...(authorizedViaSessionLoopback ? { authorizedViaSessionLoopback } : {}),
+          destroy: () => {
+            upstream.destroy();
+            clientSocket.destroy();
+          },
+        };
+        binding.activeConnections.add(activeConn);
+        const cleanup = () => {
+          binding.activeConnections.delete(activeConn);
+        };
+        upstream.once("connect", () => {
+          if (!binding.activeConnections.has(activeConn) || clientSocket.destroyed) {
+            cleanup();
+            upstream.destroy();
+            clientSocket.destroy();
+            return;
           }
-        : await this.isConnectionStillAllowedAsync(
-            binding,
-            {
-              host: cleanHost,
-              port,
-              scheme,
-              origin,
-              resolvedIps: verdict.resolvedIps ?? [verdict.connectIp],
-            },
-            latestRules,
-            binding.state.holderKind !== "human",
-          );
-      if (clientSocket.destroyed) {
-        return;
-      }
-      if (binding.released) {
-        clientSocket.write(
-          "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nBlocked by Mira EgressProxy\r\n",
-        );
-        clientSocket.destroy();
-        return;
-      }
-      if (!recheck.allowed) {
-        if (recheck.denial && !binding.released) {
+          clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+          if (head.length > 0) upstream.write(head);
+          upstream.pipe(clientSocket);
+          clientSocket.pipe(upstream);
+        });
+        upstream.once("error", () => {
+          cleanup();
+          try {
+            if (!clientSocket.destroyed) {
+              clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+            }
+          } catch {
+            // ignore
+          }
+          clientSocket.destroy();
+        });
+        upstream.once("close", cleanup);
+        clientSocket.once("error", () => {
+          cleanup();
+          upstream.destroy();
+        });
+        clientSocket.once("close", () => {
+          cleanup();
+          upstream.destroy();
+        });
+      },
+      (denial, emitBlocked) => {
+        if (emitBlocked) {
           this.emitBlocked({
             contextId: binding.state.contextId,
-            category: recheck.denial.category,
+            category: denial.category,
             method: "CONNECT",
             url: `${scheme}://${host}:${port}`,
-            resolvedIps: verdict.resolvedIps ?? [verdict.connectIp],
-            reason: recheck.denial.reason,
+            resolvedIps,
+            reason: denial.reason,
           });
         }
         clientSocket.write(
           "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nBlocked by Mira EgressProxy\r\n",
         );
         clientSocket.destroy();
-        return;
-      }
-    }
-
-    const upstream = net.connect(verdict.connectPort, verdict.connectIp);
-    const activeConn: ActiveConnection = {
-      host: cleanHost,
-      port,
-      scheme,
-      origin,
-      resolvedIps: verdict.resolvedIps ?? [verdict.connectIp],
-      ...(verdict.authorizedViaSessionLoopback
-        ? { authorizedViaSessionLoopback: verdict.authorizedViaSessionLoopback }
-        : {}),
-      destroy: () => {
-        upstream.destroy();
-        clientSocket.destroy();
       },
-    };
-    binding.activeConnections.add(activeConn);
-    const cleanup = () => {
-      binding.activeConnections.delete(activeConn);
-    };
-    upstream.once("connect", () => {
-      if (!binding.activeConnections.has(activeConn) || clientSocket.destroyed) {
-        cleanup();
-        upstream.destroy();
-        clientSocket.destroy();
-        return;
-      }
-      clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (head.length > 0) upstream.write(head);
-      upstream.pipe(clientSocket);
-      clientSocket.pipe(upstream);
-    });
-    upstream.once("error", () => {
-      cleanup();
-      try {
-        if (!clientSocket.destroyed) {
-          clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
-        }
-      } catch {
-        // ignore
-      }
-      clientSocket.destroy();
-    });
-    upstream.once("close", cleanup);
-    clientSocket.once("error", () => {
-      cleanup();
-      upstream.destroy();
-    });
-    clientSocket.once("close", () => {
-      cleanup();
-      upstream.destroy();
-    });
+    );
   }
 }

@@ -1,5 +1,7 @@
+import * as http from "node:http";
 import * as net from "node:net";
 import type { AddressInfo } from "node:net";
+import type { BrowserActuationRule } from "@mira/ui-api";
 import { describe, expect, it, vi } from "vitest";
 import { BrowserPageController, type PageControllerOptions } from "../src/browser/action-engine.ts";
 import type { CdpConnection, CdpEventMessage } from "../src/browser/cdp-pipe.ts";
@@ -628,6 +630,224 @@ describe("EgressProxy async isSessionOwnedListeningPort", () => {
       openSockets.push(blocked.socket);
       expect(blocked.statusCode).toBe(403);
       await blocked.closed;
+    } finally {
+      for (const s of openSockets) s.destroy();
+      for (const s of echoSockets) s.destroy();
+      await proxy.disposeAll();
+      await new Promise<void>((r) => echoServer.close(() => r()));
+    }
+  });
+
+  function createDeferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  async function sendProxyHttpGet(proxyPort: number, url: string) {
+    return new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port: proxyPort,
+          method: "GET",
+          path: url,
+        },
+        (res) => {
+          res.resume();
+          res.once("end", () => resolve(res.statusCode ?? 0));
+        },
+      );
+      req.once("error", reject);
+      req.end();
+    });
+  }
+
+  it("rechecks HTTP when stateVersion bumps during async recheck (deny + enforceRules)", async () => {
+    let upstreamHits = 0;
+    const upstream = http.createServer((_req, res) => {
+      upstreamHits++;
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("secret");
+    });
+    await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
+    const upstreamPort = (upstream.address() as AddressInfo).port;
+
+    let rules: BrowserActuationRule[] = [];
+    let callCount = 0;
+    const recheckStarted = createDeferred<void>();
+    const recheckResult = createDeferred<boolean>();
+    const proxy = new EgressProxy({
+      dnsResolver: async () => ["127.0.0.1"],
+      getRules: () => rules,
+      isSessionOwnedListeningPort: async () => {
+        callCount++;
+        if (callCount === 1) {
+          // Bump stateVersion during adjudicate so handleHttp enters the async recheck.
+          proxy.enforceRules("ctx-http-race");
+          return true;
+        }
+        recheckStarted.resolve();
+        return recheckResult.promise;
+      },
+    });
+    try {
+      const { port: proxyPort } = await proxy.ensureContextProxy({
+        contextId: "ctx-http-race",
+        holderKind: "agent",
+        ownerSessionId: "s-1",
+      });
+      proxy.activateContextNavigation("ctx-http-race");
+
+      const reqPromise = sendProxyHttpGet(proxyPort, `http://127.0.0.1:${upstreamPort}/`);
+      await recheckStarted.promise;
+
+      rules = [{ pattern: `127.0.0.1:${upstreamPort}`, policy: "deny" }];
+      proxy.enforceRules("ctx-http-race");
+      recheckResult.resolve(true);
+
+      const status = await reqPromise;
+      expect(status).toBe(403);
+      expect(upstreamHits).toBe(0);
+    } finally {
+      await proxy.disposeAll();
+      await new Promise<void>((r) => upstream.close(() => r()));
+    }
+  });
+
+  it("rechecks CONNECT when stateVersion bumps during async recheck (deny + enforceRules)", async () => {
+    let upstreamConnections = 0;
+    const echoSockets = new Set<net.Socket>();
+    const echoServer = net.createServer((sock) => {
+      upstreamConnections++;
+      echoSockets.add(sock);
+      sock.on("close", () => echoSockets.delete(sock));
+      sock.pipe(sock);
+    });
+    await new Promise<void>((r) => echoServer.listen(0, "127.0.0.1", r));
+    const echoPort = (echoServer.address() as AddressInfo).port;
+
+    let rules: BrowserActuationRule[] = [];
+    let callCount = 0;
+    const recheckStarted = createDeferred<void>();
+    const recheckResult = createDeferred<boolean>();
+    const proxy = new EgressProxy({
+      dnsResolver: async () => ["127.0.0.1"],
+      getRules: () => rules,
+      isSessionOwnedListeningPort: async () => {
+        callCount++;
+        if (callCount === 1) {
+          proxy.enforceRules("ctx-connect-race");
+          return true;
+        }
+        recheckStarted.resolve();
+        return recheckResult.promise;
+      },
+    });
+    const openSockets: net.Socket[] = [];
+    try {
+      const { port: proxyPort } = await proxy.ensureContextProxy({
+        contextId: "ctx-connect-race",
+        holderKind: "agent",
+        ownerSessionId: "s-1",
+      });
+      proxy.activateContextNavigation("ctx-connect-race");
+
+      const connectPromise = openConnect(proxyPort, `127.0.0.1:${echoPort}`);
+      await recheckStarted.promise;
+
+      rules = [{ pattern: `127.0.0.1:${echoPort}`, policy: "deny" }];
+      proxy.enforceRules("ctx-connect-race");
+      recheckResult.resolve(true);
+
+      const res = await connectPromise;
+      openSockets.push(res.socket);
+      expect(res.statusCode).toBe(403);
+      await res.closed;
+      expect(upstreamConnections).toBe(0);
+    } finally {
+      for (const s of openSockets) s.destroy();
+      for (const s of echoSockets) s.destroy();
+      await proxy.disposeAll();
+      await new Promise<void>((r) => echoServer.close(() => r()));
+    }
+  });
+
+  it("tracks the owner checked during recheck and fails closed if stateVersion keeps changing", async () => {
+    let upstreamConnections = 0;
+    const echoSockets = new Set<net.Socket>();
+    const echoServer = net.createServer((sock) => {
+      upstreamConnections++;
+      echoSockets.add(sock);
+      sock.on("close", () => echoSockets.delete(sock));
+      sock.pipe(sock);
+    });
+    await new Promise<void>((r) => echoServer.listen(0, "127.0.0.1", r));
+    const echoPort = (echoServer.address() as AddressInfo).port;
+
+    const checkedOwners: Array<string | undefined> = [];
+    let holdRecheck = false;
+    const heldResult = createDeferred<boolean>();
+    let bumpForever = false;
+    let bumping = false;
+    const proxy = new EgressProxy({
+      dnsResolver: async () => ["127.0.0.1"],
+      isSessionOwnedListeningPort: async (sessionId) => {
+        checkedOwners.push(sessionId);
+        if (bumpForever && !bumping) {
+          bumping = true;
+          try {
+            proxy.enforceRules("ctx-owner");
+          } finally {
+            bumping = false;
+          }
+          return true;
+        }
+        if (checkedOwners.length === 1) {
+          // Change owner during adjudicate so recheck must evaluate & record "s-2".
+          proxy.updateContextOwner("ctx-owner", "s-2", undefined, "agent");
+          return true;
+        }
+        if (holdRecheck) {
+          return heldResult.promise;
+        }
+        return true;
+      },
+    });
+    const openSockets: net.Socket[] = [];
+    try {
+      const { port: proxyPort } = await proxy.ensureContextProxy({
+        contextId: "ctx-owner",
+        holderKind: "agent",
+        ownerSessionId: "s-1",
+      });
+      proxy.activateContextNavigation("ctx-owner");
+
+      const tunnel = await openConnect(proxyPort, `127.0.0.1:${echoPort}`);
+      openSockets.push(tunnel.socket);
+      expect(tunnel.statusCode).toBe(200);
+      expect(checkedOwners).toEqual(["s-1", "s-2"]);
+
+      // If authorizedViaSessionLoopback carried s-1 instead of s-2, enforceRules would drop
+      // the tunnel synchronously while the async check is pending.
+      holdRecheck = true;
+      expect(proxy.enforceRules("ctx-owner")).toBe(0);
+      heldResult.resolve(true);
+      await Promise.resolve();
+      tunnel.socket.destroy();
+      await tunnel.closed;
+
+      // Repeated policy churn during recheck must fail closed with 403 and no upstream connect.
+      holdRecheck = false;
+      bumpForever = true;
+      const beforeChurnConnections = upstreamConnections;
+      const churn = await openConnect(proxyPort, `127.0.0.1:${echoPort}`);
+      openSockets.push(churn.socket);
+      expect(churn.statusCode).toBe(403);
+      await churn.closed;
+      expect(upstreamConnections).toBe(beforeChurnConnections);
     } finally {
       for (const s of openSockets) s.destroy();
       for (const s of echoSockets) s.destroy();
