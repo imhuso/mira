@@ -27,7 +27,12 @@ describe("buildPipeChromeArgs keychain", () => {
   });
 
   test("persistent profile keeps the real keychain", () => {
-    expect(buildPipeChromeArgs(base, "darwin")).not.toContain("--use-mock-keychain");
+    expect(buildPipeChromeArgs(base, "darwin", {})).not.toContain("--use-mock-keychain");
+  });
+
+  test.each([true, false])("test runs skip the keychain for every profile (headless: %s)", (headless) => {
+    // Reads the real process.env, so this also fails if the Vitest global setup stops setting it.
+    expect(buildPipeChromeArgs({ ...base, headless }, "darwin")).toContain("--use-mock-keychain");
   });
 
   test("flag is macOS-only", () => {

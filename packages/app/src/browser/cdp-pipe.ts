@@ -73,6 +73,7 @@ export interface LaunchPipeChromeOptions {
    * Skip the macOS system keychain ("Chrome Safe Storage"). Only for throwaway
    * profiles: a missing keychain otherwise pops a system dialog, and cookies of
    * persistent profiles encrypted with the real key would become unreadable.
+   * Test runs force it for every launch with `MIRA_BROWSER_MOCK_KEYCHAIN=1`.
    */
   readonly useMockKeychain?: boolean;
 }
@@ -225,6 +226,7 @@ export function cleanupStaleSingletonLocks(userDataDir: string): void {
 export function buildPipeChromeArgs(
   options: LaunchPipeChromeOptions,
   platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const isHeadlessShell = path
     .basename(options.binary)
@@ -275,7 +277,8 @@ export function buildPipeChromeArgs(
   if (options.extraArgs) {
     args.push(...options.extraArgs);
   }
-  if (options.useMockKeychain && platform === "darwin") {
+  const mockKeychain = options.useMockKeychain || env.MIRA_BROWSER_MOCK_KEYCHAIN === "1";
+  if (mockKeychain && platform === "darwin") {
     args.push("--use-mock-keychain");
   }
   if (!headed) {
