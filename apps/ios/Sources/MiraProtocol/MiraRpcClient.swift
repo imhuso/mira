@@ -390,6 +390,8 @@ public actor MiraRpcClient {
 
         let httpStatus = (task.response as? HTTPURLResponse)?.statusCode
         let closeCode = task.closeCode
+        // A ping timeout leaves the socket half-open; close it so it cannot deliver late frames.
+        task.cancel(with: .goingAway, reason: nil)
         if Self.isRevokedDisconnect(closeCode: closeCode, httpStatus: httpStatus) {
             manualStop = true
             onPhaseChange?(.revoked(reason: "This device's access token was revoked on Mac."))

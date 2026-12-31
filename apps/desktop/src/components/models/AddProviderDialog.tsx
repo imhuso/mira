@@ -424,7 +424,7 @@ export function AddProviderDialog({
       const res: ValidateProviderResult = {
         ok: false,
         status: "offline",
-        error: formatUserError(err, t),
+        error: err instanceof Error ? err.message : String(err),
       };
       setValidationResult(res);
       return res;

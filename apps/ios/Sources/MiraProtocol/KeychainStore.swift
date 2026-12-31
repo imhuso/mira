@@ -31,44 +31,23 @@ public struct PairedCoreProfile: Codable, Sendable, Equatable, Identifiable {
         self.lastConnectedAt = lastConnectedAt
     }
 
-    private static let fallbackWsURL = URL(string: "ws://127.0.0.1/ws")!
-    private static let fallbackHttpBaseURL = URL(string: "http://127.0.0.1")!
-    private static let fallbackAppURL = URL(string: "http://127.0.0.1/app/?client=ios")!
-
-    private func makeURL(scheme: String, path: String = "", queryItems: [URLQueryItem]? = nil) -> URL? {
-        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedHost.isEmpty, port > 0, port <= 65535 else {
-            return nil
-        }
-        var components = URLComponents()
-        components.scheme = scheme
-        if trimmedHost.hasPrefix("["), trimmedHost.hasSuffix("]") {
-            components.host = String(trimmedHost.dropFirst().dropLast())
-        } else {
-            components.host = trimmedHost
-        }
-        components.port = port
-        if !path.isEmpty {
-            components.path = path
-        }
-        components.queryItems = queryItems
-        return components.url
+    /// A stored host that cannot form a URL falls back to loopback instead of crashing.
+    private func makeURL(scheme: String, suffix: String) -> URL {
+        let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        return URL(string: "\(scheme)://\(formattedHost):\(port)\(suffix)")
+            ?? URL(string: "\(scheme)://127.0.0.1\(suffix)")!
     }
 
     public var wsURL: URL {
-        makeURL(scheme: "ws", path: "/ws") ?? Self.fallbackWsURL
+        makeURL(scheme: "ws", suffix: "/ws")
     }
 
     public var httpBaseURL: URL {
-        makeURL(scheme: "http") ?? Self.fallbackHttpBaseURL
+        makeURL(scheme: "http", suffix: "")
     }
 
     public var appURL: URL {
-        makeURL(
-            scheme: "http",
-            path: "/app/",
-            queryItems: [URLQueryItem(name: "client", value: "ios")]
-        ) ?? Self.fallbackAppURL
+        makeURL(scheme: "http", suffix: "/app/?client=ios")
     }
 }
 

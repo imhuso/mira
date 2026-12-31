@@ -1276,7 +1276,12 @@ export const useAgentHubStore = create<AgentHubState>((set, get) => ({
           .catch(() => ({ binding: "Alt+A" })),
       ]);
 
+      // A newer refresh owns the global lists, but team state is keyed by session
+      // and the newer call may name another session or none.
       if (seq !== refreshAllSeq) {
+        if (activeSessionId) {
+          await get().fetchSessionTeamState(activeSessionId, cwd);
+        }
         return;
       }
 
@@ -1337,7 +1342,7 @@ export const useAgentHubStore = create<AgentHubState>((set, get) => ({
         loading: false,
       });
 
-      if (activeSessionId && seq === refreshAllSeq) {
+      if (activeSessionId) {
         await get().fetchSessionTeamState(activeSessionId, cwd);
       }
     } catch (err) {

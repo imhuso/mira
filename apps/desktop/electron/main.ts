@@ -344,7 +344,7 @@ function registerPackagedProtocol(): void {
     }
 
     const contentType = MIME_TYPES[resolved.ext] ?? "application/octet-stream";
-    let data: Buffer;
+    let data: Buffer<ArrayBuffer>;
     try {
       data = await fs.promises.readFile(resolved.filePath);
     } catch {
@@ -358,7 +358,7 @@ function registerPackagedProtocol(): void {
     if (resolved.ext === ".html") {
       headers["content-security-policy"] = PACKAGED_CSP;
     }
-    return new Response(new Uint8Array(data), { status: 200, headers });
+    return new Response(data, { status: 200, headers });
   });
 }
 
