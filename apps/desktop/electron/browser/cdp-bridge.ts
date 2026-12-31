@@ -15,15 +15,76 @@ export interface CdpBridgeEvent {
   readonly sessionId?: string;
 }
 
+const PERSISTENT_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
+export function validatePersistentKey(raw: unknown): string {
+  if (typeof raw !== "string" || !PERSISTENT_KEY_RE.test(raw)) {
+    throw new Error("Invalid persistentKey: must match /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.");
+  }
+  return raw;
+}
+
+const INPUT_WARMUP_TIMEOUT_MS = 3_000;
+
+/** Websites get nothing else: built-in pages have no user in front of them to ask. */
+const ALLOWED_PERMISSIONS: Record<string, true> = {
+  fullscreen: true,
+  "clipboard-sanitized-write": true,
+};
+
+/** Electron grants every permission by default, so this runs before a session loads anything. */
+function restrictPermissions(ses: ReturnType<typeof session.fromPartition>): void {
+  ses.setPermissionRequestHandler((_wc, permission, done) => {
+    done(ALLOWED_PERMISSIONS[permission] === true);
+  });
+  ses.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS[permission] === true);
+  ses.setDevicePermissionHandler(() => false);
+}
+
+function persistentPartitionForKey(persistentKey: string): string {
+  return `persist:mira-browser-profile-${persistentKey}`;
+}
+
+const MAX_LIVE_POPUPS = 5;
+const MAX_RECENT_POPUPS = 5;
+const POPUP_WINDOW_MS = 10_000;
+
+function isPopupUrl(url: string): boolean {
+  return url === "" || url === "about:blank" || /^https?:\/\//i.test(url);
+}
+
+function pagePreferences(ctx: ContextRecord): Electron.WebPreferences {
+  return {
+    session: ctx.ses,
+    contextIsolation: true,
+    sandbox: true,
+    nodeIntegration: false,
+    nodeIntegrationInSubFrames: false,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    backgroundThrottling: false,
+    // A page going fullscreen must not resize or cover the Mira window.
+    disableHtmlFullscreenWindowResize: true,
+  };
+}
+
 interface ContextRecord {
   readonly browserContextId: string;
   readonly partition: string;
   readonly ses: Session;
   readonly ephemeral: boolean;
+  readonly persistentKey?: string;
+  proxyApplied: boolean;
+  proxyServer?: string;
   downloadBehavior: "allow" | "deny" | "default";
   downloadDir: string | null;
   downloadEvents: boolean;
-  downloadHooked: boolean;
+}
+
+interface SessionDownloadHook {
+  ctx: ContextRecord;
+  disposed: boolean;
+  readonly handler: (event: Electron.Event, item: Electron.DownloadItem) => void;
 }
 
 interface TargetRecord {
@@ -41,6 +102,10 @@ interface TargetRecord {
   /** CDP-injected input also raises `input-event`; anything until then is not the user. */
   injectedUntil: number;
   lastUserInputAt: number;
+  /** The client takes over pages this one opens. */
+  allowPopups?: boolean;
+  /** Opened by another page rather than by the client. */
+  readonly popup: boolean;
 }
 
 export type BrowserViewEvent =
@@ -115,9 +180,12 @@ const SAME_SITE_TO_ELECTRON: Readonly<Record<string, "strict" | "lax" | "no_rest
  */
 export class ElectronCdpBridge {
   private readonly contexts = new Map<string, ContextRecord>();
+  private readonly sessionDownloadHooks = new Map<string, SessionDownloadHook>();
   private readonly targets = new Map<string, TargetRecord>();
   private readonly sessionToTarget = new Map<string, string>();
   private readonly childSessionToTarget = new Map<string, string>();
+  /** When each context's recent popups were allowed. */
+  private readonly popupTimes = new Map<string, number[]>();
   private readonly defaultContextId = "default";
   private parkedWindow: BaseWindow | null = null;
   /** Target shown in each shell window (main window and browser pop-out). */
@@ -346,67 +414,95 @@ export class ElectronCdpBridge {
     if (existing) return existing;
     const partition = "persist:mira-browser-default";
     const ses = session.fromPartition(partition);
+    restrictPermissions(ses);
     const rec: ContextRecord = {
       browserContextId: this.defaultContextId,
       partition,
       ses,
       ephemeral: false,
+      proxyApplied: false,
       downloadBehavior: "default",
       downloadDir: null,
       downloadEvents: false,
-      downloadHooked: false,
     };
     this.contexts.set(this.defaultContextId, rec);
     return rec;
   }
 
   private resolveContext(browserContextId: unknown): ContextRecord {
-    if (typeof browserContextId === "string" && browserContextId.length > 0) {
-      const found = this.contexts.get(browserContextId);
-      if (found) return found;
+    if (browserContextId === undefined || browserContextId === null || browserContextId === "") {
+      return this.getDefaultContext();
     }
-    return this.getDefaultContext();
+    if (typeof browserContextId !== "string") {
+      throw new Error("Invalid browserContextId: expected string.");
+    }
+    const found = this.contexts.get(browserContextId);
+    if (!found) {
+      throw new Error(`Unknown browserContextId: ${browserContextId}`);
+    }
+    return found;
   }
 
   private hookDownloads(ctx: ContextRecord): void {
-    if (ctx.downloadHooked) return;
-    ctx.downloadHooked = true;
-    ctx.ses.on("will-download", (_event, item) => {
-      if (ctx.downloadBehavior === "deny") {
-        item.cancel();
-        return;
-      }
-      const guid = randomUUID();
-      const rawName = item.getFilename();
-      const safeName = path.basename(rawName || "download");
-      const savePath = ctx.downloadDir ? path.join(ctx.downloadDir, safeName) : undefined;
-      if (savePath) {
-        item.setSavePath(savePath);
-      }
-      if (ctx.downloadEvents) {
-        this.options.emitEvent({
-          method: "Browser.downloadWillBegin",
-          params: {
-            guid,
-            suggestedFilename: safeName,
-            url: item.getURL(),
-          },
+    const existing = this.sessionDownloadHooks.get(ctx.partition);
+    if (existing) {
+      existing.ctx = ctx;
+      return;
+    }
+    const hook: SessionDownloadHook = {
+      ctx,
+      disposed: false,
+      handler: (_event, item) => {
+        if (hook.disposed || this.sessionDownloadHooks.get(ctx.partition) !== hook) return;
+        const active = hook.ctx;
+        if (active.downloadBehavior === "deny") {
+          item.cancel();
+          return;
+        }
+        const guid = randomUUID();
+        const rawName = item.getFilename();
+        const safeName = path.basename(rawName || "download");
+        const savePath = active.downloadDir ? path.join(active.downloadDir, safeName) : undefined;
+        if (savePath) {
+          item.setSavePath(savePath);
+        }
+        if (active.downloadEvents) {
+          this.options.emitEvent({
+            method: "Browser.downloadWillBegin",
+            params: {
+              guid,
+              suggestedFilename: safeName,
+              url: item.getURL(),
+            },
+          });
+        }
+        item.on("done", (_ev, state) => {
+          if (hook.disposed || hook.ctx !== active || !active.downloadEvents) return;
+          this.options.emitEvent({
+            method: "Browser.downloadProgress",
+            params: {
+              guid,
+              state: state === "completed" ? "completed" : "canceled",
+              filePath: savePath ?? item.getSavePath(),
+              totalBytes: item.getTotalBytes(),
+              receivedBytes: item.getReceivedBytes(),
+            },
+          });
         });
-      }
-      item.on("done", (_ev, state) => {
-        if (!ctx.downloadEvents) return;
-        this.options.emitEvent({
-          method: "Browser.downloadProgress",
-          params: {
-            guid,
-            state: state === "completed" ? "completed" : "canceled",
-            filePath: savePath ?? item.getSavePath(),
-            totalBytes: item.getTotalBytes(),
-            receivedBytes: item.getReceivedBytes(),
-          },
-        });
-      });
-    });
+      },
+    };
+    this.sessionDownloadHooks.set(ctx.partition, hook);
+    ctx.ses.on("will-download", hook.handler);
+  }
+
+  private unhookDownloads(ctx: ContextRecord): void {
+    const hook = this.sessionDownloadHooks.get(ctx.partition);
+    if (!hook || hook.ctx !== ctx) return;
+    hook.disposed = true;
+    this.sessionDownloadHooks.delete(ctx.partition);
+    if (typeof ctx.ses.removeListener === "function") {
+      ctx.ses.removeListener("will-download", hook.handler);
+    }
   }
 
   private attachViewToWindow(
@@ -548,26 +644,80 @@ export class ElectronCdpBridge {
     // 1. Browser-level Target.* shims
     if (method === "Target.createBrowserContext") {
       const browserContextId = `ctx_${randomUUID().slice(0, 12)}`;
-      const partition = `mira-ephemeral-${browserContextId}`;
-      const ses = session.fromPartition(partition, { cache: false });
-      if (typeof params.proxyServer === "string" && params.proxyServer.trim()) {
-        await ses.setProxy({
-          proxyRules: params.proxyServer.trim(),
-          proxyBypassRules:
-            typeof params.proxyBypassList === "string" ? params.proxyBypassList : "<-loopback>",
-        });
+      const hasPersistentKey = params.persistentKey !== undefined;
+      const persistentKey = hasPersistentKey
+        ? validatePersistentKey(params.persistentKey)
+        : undefined;
+      const proxyServer =
+        typeof params.proxyServer === "string" ? params.proxyServer.trim() : "";
+      const proxyBypassRules =
+        typeof params.proxyBypassList === "string" ? params.proxyBypassList : "<-loopback>";
+
+      if (persistentKey !== undefined && !proxyServer) {
+        throw new Error(
+          "Target.createBrowserContext with persistentKey requires a non-empty proxyServer.",
+        );
       }
+
+      const partition =
+        persistentKey !== undefined
+          ? persistentPartitionForKey(persistentKey)
+          : `mira-ephemeral-${browserContextId}`;
+      const ses =
+        persistentKey !== undefined
+          ? session.fromPartition(partition)
+          : session.fromPartition(partition, { cache: false });
+      restrictPermissions(ses);
+
+      let proxyApplied = false;
+      if (proxyServer) {
+        await ses.setProxy({
+          proxyRules: proxyServer,
+          proxyBypassRules,
+        });
+        proxyApplied = true;
+      }
+
       this.contexts.set(browserContextId, {
         browserContextId,
         partition,
         ses,
-        ephemeral: true,
+        ephemeral: persistentKey === undefined,
+        ...(persistentKey !== undefined ? { persistentKey } : {}),
+        proxyApplied,
+        ...(proxyServer ? { proxyServer } : {}),
         downloadBehavior: "default",
         downloadDir: null,
         downloadEvents: false,
-        downloadHooked: false,
       });
       return { browserContextId };
+    }
+
+    if (method === "Mira.clearPersistentContext") {
+      const persistentKey = validatePersistentKey(params.persistentKey);
+      const partition = persistentPartitionForKey(persistentKey);
+      for (const [ctxId, ctx] of [...this.contexts.entries()]) {
+        if (ctx.partition !== partition) continue;
+        for (const [tid, rec] of [...this.targets.entries()]) {
+          if (rec.browserContextId === ctxId) {
+            await this.closeTarget(tid);
+          }
+        }
+        this.unhookDownloads(ctx);
+        this.contexts.delete(ctxId);
+      }
+      const ses = session.fromPartition(partition);
+      await ses.clearStorageData();
+      if (typeof ses.clearCache === "function") {
+        await ses.clearCache();
+      }
+      if (typeof ses.clearAuthCache === "function") {
+        await ses.clearAuthCache();
+      }
+      if (typeof ses.flushStorageData === "function") {
+        ses.flushStorageData();
+      }
+      return { cleared: true };
     }
 
     if (method === "Target.disposeBrowserContext") {
@@ -582,12 +732,20 @@ export class ElectronCdpBridge {
       if (ctx.ephemeral) {
         await ctx.ses.clearStorageData().catch(() => {});
       }
+      this.unhookDownloads(ctx);
       this.contexts.delete(ctxId);
       return {};
     }
 
     if (method === "Target.createTarget") {
       return await this.createTarget(params);
+    }
+
+    if (method === "Target.allowPopups") {
+      const rec = this.targets.get(typeof params.targetId === "string" ? params.targetId : "");
+      if (!rec) throw new Error(`Target not found: ${String(params.targetId)}`);
+      rec.allowPopups = true;
+      return {};
     }
 
     if (method === "Target.attachToTarget") {
@@ -687,53 +845,90 @@ export class ElectronCdpBridge {
       const ctx = this.resolveContext(params.browserContextId);
       const list = await ctx.ses.cookies.get({});
       return {
-        cookies: list.map((c) => ({
-          name: c.name,
-          value: c.value,
-          domain: c.domain ?? "",
-          path: c.path ?? "/",
-          expires: typeof c.expirationDate === "number" ? c.expirationDate : -1,
-          httpOnly: Boolean(c.httpOnly),
-          secure: Boolean(c.secure),
-          ...(c.sameSite && SAME_SITE_TO_CDP[c.sameSite]
-            ? { sameSite: SAME_SITE_TO_CDP[c.sameSite] }
-            : {}),
-        })),
+        cookies: list.map((c) => {
+          const isSession =
+            typeof c.session === "boolean"
+              ? c.session
+              : typeof c.expirationDate !== "number" || c.expirationDate <= 0;
+          return {
+            name: c.name,
+            value: c.value,
+            domain: c.domain ?? "",
+            path: c.path ?? "/",
+            session: isSession,
+            ...(typeof c.hostOnly === "boolean" ? { hostOnly: c.hostOnly } : {}),
+            expires: isSession
+              ? -1
+              : typeof c.expirationDate === "number"
+                ? c.expirationDate
+                : -1,
+            httpOnly: Boolean(c.httpOnly),
+            secure: Boolean(c.secure),
+            ...(c.sameSite && SAME_SITE_TO_CDP[c.sameSite]
+              ? { sameSite: SAME_SITE_TO_CDP[c.sameSite] }
+              : {}),
+          };
+        }),
       };
     }
 
     if (!sessionId && method === "Storage.setCookies") {
       const ctx = this.resolveContext(params.browserContextId);
       const cookies = Array.isArray(params.cookies) ? params.cookies : [];
+      let applied = 0;
+      let failed = 0;
       for (const raw of cookies) {
-        if (!raw || typeof raw !== "object") continue;
+        if (!raw || typeof raw !== "object") {
+          failed++;
+          continue;
+        }
         const c = raw as Record<string, unknown>;
         const name = typeof c.name === "string" ? c.name : "";
         const value = typeof c.value === "string" ? c.value : "";
-        if (!name) continue;
-        const domain = typeof c.domain === "string" ? c.domain : undefined;
-        const cleanDom = (domain ?? "").replace(/^\./, "");
+        if (!name) {
+          failed++;
+          continue;
+        }
+        const rawDomain = typeof c.domain === "string" ? c.domain.trim() : "";
+        const cleanDom = rawDomain.replace(/^\./, "");
         const cookiePath = typeof c.path === "string" && c.path ? c.path : "/";
         const secure = Boolean(c.secure);
         const url =
-          typeof c.url === "string" && c.url
-            ? c.url
-            : `${secure ? "https" : "http"}://${cleanDom}${cookiePath}`;
+          typeof c.url === "string" && c.url.trim()
+            ? c.url.trim()
+            : cleanDom
+              ? `${secure ? "https" : "http"}://${cleanDom}${cookiePath}`
+              : "";
+        if (!url) {
+          failed++;
+          continue;
+        }
+        const explicitHostOnly = c.hostOnly === true;
+        // In CDP, a leading dot denotes a domain cookie; without it (or with hostOnly: true)
+        // omit `domain` so Electron keeps the cookie host-only.
+        const isDomainCookie = !explicitHostOnly && rawDomain.startsWith(".");
         const sameSite =
           typeof c.sameSite === "string" ? SAME_SITE_TO_ELECTRON[c.sameSite] : undefined;
-        await ctx.ses.cookies.set({
-          url,
-          name,
-          value,
-          ...(domain ? { domain } : {}),
-          path: cookiePath,
-          httpOnly: Boolean(c.httpOnly),
-          secure,
-          ...(sameSite ? { sameSite } : {}),
-          ...(typeof c.expires === "number" && c.expires > 0 ? { expirationDate: c.expires } : {}),
-        });
+        const isSession = c.session === true || typeof c.expires !== "number" || c.expires <= 0;
+        try {
+          await ctx.ses.cookies.set({
+            url,
+            name,
+            value,
+            ...(isDomainCookie ? { domain: rawDomain } : {}),
+            path: cookiePath,
+            httpOnly: Boolean(c.httpOnly),
+            secure,
+            ...(sameSite ? { sameSite } : {}),
+            ...(!isSession ? { expirationDate: c.expires as number } : {}),
+          });
+          applied++;
+        } catch {
+          // Isolate per-cookie failures without logging cookie values.
+          failed++;
+        }
       }
-      return {};
+      return { applied, failed };
     }
 
     if (
@@ -771,23 +966,22 @@ export class ElectronCdpBridge {
       throw new Error(`Target "${rec.targetId}" has been destroyed`);
     }
 
-    // On macOS Electron 45, hidden WebContentsViews drop mouse events after an HTTP
-    // navigation until a compositor surface frame has been committed at least once.
-    if (
-      !childSessionId &&
-      method === "Input.dispatchMouseEvent" &&
-      rec.needsInputWarmup &&
-      !(
-        rec.hostWindow &&
-        !rec.hostWindow.isDestroyed() &&
-        rec.hostWindow.isVisible() &&
-        rec.mountedInMain
-      )
-    ) {
+    // On macOS Electron 45, a view that is not on screen drops mouse events after a navigation
+    // until a compositor frame has been committed. A covered or locked window still reports
+    // `isVisible()`, so every new document is warmed up.
+    if (!childSessionId && method === "Input.dispatchMouseEvent" && rec.needsInputWarmup) {
       rec.needsInputWarmup = false;
-      await wc.debugger
-        .sendCommand("Page.captureScreenshot", { format: "jpeg", quality: 1 })
-        .catch(() => {});
+      // Bounded: the input event that follows has its own timeout and reports the failure.
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        wc.debugger
+          .sendCommand("Page.captureScreenshot", { format: "jpeg", quality: 1 })
+          .catch(() => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, INPUT_WARMUP_TIMEOUT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
     }
     if (!childSessionId && method === "Page.captureScreenshot") {
       rec.needsInputWarmup = false;
@@ -811,30 +1005,92 @@ export class ElectronCdpBridge {
 
   private async createTarget(params: Record<string, unknown>): Promise<Record<string, unknown>> {
     const ctx = this.resolveContext(params.browserContextId);
-    const view = new WebContentsView({
-      webPreferences: {
-        session: ctx.ses,
-        contextIsolation: true,
-        sandbox: true,
-        nodeIntegration: false,
-        nodeIntegrationInSubFrames: false,
-        webSecurity: true,
-        allowRunningInsecureContent: false,
-        backgroundThrottling: false,
-      },
-    });
-    const hostWin = this.ensureParkedWindow();
-    view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
-    hostWin.contentView.addChildView(view);
-
-    const wc = view.webContents;
-    wc.setAudioMuted(true);
-    wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+    if (ctx.persistentKey !== undefined && !ctx.proxyApplied) {
+      throw new Error("Refusing to create target in persistent context without an applied proxy.");
+    }
+    const view = new WebContentsView({ webPreferences: pagePreferences(ctx) });
+    const hostWin = this.parkPage(view);
 
     // Electron requires an initial document load before `Page.enable` resolves.
     const initialUrl =
       typeof params.url === "string" && params.url.trim() ? params.url.trim() : "about:blank";
-    await wc.loadURL("about:blank");
+    await view.webContents.loadURL("about:blank");
+    const targetId = await this.registerTarget(ctx, view, hostWin, false);
+    if (initialUrl !== "about:blank") {
+      await view.webContents.loadURL(initialUrl);
+    }
+
+    return { targetId };
+  }
+
+  /** Keeps a new page rendering off screen until a window shows it. */
+  private parkPage(view: WebContentsView): BaseWindow {
+    const hostWin = this.ensureParkedWindow();
+    view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
+    hostWin.contentView.addChildView(view);
+    view.webContents.setAudioMuted(true);
+    view.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+    view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    return hostWin;
+  }
+
+  /**
+   * A page opened by a page becomes another child view in the same session, so it
+   * keeps `window.opener` and goes through the same proxy and permission handlers.
+   */
+  private openPopup(
+    ctx: ContextRecord,
+    opener: TargetRecord,
+    url: string,
+  ): Electron.WindowOpenHandlerResponse {
+    const now = Date.now();
+    const recent = (this.popupTimes.get(ctx.browserContextId) ?? []).filter(
+      (at) => now - at < POPUP_WINDOW_MS,
+    );
+    const live = [...this.targets.values()].filter(
+      (t) => t.popup && t.browserContextId === ctx.browserContextId,
+    ).length;
+    if (!isPopupUrl(url) || live >= MAX_LIVE_POPUPS || recent.length >= MAX_RECENT_POPUPS) {
+      return { action: "deny" };
+    }
+    this.popupTimes.set(ctx.browserContextId, [...recent, now]);
+    return {
+      action: "allow",
+      outlivesOpener: true,
+      overrideBrowserWindowOptions: { webPreferences: pagePreferences(ctx) },
+      createWindow: (options) => {
+        const given =
+          "webContents" in options ? (options.webContents as Electron.WebContents) : undefined;
+        const view = new WebContentsView(
+          given ? { webContents: given } : { webPreferences: pagePreferences(ctx) },
+        );
+        const hostWin = this.parkPage(view);
+        if (!given) void view.webContents.loadURL(url).catch(() => {});
+        void this.registerTarget(ctx, view, hostWin, true)
+          .then(async (targetId) => {
+            if (!opener.cdpSessionId || this.targets.get(opener.targetId) !== opener) {
+              await this.closeTarget(targetId);
+              return;
+            }
+            this.options.emitEvent({
+              method: "Target.popupCreated",
+              params: { targetId, url },
+              sessionId: opener.cdpSessionId,
+            });
+          })
+          .catch(() => hostWin.contentView.removeChildView(view));
+        return view.webContents;
+      },
+    };
+  }
+
+  private async registerTarget(
+    ctx: ContextRecord,
+    view: WebContentsView,
+    hostWin: BaseWindow,
+    popup: boolean,
+  ): Promise<string> {
+    const wc = view.webContents;
     wc.debugger.attach("1.3");
 
     let targetId = `tgt_${randomUUID().slice(0, 12)}`;
@@ -862,6 +1118,7 @@ export class ElectronCdpBridge {
       appliedScale: 1,
       injectedUntil: 0,
       lastUserInputAt: 0,
+      popup,
     };
     this.targets.set(targetId, rec);
 
@@ -892,6 +1149,7 @@ export class ElectronCdpBridge {
     });
 
     wc.setWindowOpenHandler(({ url }) => {
+      if (rec.allowPopups) return this.openPopup(ctx, rec, url);
       if (rec.cdpSessionId) {
         this.options.emitEvent({
           method: "Page.windowOpen",
@@ -906,6 +1164,10 @@ export class ElectronCdpBridge {
       if (isMainFrame) {
         rec.needsInputWarmup = true;
       }
+    });
+    // Again on commit: a warmup made while the page was still loading captured the old document.
+    wc.on("did-navigate", () => {
+      rec.needsInputWarmup = true;
     });
 
     wc.debugger.on("message", (_ev, evMethod, evParams, childSessionId) => {
@@ -948,11 +1210,19 @@ export class ElectronCdpBridge {
       }
     });
 
-    if (initialUrl !== "about:blank") {
-      await wc.loadURL(initialUrl);
-    }
+    // The page closed itself (`window.close()`) or crashed away.
+    wc.on("destroyed", () => {
+      if (this.targets.get(targetId) !== rec) return;
+      if (rec.cdpSessionId) {
+        this.options.emitEvent({
+          method: "Target.detachedFromTarget",
+          params: { sessionId: rec.cdpSessionId, targetId },
+        });
+      }
+      void this.closeTarget(targetId);
+    });
 
-    return { targetId };
+    return targetId;
   }
 
   async closeTarget(targetId: string): Promise<boolean> {
@@ -1004,8 +1274,9 @@ export class ElectronCdpBridge {
     for (const [ctxId, ctx] of [...this.contexts.entries()]) {
       if (ctx.ephemeral) {
         await ctx.ses.clearStorageData().catch(() => {});
-        this.contexts.delete(ctxId);
       }
+      this.unhookDownloads(ctx);
+      this.contexts.delete(ctxId);
     }
   }
 
@@ -1014,6 +1285,13 @@ export class ElectronCdpBridge {
       this.destroyOverlay(owner);
     }
     await this.closeAllTargets();
+    for (const [partition, hook] of [...this.sessionDownloadHooks.entries()]) {
+      hook.disposed = true;
+      this.sessionDownloadHooks.delete(partition);
+      if (typeof hook.ctx.ses.removeListener === "function") {
+        hook.ctx.ses.removeListener("will-download", hook.handler);
+      }
+    }
     if (this.parkedWindow && !this.parkedWindow.isDestroyed()) {
       this.parkedWindow.destroy();
     }

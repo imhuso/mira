@@ -42,6 +42,8 @@ export function BrowserAgentPointer({
   stageHeight,
   kind,
   pressKey,
+  motion,
+  pulse,
   label,
 }: {
   readonly x: number;
@@ -51,6 +53,8 @@ export function BrowserAgentPointer({
   readonly kind?: BrowserCursorActionKind;
   /** Changes on every click to replay the press. */
   readonly pressKey?: number;
+  readonly motion: boolean;
+  readonly pulse: boolean;
   readonly label: string;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
@@ -68,10 +72,7 @@ export function BrowserAgentPointer({
     for (const running of el.getAnimations()) running.cancel();
     el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     const distance = Math.hypot(x - x0, y - y0);
-    const animate =
-      placedRef.current &&
-      distance > 2 &&
-      !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const animate = motion && placedRef.current && distance > 2;
     placedRef.current = true;
     if (!animate) return;
     const bend = Math.min(48, distance * 0.16) / distance;
@@ -87,25 +88,36 @@ export function BrowserAgentPointer({
       }),
       { duration: BROWSER_POINTER_GLIDE_MS, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
     );
-  }, [x, y]);
+  }, [x, y, motion]);
 
   return (
     <div ref={ref} className="absolute top-0 left-0 z-10 size-0">
+      <span className="mira-browser-halo absolute -top-4 -left-4 size-8 rounded-full" />
       <div
         key={pressKey}
-        className={cn("size-5 drop-shadow-md", pressKey && "mira-browser-cursor-press")}
+        style={{ animationDelay: `${BROWSER_POINTER_GLIDE_MS}ms` }}
+        className={cn("relative size-5 drop-shadow-md", motion && pressKey && "mira-browser-cursor-press")}
       >
-        <PointerShape kind={kind} />
+        {/* Keyed by shape so a change of action morphs in. */}
+        <div
+          key={kind === "fill" || kind === "scroll" ? kind : "arrow"}
+          className={cn("size-5", motion && "mira-browser-shape-in")}
+        >
+          <PointerShape kind={kind} />
+        </div>
       </div>
-      <span
-        className={cn(
-          "absolute max-w-[180px] truncate rounded-full bg-[var(--accent)] px-2 py-0.5 text-[11px] leading-4 font-medium whitespace-nowrap text-[var(--bg)] shadow-[var(--shadow-control)]",
-          x > stageWidth - LABEL_ROOM_X ? "right-1" : "left-4",
-          y > stageHeight - LABEL_ROOM_Y ? "bottom-2" : "top-5",
-        )}
-      >
-        {label}
-      </span>
+      {label && (
+        <span
+          className={cn(
+            "absolute max-w-[180px] truncate rounded-full bg-[var(--accent)] px-2 py-0.5 text-[11px] leading-4 font-medium whitespace-nowrap text-[var(--bg)] shadow-[var(--shadow-control)]",
+            x > stageWidth - LABEL_ROOM_X ? "right-1" : "left-4",
+            y > stageHeight - LABEL_ROOM_Y ? "bottom-2" : "top-5",
+            pulse && "mira-browser-thinking",
+          )}
+        >
+          {label}
+        </span>
+      )}
     </div>
   );
 }

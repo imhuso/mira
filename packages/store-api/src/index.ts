@@ -997,11 +997,42 @@ export interface AutomationPolicy {
 
 export type AutomationPausedReason = "failures" | "budget" | "manual" | "autopilot";
 
+/** What switched an automation on or off. `system` is an in-process caller with no better label. */
+export type AutomationEnabledChangeSource =
+  | "desktop"
+  | "mobile"
+  | "attention"
+  | "cli"
+  | "chat"
+  | "agent"
+  | "autopilot"
+  | "failures"
+  | "budget"
+  | "once"
+  | "system";
+
+export interface AutomationEnabledChangeOrigin {
+  readonly source: AutomationEnabledChangeSource;
+  /** Device or chat channel the change came from. */
+  readonly actor?: string;
+  /** Agent session that made the change. */
+  readonly sessionId?: string;
+  readonly reason?: string;
+}
+
+export interface AutomationEnabledChange extends AutomationEnabledChangeOrigin {
+  readonly at: number;
+  /** Whether the automation could run after the change; a budget pause counts as disabled. */
+  readonly enabled: boolean;
+}
+
 export interface AutomationState {
   readonly nextRunAt?: number;
   readonly lastRunId?: string;
   readonly consecutiveFailures: number;
   readonly pausedReason?: AutomationPausedReason;
+  /** Most recent enable/disable changes, newest first. Absent until the first recorded change. */
+  readonly enabledChanges?: readonly AutomationEnabledChange[];
   readonly sourceCursor?: unknown;
   readonly baselineDone: boolean;
   /** Timestamp (ms) when a one-shot automation completed successfully; drives collapse & TTL cleanup. */
@@ -1220,6 +1251,7 @@ export interface DeviceStore {
 
 export type StoredSecretaryProposalKind =
   | "session_create"
+  | "session_supplement"
   | "automation_run"
   | "profile_update";
 
@@ -1238,6 +1270,10 @@ export interface SecretaryProposalRecord {
   readonly payload: Readonly<Record<string, unknown>>;
   readonly status: StoredSecretaryProposalStatus;
   readonly originSessionId?: string;
+  /** Optional dedupe key for external-intake proposals (unique when set). */
+  readonly externalDedupeKey?: string;
+  /** Optional submitter key (`<channelId>:<peerId>:<senderKey>`) for quota counting. */
+  readonly externalSubmitterKey?: string;
   readonly createdAt: number;
   readonly decidedAt?: number;
   readonly result?: Readonly<Record<string, unknown>>;
@@ -1314,6 +1350,22 @@ export interface SecretaryStore {
     readonly status?: StoredSecretaryProposalStatus;
     readonly limit?: number;
   }): Promise<readonly SecretaryProposalRecord[]>;
+  /** Optional exact lookup by external-intake dedupe key (not bounded by `listProposals` limit). */
+  getProposalByDedupeKey?(
+    dedupeKey: string,
+  ): Promise<SecretaryProposalRecord | undefined>;
+  /** Optional exact counts for an external-intake submitter (not bounded by `listProposals` limit). */
+  countProposalsBySubmitter?(
+    submitterKey: string,
+    options?: {
+      readonly status?: StoredSecretaryProposalStatus;
+      readonly sinceCreatedAt?: number;
+    },
+  ): Promise<number>;
+  /** Optional lookup of the latest proposal whose `result.sessionId` matches `sessionId`. */
+  getProposalByResultSessionId?(
+    sessionId: string,
+  ): Promise<SecretaryProposalRecord | undefined>;
   /**
    * Atomically transitions a proposal from `expectedStatus` to `nextStatus`.
    * Returns `true` strictly when one row matched and transitioned (`changes === 1`).
@@ -1501,6 +1553,21 @@ export interface UsageStore {
   getOverview(options?: UsageQueryOptions): UsageOverview;
 }
 
+export type ExternalSqliteRow = Readonly<Record<string, unknown>>;
+
+export type ExternalSqliteQueryFn = (
+  sql: string,
+  params?: readonly unknown[],
+) => readonly ExternalSqliteRow[];
+
+export interface ExternalSqliteReader {
+  /**
+   * Opens an external SQLite database file read-only, runs `fn` with a query
+   * helper, and closes the database before returning.
+   */
+  query<T>(dbPath: string, fn: (query: ExternalSqliteQueryFn) => T): T;
+}
+
 export interface Store {
   readonly kv: KvStore;
   readonly events: EventLog;
@@ -1515,6 +1582,8 @@ export interface Store {
   readonly devices?: DeviceStore;
   readonly secretary?: SecretaryStore;
   readonly usage?: UsageStore;
+  /** Optional read-only reader for querying external SQLite databases (e.g. history/ledger imports). */
+  readonly externalSqlite?: ExternalSqliteReader;
   /** Optional background storage hygiene hook for reclaiming expired inbox, terminal agent, and orphan event rows. */
   pruneStaleData?(
     nowMs?: number,

@@ -214,7 +214,24 @@ function extractDimTargetPaths(
   }
   const rec = detail as Record<string, unknown>;
   const paths: string[] = [];
-  for (const key of ["path", "file_path", "filePath", "target_file"]) {
+  for (const key of [
+    "path",
+    "file_path",
+    "filePath",
+    "target_file",
+    "targetFile",
+    "dir",
+    "directory",
+    "search_path",
+    "searchPath",
+    "search_dir",
+    "searchDir",
+    "root",
+    "cwd",
+    "file",
+    "url",
+    "uri",
+  ]) {
     const val = rec[key];
     if (typeof val === "string" && val.length > 0) {
       paths.push(val);
@@ -425,6 +442,89 @@ interface TurnStreamState {
   settled: boolean;
 }
 
+function isDimSensitiveRelativePath(relReal: string, base: string): boolean {
+  const segs = relReal.split(path.sep);
+  if (
+    segs.includes(".git") ||
+    segs.includes(".ssh") ||
+    segs.includes(".aws") ||
+    segs.includes(".gnupg")
+  ) {
+    return true;
+  }
+  const lower = base.toLowerCase();
+  return (
+    lower === ".env" ||
+    lower.startsWith(".env.") ||
+    lower === ".npmrc" ||
+    lower === ".netrc" ||
+    lower === ".git-credentials" ||
+    lower === "credentials.json" ||
+    lower === "id_rsa" ||
+    lower === "id_ed25519" ||
+    lower === "id_ecdsa" ||
+    lower === "id_dsa" ||
+    lower.startsWith("id_rsa.") ||
+    lower.startsWith("id_ed25519.") ||
+    lower.endsWith(".pem") ||
+    lower.endsWith(".key") ||
+    lower.endsWith(".p12") ||
+    lower.endsWith(".pfx")
+  );
+}
+
+function isDimInjectedAction(
+  action: string,
+  injectedTools: ReadonlyMap<string, RuntimeSessionTool>,
+): boolean {
+  const normalized = action.trim().toLowerCase();
+  if (injectedTools.has(normalized)) return true;
+  if (normalized.startsWith("mcp_mira_tools_")) {
+    const rest = normalized.slice("mcp_mira_tools_".length);
+    for (const toolName of injectedTools.keys()) {
+      if (rest === toolName || rest.startsWith(`${toolName}_`)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isDimReadPathConfinedToRoot(
+  rootDir: string,
+  rawTarget: string,
+): boolean {
+  const trimmed = rawTarget.trim();
+  if (!trimmed || trimmed.includes("\0")) return false;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return false;
+  if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return false;
+  }
+  const lexicalRoot = path.resolve(rootDir);
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(lexicalRoot);
+  } catch {
+    return false;
+  }
+  const lexicalTarget = path.resolve(lexicalRoot, trimmed);
+  const relLex = path.relative(lexicalRoot, lexicalTarget);
+  const relRealBase = path.relative(realRoot, lexicalTarget);
+  const lexOk = !relLex.startsWith("..") && !path.isAbsolute(relLex);
+  const realBaseOk = !relRealBase.startsWith("..") && !path.isAbsolute(relRealBase);
+  if (!lexOk && !realBaseOk) return false;
+  let realTarget: string;
+  try {
+    realTarget = fs.realpathSync(lexicalTarget);
+  } catch {
+    return false;
+  }
+  const relReal = path.relative(realRoot, realTarget);
+  if (relReal.startsWith("..") || path.isAbsolute(relReal)) return false;
+  if (isDimSensitiveRelativePath(relReal, path.basename(realTarget))) return false;
+  return true;
+}
+
 class DimRuntimeSession implements RuntimeSession {
   ref: SessionRef;
   private readonly runtime: DimRuntime;
@@ -432,6 +532,7 @@ class DimRuntimeSession implements RuntimeSession {
   private branchId: string;
   private readonly cwd: string;
   private readonly allowedWriteRoots: readonly string[];
+  private readonly untrustedOrigin: boolean;
   private readonly injectedTools: ReadonlyMap<string, RuntimeSessionTool>;
   private readonly evaluateToolPermission?: ToolPermissionEvaluator;
   private currentModel?: ModelRef;
@@ -452,6 +553,7 @@ class DimRuntimeSession implements RuntimeSession {
       readonly branchId: string;
       readonly cwd: string;
       readonly allowedWriteRoots?: readonly string[];
+      readonly untrustedOrigin?: boolean;
       readonly tools?: readonly RuntimeSessionTool[];
       readonly evaluateToolPermission?: ToolPermissionEvaluator;
       readonly model?: ModelRef;
@@ -465,6 +567,7 @@ class DimRuntimeSession implements RuntimeSession {
     this.branchId = params.branchId;
     this.cwd = params.cwd;
     this.allowedWriteRoots = params.allowedWriteRoots ?? [];
+    this.untrustedOrigin = params.untrustedOrigin === true;
     this.injectedTools = new Map(
       (params.tools ?? []).map((t) => [t.name.trim().toLowerCase(), t]),
     );
@@ -569,9 +672,11 @@ class DimRuntimeSession implements RuntimeSession {
         ? (call.input as Record<string, unknown>)
         : toolObj.input && typeof toolObj.input === "object"
           ? (toolObj.input as Record<string, unknown>)
-          : lastToolCall?.input && typeof lastToolCall.input === "object"
-            ? (lastToolCall.input as Record<string, unknown>)
-            : {};
+          : params.input && typeof params.input === "object"
+            ? (params.input as Record<string, unknown>)
+            : lastToolCall?.input && typeof lastToolCall.input === "object"
+              ? (lastToolCall.input as Record<string, unknown>)
+              : {};
     const reason = typeof params.reason === "string" ? params.reason : undefined;
     const normalizedAction = action.trim().toLowerCase();
 
@@ -592,8 +697,39 @@ class DimRuntimeSession implements RuntimeSession {
     // A second pass must not wait again, even if the parser failed.
     if (preparing && !this.preparedApprovals.has(params)) {
       this.preparedApprovals.add(params);
-      void preparing.then(() => this.handleApprovalRequest(params));
+      void preparing
+        .then(() => {
+          if (this.disposed) {
+            return;
+          }
+          this.handleApprovalRequest(params);
+        })
+        .catch(() => {
+          if (this.disposed) {
+            return;
+          }
+          this.handleApprovalRequest(params);
+        });
       return;
+    }
+
+    if (this.untrustedOrigin) {
+      const toolClass = resolveDimActionToolClass(
+        action,
+        input,
+        this.injectedTools,
+      );
+      if (toolClass === "read-only") {
+        const isInjected = isDimInjectedAction(action, this.injectedTools);
+        const targets = extractDimTargetPaths(input);
+        if (
+          (!isInjected && targets.length === 0) ||
+          targets.some((t) => !isDimReadPathConfinedToRoot(this.cwd, t))
+        ) {
+          respondAuto("deny");
+          return;
+        }
+      }
     }
 
     if (this.evaluateToolPermission) {
@@ -1392,6 +1528,8 @@ class DimRuntimeSession implements RuntimeSession {
 
 export class DimRuntime implements AgentRuntime {
   readonly id = "dim";
+  readonly isBuiltin = false;
+  readonly displayName = "Dim";
   readonly client = new DimAppServerClient();
 
   private customPath?: string;
@@ -1646,13 +1784,13 @@ export class DimRuntime implements AgentRuntime {
       disposed: false,
     };
     this.registeredProviders.add(entry);
-    void this.handleProviderConfigChanged();
+    void this.handleProviderConfigChanged().catch(() => {});
     return {
       dispose: () => {
         if (!entry.disposed) {
           entry.disposed = true;
           this.registeredProviders.delete(entry);
-          void this.handleProviderConfigChanged();
+          void this.handleProviderConfigChanged().catch(() => {});
         }
       },
     };
@@ -1716,7 +1854,7 @@ export class DimRuntime implements AgentRuntime {
   onSessionTurnSettled(): void {
     if (this.pendingConfigRestart && !this.hasAnyActiveTurn()) {
       this.pendingConfigRestart = false;
-      void this.handleProviderConfigChanged();
+      void this.handleProviderConfigChanged().catch(() => {});
     }
   }
 
@@ -1887,6 +2025,9 @@ export class DimRuntime implements AgentRuntime {
       ...(opts.allowedWriteRoots
         ? { allowedWriteRoots: opts.allowedWriteRoots }
         : {}),
+      ...(opts.metadata?.untrustedOrigin === true
+        ? { untrustedOrigin: true }
+        : {}),
       ...(opts.tools ? { tools: opts.tools } : {}),
       ...(opts.evaluateToolPermission
         ? { evaluateToolPermission: opts.evaluateToolPermission }
@@ -1953,6 +2094,9 @@ export class DimRuntime implements AgentRuntime {
       ...(opts?.allowedWriteRoots
         ? { allowedWriteRoots: opts.allowedWriteRoots }
         : {}),
+      ...(opts?.metadata?.untrustedOrigin === true
+        ? { untrustedOrigin: true }
+        : {}),
       ...(opts?.tools ? { tools: opts.tools } : {}),
       ...(opts?.evaluateToolPermission
         ? { evaluateToolPermission: opts.evaluateToolPermission }
@@ -1964,7 +2108,15 @@ export class DimRuntime implements AgentRuntime {
     });
     this.sessions.add(session);
     if (opts?.model) {
-      await session.setModel(opts.model);
+      try {
+        await session.setModel(opts.model);
+      } catch (err) {
+        this.sessions.delete(session);
+        await this.client
+          .request("session.detach", { sessionId: ref.sessionId })
+          .catch(() => {});
+        throw err;
+      }
     }
     return session;
   }

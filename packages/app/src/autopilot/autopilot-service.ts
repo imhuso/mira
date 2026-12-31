@@ -63,6 +63,7 @@ import {
   type SessionRuntimeEventPayload,
   type SessionService,
   type SessionSummary,
+  type SessionInboxNotice,
 } from "../session-service.ts";
 import { isUserOnlyRequest } from "../user-only-guard.ts";
 import { redactOutbound } from "../secretary/sanitize.ts";
@@ -4128,7 +4129,7 @@ export class AutopilotService {
           continue;
         }
         try {
-          await this.options.automations.setEnabled(automation.id, false, "autopilot");
+          await this.options.automations.setEnabled(automation.id, false, { source: "autopilot" });
           pausedAutomationIds.push(automation.id);
         } catch (err) {
           console.error(`[autopilot] failed to pause automation ${automation.id}:`, err);
@@ -6611,7 +6612,7 @@ export class AutopilotService {
     }
     for (const id of paused) {
       try {
-        await this.options.automations.setEnabled(id, true);
+        await this.options.automations.setEnabled(id, true, { source: "autopilot" });
       } catch (err) {
         console.error(`[autopilot] failed to restore automation ${id}:`, err);
       }
@@ -10434,7 +10435,16 @@ export class AutopilotService {
       sessionId,
       kind: "system.notice",
       sourceId: `autopilot:issue:${item.issueId}:${checkedAt}`,
-      payload: { title: "Issue updated", name: item.issueId, body },
+      payload: {
+        title: "Issue updated",
+        name: item.issueId,
+        body,
+        notice: {
+          code: "issueUpdated",
+          agents: [],
+          params: { issueId: item.issueId, contentChanged, commentAuthors },
+        } satisfies SessionInboxNotice,
+      },
     });
     await this.recordEvent(state, {
       kind: "issue_updated",

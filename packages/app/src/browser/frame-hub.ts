@@ -67,6 +67,8 @@ interface TabScreencastChannel {
   captureInFlight: boolean;
   nudgeTimer: ReturnType<typeof setTimeout> | null;
   unsubscribeCdp?: () => void;
+  reconcilePromise?: Promise<void> | null;
+  reconcileDirty?: boolean;
 }
 
 const WS_OPEN = 1;
@@ -305,22 +307,45 @@ export class FrameHub {
     const startedAt = Date.now();
     try {
       const quality = this.hasLocalViewer(ch) ? LOCAL_QUALITY : REMOTE_QUALITY;
-      const res = await ch.connection.send<{ data?: string }>(
-        "Page.captureScreenshot",
-        { format: "jpeg", quality },
-        { sessionId: ch.cdpSessionId, timeoutMs: 2_500 },
-      );
+      // A screenshot carries no metadata, and the page may not have the size Core asked for.
+      const [res, size] = await Promise.all([
+        ch.connection.send<{ data?: string }>(
+          "Page.captureScreenshot",
+          { format: "jpeg", quality },
+          { sessionId: ch.cdpSessionId, timeoutMs: 2_500 },
+        ),
+        this.readPageSize(ch),
+      ]);
       // Skip if a newer native screencastFrame already arrived while screenshot was capturing
       if (ch.lastFrameAt >= startedAt) {
         return;
       }
       if (typeof res?.data === "string" && res.data.length > 0 && ch.viewers.size > 0) {
-        this.broadcastJpeg(ch, Buffer.from(res.data, "base64"));
+        this.broadcastJpeg(ch, Buffer.from(res.data, "base64"), size);
       }
     } catch {
       // ignore transient navigation / closed session errors
     } finally {
       ch.captureInFlight = false;
+    }
+  }
+
+  /** Real CSS size of the page; empty when it cannot be read, which leaves Core's viewport. */
+  private async readPageSize(ch: TabScreencastChannel): Promise<Record<string, unknown>> {
+    try {
+      const res = await ch.connection.send<{ result?: { value?: unknown } }>(
+        "Runtime.evaluate",
+        { expression: "[innerWidth, innerHeight]", returnByValue: true },
+        { sessionId: ch.cdpSessionId, timeoutMs: 2_500 },
+      );
+      const value = res?.result?.value;
+      if (!Array.isArray(value)) return {};
+      const [width, height] = value as readonly unknown[];
+      return typeof width === "number" && width > 0 && typeof height === "number" && height > 0
+        ? { deviceWidth: width, deviceHeight: height }
+        : {};
+    } catch {
+      return {};
     }
   }
 
@@ -650,7 +675,26 @@ export class FrameHub {
     return false;
   }
 
-  private async reconcileScreencast(ch: TabScreencastChannel): Promise<void> {
+  private reconcileScreencast(ch: TabScreencastChannel): Promise<void> {
+    ch.reconcileDirty = true;
+    if (ch.reconcilePromise) {
+      return ch.reconcilePromise;
+    }
+    const run = (async () => {
+      while (ch.reconcileDirty) {
+        ch.reconcileDirty = false;
+        await this.runReconcileScreencast(ch);
+      }
+    })().finally(() => {
+      if (ch.reconcilePromise === run) {
+        ch.reconcilePromise = null;
+      }
+    });
+    ch.reconcilePromise = run;
+    return run;
+  }
+
+  private async runReconcileScreencast(ch: TabScreencastChannel): Promise<void> {
     if (!ch.connection.isConnected()) {
       ch.activeSpec = null;
       return;

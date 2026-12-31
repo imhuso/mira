@@ -235,6 +235,7 @@ export function registerBrowserRpcCommands(
               formatted: formatPageSnapshotForAgent(res.snapshot, 6_000),
             }
           : {}),
+        ...(res.openedTabIds ? { openedTabIds: res.openedTabIds } : {}),
       };
     },
   });
@@ -617,8 +618,8 @@ export function registerBrowserRpcCommands(
     },
     handler: async (input: { name: string; cwd?: string }, caller) => {
       assertLocalOnly("browser.profile.clear", caller);
-      await browser.clearProfile(input.name, input.cwd);
-      return { ok: true, name: input.name };
+      const result = await browser.clearProfile(input.name, input.cwd);
+      return { ok: true, name: input.name, ...result };
     },
   });
 
@@ -639,8 +640,8 @@ export function registerBrowserRpcCommands(
     },
     handler: async (input: { name: string; cwd?: string }, caller) => {
       assertLocalOnly("browser.profile.delete", caller);
-      await browser.deleteProfile(input.name, input.cwd);
-      return { ok: true, deleted: input.name };
+      const result = await browser.deleteProfile(input.name, input.cwd);
+      return { ok: true, deleted: input.name, ...result };
     },
   });
 
@@ -744,6 +745,37 @@ export function registerBrowserRpcCommands(
         projectCwd: input.cwd,
       });
       return { restored: snapshot };
+    },
+  });
+
+  commands.register({
+    id: "browser.profile.host.set",
+    domain: "browser",
+    action: "profile.host.set",
+    positionalArgs: ["name", "hostPreference"],
+    cwdFromShell: true,
+    description:
+      "Set where a saved browser profile runs (`auto` uses the embedded desktop browser when supported; `external` always uses the external browser)",
+    inputSchema: {
+      type: "object",
+      required: ["name", "hostPreference"],
+      properties: {
+        name: { type: "string" },
+        hostPreference: { type: "string", enum: ["auto", "external"] },
+        cwd: { type: "string", format: "local-path" },
+      },
+    },
+    handler: async (
+      input: { name: string; hostPreference: "auto" | "external"; cwd?: string },
+      caller,
+    ) => {
+      assertLocalOnly("browser.profile.host.set", caller);
+      const profile = await browser.setProfileHostPreference(
+        input.name,
+        input.hostPreference,
+        input.cwd,
+      );
+      return { profile };
     },
   });
 

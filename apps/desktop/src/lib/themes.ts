@@ -1,4 +1,9 @@
-import type { ColorThemeId, ThemeMode } from "@mira/ui-api";
+import {
+  isSkinId,
+  type BuiltinColorThemeId,
+  type ColorThemeId,
+  type ThemeMode,
+} from "@mira/ui-api";
 
 export type { ColorThemeId, ThemeMode };
 
@@ -14,7 +19,7 @@ export interface ThemeSwatchPalette {
 }
 
 export interface DesktopThemePreset {
-  readonly id: ColorThemeId;
+  readonly id: BuiltinColorThemeId;
   readonly labelKey: string;
   readonly descKey: string;
   readonly light: ThemeSwatchPalette;
@@ -24,7 +29,7 @@ export interface DesktopThemePreset {
 export const DEFAULT_COLOR_THEME: ColorThemeId = "graphite";
 export const DEFAULT_THEME_MODE: ThemeMode = "system";
 
-export const COLOR_THEME_IDS: readonly ColorThemeId[] = [
+export const COLOR_THEME_IDS: readonly BuiltinColorThemeId[] = [
   "graphite",
   "mint",
   "sage",
@@ -37,17 +42,7 @@ export const COLOR_THEME_IDS: readonly ColorThemeId[] = [
 ];
 
 export function isColorThemeId(value: unknown): value is ColorThemeId {
-  return (
-    value === "graphite" ||
-    value === "mint" ||
-    value === "sage" ||
-    value === "paper" ||
-    value === "amber" ||
-    value === "nord" ||
-    value === "tokyo" ||
-    value === "catppuccin" ||
-    value === "sakura"
-  );
+  return (COLOR_THEME_IDS as readonly unknown[]).includes(value) || isSkinId(value);
 }
 
 export function isThemeMode(value: unknown): value is ThemeMode {

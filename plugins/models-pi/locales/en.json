@@ -1,0 +1,4 @@
+{
+  "name": "Runtime Model Bridge",
+  "description": "Read-only bridge for model providers and capability metadata already configured in the active Agent Runtime."
+}

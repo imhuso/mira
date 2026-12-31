@@ -31,6 +31,9 @@ export type ErrorCategory =
   | "storageRunActive"
   | "storageRunNotWaiting"
   | "worktreeInUse"
+  | "browserProfilesBusy"
+  | "browserProfileInUse"
+  | "localOnly"
   | "providerAuthNotInstalled"
   | "providerAuthOutdated"
   | "providerAuthTimeout"
@@ -274,12 +277,15 @@ const LEAD_NOT_ALLOWED_RE =
 const NO_LEAD_CANDIDATE_RE = /NO_LEAD_CANDIDATE_AVAILABLE|没有可用的主控候选/i;
 const PRIVACY_BLOCK_RE = /PRIVACY_(?:BLOCKED|NO_DETECTOR|DETECT_FAILED)|Request held back:/;
 const SOURCE_UNAVAILABLE_RE = /This trigger source is not available on this system/;
+const PROFILE_IN_USE_RE = /is currently in use; close its tabs/;
+const LOCAL_ONLY_RE = /is restricted to local host callers/;
 
 const BUSINESS_CODE_CATEGORIES: Readonly<Record<string, ErrorCategory>> = {
   AUTOPILOT_NOT_RUNNING: "autopilotNotRunning",
   AUTOPILOT_DRIVER_SWITCH_FAILED: "autopilotSwitchFailed",
   AUTOPILOT_UNKNOWN_DRIVER: "autopilotUnknownDriver",
   WORKTREE_IN_USE: "worktreeInUse",
+  BROWSER_PROFILES_BUSY: "browserProfilesBusy",
   RUNTIME_DOWNLOAD_FAILED: "runtimeDownloadFailed",
   RUNTIME_INTEGRITY_MISMATCH: "runtimeIntegrityMismatch",
   RUNTIME_UNSUPPORTED_PLATFORM: "runtimeUnsupportedPlatform",
@@ -357,6 +363,10 @@ export function classifyError(input: unknown, now: number = Date.now()): ErrorCl
     category = "privacyBlocked";
   } else if (SOURCE_UNAVAILABLE_RE.test(haystack)) {
     category = "sourceUnavailable";
+  } else if (PROFILE_IN_USE_RE.test(haystack)) {
+    category = "browserProfileInUse";
+  } else if (LOCAL_ONLY_RE.test(haystack)) {
+    category = "localOnly";
   } else if (LEAD_NOT_ALLOWED_RE.test(codeText) || LEAD_NOT_ALLOWED_RE.test(haystack)) {
     category = "leadModelNotAllowed";
   } else if (NO_LEAD_CANDIDATE_RE.test(codeText) || NO_LEAD_CANDIDATE_RE.test(haystack)) {
@@ -487,6 +497,19 @@ export function humanizeError(
     case "worktreeInUse":
       title = t(`humanError.${c.category}`);
       break;
+    case "browserProfileInUse":
+    case "localOnly":
+      title = t(`humanError.${c.category}`);
+      break;
+    case "browserProfilesBusy": {
+      const profiles = (input as { data?: { profiles?: unknown } }).data?.profiles;
+      title = t("humanError.browserProfilesBusy", {
+        list: new Intl.ListFormat(i18n.language).format(
+          Array.isArray(profiles) ? profiles.map(String) : [],
+        ),
+      });
+      break;
+    }
     case "pluginEntryNotFound": {
       title = t("humanError.pluginEntryNotFound");
       const available = (input as { data?: { available?: unknown } } | null)?.data?.available;

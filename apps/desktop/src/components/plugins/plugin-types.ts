@@ -1,10 +1,43 @@
-import type { LocalizedText } from "@mira/tool-api";
 import type { TFunction } from "i18next";
+import { i18n } from "../../i18n/index.ts";
+import { resolveLocalizedText } from "../../lib/localized-text.ts";
 
-export interface PluginListItem {
-  readonly id: string;
-  readonly name: string;
+export interface PluginLocaleView {
+  readonly name?: string;
   readonly description?: string;
+  readonly readme?: string;
+  readonly settings?: Readonly<
+    Record<
+      string,
+      {
+        readonly label?: string;
+        readonly description?: string;
+        readonly options?: Readonly<Record<string, string>>;
+      }
+    >
+  >;
+}
+
+/** A plugin that carries its own texts: the plain fields are English, other languages are in `locales`. */
+export interface LocalizedPlugin {
+  readonly id: string;
+  readonly name?: string;
+  readonly description?: string;
+  readonly readme?: string;
+  readonly locales?: Readonly<Record<string, PluginLocaleView>>;
+}
+
+/** Where an external plugin comes from. `local` plugins run from a folder on this computer. */
+export interface PluginOrigin {
+  readonly source: "git" | "local";
+  readonly dir: string;
+  readonly repository?: string;
+  /** Installed through Mira, so it can be updated and removed here. */
+  readonly managed: boolean;
+}
+
+export interface PluginListItem extends LocalizedPlugin {
+  readonly name: string;
   readonly version?: string;
   readonly author?: string;
   readonly builtin?: boolean;
@@ -14,7 +47,7 @@ export interface PluginListItem {
   readonly provides?: readonly string[];
   readonly extensionPoints?: readonly string[];
   readonly hasSettings?: boolean;
-  readonly readme?: LocalizedText;
+  readonly origin?: PluginOrigin;
   readonly enabled: boolean;
   readonly essential: boolean;
   readonly state: string;
@@ -36,7 +69,7 @@ export interface PluginSettingsSnapshot {
   };
 }
 
-export type PluginFilter = "all" | "enabled" | "builtin" | "external";
+export type PluginFilter = "all" | "enabled" | "failed" | "builtin" | "external" | "local";
 
 export type PluginCategory = "model" | "memory" | "channel" | "capability" | "workflow";
 
@@ -74,6 +107,8 @@ const KNOWN_BUILTIN_IDS = new Set([
   "github-issues",
   "ecosystem-discovery",
   "word-completion",
+  "skins-local",
+  "skin-mira",
 ]);
 
 export type PluginTranslateFn = TFunction;
@@ -88,65 +123,73 @@ export function isBuiltinPlugin(plugin: {
   return KNOWN_BUILTIN_IDS.has(plugin.id);
 }
 
+/** Private plugins: loaded from a folder on this computer instead of a downloaded repository. */
+export function isLocalPlugin(plugin: Pick<PluginListItem, "origin">): boolean {
+  return plugin.origin?.source === "local";
+}
+
+function pluginText(
+  plugin: LocalizedPlugin,
+  english: string | undefined,
+  pick: (locale: PluginLocaleView) => string | undefined,
+  language: string,
+): string | undefined {
+  const texts: Record<string, string> = english ? { en: english } : {};
+  for (const [tag, locale] of Object.entries(plugin.locales ?? {})) {
+    const text = pick(locale);
+    if (text) texts[tag] = text;
+  }
+  return resolveLocalizedText(texts, language);
+}
+
 export function resolvePluginDisplayName(
-  t: PluginTranslateFn,
-  plugin: { readonly id: string; readonly name?: string },
+  plugin: LocalizedPlugin,
+  language: string = i18n.language,
 ): string {
-  const translated = t(`settings.plugins.catalog.${plugin.id}.name`, {
-    defaultValue: "",
-  });
-  if (translated) return translated;
-  if (plugin.name && plugin.name !== plugin.id) return plugin.name;
-  return plugin.id;
+  return pluginText(plugin, plugin.name, (locale) => locale.name, language) ?? plugin.id;
 }
 
 export function resolvePluginDescription(
   t: PluginTranslateFn,
-  plugin: { readonly id: string; readonly description?: string },
+  plugin: LocalizedPlugin,
+  language: string = i18n.language,
 ): string {
-  const translated = t(`settings.plugins.catalog.${plugin.id}.description`, {
-    defaultValue: "",
-  });
-  return translated || plugin.description || t("settings.plugins.defaultDescription");
+  return (
+    pluginText(plugin, plugin.description, (locale) => locale.description, language) ??
+    t("settings.plugins.defaultDescription")
+  );
+}
+
+export function resolvePluginReadme(
+  plugin: LocalizedPlugin,
+  language: string = i18n.language,
+): string | undefined {
+  return pluginText(plugin, plugin.readme, (locale) => locale.readme, language);
 }
 
 export function resolvePluginFieldText(
-  t: PluginTranslateFn,
-  pluginId: string,
+  plugin: LocalizedPlugin,
   field: string,
   meta: PluginSchemaProperty,
-): {
-  readonly label: string;
-  readonly description?: string;
-  readonly hasTranslatedLabel: boolean;
-} {
-  const translatedLabel = t(`settings.plugins.catalog.${pluginId}.fields.${field}.label`, {
-    defaultValue: "",
-  });
-  const translatedDesc = t(`settings.plugins.catalog.${pluginId}.fields.${field}.description`, {
-    defaultValue: "",
-  });
-  const description = translatedDesc || meta.description;
-  return {
-    label: translatedLabel || field,
-    ...(description ? { description } : {}),
-    hasTranslatedLabel: Boolean(translatedLabel && translatedLabel !== field),
-  };
+  language: string = i18n.language,
+): { readonly label?: string; readonly description?: string } {
+  const label = pluginText(plugin, undefined, (l) => l.settings?.[field]?.label, language);
+  const description = pluginText(
+    plugin,
+    meta.description,
+    (l) => l.settings?.[field]?.description,
+    language,
+  );
+  return { ...(label ? { label } : {}), ...(description ? { description } : {}) };
 }
 
 export function resolvePluginEnumLabel(
-  t: PluginTranslateFn,
-  pluginId: string,
+  plugin: LocalizedPlugin,
   field: string,
   value: string,
-): { readonly label: string; readonly translated: boolean } {
-  const translated = t(`settings.plugins.catalog.${pluginId}.fields.${field}.options.${value}`, {
-    defaultValue: "",
-  });
-  return {
-    label: translated || value,
-    translated: Boolean(translated),
-  };
+  language: string = i18n.language,
+): string | undefined {
+  return pluginText(plugin, undefined, (l) => l.settings?.[field]?.options?.[value], language);
 }
 
 export function resolvePluginCategory(
@@ -221,26 +264,30 @@ export function filterPlugins(
   query: string,
   t?: PluginTranslateFn,
   category: PluginCategoryFilter = "all",
+  language: string = i18n.language,
 ): PluginListItem[] {
   const q = query.trim().toLowerCase();
   return items.filter((p) => {
     const builtin = isBuiltinPlugin(p);
     if (filter === "enabled" && !p.enabled) return false;
     if (filter === "builtin" && !builtin) return false;
-    if (filter === "external" && builtin) return false;
+    if (filter === "external" && (builtin || isLocalPlugin(p))) return false;
+    if (filter === "local" && !isLocalPlugin(p)) return false;
+    if (filter === "failed" && p.state !== "failed") return false;
     if (category !== "all" && resolvePluginCategory(p) !== category) return false;
     if (!q) return true;
     const haystack = [
       p.id,
       p.name,
       p.description ?? "",
-      ...(p.recommended
-        ? ["recommended", "推荐", ...(t ? [t("settings.plugins.recommendedBadge")] : [])]
-        : []),
+      p.origin?.dir ?? "",
+      p.origin?.repository ?? "",
       ...(t
         ? [
-            resolvePluginDisplayName(t, p),
-            resolvePluginDescription(t, p),
+            ...(p.recommended ? [t("settings.plugins.recommendedBadge")] : []),
+            ...(isLocalPlugin(p) ? [t("settings.plugins.localBadge")] : []),
+            resolvePluginDisplayName(p, language),
+            resolvePluginDescription(t, p, language),
             resolvePluginCategoryLabel(t, resolvePluginCategory(p)),
           ]
         : []),

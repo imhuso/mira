@@ -61,6 +61,8 @@ import {
   LinkedPrChip,
   SearchablePickerPopover,
 } from "./issue-ui-helpers.tsx";
+import { IssueWaitingSection, type IssueStartOptions } from "./IssueWaitingSection.tsx";
+import type { IssueWaiting } from "./use-issue-waiting.ts";
 
 export interface IssueDetailPaneProps {
   readonly cwd: string;
@@ -73,6 +75,9 @@ export interface IssueDetailPaneProps {
   readonly starting: boolean;
   /** The in-flight start request is for this issue. */
   readonly startingThis: boolean;
+  readonly waiting: IssueWaiting;
+  /** The options the normal start button sends, reused by a delayed start. */
+  readonly startOptions: IssueStartOptions;
   readonly onBack?: () => void;
   readonly onStart: (id: string) => void;
   readonly onChanged: () => void;
@@ -87,6 +92,8 @@ export function IssueDetailPane({
   narrow,
   starting,
   startingThis,
+  waiting,
+  startOptions,
   onBack,
   onStart,
   onChanged,
@@ -242,6 +249,12 @@ export function IssueDetailPane({
     if (onOpenSession) onOpenSession(sessionId);
     else useSessionStore.getState().selectSession(sessionId);
   };
+
+  // A rule started or cancelled the issue: show its new state.
+  const handleWaitingChanged = useCallback(() => {
+    void load(true);
+    onChanged();
+  }, [load, onChanged]);
 
   const knownLabels = useMemo(() => {
     const base = collectKnownLabels(allIssues);
@@ -737,6 +750,17 @@ export function IssueDetailPane({
                 )}
               </div>
             )}
+
+            <IssueWaitingSection
+              scope={scope}
+              detail={detail}
+              allIssues={allIssues}
+              waiting={waiting}
+              startOptions={startOptions}
+              starting={starting || busy}
+              onStarted={handleWaitingChanged}
+              onOpenSession={handleOpenSession}
+            />
 
             {/* Narrow-mode box-free metadata strip so description stays above the fold */}
             {narrow && (

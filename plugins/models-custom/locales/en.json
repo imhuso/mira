@@ -1,0 +1,4 @@
+{
+  "name": "Custom Model Providers",
+  "description": "Manages and hot-reloads user-configured OpenAI, Anthropic, Gemini, OpenRouter, and local Ollama endpoints."
+}

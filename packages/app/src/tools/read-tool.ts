@@ -6,6 +6,7 @@ import { buildFileOutlineText } from "./code-outline.ts";
 import { defaultSessionFileLedger } from "./file-ledger.ts";
 import { computeContentTag, formatHashLine } from "./hashline.ts";
 import { parseInternalUrl, readInternalUrl } from "./internal-url.ts";
+import { isReadPathConfinedToWorktree } from "../secretary/external-intake-guard.ts";
 import { tryReadRichFormat } from "./rich-read.ts";
 import { defaultWorkspaceFileIndex } from "./workspace-index.ts";
 
@@ -318,6 +319,35 @@ async function executeSingleReadTarget(
   kernel: Kernel | undefined,
   byteBudget: number,
 ): Promise<ToolResult> {
+  if (ctx?.metadata?.untrustedOrigin === true) {
+    const baseDirGuard = ctx?.cwd ? path.resolve(ctx.cwd) : process.cwd();
+    const archiveIdx = rawPath.indexOf("!/");
+    if (archiveIdx > 0) {
+      let inner = rawPath.slice(archiveIdx + 2).trim();
+      const selectorMatch = /:([0-9,\-]+|raw|outline|symbols)$/i.exec(inner);
+      if (selectorMatch && selectorMatch.index > 0) {
+        inner = inner.slice(0, selectorMatch.index);
+      }
+      const slash = inner.replace(/\\/g, "/");
+      if (slash.startsWith("/") || slash.split("/").includes("..")) {
+        return {
+          content: [{ type: "text", text: "Archive entry path escapes this session's worktree." }],
+          isError: true,
+        };
+      }
+    }
+    const targetForGuard = parseReadTarget(
+      archiveIdx > 0 ? rawPath.slice(0, archiveIdx) : rawPath,
+    ).target;
+    const preCheck = isReadPathConfinedToWorktree(baseDirGuard, targetForGuard);
+    if (!preCheck.ok) {
+      return {
+        content: [{ type: "text", text: preCheck.reason }],
+        isError: true,
+      };
+    }
+  }
+
   // Handle internal / plugin virtual URL schemes
   const internal = parseInternalUrl(rawPath);
   if (internal) {
@@ -396,6 +426,15 @@ async function executeSingleReadTarget(
   }
 
   const absPath = pathResolution.absPath;
+  if (ctx?.metadata?.untrustedOrigin === true) {
+    const confined = isReadPathConfinedToWorktree(baseDir, absPath);
+    if (!confined.ok) {
+      return {
+        content: [{ type: "text", text: confined.reason }],
+        isError: true,
+      };
+    }
+  }
   const displayPath = pathResolution.displayPath;
   const suffixNotice =
     pathResolution.kind === "unique-suffix"
@@ -435,10 +474,12 @@ async function executeSingleReadTarget(
   }
 
   const sqlQuery = typeof args.query === "string" ? args.query : undefined;
+  const untrusted = ctx?.metadata?.untrustedOrigin === true;
   const richEarly = await tryReadRichFormat(
     {
       absPath,
       displayPath,
+      untrusted,
       ...(archiveInnerPath ? { innerPath: archiveInnerPath } : {}),
       ...(sqlQuery ? { sqlQuery } : {}),
       ...(ctx?.signal ? { signal: ctx.signal } : {}),
@@ -465,6 +506,7 @@ async function executeSingleReadTarget(
     {
       absPath,
       displayPath,
+      untrusted,
       rawBuf,
       ...(archiveInnerPath ? { innerPath: archiveInnerPath } : {}),
       ...(sqlQuery ? { sqlQuery } : {}),

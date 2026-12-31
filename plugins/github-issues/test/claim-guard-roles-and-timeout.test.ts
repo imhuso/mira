@@ -255,7 +255,7 @@ describe("github claim guard: role inheritance, concurrency, and timeout", () =>
     expect(maxInFlight).toBeLessThanOrEqual(GITHUB_CLAIM_GUARD_CONCURRENCY);
   });
 
-  it("returns the first blocking verdict in ascending issue order even when later issues resolve faster", async () => {
+  it("aggregates all unclaimed issues in ascending order even when later issues resolve faster", async () => {
     const resolvers = new Map<number, (val: { ok: boolean; claim: IssueClaimRecord | null }) => void>();
     const dispatched: number[] = [];
 
@@ -289,23 +289,124 @@ describe("github claim guard: role inheritance, concurrency, and timeout", () =>
       expect(dispatched).toEqual([1, 2, 3, 4]);
     });
 
-    // #2 resolves first as unclaimed -> must NOT leapfrog #1, and must stop dispatching #5/#6
+    // #2 resolves first as unclaimed -> continues checking so every unclaimed issue is reported in one verdict
     resolvers.get(2)!({ ok: true, claim: null });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(dispatched).toEqual([1, 2, 3, 4]);
+    await vi.waitFor(() => {
+      expect(dispatched).toEqual([1, 2, 3, 4, 5]);
+    });
 
-    // Now #1 resolves as owned by current session -> verdict commits #1 allow then #2 block
     resolvers.get(1)!({ ok: true, claim: makeClaim(1, "sess-lead") });
+    resolvers.get(3)!({ ok: true, claim: null });
+    resolvers.get(4)!({ ok: true, claim: makeClaim(4, "sess-lead") });
+    await vi.waitFor(() => {
+      expect(dispatched).toEqual([1, 2, 3, 4, 5, 6]);
+    });
+    resolvers.get(5)!({ ok: true, claim: makeClaim(5, "sess-lead") });
+    resolvers.get(6)!({ ok: true, claim: null });
 
     const verdict = await runPromise;
     expect(verdict.allow).toBe(false);
     expect(verdict.ruleId).toBe("claim-guard.unclaimed");
-    expect(verdict.reason).toContain("#2");
-    expect(dispatched).toEqual([1, 2, 3, 4]);
+    expect(verdict.reason).toContain("#2, #3, #6");
+    expect(verdict.reason).toContain("readOnly: true");
+    expect(verdict.reason).toContain("background context");
+  });
 
-    // Settle remaining background lookups cleanly
-    resolvers.get(3)!({ ok: true, claim: makeClaim(3, "sess-lead") });
-    resolvers.get(4)!({ ok: true, claim: makeClaim(4, "sess-lead") });
+  it("exempts custom roles with readOnly: true (top-level and per-item) and makes zero queries", async () => {
+    const h = createHarness();
+
+    const topLevel = await h.hook.run({
+      phase: "tool.before",
+      sessionId: "sess-lead",
+      cwd: "/tmp/acme-platform",
+      toolName: "task",
+      args: {
+        agent: "ops",
+        readOnly: true,
+        tasks: [{ name: "运维-巡检", task: "Collect metrics. Background: #10, #11, #12" }],
+      },
+    });
+    expect(topLevel.allow).toBe(true);
+
+    const perItem = await h.hook.run({
+      phase: "tool.before",
+      sessionId: "sess-lead",
+      cwd: "/tmp/acme-platform",
+      toolName: "task",
+      args: {
+        tasks: [{ agent: "ops", readOnly: true, name: "运维-取证", task: "Read logs for #13 #14" }],
+      },
+    });
+    expect(perItem.allow).toBe(true);
+
+    expect(h.getClaim).not.toHaveBeenCalled();
+    expect(h.getIssueState).not.toHaveBeenCalled();
+    expect(h.getEffectivePolicy).not.toHaveBeenCalled();
+    expect(h.resolveRepo).not.toHaveBeenCalled();
+  });
+
+  it("checks only writable items in a mixed batch with readOnly: true and honors per-item readOnly: false override", async () => {
+    const h = createHarness({
+      getClaim: async () => ({ ok: true, claim: null }),
+    });
+
+    const mixed = await h.hook.run({
+      phase: "tool.before",
+      sessionId: "sess-lead",
+      cwd: "/tmp/acme-platform",
+      toolName: "task",
+      args: {
+        tasks: [
+          { agent: "ops", readOnly: true, name: "运维-巡检", task: "Background #10" },
+          { agent: "ops", name: "运维-变更", task: "Modify #20" },
+        ],
+      },
+    });
+    expect(mixed.allow).toBe(false);
+    expect(mixed.ruleId).toBe("claim-guard.unclaimed");
+    expect(mixed.reason).toContain("#20");
+    expect(mixed.reason).not.toContain("#10");
+    expect(mixed.reason).toContain("readOnly: true");
+    expect(h.getClaim).toHaveBeenCalledTimes(1);
+    expect(h.getClaim.mock.calls[0]?.[1]).toBe(20);
+
+    h.getClaim.mockClear();
+    const override = await h.hook.run({
+      phase: "tool.before",
+      sessionId: "sess-lead",
+      cwd: "/tmp/acme-platform",
+      toolName: "task",
+      args: {
+        agent: "ops",
+        readOnly: true,
+        tasks: [
+          { name: "运维-只读", task: "Inspect #30" },
+          { readOnly: false, name: "运维-写入", task: "Fix #40" },
+        ],
+      },
+    });
+    expect(override.allow).toBe(false);
+    expect(override.ruleId).toBe("claim-guard.unclaimed");
+    expect(override.reason).toContain("#40");
+    expect(override.reason).not.toContain("#30");
+    expect(h.getClaim).toHaveBeenCalledTimes(1);
+    expect(h.getClaim.mock.calls[0]?.[1]).toBe(40);
+  });
+
+  it("reports all unclaimed issues together for PR create", async () => {
+    const h = createHarness({
+      getClaim: async () => ({ ok: true, claim: null }),
+    });
+    const verdict = await h.hook.run({
+      phase: "tool.before",
+      sessionId: "sess-lead",
+      cwd: "/tmp/acme-platform",
+      toolName: "bash",
+      command: 'gh pr create --title "Fix" --body "Closes #10 and fixes #11"',
+    });
+    expect(verdict.allow).toBe(false);
+    expect(verdict.ruleId).toBe("claim-guard.unclaimed");
+    expect(verdict.reason).toContain("#10, #11");
   });
 
   it("preserves earlier issue's foreign-owner block when a later issue fails faster as unclaimed", async () => {
@@ -418,7 +519,7 @@ describe("github claim guard: role inheritance, concurrency, and timeout", () =>
       expect(verdict.ruleId).toBe("claim-guard.timeout");
       expect(verdict.reason).toContain("#1");
       expect(verdict.reason).toContain("#2");
-      expect(verdict.reason).toContain("重试");
+      expect(verdict.reason).toContain("retry");
       expect(verdict.reason).toContain("PR #");
       expect(verdict.reason).not.toContain(GITHUB_CLAIM_GUARD_HOOK_ID);
 
@@ -437,7 +538,7 @@ describe("github claim guard: role inheritance, concurrency, and timeout", () =>
       const secondVerdict = await secondPromise;
       expect(secondVerdict.allow).toBe(false);
       expect(secondVerdict.ruleId).toBe("claim-guard.timeout");
-      expect(secondVerdict.reason).toContain("重复硬拦截");
+      expect(secondVerdict.reason).toContain("[Repeated hard block]");
     } finally {
       vi.useRealTimers();
     }
@@ -466,8 +567,8 @@ describe("github claim guard: role inheritance, concurrency, and timeout", () =>
 
       expect(verdict.allow).toBe(false);
       expect(verdict.ruleId).toBe("claim-guard.timeout");
-      expect(verdict.reason).toContain("尚未进入 Issue 编号查询");
-      expect(verdict.reason).toContain("重试");
+      expect(verdict.reason).toContain("before starting issue lookups");
+      expect(verdict.reason).toContain("retry");
     } finally {
       vi.useRealTimers();
     }
@@ -498,7 +599,7 @@ describe("github claim guard: role inheritance, concurrency, and timeout", () =>
 
       expect(verdict.allow).toBe(false);
       expect(verdict.ruleId).toBe("claim-guard.timeout");
-      expect(verdict.reason).toContain(allNumbers.map((n) => `#${n}`).join("、"));
+      expect(verdict.reason).toContain(allNumbers.map((n) => `#${n}`).join(", "));
       for (const n of allNumbers) {
         expect(verdict.reason).toContain(`#${n}`);
       }

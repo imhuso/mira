@@ -1,3 +1,5 @@
+import type { BuiltinColorThemeId } from "./skin.ts";
+
 export interface UiCommand<TPayload = unknown> {
   readonly name: string;
   readonly payload: TPayload;
@@ -205,6 +207,11 @@ export interface CommandMetadata {
    */
   readonly automationAction?: boolean;
   /**
+   * Input field names that bypass a safeguard enforced by this command (for example skipping
+   * prerequisite or claim checks). Automated rule engines refuse actions that set any of them.
+   */
+  readonly safeguardOverrides?: readonly string[];
+  /**
    * Interactive UIs ask for confirmation before they run the command; the CLI and RPC behavior is
    * unchanged. Set it when the effects are hard to undo (it deletes, clears, resets or stops
    * something, or starts work that cannot be taken back), and when it lowers protection or widens
@@ -354,19 +361,10 @@ export interface StatusItemContributor {
 
 export type ThemeMode = "system" | "dark" | "light";
 
-export type ColorThemeId =
-  | "graphite"
-  | "mint"
-  | "sage"
-  | "paper"
-  | "amber"
-  | "nord"
-  | "tokyo"
-  | "catppuccin"
-  | "sakura";
+export * from "./skin.ts";
 
 export interface BuiltinThemeDescriptor {
-  readonly id: ColorThemeId;
+  readonly id: BuiltinColorThemeId;
   readonly name: string;
   readonly description: string;
 }
@@ -585,6 +583,8 @@ export interface UpdateStatus {
     /** The new version is ready; Core restarts once running turns finish or time out. */
     | "switching"
     | "restart-required";
+  /** How the desktop app finishes a `restart-required` update; defaults to `"reopen"`. */
+  readonly restartMode?: "reopen" | "quit";
   /** Download progress in bytes. */
   readonly progress?: { readonly received: number; readonly total: number };
   readonly available?: UpdateInfo;
@@ -626,7 +626,8 @@ export type KeybindingActionId =
   | "quickStartWork"
   | "archiveSession"
   | "pinSession"
-  | "toggleStreamDetail";
+  | "toggleStreamDetail"
+  | "quoteSelection";
 
 export type KeybindingsMap = Readonly<Partial<Record<KeybindingActionId, string>>>;
 
@@ -1198,6 +1199,14 @@ export interface ChannelCapabilities {
   readonly buttons: boolean;
   /** Supports unsolicited proactive push without requiring a recent inbound context token. */
   readonly proactive: boolean;
+  /** A group can be bound for the first time with a code. Derived by Core from `groupBinding`. */
+  readonly groupBind?: boolean;
+  /**
+   * Renders text sent or edited with `format: "markdown"`: paragraphs, lists, bold, inline code,
+   * code blocks and links. Raw HTML in it must be shown literally. Without this, Core sends
+   * readable plain text only.
+   */
+  readonly markdown?: boolean;
 }
 
 export interface ChannelCardAction {
@@ -1243,6 +1252,53 @@ export interface ChannelTopicsView {
   readonly hint?: string;
 }
 
+export type InboundImageOrigin = "message" | "reply";
+
+/** Opaque reference to an inbound image; nothing is downloaded until `loadInboundImage` is called. */
+export interface InboundImageRef {
+  readonly ref: string;
+  readonly mimeType?: string;
+  readonly sizeBytes?: number;
+  readonly origin: InboundImageOrigin;
+}
+
+export interface LoadInboundImageOptions {
+  readonly maxBytes: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface LoadedInboundImage {
+  readonly mimeType: string;
+  readonly data: Uint8Array;
+}
+
+/** Earlier message of the same conversation; untrusted context only. */
+export interface InboundContextEntry {
+  readonly messageId: string;
+  readonly senderName: string;
+  readonly text: string;
+  readonly timestamp: number;
+}
+
+/** Image bytes to send. Channels never accept local paths or URLs. */
+export interface OutboundImageInput {
+  readonly data: Uint8Array;
+  readonly mimeType: string;
+  readonly fileName?: string;
+}
+
+export interface ChannelSendImagesOptions extends ChannelLaneOptions {
+  readonly caption?: string;
+  readonly replyTo?: string;
+}
+
+export interface ChannelEditTextResult {
+  readonly ok: boolean;
+  readonly error?: string;
+  /** Set when the platform rate-limited the edit. */
+  readonly retryAfterMs?: number;
+}
+
 export type ChannelInboundEvent =
   | {
       readonly kind: "text";
@@ -1263,13 +1319,50 @@ export type ChannelInboundEvent =
       readonly forwarded?: boolean;
       /** Message quotes / replies to content authored by someone other than the bot. */
       readonly quoted?: boolean;
+      /** Platform message ID being replied to, when provided by the channel adapter. */
+      readonly replyToMessageId?: string;
+      /** Text of the message being replied to, when provided by the channel adapter (untrusted context only). */
+      readonly replyToText?: string;
+      /** True when the message being replied to was sent by this bot. */
+      readonly replyToSenderIsSelf?: boolean;
       /** Sender is a bot account. */
       readonly senderIsBot?: boolean;
+      /**
+       * Whether the message explicitly addresses the bot (e.g. @-mention, direct reply
+       * to the bot, or private chat). Absent is treated as `false`.
+       */
+      readonly addressed?: boolean;
+      /**
+       * The channel is configured to handle this message without an explicit mention.
+       * Never sufficient for approvals or control commands.
+       */
+      readonly directTrigger?: boolean;
+      /** Earlier messages of the conversation, oldest first (untrusted context only). */
+      readonly recentContext?: readonly InboundContextEntry[];
+      /** All platform messages merged into this event; `messageId` is the last one. */
+      readonly messageIds?: readonly string[];
+      /** Images of this message or of the message it replies to. */
+      readonly images?: readonly InboundImageRef[];
+      /** Images the channel left out (over its count, size, or type limits). */
+      readonly droppedImageCount?: number;
       /**
        * Lane of the sub-thread the message was posted in. Absent means the main
        * conversation; `decision` / `activity` lanes are not routed to the secretary.
        */
       readonly lane?: ChannelLane;
+      /** Platform id of the sub-thread the message was posted in, if any. */
+      readonly threadId?: string;
+      readonly timestamp: number;
+    }
+  | {
+      /**
+       * The platform moved a group to a new chat id. Core only follows it when `peerId`
+       * is the bound group.
+       */
+      readonly kind: "peer-migrated";
+      readonly channelId: string;
+      readonly peerId: string;
+      readonly newPeerId: string;
       readonly timestamp: number;
     }
   | {
@@ -1330,6 +1423,8 @@ export interface ChannelOutboundMessage {
 export interface ChannelSendResult {
   readonly ok: boolean;
   readonly messageId?: string;
+  /** Every platform message created when the content was split; `messageId` is the first. */
+  readonly messageIds?: readonly string[];
   readonly target?: string;
   readonly error?: string;
 }
@@ -1373,6 +1468,14 @@ export interface ChannelEditCardOptions {
   readonly card?: ChannelActionCard;
 }
 
+/** Lets a group be bound for the first time with a one-time code sent in that group. */
+export interface ChannelGroupBindingDriver {
+  /** Complete command to send in the group; undefined while the bot identity is unknown. */
+  command(code: string): string | undefined;
+  /** Reports the channel's unexpired bind code, or undefined once there is none. */
+  pendingChanged(pending?: { readonly expiresAt: number }): void;
+}
+
 export interface ChannelProvider {
   readonly id: string;
   readonly name: string;
@@ -1380,6 +1483,8 @@ export interface ChannelProvider {
   readonly icon?: string;
   readonly caps?: ChannelCapabilities;
   readonly qrLogin?: ChannelQrLoginDriver;
+  /** Declares support for binding a group with a code. */
+  readonly groupBinding?: ChannelGroupBindingDriver;
   /** Omit when the channel needs no credential before binding (e.g. QR login only). */
   setup?(language: UiLanguage): ChannelSetupView;
   status(): ChannelStatus;
@@ -1400,6 +1505,23 @@ export interface ChannelProvider {
     options?: ChannelEditCardOptions,
   ): Promise<{ readonly ok: boolean; readonly error?: string }>;
   sendTyping?(target: string, options?: ChannelLaneOptions): Promise<void>;
+  /** Replaces the text of a message this bot sent earlier. */
+  editText?(
+    target: string,
+    messageId: string,
+    text: string,
+    options?: { readonly format?: "plain" | "markdown" },
+  ): Promise<ChannelEditTextResult>;
+  sendImages?(
+    target: string,
+    images: readonly OutboundImageInput[],
+    options?: ChannelSendImagesOptions,
+  ): Promise<ChannelSendResult>;
+  /** Downloads an image announced by an inbound event; rejects when it exceeds `maxBytes`. */
+  loadInboundImage?(
+    ref: string,
+    options: LoadInboundImageOptions,
+  ): Promise<LoadedInboundImage>;
   /** Current lane → sub-thread mapping for `target`. */
   topics?(target: string): Promise<ChannelTopicsView>;
   /** Creates missing sub-threads for `target` and returns the resulting mapping. */
@@ -1846,6 +1968,18 @@ export interface DeepLinkOpenResult {
   readonly openUrl?: string;
   readonly target: PluginNavigateTarget;
   readonly label?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Debug log (`debugLog.*`)
+// ---------------------------------------------------------------------------
+
+export const DEBUG_LOG_CHANGED_TOPIC = "debugLog.changed";
+
+export interface DebugLogState {
+  readonly enabled: boolean;
+  /** Recorded entries. */
+  readonly count: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -2418,6 +2552,13 @@ export interface AttentionItem {
    * question's own heading, a subagent's name. Safe to show on compact list rows.
    */
   readonly subject?: string;
+  /** Something waits for the user's decision; without it the item only informs. */
+  readonly needsDecision?: boolean;
+  /**
+   * Text for a remote chat card, replacing `summary` there. `complete: false` means it leaves
+   * something out that the user must read before deciding.
+   */
+  readonly card?: { readonly body: string; readonly complete: boolean };
   readonly riskLevel?: "low" | "medium" | "high";
   readonly navigate?: PluginNavigateTarget;
   readonly createdAt: number;
@@ -2436,6 +2577,34 @@ export interface AttentionChangedPayload {
 // ---------------------------------------------------------------------------
 
 export const SECRETARY_CHANGED_TOPIC = "secretary.changed";
+export const SECRETARY_PROPOSAL_UPDATED_TOPIC = "secretary.proposal.updated";
+
+export type SecretaryProposalLifecycleEvent =
+  | "submitted"
+  | "accepted"
+  | "rejected"
+  | "expired";
+
+export interface SecretaryProposalOrigin {
+  readonly channelId: string;
+  readonly peerId: string;
+  readonly messageId?: string;
+  readonly lane?: ChannelLane;
+  readonly senderKey?: string;
+  readonly senderId?: string;
+  readonly senderName?: string;
+  readonly originalText: string;
+}
+
+export interface SecretaryProposalUpdatedPayload {
+  readonly proposalId: string;
+  readonly event: SecretaryProposalLifecycleEvent;
+  readonly projectId?: string;
+  readonly projectName?: string;
+  readonly title?: string;
+  readonly createdSessionId?: string;
+  readonly origin?: SecretaryProposalOrigin;
+}
 
 /**
  * A dispatched session reached a reportable state. Reports no longer enter the
@@ -2448,12 +2617,15 @@ export interface SecretaryDispatchReportedPayload {
   readonly originSessionId?: string;
   readonly projectName: string;
   readonly reportKind: SecretaryReportKind;
+  /** What the report waits for, when known; `approval` is an ordinary owner gate, not a blocker. */
+  readonly attentionKind?: AttentionKind;
   readonly summary: string;
   readonly title: string;
 }
 
 export type SecretaryProposalKind =
   | "session_create"
+  | "session_supplement"
   | "automation_run"
   | "profile_update";
 
@@ -2493,17 +2665,29 @@ export interface SecretaryConfigView {
   readonly driverModel: string;
 }
 
+/** Untrusted image attached to an external proposal; `id` is the sha256 of its bytes. */
+export interface SecretaryProposalImage {
+  readonly id: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+}
+
 export interface SecretaryProposalView {
+  /** Images supplied by the external submitter, covered by the approval hash. */
+  readonly images?: readonly SecretaryProposalImage[];
   readonly id: string;
   readonly secretaryId: string;
   readonly kind: SecretaryProposalKind;
   readonly title: string;
   readonly summary: string;
+  /** The submitter's complete message when `summary` holds only its beginning. Never executed. */
+  readonly fullOriginalText?: string;
   readonly projectId?: string;
   readonly projectName?: string;
   readonly payload: Readonly<Record<string, unknown>>;
   readonly status: SecretaryProposalStatus;
   readonly originSessionId?: string;
+  readonly origin?: SecretaryProposalOrigin;
   readonly createdAt: number;
   readonly expiresAt: number;
   readonly decidedAt?: number;
@@ -2655,6 +2839,8 @@ export interface RemoteControlChannelView {
   readonly reauthRequired: boolean;
   readonly bound: boolean;
   readonly peerId?: string;
+  /** Kind of chat that is bound. */
+  readonly chatType?: "private" | "group";
   readonly senderName?: string;
   readonly boundAt?: number;
   readonly lastInboundAt?: number;
@@ -2668,7 +2854,10 @@ export interface RemoteControlPendingBindView {
   readonly mode: "code" | "qr";
   readonly expiresAt: number;
   readonly code?: string;
+  /** Command to send in a private chat with the bot. */
   readonly command?: string;
+  /** Command to send in a group; only when the channel supports group binding and its bot name is known. */
+  readonly groupCommand?: string;
   readonly loginId?: string;
   readonly qrStatus?: "waiting" | "scanned" | "refreshed" | "confirmed";
   readonly qrContent?: string;
@@ -2681,9 +2870,180 @@ export interface RemoteControlTopicsView extends ChannelTopicsView {
   readonly channel: string;
 }
 
+export const CHANNEL_INTAKE_CONTRIBUTION_POINT = "channel.intake";
+
+export interface ChannelIntakeLimits {
+  /** Maximum simultaneous pending proposals per submitter (clamped to Core hard cap). */
+  readonly maxPendingPerSubmitter?: number;
+  /** Maximum proposals per submitter in a rolling 24-hour window (clamped to Core hard cap). */
+  readonly maxDailyPerSubmitter?: number;
+  /** Maximum model turns per sender per minute (clamped to Core hard cap). */
+  readonly maxTurnsPerSenderPerMinute?: number;
+  /** Maximum model turns per sender in a rolling 24-hour window (clamped to Core hard cap). */
+  readonly maxTurnsPerSenderPerDay?: number;
+  /** Maximum model turns per claimed channel per minute (clamped to Core hard cap). */
+  readonly maxTurnsPerChannelPerMinute?: number;
+  /** Maximum model turns per claimed channel in a rolling 24-hour window (clamped to Core hard cap). */
+  readonly maxTurnsPerChannelPerDay?: number;
+}
+
+export interface ChannelIntakeInvestigationConfig {
+  /** Optional English system prompt used inside isolated read-only investigation sessions. */
+  readonly systemPrompt?: string;
+  /** Optional conclusion tool name (validated against reserved secretary tool names). */
+  readonly concludeToolName?: string;
+  readonly maxConcurrentPerSender?: number;
+  readonly maxConcurrentPerChannel?: number;
+  readonly maxDailyPerSender?: number;
+  readonly maxDailyPerChannel?: number;
+  readonly maxDurationMs?: number;
+  readonly maxTokens?: number;
+  readonly maxConclusionChars?: number;
+  /**
+   * Mounts the `request_investigation` tool in this provider's intake turns, so the model can hand
+   * a question about code to a read-only investigation. Core resolves the project against the
+   * allowlist and applies every investigation limit.
+   */
+  readonly onRequest?: boolean | (() => boolean);
+}
+
+export interface ChannelIntakePrDeliveryConfig {
+  /** Enables fixed Core PR delivery (new branch, never force-push/default branch/merge). */
+  readonly enabled: boolean | (() => boolean);
+}
+
+export interface ChannelIntakeClarificationConfig {
+  /**
+   * Mounts the `ask_submitter` tool in this provider's turns. Core quotes the original message when
+   * asking, and only the original submitter's reply continues the request.
+   */
+  readonly enabled: boolean | (() => boolean);
+}
+
+export interface ChannelIntakeToolSpec {
+  /** Tool identifier exposed only inside isolated intake sessions (`^[a-z][a-z0-9_]{1,47}$`). */
+  readonly name: string;
+  readonly label?: string;
+  readonly description: string;
+  readonly projectIdDescription?: string;
+  readonly titleDescription?: string;
+  readonly descriptionFieldDescription?: string;
+}
+
+export interface ChannelIntakeInboundEvent {
+  readonly channelId: string;
+  readonly peerId: string;
+  readonly bindingChatType?: "private" | "group";
+  readonly chatType?: "private" | "group";
+  readonly text: string;
+  readonly messageId?: string;
+  readonly lane?: ChannelLane;
+  readonly senderKey?: string;
+  readonly senderId?: string;
+  readonly senderName?: string;
+  readonly forwarded?: boolean;
+  readonly quoted?: boolean;
+  readonly replyToMessageId?: string;
+  readonly replyToText?: string;
+  readonly replyToSenderIsSelf?: boolean;
+  readonly senderIsBot?: boolean;
+  readonly addressed?: boolean;
+  /** Channel is configured to handle this message without a mention; identity, limits and allowlists still apply. */
+  readonly directTrigger?: boolean;
+  /** Images attached to or quoted by the message. Not downloaded at this point; `text` may be empty. */
+  readonly imageCount?: number;
+  readonly firstHand: boolean;
+  readonly timestamp: number;
+}
+
+export type ChannelIntakeInboundDecision =
+  | { readonly action: "ignore" }
+  | { readonly action: "intake"; readonly directive?: string }
+  | { readonly action: "untrusted"; readonly directive?: string }
+  | {
+      readonly action: "investigate";
+      readonly projectId: string;
+      readonly directive?: string;
+    };
+
+export type ChannelIntakeProposalStatus =
+  | "received"
+  | "investigating"
+  | "conclusion"
+  | "waiting_approval"
+  | "submitted"
+  | "accepted"
+  | "started"
+  | "pr_opened"
+  | "rejected"
+  | "expired"
+  | "completed"
+  | "blocked"
+  | "failed";
+
+export interface ChannelIntakeStatusMessageContext {
+  readonly status: ChannelIntakeProposalStatus;
+  readonly projectName?: string;
+  readonly title?: string;
+  readonly summary?: string;
+  readonly scope?: string;
+  readonly deliveryMode?: "worktree" | "pr";
+  readonly prUrl?: string;
+  readonly changeSummary?: string;
+  readonly checkResult?: string;
+  readonly language: UiLanguage;
+}
+
+export interface ChannelIntakeProvider {
+  readonly id: string;
+  /** Channel IDs claimed by this provider (static list or live reader). */
+  readonly channelIds: readonly string[] | (() => readonly string[]);
+  /** Optional listener notified when a dynamic `channelIds` list changes. */
+  onChange?(listener: () => void): () => void;
+  /** Isolated single-source English system prompt used inside this provider's sessions. */
+  readonly systemPrompt: string;
+  /** Proposal-only submission tool mounted by Core inside eligible intake turns. */
+  readonly submitTool: ChannelIntakeToolSpec;
+  /** Optional tighter submission & turn limits (Core always clamps to hard caps). */
+  readonly limits?: ChannelIntakeLimits | (() => ChannelIntakeLimits);
+  /**
+   * Exact project IDs explicitly allowed for this external intake provider.
+   * Defaults to empty (no projects accessible; ordinary Q&A only). Core enforces this
+   * across project listing, read-only investigation, proposal submission, approval
+   * dispatch (card, command, and group reply), and PR delivery.
+   */
+  readonly allowedProjectIds?: readonly string[] | (() => readonly string[]);
+  /** Optional read-only investigation tighter hard caps. */
+  readonly investigation?: ChannelIntakeInvestigationConfig;
+  /** Optional fixed Core PR delivery toggle (defaults to disabled). */
+  readonly prDelivery?: ChannelIntakePrDeliveryConfig;
+  /** Opt-in: lets a turn ask the original submitter for missing details. */
+  readonly clarification?: ChannelIntakeClarificationConfig;
+  /** Optional plain-text confirmation sent after binding a claimed channel. */
+  formatBindConfirmation?(context: {
+    readonly channelId: string;
+    readonly language: UiLanguage;
+  }): string;
+  /** Optional plain-text response sent by `remoteControl.test` on a claimed channel. */
+  formatTestMessage?(context: {
+    readonly channelId: string;
+    readonly language: UiLanguage;
+  }): string;
+  /** Optional status reply text quoted back to the original message (redacted by Core). */
+  formatStatusMessage?(context: ChannelIntakeStatusMessageContext): string;
+  /** Routing decision for an inbound text event on a claimed channel. */
+  onInbound(
+    event: ChannelIntakeInboundEvent,
+  ): ChannelIntakeInboundDecision | Promise<ChannelIntakeInboundDecision>;
+}
+
 export interface RemoteControlStatusView {
   readonly approvalRemote: RemoteControlApprovalPolicy;
   readonly cardKinds: readonly AttentionKind[];
+  /** Channel IDs currently claimed by an active `channel.intake` contribution. */
+  readonly takenOverChannels?: readonly string[];
+  /** Channel IDs excluded from owner traffic (active takeovers plus paused channels awaiting owner release). */
+  readonly heldChannels?: readonly string[];
   readonly channels: readonly RemoteControlChannelView[];
   readonly pendingBinds: readonly RemoteControlPendingBindView[];
   readonly activeCardCount: number;
@@ -2737,6 +3097,8 @@ export const BROWSER_PROFILES_UPDATED_TOPIC = "browser.profiles.updated";
 export const BROWSER_EVENT_TOPIC = "browser.event";
 
 export type BrowserProfileScope = "global" | "project";
+export type BrowserHostKind = "embedded" | "external";
+export type BrowserProfileHostPreference = "auto" | "external";
 export type BrowserContextKind = "ephemeral" | "fork" | "named";
 export type BrowserLeaseConflictPolicy = "wait" | "fork" | "fail";
 /** `idle`: the owning session finished its run; it may pick the tab up again later. */
@@ -2763,6 +3125,10 @@ export interface BrowserProfileView {
   readonly snapshotCount: number;
   readonly lease?: BrowserProfileLeaseView;
   readonly processRunning?: boolean;
+  /** `auto` uses the embedded browser when the connected host supports persistent contexts. */
+  readonly hostPreference: BrowserProfileHostPreference;
+  /** True when existing external sign-ins could not be carried over to the embedded browser. */
+  readonly signInRequired?: true;
   /** True when declared in `.mira/browser.yml` but not yet created locally. */
   readonly declaredOnly?: boolean;
 }
@@ -2823,6 +3189,18 @@ export interface BrowserInputResult {
   readonly cursor?: string;
 }
 
+export type BrowserTabLoadErrorReason =
+  | "blocked_rule"
+  | "blocked_private"
+  | "declined"
+  | "dns"
+  | "network";
+
+export interface BrowserTabLoadError {
+  readonly code: string;
+  readonly reason: BrowserTabLoadErrorReason;
+}
+
 export interface BrowserTabView {
   readonly id: string;
   readonly title: string;
@@ -2830,6 +3208,10 @@ export interface BrowserTabView {
   readonly profileName: string;
   readonly profileId?: string;
   readonly contextKind: BrowserContextKind;
+  /** Original profile name when this tab was moved to an ephemeral context for security isolation (`"ephemeral"` if it was already ephemeral). */
+  readonly isolatedFromProfile?: string;
+  /** The tab whose page opened this one. */
+  readonly openerTabId?: string;
   readonly controlState: BrowserTabControlState;
   readonly ownerSessionId?: string;
   readonly rootSessionId?: string;
@@ -2837,6 +3219,7 @@ export interface BrowserTabView {
   readonly viewport: BrowserViewportSize;
   readonly viewportMode?: BrowserViewportMode;
   readonly loading: boolean;
+  readonly loadError?: BrowserTabLoadError;
   readonly canGoBack?: boolean;
   readonly canGoForward?: boolean;
   readonly activeStep?: string;
@@ -2847,6 +3230,8 @@ export interface BrowserTabView {
   readonly headed?: boolean;
   /** Set while a connected browser host manages the page and can show it natively. */
   readonly hostTargetId?: string;
+  /** Where this tab is currently running (`embedded` desktop browser vs `external` browser). */
+  readonly host: BrowserHostKind;
   /** Site icon as a `data:` URL. */
   readonly icon?: string;
   readonly createdAt: number;
@@ -2957,7 +3342,7 @@ export interface BrowserCursorEvent {
 export interface ApprovalEffects {
   /**
    * `request`: nothing is remembered beyond this request. `site`: a browser origin,
-   * remembered while that browser stays open, or saved when allowed always.
+   * remembered for the session, or saved when allowed always.
    */
   readonly approvalGrant?: "request" | "site";
   /** A note sent with a deny is discarded. */

@@ -1,5 +1,4 @@
 import { copyText } from "../lib/clipboard.ts";
-import type { UserAttachment } from "@mira/runtime-api";
 import { formatUserError } from "../lib/humanize-error.ts";
 import {
   ArrowUp,
@@ -75,7 +74,8 @@ import {
   onComposerDraftRequest,
   onComposerFocusRequest,
 } from "../lib/composer-focus.ts";
-import { REWIND_DOUBLE_ESC_MS, requestRewindPicker } from "../lib/rewind-picker.ts";
+import { createDoubleEsc, DOUBLE_ESC_MS } from "../lib/double-esc.ts";
+import { requestRewindPicker } from "../lib/rewind-picker.ts";
 import { sessionSupportsRewind } from "../store/session/turn-actions.ts";
 import { requestOpenDiff, requestOpenFile } from "../lib/diff-parser.ts";
 import { useIsCoarsePointer, useLayoutMode } from "../lib/layout-mode.ts";
@@ -95,6 +95,7 @@ import {
   readComposerDraft,
   reviveDraft,
   saveComposerDraft,
+  toComposerAttachments,
   updateDraft,
   useDraftList,
 } from "../lib/composer-drafts.ts";
@@ -115,6 +116,7 @@ import {
   type SessionSummary,
 } from "../store/session-store.ts";
 import { useSettingsStore } from "../store/settings-store.ts";
+import { recordDebug } from "../store/debug-log-store.ts";
 const AddMcpDialog = lazy(() =>
   import("./AddMcpDialog.tsx").then((m) => ({ default: m.AddMcpDialog })),
 );
@@ -148,6 +150,10 @@ import {
 } from "./composer/ComposerTriggerMenu.tsx";
 import { QueuedPromptsBar } from "./composer/QueuedPromptsBar.tsx";
 import { RunningStatusBar } from "./composer/RunningStatusBar.tsx";
+import { ComposerFigure } from "./skin/SkinFigure.tsx";
+import { activityOf } from "../lib/skin-figure-state.ts";
+import { isAgentEffectivelyActive, useAgentHubStore } from "../store/agent-hub-store.ts";
+import { noteMessageSent } from "../store/skin-presence-store.ts";
 import { TeamModeSuggestionBar } from "./composer/TeamModeSuggestionBar.tsx";
 import { PlanSuggestionBar } from "./composer/PlanSuggestionBar.tsx";
 const PlanDock = lazy(() =>
@@ -156,6 +162,7 @@ const PlanDock = lazy(() =>
 import { BtwNotesPanel, type BtwNoteItem } from "./composer/BtwNotesPanel.tsx";
 import { ComposerTopBanners } from "./composer/ComposerTopBanners.tsx";
 import { TodoBar } from "./composer/TodoBar.tsx";
+import { isSessionWorking } from "../lib/session-status.ts";
 import type { ThinkingLevel, ToolProgressTodoItem } from "@mira/runtime-api";
 import {
   cycleReasoningLevel,
@@ -254,24 +261,6 @@ export const Composer = memo(function Composer() {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<ComposerEditorHandle>(null);
 
-  const toComposerAttachments = (
-    items: readonly UserAttachment[] | undefined,
-  ): ComposerAttachmentItem[] => {
-    const restored: ComposerAttachmentItem[] = [];
-    for (const att of items ?? []) {
-      if (att.type !== "image" || !att.path) continue;
-      restored.push({
-        id: nextAttachmentId(),
-        status: "ready",
-        name: att.name ?? att.path.split("/").filter(Boolean).pop() ?? "image",
-        path: att.path,
-        ...(att.mimeType ? { mimeType: att.mimeType } : {}),
-        ...(att.size !== undefined ? { size: att.size } : {}),
-      });
-    }
-    return restored;
-  };
-
   useEffect(() => migrateLegacyExtras(draftScopeRef.current), []);
 
   useEffect(
@@ -305,14 +294,20 @@ export const Composer = memo(function Composer() {
         const draft =
           options?.append && current.trim()
             ? `${current.replace(/\s+$/, "")}\n\n${incoming}`
-            : incoming;
+            : options?.prepend
+              ? [incoming, current].filter((part) => part.trim()).join("\n\n")
+              : incoming;
         setText(draft);
         setCursorPos(draft.length);
         saveComposerDraft(draftScopeRef.current, draft);
         setDismissedTriggerKey(null);
         const restored = toComposerAttachments(draftAttachments);
         updateDraft(draftScopeRef.current, "attachments", (prev) =>
-          options?.append ? [...prev, ...restored] : restored,
+          options?.append
+            ? [...prev, ...restored]
+            : options?.prepend
+              ? [...restored, ...prev]
+              : restored,
         );
         requestAnimationFrame(() => {
           const el = editorRef.current;
@@ -420,6 +415,29 @@ export const Composer = memo(function Composer() {
     }
     return false;
   });
+  const lastTurnFailed = useSessionStore((s) => {
+    const msgs = s.activeSessionId ? s.messagesBySession[s.activeSessionId] : undefined;
+    const last = msgs?.[msgs.length - 1];
+    return last?.role === "assistant" && last.status === "error";
+  });
+  const completedAnswerId = useSessionStore((s) => {
+    const msgs = s.activeSessionId ? s.messagesBySession[s.activeSessionId] : undefined;
+    const last = msgs?.[msgs.length - 1];
+    return last?.role === "assistant" && last.status === "done" ? last.id : undefined;
+  });
+  const isWaitingAgents = useSessionStore((s) =>
+    s.activeSessionId
+      ? s.sessionsById[s.activeSessionId]?.activity?.state === "waiting_agents"
+      : false,
+  );
+  const hasActiveTeammates = useAgentHubStore((s) =>
+    activeSessionId
+      ? (s.agentsByParent[activeSessionId]?.some(isAgentEffectivelyActive) ?? false)
+      : false,
+  );
+  const turnActivity = useSessionStore((s) =>
+    activityOf(s.activeSessionId ? s.messagesBySession[s.activeSessionId] : undefined),
+  );
   const activePendingApproval = useSessionStore((s) => {
     const activeId = s.activeSessionId;
     if (!activeId) return undefined;
@@ -445,6 +463,8 @@ export const Composer = memo(function Composer() {
   const activeSession = useSessionStore((s) =>
     s.activeSessionId ? s.sessionsById[s.activeSessionId] : undefined,
   );
+  const isWorking =
+    isRunning || (activeSession !== undefined && isSessionWorking(activeSession));
   const activeGhostSuggestion =
     connected &&
     !isRunning &&
@@ -570,14 +590,19 @@ export const Composer = memo(function Composer() {
   const activeSupportsRewind = useSessionStore((s) =>
     s.activeSessionId ? sessionSupportsRewind(s, s.activeSessionId) : false,
   );
-  // Esc Esc rewind: first Esc arms (shows hint) until this deadline; second Esc opens the picker.
-  const [rewindHint, setRewindHint] = useState<"armed" | "unsupported" | null>(null);
-  const rewindArmedUntilRef = useRef(0);
+  // Esc Esc: the first press shows a hint; the second stops the turn, or opens the rewind picker when idle.
+  const [escHint, setEscHint] = useState<"interrupt" | "rewind" | "unsupported" | null>(null);
+  const [doubleEsc] = useState(createDoubleEsc);
   useEffect(() => {
-    if (!rewindHint) return;
-    const timer = window.setTimeout(() => setRewindHint(null), REWIND_DOUBLE_ESC_MS);
+    if (!escHint) return;
+    const timer = window.setTimeout(() => setEscHint(null), DOUBLE_ESC_MS);
     return () => window.clearTimeout(timer);
-  }, [rewindHint]);
+  }, [escHint]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a hint is stale once the turn or thread changes.
+  useEffect(() => {
+    setEscHint(null);
+    doubleEsc.reset();
+  }, [isRunning, activeSessionId, doubleEsc]);
   const [todoItems, setTodoItems] = useState<readonly ToolProgressTodoItem[]>([]);
   const [todoLiveSeq, setTodoLiveSeq] = useState(0);
   const [promptSubmitSeq, setPromptSubmitSeq] = useState(0);
@@ -1647,6 +1672,7 @@ export const Composer = memo(function Composer() {
     const refsToSend = referencedSessions;
     const quotesToSend = quotes;
     clearComposer();
+    noteMessageSent();
 
     const dispatchPrompt = async () => {
       // E11 / E15 / E9 prefix & slash shortcuts
@@ -1789,7 +1815,7 @@ export const Composer = memo(function Composer() {
                   ? {
                       ...n,
                       loading: false,
-                      error: err instanceof Error ? err.message : String(err),
+                      error: formatUserError(err, t),
                     }
                   : n,
               ),
@@ -1868,7 +1894,7 @@ export const Composer = memo(function Composer() {
                   ? {
                       ...n,
                       loading: false,
-                      error: err instanceof Error ? err.message : String(err),
+                      error: formatUserError(err, t),
                     }
                   : n,
               ),
@@ -2348,38 +2374,39 @@ export const Composer = memo(function Composer() {
       submit("auto");
       return true;
     }
-    if (e.key === "Escape" && isRunning && !activePendingApproval && !dockedApproval) {
-      e.preventDefault();
-      void abortOrRetract();
-      return true;
-    }
     if (
       e.key === "Escape" &&
-      !isRunning &&
       !activePendingApproval &&
       !dockedApproval &&
-      !isEmpty &&
-      text.length === 0 &&
-      attachments.length === 0 &&
-      quotes.length === 0 &&
       !modelPickerOpen &&
       !trayMoreOpen &&
       !addMcpOpen
     ) {
+      const canRewind =
+        !isEmpty && text.length === 0 && attachments.length === 0 && quotes.length === 0;
+      if (!isRunning && !canRewind) return false;
       e.preventDefault();
-      if (!activeSupportsRewind) {
-        setRewindHint("unsupported");
+      // Holding the key down is one press.
+      if (e.repeat) return true;
+      if (!isRunning && !activeSupportsRewind) {
+        setEscHint("unsupported");
         return true;
       }
-      const now = Date.now();
-      if (now < rewindArmedUntilRef.current) {
-        rewindArmedUntilRef.current = 0;
-        setRewindHint(null);
-        requestRewindPicker();
-      } else {
-        rewindArmedUntilRef.current = now + REWIND_DOUBLE_ESC_MS;
-        setRewindHint("armed");
+      const action = isRunning ? "interrupt" : "rewind";
+      const confirmed = doubleEsc.press(action, Date.now());
+      recordDebug("composer.esc", {
+        action,
+        confirmed,
+        sessionId: activeSessionId,
+        queued: queuedPrompts.length,
+      });
+      if (!confirmed) {
+        setEscHint(action);
+        return true;
       }
+      setEscHint(null);
+      if (isRunning) void abortOrRetract();
+      else requestRewindPicker();
       return true;
     }
     return false;
@@ -2459,6 +2486,16 @@ export const Composer = memo(function Composer() {
       }
     >
       <div ref={containerRef} className="mira-thread-col relative">
+        <ComposerFigure
+          key={activeSessionId ?? "new"}
+          compact={compactTray}
+          home={isEmpty}
+          activity={isRunning || isWaitingAgents || hasActiveTeammates ? turnActivity : undefined}
+          waiting={hasActivePendingApproval}
+          failed={lastTurnFailed}
+          answerId={completedAnswerId}
+          draft={text}
+        />
         <ComposerTopBanners />
         <BtwNotesPanel
           notes={btwNotes}
@@ -2516,7 +2553,7 @@ export const Composer = memo(function Composer() {
                     ? {
                         ...n,
                         loading: false,
-                        error: err instanceof Error ? err.message : String(err),
+                        error: formatUserError(err, t),
                       }
                     : n,
                 ),
@@ -2637,14 +2674,12 @@ export const Composer = memo(function Composer() {
           cwd={cwdPath}
           onStop={() => void abortActive()}
         />
-        {rewindHint && (
+        {escHint && (
           <div
             role="status"
             className="ui-fade-up pointer-events-none mb-1.5 text-center text-[11.5px] text-[var(--fg-subtle)]"
           >
-            {rewindHint === "armed"
-              ? t("composer.rewindHint.armed")
-              : t("composer.rewindHint.unsupported")}
+            {t(`composer.escHint.${escHint}`)}
           </div>
         )}
 
@@ -2760,6 +2795,7 @@ export const Composer = memo(function Composer() {
                 variant="docked"
                 items={todoItems}
                 isRunning={isRunning}
+                isWorking={isWorking}
                 liveUpdateSeq={todoLiveSeq}
                 promptSubmitSeq={promptSubmitSeq}
                 onToggle={(id, nextStatus) => {

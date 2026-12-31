@@ -118,6 +118,13 @@ describe("detectByRules: false positives (ported from magpie internal/redact tes
     const uuid = "12345678-1234-4138-0013-800012345678";
     expect(kept(uuid)).toBe(true);
   });
+
+  it("captures exact span offsets for Authorization and Cookie headers (d flag)", () => {
+    const text = "Authorization: Bearer tok_secret_value_12345";
+    const findings = detectByRules(text, ALL);
+    expect(findings.length).toBeGreaterThan(0);
+    expect(findings.some((f) => f.kind === "SECRET" && text.slice(f.start, f.end) === "Bearer tok_secret_value_12345")).toBe(true);
+  });
 });
 
 describe("detectByRules: performance", () => {

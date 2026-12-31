@@ -35,12 +35,19 @@
       "name": "@mira/runtime-pi",
       "version": "0.1.0",
       "dependencies": {
-        "@earendil-works/pi-ai": "1.11.0",
-        "@earendil-works/pi-coding-agent": "1.11.0",
-        "@earendil-works/pi-mcp": "1.11.0",
+        "@earendil-works/pi-ai": "1.12.0",
+        "@earendil-works/pi-coding-agent": "1.12.0",
+        "@earendil-works/pi-mcp": "1.12.0",
         "@mira/model-api": "workspace:*",
         "@mira/runtime-api": "workspace:*",
         "@mira/storage-api": "workspace:*",
+      },
+    },
+    "adapters/sandbox-macos": {
+      "name": "@mira/sandbox-macos",
+      "version": "0.1.0",
+      "dependencies": {
+        "@mira/sandbox-api": "workspace:*",
       },
     },
     "adapters/store-sqlite": {
@@ -59,7 +66,7 @@
     },
     "apps/cli": {
       "name": "@mira/cli",
-      "version": "0.1.38",
+      "version": "0.1.43",
       "bin": {
         "mira": "./src/index.ts",
       },
@@ -72,6 +79,8 @@
         "@mira/runtime-api": "workspace:*",
         "@mira/runtime-dim": "workspace:*",
         "@mira/runtime-pi": "workspace:*",
+        "@mira/sandbox-api": "workspace:*",
+        "@mira/sandbox-macos": "workspace:*",
         "@mira/store-api": "workspace:*",
         "@mira/store-sqlite": "workspace:*",
         "@mira/supervisor-api": "workspace:*",
@@ -80,12 +89,13 @@
         "ws": "^8.23.4",
       },
       "devDependencies": {
+        "@mira/tool-api": "workspace:*",
         "@types/ws": "^8.5.14",
       },
     },
     "apps/desktop": {
       "name": "@mira/desktop",
-      "version": "0.1.38",
+      "version": "0.1.43",
       "dependencies": {
         "@codemirror/commands": "^6.11.2",
         "@codemirror/lang-cpp": "^6.0.3",
@@ -153,11 +163,13 @@
       "name": "@mira/app",
       "version": "0.1.0",
       "dependencies": {
+        "@mira/issue-api": "workspace:*",
         "@mira/kernel": "workspace:*",
         "@mira/memory-api": "workspace:*",
         "@mira/model-api": "workspace:*",
         "@mira/privacy-api": "workspace:*",
         "@mira/runtime-api": "workspace:*",
+        "@mira/sandbox-api": "workspace:*",
         "@mira/storage-api": "workspace:*",
         "@mira/store-api": "workspace:*",
         "@mira/supervisor-api": "workspace:*",
@@ -167,6 +179,10 @@
         "yaml": "^2.7.1",
         "zod": "^4.0.0",
       },
+    },
+    "packages/flow-api": {
+      "name": "@mira/flow-api",
+      "version": "0.1.0",
     },
     "packages/issue-api": {
       "name": "@mira/issue-api",
@@ -199,6 +215,10 @@
     },
     "packages/runtime-api": {
       "name": "@mira/runtime-api",
+      "version": "0.1.0",
+    },
+    "packages/sandbox-api": {
+      "name": "@mira/sandbox-api",
       "version": "0.1.0",
     },
     "packages/storage-api": {
@@ -235,6 +255,9 @@
         "@mira/plugin-models-pi": "workspace:*",
         "@mira/plugin-privacy-model": "workspace:*",
         "@mira/plugin-privacy-rules": "workspace:*",
+        "@mira/plugin-skin-mira": "workspace:*",
+        "@mira/plugin-skins-local": "workspace:*",
+        "@mira/plugin-task-flow": "workspace:*",
         "@mira/plugin-web-search": "workspace:*",
         "@mira/plugin-word-completion": "workspace:*",
       },
@@ -254,6 +277,7 @@
       "name": "@mira/plugin-github-issues",
       "version": "0.1.0",
       "dependencies": {
+        "@mira/flow-api": "workspace:*",
         "@mira/issue-api": "workspace:*",
         "@mira/kernel": "workspace:*",
         "@mira/tool-api": "workspace:*",
@@ -265,6 +289,7 @@
       "name": "@mira/plugin-issue-board",
       "version": "0.1.0",
       "dependencies": {
+        "@mira/flow-api": "workspace:*",
         "@mira/issue-api": "workspace:*",
         "@mira/kernel": "workspace:*",
         "@mira/tool-api": "workspace:*",
@@ -324,6 +349,34 @@
         "@mira/kernel": "workspace:*",
         "@mira/privacy-api": "workspace:*",
         "zod": "^4.0.0",
+      },
+    },
+    "plugins/skin-mira": {
+      "name": "@mira/plugin-skin-mira",
+      "version": "0.1.0",
+      "dependencies": {
+        "@mira/kernel": "workspace:*",
+        "@mira/ui-api": "workspace:*",
+        "zod": "^4.0.0",
+      },
+    },
+    "plugins/skins-local": {
+      "name": "@mira/plugin-skins-local",
+      "version": "0.1.0",
+      "dependencies": {
+        "@mira/kernel": "workspace:*",
+        "@mira/ui-api": "workspace:*",
+        "jsonc-parser": "^3.3.1",
+        "zod": "^4.0.0",
+      },
+    },
+    "plugins/task-flow": {
+      "name": "@mira/plugin-task-flow",
+      "version": "0.1.0",
+      "dependencies": {
+        "@mira/flow-api": "workspace:*",
+        "@mira/kernel": "workspace:*",
+        "@mira/ui-api": "workspace:*",
       },
     },
     "plugins/web-search": {
@@ -464,21 +517,21 @@
 
     "@codemirror/view": ["@codemirror/view@6.44.4", "", { "dependencies": { "@codemirror/state": "^6.7.0", "crelt": "^1.0.6", "style-mod": "^4.1.0", "w3c-keyname": "^2.2.4" } }, "sha512-maYm2JmzsFS2M48pVUJrWpUFb3DSt8NrmQXOhkov0poun+2ZWfVMm+46DhBmafTW1vK52pxXD7CMBZfhNMr8lA=="],
 
-    "@earendil-works/pi-agent-core": ["@earendil-works/pi-agent-core@1.11.0", "", { "dependencies": { "@earendil-works/pi-ai": "1.11.0", "@earendil-works/pi-schema": "1.11.0" } }, "sha512-boAyTmukKuMKiLKhwI23OOiJhADYvlEW7S+hgvZwuSUTwjeBQnuYvfGS6thK02ea5aT9jG3/qX2VEZWhfGKa0A=="],
+    "@earendil-works/pi-agent-core": ["@earendil-works/pi-agent-core@1.12.0", "", { "dependencies": { "@earendil-works/pi-ai": "1.12.0", "@earendil-works/pi-schema": "1.12.0" } }, "sha512-lOE6giImdk6Wi4WIPCSqBVJMtSuUhl7ws+eJRfskunHcZQ0bbWCXqRYEdMj0e01iJNZ+4O/pSUa3MLXSdug9ow=="],
 
-    "@earendil-works/pi-ai": ["@earendil-works/pi-ai@1.11.0", "", { "dependencies": { "@anthropic-ai/sdk": "0.129.0", "@aws-sdk/client-bedrock-runtime": "3.1127.0", "@aws-sdk/credential-provider-node": "3.972.82", "@earendil-works/pi-schema": "1.11.0", "@earendil-works/pi-telemetry": "1.11.0", "@google/genai": "3.6.1", "@smithy/node-http-handler": "4.12.1", "http-proxy-agent": "9.1.0", "https-proxy-agent": "9.1.0", "openai": "7.59.0", "partial-json": "0.1.7" }, "bin": { "pi-ai": "dist/cli.js" } }, "sha512-6quCF6jSNXafeD/zgE7rZR8dahTE31w+UQ4WRCzCxqi3Yuzv3dZrtDbmuwV/QfgCWxUJktvwAGWCRYfvbClyjQ=="],
+    "@earendil-works/pi-ai": ["@earendil-works/pi-ai@1.12.0", "", { "dependencies": { "@anthropic-ai/sdk": "0.129.0", "@aws-sdk/client-bedrock-runtime": "3.1127.0", "@aws-sdk/credential-provider-node": "3.972.82", "@earendil-works/pi-schema": "1.12.0", "@earendil-works/pi-telemetry": "1.12.0", "@google/genai": "3.6.1", "@smithy/node-http-handler": "4.12.1", "http-proxy-agent": "9.1.0", "https-proxy-agent": "9.1.0", "openai": "7.59.0", "partial-json": "0.1.7" }, "bin": { "pi-ai": "dist/cli.js" } }, "sha512-JaQvaX24cTrreTFmMI9MvU2ISXCHlUe+S5NYRLhdjXkwpUEwUF8JWhNig3bqcZmQqWVj5Mvx+hMqkeWL28zSMw=="],
 
-    "@earendil-works/pi-codemode": ["@earendil-works/pi-codemode@1.11.0", "", { "dependencies": { "quickjs-wasi": "3.6.2" } }, "sha512-Kt34Hc8aobrXYfbzjKFXrZB4BznAsubtfE3/aSFb0jkhALpQ40cNqWtEIpYRhDf4x7ImmRYiyJNpevbmMBglCA=="],
+    "@earendil-works/pi-codemode": ["@earendil-works/pi-codemode@1.12.0", "", { "dependencies": { "quickjs-wasi": "3.6.2" } }, "sha512-A3P5B7VwJIIa3MC+dLklNwKu6JIp4UYK5a+Ue8/a3bCIfmDXZgRYp0KeBGB7AVuC5zyRTsoW2xO3pFfIPH3/Ag=="],
 
-    "@earendil-works/pi-coding-agent": ["@earendil-works/pi-coding-agent@1.11.0", "", { "dependencies": { "@earendil-works/pi-agent-core": "1.11.0", "@earendil-works/pi-ai": "1.11.0", "@earendil-works/pi-codemode": "1.11.0", "@earendil-works/pi-mcp": "1.11.0", "@earendil-works/pi-schema": "1.11.0", "@earendil-works/pi-tui": "1.11.0", "@silvia-odwyer/photon-node": "0.3.4", "brace-expansion": "5.0.12", "chalk": "6.0.0", "cross-spawn": "7.1.2", "diff": "8.0.4", "highlight.js": "10.7.3", "hosted-git-info": "9.0.3", "ignore": "7.0.8", "jiti": "2.7.0", "lovely-mermaid": "0.3.3", "minimatch": "11.0.13", "proper-lockfile": "4.1.2", "quickjs-wasi": "3.6.2", "semver": "7.8.5", "typebox": "1.3.27", "undici": "8.12.4", "yaml": "2.9.0" }, "bin": { "pi": "dist/bundle/cli.js" } }, "sha512-fbrXgetaUwe5gn6rU4KUe5kzqZOzuupjmerbTNCa+0KPtkdJpVUkQEMC1WF93T1zT6qC+oOk961uUFKv24WbPA=="],
+    "@earendil-works/pi-coding-agent": ["@earendil-works/pi-coding-agent@1.12.0", "", { "dependencies": { "@earendil-works/pi-agent-core": "1.12.0", "@earendil-works/pi-ai": "1.12.0", "@earendil-works/pi-codemode": "1.12.0", "@earendil-works/pi-mcp": "1.12.0", "@earendil-works/pi-schema": "1.12.0", "@earendil-works/pi-tui": "1.12.0", "@silvia-odwyer/photon-node": "0.3.4", "brace-expansion": "5.0.12", "chalk": "6.0.0", "cross-spawn": "7.1.2", "diff": "8.0.4", "highlight.js": "10.7.3", "hosted-git-info": "9.0.3", "ignore": "7.0.8", "jiti": "2.7.0", "lovely-mermaid": "0.3.3", "minimatch": "11.0.13", "proper-lockfile": "4.1.2", "quickjs-wasi": "3.6.2", "semver": "7.8.6", "typebox": "1.3.27", "undici": "8.12.4", "yaml": "2.9.0" }, "bin": { "pi": "dist/bundle/cli.js" } }, "sha512-DI7YaoRnLoudJD1Foj+eN1aqTuXowMkM8Biix+IAstlSNPOMSdcESqQO8/YGLenf/JZOBzt5Cgc4FZs+ZANtXQ=="],
 
-    "@earendil-works/pi-mcp": ["@earendil-works/pi-mcp@1.11.0", "", { "dependencies": { "@earendil-works/pi-schema": "1.11.0", "cross-spawn": "7.1.2" } }, "sha512-MgvbfURIOT/ZfwrlivD7a4MtB6St85vhKOkb3FsMVmmJnr7bQP0UfaLkSyzBqjHP7QUjsJxGh89Jw8K5mb0YYQ=="],
+    "@earendil-works/pi-mcp": ["@earendil-works/pi-mcp@1.12.0", "", { "dependencies": { "@earendil-works/pi-schema": "1.12.0", "cross-spawn": "7.1.2" } }, "sha512-9efq6eZL3w/mLIyXODxvvWI4aKY/S7eEi5YibPTMdY2mWcpldDf4HXl0Xqp5HShI9ECWEPSwdr6TS376lR6Wtw=="],
 
-    "@earendil-works/pi-schema": ["@earendil-works/pi-schema@1.11.0", "", {}, "sha512-x2wQrUxVFrieosCDYMOIgZ7OABBbVVTjnpA4nl68yqAiiYE8vY6MwHEzP4kDwBBirbui1EijceexZCqbrit6XA=="],
+    "@earendil-works/pi-schema": ["@earendil-works/pi-schema@1.12.0", "", {}, "sha512-S2EtyTUr3yatxbGNEOebOCQz7hY9UaRK7xps6Zmn00J2RYrkjejaqGWOxQRTMYOBWvn4HU0DGuT2JlPrS9IN6g=="],
 
-    "@earendil-works/pi-telemetry": ["@earendil-works/pi-telemetry@1.11.0", "", {}, "sha512-vMX/Y+T+M55ei6l8P5VSteFDLsUHCiAV9CuBob3+H9vTXfDNbABao8qZxTtc+hPMqT+i90A/BuwH5B/DEfqDfg=="],
+    "@earendil-works/pi-telemetry": ["@earendil-works/pi-telemetry@1.12.0", "", {}, "sha512-URzs3Soo/BSWxmqT4A+TsrLGwnI7IzD6PQaNinovlsdeHbtrWq904gLtaEQkhqG1z0QSpBTa0lPUfuFhFjPEFw=="],
 
-    "@earendil-works/pi-tui": ["@earendil-works/pi-tui@1.11.0", "", { "dependencies": { "get-east-asian-width": "1.6.0", "marked": "18.0.11", "marked-cjk-friendly": "0.1.2" } }, "sha512-9o02tJbfWlCpbwZUo/6F/r51kTbqIeM5VirJo2qA7mwbJiM1E6rwsBh465t81JD8vCPdRMSQo98Y3N3Wj/rAfg=="],
+    "@earendil-works/pi-tui": ["@earendil-works/pi-tui@1.12.0", "", { "dependencies": { "get-east-asian-width": "1.6.0", "marked": "18.0.11", "marked-cjk-friendly": "0.1.2" } }, "sha512-9fq9QGixJvZU2nxIepPf47mbSbgMywbS3Gal9mu/7Z5nSZSz8UV2zoJJvj+DPYUHCqh2H/Yas2j+pW1RMeQEww=="],
 
     "@electron-internal/extract-zip": ["@electron-internal/extract-zip@1.0.11", "", {}, "sha512-CJnEAEpghOV29cBCQCLUptZOwW4ttzFuSvGsRHwSbbSb03C/mo5crmt8Q3dpS1AC2L/KtYS3I1R+DSAHaUzZjA=="],
 
@@ -640,6 +693,8 @@
 
     "@mira/desktop": ["@mira/desktop@workspace:apps/desktop"],
 
+    "@mira/flow-api": ["@mira/flow-api@workspace:packages/flow-api"],
+
     "@mira/issue-api": ["@mira/issue-api@workspace:packages/issue-api"],
 
     "@mira/kernel": ["@mira/kernel@workspace:packages/kernel"],
@@ -666,6 +721,12 @@
 
     "@mira/plugin-privacy-rules": ["@mira/plugin-privacy-rules@workspace:plugins/privacy-rules"],
 
+    "@mira/plugin-skin-mira": ["@mira/plugin-skin-mira@workspace:plugins/skin-mira"],
+
+    "@mira/plugin-skins-local": ["@mira/plugin-skins-local@workspace:plugins/skins-local"],
+
+    "@mira/plugin-task-flow": ["@mira/plugin-task-flow@workspace:plugins/task-flow"],
+
     "@mira/plugin-web-search": ["@mira/plugin-web-search@workspace:plugins/web-search"],
 
     "@mira/plugin-word-completion": ["@mira/plugin-word-completion@workspace:plugins/word-completion"],
@@ -681,6 +742,10 @@
     "@mira/runtime-dim": ["@mira/runtime-dim@workspace:adapters/runtime-dim"],
 
     "@mira/runtime-pi": ["@mira/runtime-pi@workspace:adapters/runtime-pi"],
+
+    "@mira/sandbox-api": ["@mira/sandbox-api@workspace:packages/sandbox-api"],
+
+    "@mira/sandbox-macos": ["@mira/sandbox-macos@workspace:adapters/sandbox-macos"],
 
     "@mira/storage-api": ["@mira/storage-api@workspace:packages/storage-api"],
 
@@ -1342,6 +1407,8 @@
 
     "json5": ["json5@2.2.3", "", { "bin": { "json5": "lib/cli.js" } }, "sha512-XmOWe7eyHYH14cLdVPoyg+GOH3rYX++KpzrylJwSW98t3Nk+U8XOl8FWKOgwtzdb8lXGf6zYwDUzeHMWfxasyg=="],
 
+    "jsonc-parser": ["jsonc-parser@3.3.1", "", {}, "sha512-HUgH65KyejrUFPvHFPbqOY0rsFip3Bo5wb4ngvdi1EpCYWUQDC5V+Y7mZws+DLkr4M//zQJoanu1SP+87Dv1oQ=="],
+
     "jsonfile": ["jsonfile@6.2.1", "", { "dependencies": { "universalify": "^2.0.0" }, "optionalDependencies": { "graceful-fs": "^4.1.6" } }, "sha512-zwOTdL3rFQ/lRdBnntKVOX6k5cKJwEc1HdilT71BWEu7J41gXIB2MRp+vxduPSwZJPWBxEzv4yH1wYLJGUHX4Q=="],
 
     "jwa": ["jwa@2.0.1", "", { "dependencies": { "buffer-equal-constant-time": "^1.0.1", "ecdsa-sig-formatter": "1.0.11", "safe-buffer": "^5.0.1" } }, "sha512-hRF04fqJIP8Abbkq5NKGN0Bbr3JxlQ+qhZufXVr0DvujKy93ZCbXZMHDL4EOtodSbCWxOqR8MS1tXA5hwqCXDg=="],
@@ -1903,8 +1970,6 @@
     "@earendil-works/pi-coding-agent/chalk": ["chalk@6.0.0", "", {}, "sha512-2uNTXIuTTxk7ciZgAU1BQcgnchcG0xXnrs6jzkQfj9SsRa9M2s5zE8WT96hS6KmG4MzWHSrvH43DF1m4XRkrFg=="],
 
     "@earendil-works/pi-coding-agent/ignore": ["ignore@7.0.8", "", {}, "sha512-YYNsSlXBjMk92SKnkwvB5LOVSa6OznlFUGcsvrFgNJbJCd0M1XKeFVRc8ZByeCqz32FivYNHJVooLmdqrmvp/Q=="],
-
-    "@earendil-works/pi-coding-agent/semver": ["semver@7.8.5", "", { "bin": { "semver": "bin/semver.js" } }, "sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA=="],
 
     "@earendil-works/pi-coding-agent/yaml": ["yaml@2.9.0", "", { "bin": { "yaml": "bin.mjs" } }, "sha512-2AvhNX3mb8zd6Zy7INTtSpl1F15HW6Wnqj0srWlkKLcpYl/gMIMJiyuGq2KeI2YFxUPjdlB+3Lc10seMLtL4cA=="],
 

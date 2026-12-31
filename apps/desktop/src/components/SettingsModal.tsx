@@ -1452,7 +1452,7 @@ export function SettingsModal() {
                 )}
                 {activeTab === "memory" && <MemorySettingsTab />}
                 {activeTab === "privacy" && <PrivacySettingsTab />}
-                {activeTab === "usage" && <UsageSettingsTab />}
+                {activeTab === "usage" && <UsageSettingsTab requestedSetting={locateRequest} />}
                 {activeTab === "storage" && <StorageSettingsTab />}
 
                 {activeTab === "general" && (

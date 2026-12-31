@@ -104,7 +104,6 @@ export interface InspectorPanelProps {
   readonly open: boolean;
   readonly width: number;
   readonly maxWidth: number;
-  readonly overlay: boolean;
   readonly expandTarget: number | null;
   readonly initialFilePath?: string | null;
   readonly reviewRequestNonce?: number;
@@ -122,6 +121,17 @@ export interface InspectorPanelProps {
   readonly issuesRequestNonce?: number;
   readonly onIssuesTabActiveChange?: (active: boolean) => void;
   readonly onClose: () => void;
+  readonly viewMemory?: { current: InspectorViewMemory | null };
+}
+
+/** What the panel was showing, so a remount can put it back. */
+export interface InspectorViewMemory {
+  readonly sessionId: string | null | undefined;
+  readonly tab: InspectorTab;
+  readonly openFiles: readonly OpenFileRequest[];
+  readonly openSkills: readonly OpenSkillRequest[];
+  readonly reviewView: ReviewView;
+  readonly browserNonce: number;
 }
 
 export type InspectorTab =
@@ -134,6 +144,7 @@ export type InspectorTab =
   | `skill:${string}`;
 
 export function resolveInitialInspectorTab(options: {
+  readonly browserOpenRequestNonce?: number;
   readonly openPluginPageId?: string | null;
   readonly pluginPageRequestNonce?: number;
   readonly issuesRequestNonce?: number;
@@ -156,6 +167,9 @@ export function resolveInitialInspectorTab(options: {
   }
   if (options.openFileRequest) {
     return `file:${toWorkspaceRelativePath(options.openFileRequest.path, options.effectiveCwd)}`;
+  }
+  if ((options.browserOpenRequestNonce ?? 0) > 0) {
+    return "browser";
   }
   return "activity";
 }
@@ -356,7 +370,6 @@ export const InspectorPanel = memo(function InspectorPanel({
   open,
   width,
   maxWidth,
-  overlay,
   expandTarget,
   initialFilePath,
   reviewRequestNonce = 0,
@@ -373,6 +386,7 @@ export const InspectorPanel = memo(function InspectorPanel({
   issuesRequestNonce = 0,
   onIssuesTabActiveChange,
   onClose,
+  viewMemory,
 }: InspectorPanelProps) {
   const { t } = useTranslation();
 
@@ -492,8 +506,21 @@ export const InspectorPanel = memo(function InspectorPanel({
     : totalUsage;
 
   const [taskUsage, setTaskUsage] = useState<TaskUsage | null>(null);
-  const [tab, setTab] = useState<InspectorTab>(() =>
-    resolveInitialInspectorTab({
+  const [restored] = useState(() => {
+    const memory = viewMemory?.current;
+    return memory && memory.sessionId === useSessionStore.getState().activeSessionId
+      ? memory
+      : null;
+  });
+  const [tab, setTab] = useState<InspectorTab>(() => {
+    if (restored) {
+      // A browser open requested meanwhile (profile sign-in from Settings) wins.
+      return restored.browserNonce === useBrowserStore.getState().explicitOpenRequestNonce
+        ? restored.tab
+        : "browser";
+    }
+    return resolveInitialInspectorTab({
+      browserOpenRequestNonce: useBrowserStore.getState().explicitOpenRequestNonce,
       openPluginPageId,
       pluginPageRequestNonce,
       issuesRequestNonce,
@@ -501,8 +528,8 @@ export const InspectorPanel = memo(function InspectorPanel({
       openSkillRequest,
       openFileRequest,
       effectiveCwd,
-    }),
-  );
+    });
+  });
 
   const scopedMessages = useMemo(() => {
     if (!open || !activeSessionId) return EMPTY_MESSAGES;
@@ -663,7 +690,9 @@ export const InspectorPanel = memo(function InspectorPanel({
     }
   }, [tab, projectPluginPages]);
   const [openFiles, setOpenFiles] = useState<readonly OpenFileRequest[]>(() =>
-    openFileRequest
+    restored
+      ? restored.openFiles
+      : openFileRequest
       ? [
           {
             ...openFileRequest,
@@ -673,11 +702,11 @@ export const InspectorPanel = memo(function InspectorPanel({
       : [],
   );
   const [openSkills, setOpenSkills] = useState<readonly OpenSkillRequest[]>(() =>
-    openSkillRequest ? [openSkillRequest] : [],
+    restored ? restored.openSkills : openSkillRequest ? [openSkillRequest] : [],
   );
   const [stagedOnly, setStagedOnly] = useState(false);
   const [reviewView, setReviewView] = useState<ReviewView>(() =>
-    reviewRequestNonce > 0 ? reviewRequestView : "changes",
+    restored ? restored.reviewView : reviewRequestNonce > 0 ? reviewRequestView : "changes",
   );
   const [gitRefreshSeq, setGitRefreshSeq] = useState(0);
   const [diffResult, setDiffResult] = useState<GitDiffResult | null>(null);
@@ -716,6 +745,19 @@ export const InspectorPanel = memo(function InspectorPanel({
   const browserExplicitOpenNonce = useBrowserStore((s) => s.explicitOpenRequestNonce);
   const markBrowserTabSeen = useBrowserStore((s) => s.markTabSeen);
   const lastBrowserExplicitNonceRef = useRef(browserExplicitOpenNonce);
+  const lastOverviewNonceRef = useRef(restored ? overviewRequestNonce : 0);
+
+  useEffect(() => {
+    if (!open || !viewMemory) return;
+    viewMemory.current = {
+      sessionId: activeSessionId,
+      tab,
+      openFiles,
+      openSkills,
+      reviewView,
+      browserNonce: browserExplicitOpenNonce,
+    };
+  }, [open, viewMemory, activeSessionId, tab, openFiles, openSkills, reviewView, browserExplicitOpenNonce]);
 
   // Reset per-session review state when switching sessions (skip initial mount
   // so opening the Inspector directly to a plugin page / file / skill / diff is
@@ -772,7 +814,8 @@ export const InspectorPanel = memo(function InspectorPanel({
   }, [reviewRequestNonce, reviewRequestView, initialFilePath]);
 
   useEffect(() => {
-    if (overviewRequestNonce > 0) {
+    if (overviewRequestNonce > 0 && overviewRequestNonce !== lastOverviewNonceRef.current) {
+      lastOverviewNonceRef.current = overviewRequestNonce;
       setTab("activity");
     }
   }, [overviewRequestNonce]);
@@ -1431,50 +1474,29 @@ export const InspectorPanel = memo(function InspectorPanel({
 
   return (
     <>
-      {overlay && !fill && (
-        <div
-          aria-hidden="true"
-          onClick={onClose}
-          className={cn(
-            "fixed inset-0 z-30 bg-[var(--backdrop)] transition-opacity duration-[220ms] ease-[var(--ease)]",
-            open ? "opacity-100" : "pointer-events-none opacity-0",
-          )}
-        />
-      )}
-
       <aside
         data-inspector-panel="true"
-        style={
-          fill
-            ? undefined
-            : { width: overlay ? `${effectiveWidth}px` : open ? `${effectiveWidth}px` : "0px" }
-        }
+        style={fill ? undefined : { width: open ? `${effectiveWidth}px` : "0px" }}
         aria-hidden={!open || undefined}
         inert={!open || undefined}
         className={cn(
           "relative flex h-full shrink-0 flex-col overflow-hidden bg-[var(--bg-sidebar)] select-none",
           fill
             ? "w-full"
-            : overlay
-              ? "fixed top-0 right-0 bottom-0 z-40 border-l border-[var(--border)] shadow-[var(--shadow-pop)] transition-[transform,opacity] duration-[240ms] ease-[var(--ease)]"
-              : isDragging
-                ? "border-l border-[var(--border)] transition-opacity duration-[120ms]"
-                : "border-l transition-[width,opacity,border-color] duration-[240ms] ease-[var(--ease)]",
+            : isDragging
+              ? "border-l border-[var(--border)] transition-opacity duration-[120ms]"
+              : "border-l transition-[width,opacity,border-color] duration-[240ms] ease-[var(--ease)]",
           fill
             ? null
-            : overlay
-              ? open
-                ? "translate-x-0 opacity-100"
-                : "pointer-events-none translate-x-full opacity-0"
-              : open
-                ? willCollapse
-                  ? "border-[var(--border)] opacity-45"
-                  : "border-[var(--border)] opacity-100"
-                : "pointer-events-none border-transparent opacity-0",
+            : open
+              ? willCollapse
+                ? "border-[var(--border)] opacity-45"
+                : "border-[var(--border)] opacity-100"
+              : "pointer-events-none border-transparent opacity-0",
         )}
       >
         {/* Left-edge resize handle (docked wide mode only) */}
-        {open && !overlay && !fill && (
+        {open && !fill && (
           <PanelResizeHandle
             width={effectiveWidth}
             maxWidth={maxWidth}
@@ -1857,7 +1879,7 @@ export const InspectorPanel = memo(function InspectorPanel({
             pageId={tab.slice("plugin:".length)}
             workspaceCwdOverride={activeSession?.projectCwd ?? activeProject?.path ?? effectiveCwd}
             compact
-            closeOnSessionNavigate={overlay}
+            closeOnSessionNavigate={fill}
             onCloseRequest={onClose}
           />
         </div>
@@ -1870,7 +1892,7 @@ export const InspectorPanel = memo(function InspectorPanel({
           variant="inspector"
           cwd={activeSession?.projectCwd ?? activeProject?.path ?? effectiveCwd}
           onOpenSession={
-            overlay
+            fill
               ? (sid) => {
                   useSessionStore.getState().selectSession(sid);
                   onClose();

@@ -158,6 +158,9 @@ const OPERATE_ALLOWED_EXACT: ReadonlySet<string> = new Set([
   "status.get",
   "status.configure",
   "usage.overview",
+  // Skins are public artwork; the remote UI needs them to look the same.
+  "theme.list",
+  "theme.asset",
   "git.status",
   "git.diff",
   "git.log",
@@ -234,6 +237,7 @@ const LOCAL_ONLY_BROWSER_COMMANDS: ReadonlySet<string> = new Set([
   "browser.profile.snapshots",
   "browser.profile.snapshot",
   "browser.profile.restore",
+  "browser.profile.host.set",
   "browser.rules.set",
   "browser.engine.install",
   "browser.externalCdp.set",
@@ -276,6 +280,11 @@ export function isCommandAllowedForCaller(
   // Never expose raw secret reads/writes or local-only browser credential/profile
   // management over any remote channel, even in `full`.
   if (commandId.startsWith("secret.") || LOCAL_ONLY_BROWSER_COMMANDS.has(commandId)) {
+    return false;
+  }
+
+  // The debug log covers every session on this computer, so only local callers may use it.
+  if (commandId.startsWith("debugLog.")) {
     return false;
   }
 

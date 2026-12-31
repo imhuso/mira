@@ -1,6 +1,9 @@
 import * as fs from "node:fs";
+import { promisify } from "node:util";
 import * as zlib from "node:zlib";
 import dataPath from "../data/web-prior.bin.zst" with { type: "file" };
+
+const zstdDecompressAsync = promisify(zlib.zstdDecompress);
 
 const SENTENCE_COVERAGE = 0.6;
 /** Words this frequent on the web count as real spellings even outside the dictionary. */
@@ -127,8 +130,25 @@ function lowerBound(length: number, before: (index: number) => boolean): number 
 }
 
 let loaded: WebPrior | undefined;
+let loading: Promise<WebPrior> | undefined;
 
 export function webPrior(): WebPrior {
   loaded ??= new WebPrior(zlib.zstdDecompressSync(fs.readFileSync(dataPath)));
   return loaded;
+}
+
+export function loadWebPrior(): Promise<WebPrior> {
+  if (loaded) return Promise.resolve(loaded);
+  loading ??= fs.promises
+    .readFile(dataPath)
+    .then((compressed) => zstdDecompressAsync(compressed))
+    .then((decompressed) => {
+      loaded ??= new WebPrior(decompressed);
+      return loaded;
+    })
+    .catch((err) => {
+      loading = undefined;
+      throw err;
+    });
+  return loading;
 }

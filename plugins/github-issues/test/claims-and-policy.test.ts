@@ -407,7 +407,7 @@ describe("GitHub Issues native claim, overlap, policy, tools, and guard", () => 
       number: 42,
     })) as { ok: boolean; message: string };
     expect(blockedStart.ok).toBe(false);
-    expect(blockedStart.message).toContain("已被");
+    expect(blockedStart.message).toContain("already claimed");
     expect(env.startedSessions).toHaveLength(0);
 
     // Starting #42 with --force-claim atomically takes over the claim and preserves `since`
@@ -1548,31 +1548,31 @@ describe("start-time auto handover respects prior claim session liveness", () =>
     const base = { id: "s", cwd: "/r", status: "idle" as const };
     expect(isPriorClaimSessionActive(undefined, now)).toEqual({
       active: false,
-      reason: "会话已不存在",
+      reason: "Session no longer exists",
     });
     expect(isPriorClaimSessionActive({ ...base, status: "disposed" }, now).active).toBe(false);
     expect(
       isPriorClaimSessionActive({ ...base, status: "running", archived: true }, now),
-    ).toEqual({ active: false, reason: "已归档" });
+    ).toEqual({ active: false, reason: "Archived" });
     expect(isPriorClaimSessionActive({ ...base, status: "running" }, now)).toEqual({
       active: true,
-      reason: "仍在运行",
+      reason: "Still running",
     });
     expect(
       isPriorClaimSessionActive({ ...base, activity: { state: "waiting_agents" } }, now),
-    ).toEqual({ active: true, reason: "等待队员回报" });
+    ).toEqual({ active: true, reason: "Waiting for subagents" });
     expect(
       isPriorClaimSessionActive({ ...base, waitingAgentNames: ["qa"] }, now),
-    ).toEqual({ active: true, reason: "有在途队员" });
+    ).toEqual({ active: true, reason: "Has active subagents" });
     expect(
       isPriorClaimSessionActive({ ...base, outcome: { state: "needs_user" } }, now),
-    ).toEqual({ active: true, reason: "尚未收尾" });
+    ).toEqual({ active: true, reason: "Not wrapped up yet" });
     expect(
       isPriorClaimSessionActive(
         { ...base, outcome: { state: "can_close" }, lastActiveAt: now - 60_000 },
         now,
       ),
-    ).toEqual({ active: true, reason: "刚活跃过" });
+    ).toEqual({ active: true, reason: "Recently active" });
     expect(
       isPriorClaimSessionActive(
         {
@@ -1598,7 +1598,8 @@ describe("start-time auto handover respects prior claim session liveness", () =>
     expect(res.sessionId).toBeUndefined();
     expect(res.navigate).toBeUndefined();
     expect(res.data).toBeUndefined();
-    expect(String(res.message)).toContain("处理中（仍在运行）");
+    expect(String(res.message)).toContain("being worked on");
+    expect(String(res.message)).toContain("Still running");
     expect(String(res.message)).toContain("--force-claim");
     expect(env.startedSessions).toHaveLength(1);
     const status = (await env.getCmd("github.claim.status").handler({ number: 42 })) as {
@@ -1651,7 +1652,7 @@ describe("start-time auto handover respects prior claim session liveness", () =>
     >;
     expect(res.ok).toBe(false);
     expect(res.skipReason).toBe("claim_conflict");
-    expect(String(res.message)).toContain("尚未收尾");
+    expect(String(res.message)).toContain("Not wrapped up yet");
     expect(env.startedSessions).toHaveLength(1);
   });
 
@@ -1688,7 +1689,7 @@ describe("start-time auto handover respects prior claim session liveness", () =>
     expect(res.existingSessionIds).toEqual([priorId]);
     expect(res.navigate).toBeUndefined();
     expect(String(res.message)).toContain("#42");
-    expect(String(res.message)).toContain("等待队员回报");
+    expect(String(res.message)).toContain("Waiting for subagents");
     expect(env.startedSessions).toHaveLength(1);
   });
 
@@ -1752,8 +1753,8 @@ describe("start-time auto handover respects prior claim session liveness", () =>
       expect(res.existingSessionIds).toBeUndefined();
       expect(String(res.message)).toContain("#42");
       expect(String(res.message)).toContain("#43");
-      expect(String(res.message)).toContain("认领查询失败");
-      expect(String(res.message)).not.toContain("已跳过开工");
+      expect(String(res.message)).toContain("claim query failed");
+      expect(String(res.message)).not.toContain("Skipped starting");
       expect(env.startedSessions).toHaveLength(1);
     } finally {
       spy.mockRestore();
@@ -1983,7 +1984,7 @@ describe("shared claim leases, start gating, and collision pause", () => {
       expect(taken.claim?.sessionId).toBe("sess_beta");
       expect(taken.takenOverFrom?.sessionId).toBe("sess_alpha");
       expect(taken.claim?.takeoverFrom).toBe(`${first.claim!.ownerToken}@sess_alpha`);
-      expect(env.notices.some((n) => n.title === "认领租约已接管")).toBe(true);
+      expect(env.notices.some((n) => n.title === "Claim lease taken over")).toBe(true);
     } finally {
       clock.mockRestore();
     }
@@ -2204,7 +2205,7 @@ describe("shared claim leases, start gating, and collision pause", () => {
         outcome: expect.objectContaining({ state: "needs_user" }),
       }),
     );
-    expect(env.notices.find((n) => n.title === "Issue 撞车已暂停")).toMatchObject({
+    expect(env.notices.find((n) => n.title === "Issue collision paused")).toMatchObject({
       alertKey: `claim-collision:${loserId}:acme/platform#51`,
       resolveOnSessionDone: true,
     });
@@ -2235,7 +2236,7 @@ describe("shared claim leases, start gating, and collision pause", () => {
     lookup.mockRestore();
     expect(env.abortedSessions).toEqual([]);
     expect(env.outcomes).toEqual([]);
-    expect(env.notices.some((n) => n.title === "Issue 撞车已暂停")).toBe(false);
+    expect(env.notices.some((n) => n.title === "Issue collision paused")).toBe(false);
 
     // A third session seizing the claim is still a collision for the worker.
     await start({ forceClaim: true });
@@ -2372,7 +2373,7 @@ describe("shared claim leases, start gating, and collision pause", () => {
       expect(res.ok).toBe(false);
       expect(res.skipped).toBe(true);
       expect(res.skipReason).toBe("parent_issue");
-      expect(String(res.message)).toContain("#51 有 2 个未关闭子 Issue，属于总纲");
+      expect(String(res.message)).toContain("#51 has 2 open sub-issue(s); it is a tracking parent");
       expect(env.startedSessions).toHaveLength(0);
     });
 
@@ -2426,6 +2427,107 @@ describe("shared claim leases, start gating, and collision pause", () => {
         requireAutoLabel: true,
       })) as Record<string, unknown>;
       expect(res.ok).toBe(true);
+    });
+  });
+
+  describe("live linked PR check during start gate (read-only)", () => {
+    it("allows starting issue 1 when open dependency 2 has a newly merged PR without writing issue 2 or updating its stored PR state", async () => {
+      const writesForIssue2: string[] = [];
+      const baseGh = makeGithubMock({
+        issues: [
+          Object.assign(issueJson(1, []), { body: "Depends on #2" }),
+          Object.assign(issueJson(2, []), { body: "" }),
+        ],
+      });
+      const wrappedFetch: typeof fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "POST" && url.endsWith("/graphql")) {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as { query?: string; variables?: { number?: number } };
+          if (parsed.query?.includes("blockedBy") && parsed.variables?.number === 1) {
+            return Response.json({
+              data: {
+                repository: {
+                  issue: {
+                    body: "Depends on #2",
+                    blockedBy: {
+                      pageInfo: { hasNextPage: false },
+                      nodes: [
+                        { number: 2, title: "Issue #2", state: "OPEN", stateReason: null },
+                      ],
+                    },
+                  },
+                },
+              },
+            });
+          }
+        }
+        if (method === "GET" && url.includes("/pulls/20")) {
+          return Response.json({
+            number: 20,
+            html_url: "https://github.com/acme/platform/pull/20",
+            title: "Fix #2",
+            state: "closed",
+            merged_at: "2026-12-01T00:00:00Z",
+          });
+        }
+        if (
+          method !== "GET" &&
+          method !== "HEAD" &&
+          !url.endsWith("/graphql") &&
+          (url.includes("/issues/2/") || url.includes("/issues/2") || url.includes("/issue-2"))
+        ) {
+          writesForIssue2.push(`${method} ${url}`);
+        }
+        return baseGh.fetchImpl(input, init);
+      };
+
+      const env = setupMockPluginEnv({
+        fetchImpl: wrappedFetch,
+        pluginConfig: {
+          claimMode: "remote",
+          checkBlockedDependencies: true,
+        },
+      });
+      await env.kernel.reconcile();
+      await env.getCmd("github.sync").handler({});
+
+      // Seed stored linked PR 20 as open on issue 2.
+      for (const [k, v] of env.kv.entries()) {
+        if (Array.isArray(v) && v.some((item) => item && typeof item === "object" && (item as { number?: number }).number === 2)) {
+          env.kv.set(
+            k,
+            v.map((item) =>
+              item && typeof item === "object" && (item as { number?: number }).number === 2
+                ? {
+                    ...item,
+                    pullRequest: {
+                      number: 20,
+                      url: "https://github.com/acme/platform/pull/20",
+                      state: "open",
+                      updatedAt: 1,
+                    },
+                  }
+                : item,
+            ),
+          );
+        }
+      }
+
+      const res = (await env.getCmd("github.start").handler({ number: 1 })) as Record<string, unknown>;
+      expect(res.ok).toBe(true);
+      expect(writesForIssue2).toEqual([]);
+
+      let storedPrState: string | undefined;
+      for (const v of env.kv.values()) {
+        if (Array.isArray(v)) {
+          const found = v.find(
+            (item) => item && typeof item === "object" && (item as { number?: number }).number === 2,
+          ) as { pullRequest?: { state?: string } } | undefined;
+          if (found?.pullRequest) storedPrState = found.pullRequest.state;
+        }
+      }
+      expect(storedPrState).toBe("open");
     });
   });
 });

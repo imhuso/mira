@@ -77,7 +77,6 @@ import {
 } from "../ui/dropdown-menu.tsx";
 import { Kbd, Tooltip } from "../ui/tooltip.tsx";
 import { AutopilotWheelIcon } from "../autopilot/AutopilotWheelIcon.tsx";
-import { SessionWaitLine } from "./SessionWaitLine.tsx";
 import { IconButton } from "../ui/icon-button.tsx";
 import { SessionRunningBackdrop, StatusDot, type StatusTone } from "../ui/status-dot.tsx";
 import { OpenInControl } from "../OpenInControl.tsx";
@@ -122,7 +121,7 @@ export interface SessionRowProps {
   active: boolean;
   revealed?: boolean;
   showReasons?: boolean;
-  /** One line saying what the thread is waiting on the user for; takes over the subtitle. */
+  /** What the thread is waiting on the user for; shown on hover and read by screen readers. */
   waitReason?: string;
   needsApproval: boolean;
   teamAttentionCount?: number;
@@ -527,9 +526,7 @@ export const SessionRow = memo(function SessionRow({
           style={compact ? { touchAction: "pan-y" } : undefined}
           className={cn(
             "group relative flex items-center rounded-[7px] text-[12.5px] tracking-[-0.005em] ui-row transition-opacity duration-[120ms]",
-            showReasons || waitReason
-              ? "min-h-[44px] py-1 pointer-coarse:min-h-[48px]"
-              : "h-8 pointer-coarse:h-11",
+            showReasons ? "min-h-[44px] py-1 pointer-coarse:min-h-[48px]" : "h-8 pointer-coarse:h-11",
             compact && "overflow-hidden",
             isDragged && "opacity-40",
             active
@@ -637,7 +634,7 @@ export const SessionRow = memo(function SessionRow({
             <span
               className={cn(
                 "min-w-0 flex-1 transition-[mask-image] duration-[120ms] [@media(hover:none)]:[mask-image:linear-gradient(to_right,black_calc(100%-36px),transparent_calc(100%-28px))]",
-                showReasons || waitReason ? "flex flex-col gap-0.5" : "truncate",
+                showReasons ? "flex flex-col gap-0.5" : "truncate",
                 anyMenuOpen
                   ? "[mask-image:linear-gradient(to_right,black_calc(100%-52px),transparent_calc(100%-44px))]"
                   : cn(
@@ -678,8 +675,7 @@ export const SessionRow = memo(function SessionRow({
               ) : (
                 titleLine
               )}
-              {waitReason && <SessionWaitLine text={waitReason} />}
-              {!waitReason && showReasons && (() => {
+              {showReasons && (() => {
                 const subtitleText = session.note
                   ? noteSingleLinePreview(session.note)
                   : session.delivery
@@ -700,6 +696,7 @@ export const SessionRow = memo(function SessionRow({
                 );
               })()}
             </span>
+            {waitReason && <span className="sr-only">{waitReason}</span>}
           </button>
 
           {/* Idle trailing indicator (runtime badge + note icon + subtle outline pin + status) */}

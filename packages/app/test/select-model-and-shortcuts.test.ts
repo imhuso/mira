@@ -221,5 +221,19 @@ describe("Auto model selection (select_model tool) & shortcut RPC commands", () 
 
     await router.dispatch("shortcut.reset", {});
     expect(configStore.read().keybindings).toBeUndefined();
+
+    // A newer default gives way to a chord the user already gave another action.
+    const bindingOf = async (action: string) =>
+      ((await router.dispatch("shortcut.list", {})) as {
+        shortcuts: { action: string; binding: string }[];
+      }).shortcuts.find((s) => s.action === action)?.binding;
+    await router.dispatch("shortcut.set", { action: "openFolder", binding: "Mod+E" });
+    expect(await bindingOf("openFolder")).toBe("Mod+E");
+    expect(await bindingOf("recentSession")).toBe("");
+    expect(configStore.read().keybindings).toEqual({ openFolder: "Mod+E" });
+    // Choosing that chord explicitly for the newer action is kept.
+    await router.dispatch("shortcut.set", { action: "recentSession", binding: "Mod+E" });
+    expect(await bindingOf("recentSession")).toBe("Mod+E");
+    await router.dispatch("shortcut.reset", {});
   });
 });

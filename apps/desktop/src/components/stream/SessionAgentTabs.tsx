@@ -695,7 +695,7 @@ export const SessionAgentTabs = memo(function SessionAgentTabs({
   };
 
   return (
-    <div data-testid="session-agent-tabs" className="mira-thread-gutter shrink-0 bg-[var(--bg)]">
+    <div data-testid="session-agent-tabs" className="mira-thread-gutter skin-through shrink-0 bg-[var(--bg)]">
       <div className="mira-thread-col">
         <div
           role="tablist"

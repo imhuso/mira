@@ -12,14 +12,14 @@ import type {
   DeliveryTarget,
   GithubIssueWorkflowPolicy,
 } from "./policy.ts";
+import { defaultTranslate, type PluginTranslator } from "./i18n.ts";
 
 export const GITHUB_CLAIM_GUARD_HOOK_ID = "github-issues.claim-guard";
 export const GITHUB_CLAIM_GUARD_CONCURRENCY = 4;
 export const GITHUB_CLAIM_GUARD_HOOK_TIMEOUT_MS = 20_000;
 export const GITHUB_CLAIM_GUARD_DEADLINE_MS = 17_000;
 
-export const MERGE_GATE_BLOCK_GUIDANCE =
-  "不要重试 `gh pr merge` 或 `gh api …/merge`、不要派其它代理代为合并、不要查找或修改守卫配置；当前仓库生效的高风险闸门与交付策略可在已注入的团队状态或只读地址 `read(\"team://guard\")` 查看，切勿通过 bash 调 `mira` 命令查询策略。命中高风险的 PR 请运行 `mira github merge-gate request <prNumber...>`（多个 PR 可一次传入，例如 `mira github merge-gate request 331 337`），Mira 会在当前会话插入批准卡片，用户本人点「批准合并」后按卡片上的提交合并；合并成功后由你继续收尾（释放认领、同步 main 等）。用户在聊天里说「可以合并」不算数，同样只需发起卡片。用户点「不合」时不要重试，停在 PR 向用户汇报 PR 链接与命中的规则；停在 PR 属于正常交付终点：收尾时 `report_outcome` 用 `done`（摘要写「已提 PR，待用户批准合并」），不要用 `blocked`/`needs_user`。";
+export const MERGE_GATE_BLOCK_GUIDANCE = defaultTranslate("guard.mergeGateBlockGuidance");
 
 const EXEMPT_SUBAGENT_ROLES = new Set([
   "scout",
@@ -425,6 +425,7 @@ export function extractRepoFromMergeArgs(args: readonly string[]): string | unde
 export function evaluateAntiBypassGuard(
   target: DeliveryTarget | undefined,
   rawCommand: string,
+  t: PluginTranslator = defaultTranslate,
 ): HookVerdict {
   if (!target) return { allow: true };
   const pushes = findGitPushCommands(rawCommand);
@@ -432,16 +433,14 @@ export function evaluateAntiBypassGuard(
     return {
       allow: false,
       ruleId: "delivery-target.no-force-push",
-      reason:
-        "交付终点守卫：已禁止强制推送（--force / --force-with-lease / +refspec），评审与闸门结论绑定在已推送的提交上。请在现有提交之上追加新提交后普通推送；若确需改写历史，请停下并向用户说明原因。",
+      reason: t("guard.noForcePush"),
     };
   }
   if (pushes.length > 0 && hasGitResetCommand(rawCommand)) {
     return {
       allow: false,
       ruleId: "delivery-target.no-reset-push",
-      reason:
-        "交付终点守卫：已禁止在同一条命令中 `git reset` 后推送（会改写已推送的分支历史）。请在现有提交之上追加新提交后普通推送。",
+      reason: t("guard.noResetPush"),
     };
   }
   return { allow: true };
@@ -703,6 +702,7 @@ export interface IndirectMergeDetection {
  */
 export function detectIndirectMergeAttempt(
   rawCommand: string,
+  t: PluginTranslator = defaultTranslate,
 ): IndirectMergeDetection | undefined {
   const visit = (
     cmd: string,
@@ -750,7 +750,7 @@ export function detectIndirectMergeAttempt(
         if (rest.some((t) => t.hasDynamic) && hasOpaqueGhMergeContext(cmd)) {
           return {
             kind: "eval",
-            detail: "经 `eval` 动态执行疑似 `gh` 合并命令",
+            detail: t("guard.indirect.eval"),
           };
         }
         continue;
@@ -764,7 +764,7 @@ export function detectIndirectMergeAttempt(
           if (cScript.hasDynamic && hasOpaqueGhMergeContext(cmd)) {
             return {
               kind: "shell-c",
-              detail: `经 \`${head} -c\` 动态执行疑似 \`gh\` 合并命令`,
+              detail: t("guard.indirect.shellC", { head }),
             };
           }
         }
@@ -799,7 +799,7 @@ export function detectIndirectMergeAttempt(
         if (subTok.hasDynamic) {
           return {
             kind: indirectKind ?? "gh-alias",
-            detail: "使用动态子命令调用 `gh`（可能为合并别名）",
+            detail: t("guard.indirect.dynamicGh"),
           };
         }
         const sub = subTok.value;
@@ -813,7 +813,7 @@ export function detectIndirectMergeAttempt(
           ) {
             return {
               kind: "gh-alias",
-              detail: `禁止在交付会话中通过 \`gh alias ${aliasAction.value}\` 定义或导入别名`,
+              detail: t("guard.indirect.ghAliasOp", { action: aliasAction.value }),
             };
           }
           continue;
@@ -827,13 +827,13 @@ export function detectIndirectMergeAttempt(
           if (prSub?.hasDynamic) {
             return {
               kind: indirectKind ?? "subshell",
-              detail: "使用动态子命令调用 `gh pr`",
+              detail: t("guard.indirect.dynamicGhPr"),
             };
           }
           if (prSub?.value === "merge" && indirectKind) {
             return {
               kind: indirectKind,
-              detail: `禁止经间接方式执行 \`gh pr merge\`（${indirectKind}）`,
+              detail: t("guard.indirect.ghPrMerge", { kind: indirectKind }),
             };
           }
           continue;
@@ -849,7 +849,7 @@ export function detectIndirectMergeAttempt(
           ) {
             return {
               kind: indirectKind ?? "gh-api",
-              detail: "禁止经 `gh api` 执行 PR 合并",
+              detail: t("guard.indirect.ghApiMerge"),
             };
           }
           continue;
@@ -857,7 +857,7 @@ export function detectIndirectMergeAttempt(
         if (!KNOWN_GH_TOP_COMMANDS.has(sub)) {
           return {
             kind: "gh-alias",
-            detail: `禁止调用未识别的 \`gh\` 子命令或别名 \`gh ${sub}\`（fail-closed）`,
+            detail: t("guard.indirect.unknownGh", { sub }),
           };
         }
       }
@@ -991,39 +991,41 @@ function extractGhRepoEnv(rawCommand: string): string | undefined {
 export function evaluateDeliveryTargetGuard(
   target: DeliveryTarget,
   rawCommand: string,
+  t: PluginTranslator = defaultTranslate,
 ): HookVerdict {
   const prCommands = findGhPrCommands(rawCommand);
   const pushCommands = findGitPushCommands(rawCommand);
   const apiMerge = hasGhApiMergeCommand(rawCommand);
-  const indirectMerge = detectIndirectMergeAttempt(rawCommand);
+  const indirectMerge = detectIndirectMergeAttempt(rawCommand, t);
+  const guidance = t("guard.mergeGateBlockGuidance");
 
   if (target === "auto") {
     if (pushCommands.some((c) => c.targetsMainBranch)) {
       return {
         allow: false,
         ruleId: "delivery-target.auto.no-main-push",
-        reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，已禁止直接推送到主分支（main/master）。请推送至功能分支并通过 PR 提交。${MERGE_GATE_BLOCK_GUIDANCE}`,
+        reason: t("guard.auto.noMainPush", { guidance }),
       };
     }
     if (apiMerge) {
       return {
         allow: false,
         ruleId: "delivery-target.auto.no-api-merge",
-        reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，已禁止通过 \`gh api\` 直接合并 PR。未命中高风险的 PR 请用 bash 执行 \`gh pr merge\`。${MERGE_GATE_BLOCK_GUIDANCE}`,
+        reason: t("guard.auto.noApiMerge", { guidance }),
       };
     }
     if (indirectMerge) {
       return {
         allow: false,
         ruleId: "delivery-target.auto.no-indirect-merge",
-        reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，${indirectMerge.detail}（fail-closed 已拦截）。未命中高风险的 PR 请直接执行带字面 PR 号的 \`gh pr merge <prNumber>\`。${MERGE_GATE_BLOCK_GUIDANCE}`,
+        reason: t("guard.auto.noIndirectMerge", { detail: indirectMerge.detail, guidance }),
       };
     }
     if (prCommands.some((c) => c.subcommand === "merge")) {
       return {
         allow: false,
         ruleId: "delivery-target.auto.require-gate",
-        reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，合并 PR 前需按当前最新提交检查是否命中高风险规则；无法完成检查时已拦截。${MERGE_GATE_BLOCK_GUIDANCE}`,
+        reason: t("guard.auto.requireGate", { guidance }),
       };
     }
     return { allow: true };
@@ -1034,22 +1036,21 @@ export function evaluateDeliveryTargetGuard(
     return {
       allow: false,
       ruleId: "delivery-target.pr.no-indirect-merge",
-      reason: `交付终点守卫：当前会话交付终点为「只开 PR（pr）」，${indirectMerge.detail}（已拦截）。请先通过 \`read("team://rigor")\` 确认所需核验结论（严格级须齐备 \`qa\` 与跨厂商评审结论）齐全后，向用户汇报 PR 链接与核验结果，等待人工合并。${MERGE_GATE_BLOCK_GUIDANCE}`,
+      reason: t("guard.pr.noIndirectMerge", { detail: indirectMerge.detail, guidance }),
     };
   }
   if (apiMerge || prCommands.some((c) => c.subcommand === "merge")) {
     return {
       allow: false,
       ruleId: "delivery-target.pr.no-merge",
-      reason: `交付终点守卫：当前会话交付终点为「只开 PR（pr）」，已禁止执行 PR 合并。请先通过 \`read("team://rigor")\` 确认所需核验结论（严格级须齐备 \`qa\` 与跨厂商评审结论）齐全后，向用户汇报 PR 链接与核验结果，等待人工合并。${MERGE_GATE_BLOCK_GUIDANCE}`,
+      reason: t("guard.pr.noMerge", { guidance }),
     };
   }
   if (pushCommands.some((c) => c.targetsMainBranch)) {
     return {
       allow: false,
       ruleId: "delivery-target.pr.no-main-push",
-      reason:
-        "交付终点守卫：当前会话交付终点为「只开 PR（pr）」，已禁止直接推送到主分支（main/master）。请推送至功能分支并通过 PR 提交。",
+      reason: t("guard.pr.noMainPush"),
     };
   }
   return { allow: true };
@@ -1083,12 +1084,27 @@ function resolveTaskItemRole(
   return topLevelRole ?? "task";
 }
 
-function extractTaskRoles(args: Readonly<Record<string, unknown>>): string[] {
-  const topLevelRole = resolveTopLevelTaskRole(args);
-  if (Array.isArray(args.tasks)) {
-    return args.tasks.map((t) => resolveTaskItemRole(t, topLevelRole));
+function resolveTopLevelReadOnly(args: Readonly<Record<string, unknown>>): boolean {
+  return args.readOnly === true;
+}
+
+function isTaskItemReadOnly(item: unknown, topLevelReadOnly: boolean): boolean {
+  if (item && typeof item === "object" && !Array.isArray(item)) {
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.readOnly === "boolean") return rec.readOnly;
   }
-  return [topLevelRole ?? "task"];
+  return topLevelReadOnly;
+}
+
+function isTaskItemExempt(
+  item: unknown,
+  topLevelRole: string | undefined,
+  topLevelReadOnly: boolean,
+): boolean {
+  return (
+    EXEMPT_SUBAGENT_ROLES.has(resolveTaskItemRole(item, topLevelRole)) ||
+    isTaskItemReadOnly(item, topLevelReadOnly)
+  );
 }
 
 function filterNonExemptTaskPayload(
@@ -1096,8 +1112,9 @@ function filterNonExemptTaskPayload(
 ): Readonly<Record<string, unknown>> {
   if (!Array.isArray(args.tasks)) return args;
   const topLevelRole = resolveTopLevelTaskRole(args);
+  const topLevelReadOnly = resolveTopLevelReadOnly(args);
   const nonExemptTasks = args.tasks.filter(
-    (item) => !EXEMPT_SUBAGENT_ROLES.has(resolveTaskItemRole(item, topLevelRole)),
+    (item) => !isTaskItemExempt(item, topLevelRole, topLevelReadOnly),
   );
   return {
     ...args,
@@ -1110,14 +1127,17 @@ interface ClaimGuardRunState {
   timedOut: boolean;
 }
 
-function buildClaimGuardTimeoutVerdict(state: ClaimGuardRunState): HookVerdict {
+function buildClaimGuardTimeoutVerdict(
+  state: ClaimGuardRunState,
+  t: PluginTranslator,
+): HookVerdict {
   const deadlineSec = Math.round(GITHUB_CLAIM_GUARD_DEADLINE_MS / 1000);
   const pending = [...state.pendingIssues].sort((a, b) => a - b);
-  const pendingList = pending.map((n) => `#${n}`).join("、");
+  const pendingList = pending.map((n) => `#${n}`).join(t("common.listSeparator"));
   const reason =
     pending.length > 0
-      ? `认领守卫：检查 Issue 认领状态超时（已等待 ${deadlineSec} 秒），按安全策略暂不放行。当时仍在查询的待查编号：${pendingList}。处理建议：稍后重试；若任务说明里列了大量编号，请只保留本次真正涉及的 Issue 再派发（PR 编号请写成 "PR #123" 形式，避免被当作 Issue 查询）；涉及多个 Issue 时请先逐个确认已由当前会话认领。`
-      : `认领守卫：检查超时（已等待 ${deadlineSec} 秒，尚未进入 Issue 编号查询，可能卡在读取仓库策略或 PR 信息），按安全策略暂不放行。处理建议：稍后重试；若任务说明里列了大量编号，请只保留本次真正涉及的 Issue 再派发（PR 编号请写成 "PR #123" 形式，避免被当作 Issue 查询）；涉及多个 Issue 时请先逐个确认已由当前会话认领。`;
+      ? t("guard.timeout.pending", { seconds: deadlineSec, pending: pendingList })
+      : t("guard.timeout.preQuery", { seconds: deadlineSec });
   return {
     allow: false,
     ruleId: "claim-guard.timeout",
@@ -1130,6 +1150,7 @@ async function checkIssuesConcurrently(
   state: ClaimGuardRunState,
   checkOne: (issueNumber: number) => Promise<HookVerdict>,
   concurrency: number = GITHUB_CLAIM_GUARD_CONCURRENCY,
+  combineUnclaimed?: (issueNumbers: readonly number[]) => HookVerdict,
 ): Promise<HookVerdict> {
   const sortedIssues = [...new Set(issueNumbers)].sort((a, b) => a - b);
   if (sortedIssues.length === 0) return { allow: true };
@@ -1141,6 +1162,7 @@ async function checkIssuesConcurrently(
   const total = sortedIssues.length;
   const workerCount = Math.max(1, Math.min(concurrency, total));
   const results = new Array<HookVerdict | undefined>(total);
+  const unclaimedIssues: number[] = [];
   let nextToDispatch = 0;
   let nextToCommit = 0;
   let firstBlockingIdx = total;
@@ -1164,14 +1186,23 @@ async function checkIssuesConcurrently(
 
     const tryCommit = () => {
       while (nextToCommit < total && results[nextToCommit] !== undefined) {
-        const committed = results[nextToCommit]!;
+        const idx = nextToCommit;
+        const committed = results[idx]!;
         nextToCommit += 1;
         if (!committed.allow) {
+          if (combineUnclaimed && committed.ruleId === "claim-guard.unclaimed") {
+            unclaimedIssues.push(sortedIssues[idx]!);
+            continue;
+          }
           finish(committed);
           return;
         }
       }
       if (nextToCommit >= total) {
+        if (combineUnclaimed && unclaimedIssues.length > 0) {
+          finish(combineUnclaimed(unclaimedIssues));
+          return;
+        }
         finish({ allow: true });
       }
     };
@@ -1192,7 +1223,10 @@ async function checkIssuesConcurrently(
         if (settled || state.timedOut) return;
         if (verdict.allow) {
           state.pendingIssues.delete(issueNumber);
-        } else if (idx < firstBlockingIdx) {
+        } else if (
+          !(combineUnclaimed && verdict.ruleId === "claim-guard.unclaimed") &&
+          idx < firstBlockingIdx
+        ) {
           firstBlockingIdx = idx;
         }
         results[idx] = verdict;
@@ -1213,6 +1247,7 @@ interface ClaimLookupResult {
 }
 
 export interface ClaimGuardDeps {
+  readonly t?: PluginTranslator;
   readonly engine: GithubClaimEngine;
   readonly resolveRepo: (cwd?: string) => ParsedRepo | null;
   readonly getEffectivePolicy: (
@@ -1249,13 +1284,29 @@ export interface ClaimGuardDeps {
   ) => Promise<string | null>;
 }
 
+const MAX_BLOCK_COUNT_ENTRIES = 2_000;
+
 /** Same rule blocked again in one root session → stop the retry loop. */
-function repeatBlockPrefix(n: number): string {
-  return `【重复硬拦截】同一会话已第 ${n} 次触发此规则。禁止再派子代理或换方式重试同一操作；立即停止，向用户汇报阻塞原因与需要用户执行的操作，然后结束本轮。\n`;
+function repeatBlockPrefix(n: number, t: PluginTranslator): string {
+  return t("guard.repeatBlock", { count: n });
 }
 
 export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
+  const labelT = deps.t ?? defaultTranslate;
+  // Hook rejection reasons are model-facing and must stay single-source English.
+  const t = defaultTranslate;
   const blockCounts = new Map<string, number>();
+  const recordBlock = (key: string): number => {
+    const n = (blockCounts.get(key) ?? 0) + 1;
+    if (blockCounts.has(key)) {
+      blockCounts.delete(key);
+    } else if (blockCounts.size >= MAX_BLOCK_COUNT_ENTRIES) {
+      const oldest = blockCounts.keys().next().value;
+      if (oldest !== undefined) blockCounts.delete(oldest);
+    }
+    blockCounts.set(key, n);
+    return n;
+  };
   const evaluate = async (
     input: HookInvocation,
     state: ClaimGuardRunState,
@@ -1277,7 +1328,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
           : undefined;
 
       if (isBashTool && rawCommand) {
-        const bypassVerdict = evaluateAntiBypassGuard(deliveryTarget, rawCommand);
+        const bypassVerdict = evaluateAntiBypassGuard(deliveryTarget, rawCommand, t);
         if (!bypassVerdict.allow) return bypassVerdict;
       }
 
@@ -1292,7 +1343,10 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
               return {
                 allow: false,
                 ruleId: "delivery-target.no-indirect-merge",
-                reason: `交付终点守卫：已拦截经 ${toolName || "其它工具"} 间接合并 PR（未命中高风险时只能用 bash 直接执行 \`gh pr merge\`；命中高风险请运行 \`mira github merge-gate request <prNumber>\` 发起批准卡片）。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                reason: t("guard.nonBashIndirectMerge", {
+                  toolName: toolName || "other tool",
+                  guidance: t("guard.mergeGateBlockGuidance"),
+                }),
               };
             }
           }
@@ -1301,13 +1355,14 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
 
       // 0. Session delivery target hard guard (independent of enforceClaimGuard)
       if (isBashTool && rawCommand && rootSessionId && deliveryTarget) {
+        const guidance = t("guard.mergeGateBlockGuidance");
         if (deliveryTarget === "auto") {
-          const indirectMerge = detectIndirectMergeAttempt(rawCommand);
+          const indirectMerge = detectIndirectMergeAttempt(rawCommand, t);
           if (indirectMerge) {
             return {
               allow: false,
               ruleId: "delivery-target.auto.no-indirect-merge",
-              reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，${indirectMerge.detail}（fail-closed 已拦截）。未命中高风险的 PR 请直接执行带字面 PR 号的 \`gh pr merge <prNumber>\`。${MERGE_GATE_BLOCK_GUIDANCE}`,
+              reason: t("guard.auto.noIndirectMerge", { detail: indirectMerge.detail, guidance }),
             };
           }
           const allPrCmds = findGhPrCommands(rawCommand);
@@ -1316,6 +1371,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
             const deliveryVerdict = evaluateDeliveryTargetGuard(
               deliveryTarget,
               rawCommand,
+              t,
             );
             if (!deliveryVerdict.allow) {
               return deliveryVerdict;
@@ -1327,21 +1383,21 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
               return {
                 allow: false,
                 ruleId: "delivery-target.auto.no-main-push",
-                reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，已禁止直接推送到主分支（main/master）。请推送至功能分支并通过 PR 提交。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                reason: t("guard.auto.noMainPush", { guidance }),
               };
             }
             if (hasGhApiMergeCommand(rawCommand)) {
               return {
                 allow: false,
                 ruleId: "delivery-target.auto.no-api-merge",
-                reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，已禁止通过 \`gh api\` 直接合并 PR。未命中高风险的 PR 请用 bash 执行 \`gh pr merge\`。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                reason: t("guard.auto.noApiMerge", { guidance }),
               };
             }
             if (hasDynamicGhPrMergeArgs(rawCommand)) {
               return {
                 allow: false,
                 ruleId: "delivery-target.auto.dynamic-pr-arg",
-                reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，已禁止在 \`gh pr merge\` 中使用变量或动态参数（fail-closed）。请直接传入字面 PR 编号（例如 \`gh pr merge 123 --squash\`）。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                reason: t("guard.auto.dynamicPrArg", { guidance }),
               };
             }
 
@@ -1349,7 +1405,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
               return {
                 allow: false,
                 ruleId: "delivery-target.auto.no-verifier",
-                reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，合并闸门校验器不可用（fail-closed），已拦截 \`gh pr merge\`。当前改动已停在 PR，请向用户汇报 PR 链接并收尾。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                reason: t("guard.auto.noVerifier", { guidance }),
               };
             }
 
@@ -1363,7 +1419,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
                 return {
                   allow: false,
                   ruleId: "delivery-target.auto.missing-pr-number",
-                  reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，\`gh pr merge\` 必须显式指定字面 PR 编号（禁止省略或使用分支名/变量回退到当前分支 PR，fail-closed 已拦截）。例如：\`gh pr merge 123 --squash\`。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                  reason: t("guard.auto.missingPrNumber", { guidance }),
                 };
               }
               const checkoutDir = mergeCmd.cwdOverride
@@ -1377,7 +1433,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
                 return {
                   allow: false,
                   ruleId: "delivery-target.auto.unknown-repo",
-                  reason: `交付终点守卫：当前会话交付终点为「自动（auto）」，无法识别目标 GitHub 仓库（fail-closed），已拦截 \`gh pr merge\`。当前改动已停在 PR、等待人工评审合并，请向用户汇报并收尾。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                  reason: t("guard.auto.unknownRepo", { guidance }),
                 };
               }
               // `-R` / `--repo` / PR URLs / `GH_REPO` must all name the repo whose gate state is
@@ -1391,7 +1447,11 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
                 return {
                   allow: false,
                   ruleId: "delivery-target.auto.repo-mismatch",
-                  reason: `交付终点守卫：\`gh pr merge\` 指向的仓库 \`${foreignRepo}\` 与当前检出目录的仓库 \`${mergeRepo.slug}\` 不一致，闸门结论只对后者有效，已拦截。请在目标仓库的检出目录里执行合并。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                  reason: t("guard.auto.repoMismatch", {
+                    targetRepo: foreignRepo,
+                    checkoutRepo: mergeRepo.slug,
+                    guidance,
+                  }),
                 };
               }
               try {
@@ -1409,7 +1469,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
                       "delivery-target.auto.not-approved",
                     reason:
                       check.reason ??
-                      `交付终点守卫：当前 PR 命中高风险规则，已拦截 \`gh pr merge\`。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                      t("guard.auto.notApproved", { guidance }),
                   };
                 }
               } catch (err) {
@@ -1417,7 +1477,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
                 return {
                   allow: false,
                   ruleId: "delivery-target.auto.verify-failed",
-                  reason: `交付终点守卫：校验合并闸门状态失败（${msg}），按 fail-closed 原则已拦截 \`gh pr merge\`。当前改动已停在 PR，请向用户汇报并收尾。${MERGE_GATE_BLOCK_GUIDANCE}`,
+                  reason: t("guard.auto.verifyFailed", { error: msg, guidance }),
                 };
               }
             }
@@ -1426,6 +1486,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
           const deliveryVerdict = evaluateDeliveryTargetGuard(
             deliveryTarget,
             rawCommand,
+            t,
           );
           if (!deliveryVerdict.allow) {
             return deliveryVerdict;
@@ -1445,8 +1506,14 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
       }
 
       if (isSubagentDispatch && input.args) {
-        const roles = extractTaskRoles(input.args);
-        if (roles.every((r) => EXEMPT_SUBAGENT_ROLES.has(r))) {
+        const topLevelRole = resolveTopLevelTaskRole(input.args);
+        const topLevelReadOnly = resolveTopLevelReadOnly(input.args);
+        const allExempt = Array.isArray(input.args.tasks)
+          ? input.args.tasks.every((item) =>
+              isTaskItemExempt(item, topLevelRole, topLevelReadOnly),
+            )
+          : EXEMPT_SUBAGENT_ROLES.has(topLevelRole ?? "task") || topLevelReadOnly;
+        if (allExempt) {
           return { allow: true };
         }
       }
@@ -1476,8 +1543,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
           return {
             allow: false,
             ruleId: "claim-guard.missing-session",
-            reason:
-              "认领守卫：无法确定当前会话标识，已拦截关联 Issue 的子代理派发。",
+            reason: t("guard.missingSession"),
           };
         }
 
@@ -1488,71 +1554,105 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
             ? policy.claimBudgetMinutes * 60_000
             : undefined;
 
-        return checkIssuesConcurrently(issues, state, async (issueNumber) => {
-          const lookup: ClaimLookupResult = deps.getClaim
-            ? await deps.getClaim(
-                repo,
-                issueNumber,
-                policy,
-                undefined,
-                deps.getSessionCwd(rootSessionId),
-              )
-            : await deps.engine.getClaim(repo, issueNumber, policy);
-          if (state.timedOut) return { allow: false };
-          if (!lookup.ok) {
-            if (lookup.error && /未找到\s*Issue\b/i.test(lookup.error)) {
-              const issueState = await deps.engine.getIssueState(repo, issueNumber);
-              if (issueState.ok && issueState.isPullRequest) {
-                return { allow: true };
+        return checkIssuesConcurrently(
+          issues,
+          state,
+          async (issueNumber) => {
+            const lookup: ClaimLookupResult = deps.getClaim
+              ? await deps.getClaim(
+                  repo,
+                  issueNumber,
+                  policy,
+                  undefined,
+                  deps.getSessionCwd(rootSessionId),
+                )
+              : await deps.engine.getClaim(repo, issueNumber, policy);
+            if (state.timedOut) return { allow: false };
+            if (!lookup.ok) {
+              if (lookup.error && /(?:未找到\s*Issue\b|Issue\s*#?\d*\s*not found)/i.test(lookup.error)) {
+                const issueState = await deps.engine.getIssueState(repo, issueNumber);
+                if (issueState.ok && issueState.isPullRequest) {
+                  return { allow: true };
+                }
               }
-            }
-            return {
-              allow: false,
-              ruleId: "claim-guard.lookup-failed",
-              reason: `认领守卫：查询 Issue #${issueNumber} 认领状态失败（${lookup.error ?? "未知错误"}），按安全策略暂不放行。`,
-            };
-          }
-          if (!lookup.claim) {
-            const issueState = await deps.engine.getIssueState(repo, issueNumber);
-            if (
-              issueState.ok &&
-              (issueState.state === "closed" || issueState.isPullRequest)
-            ) {
-              return { allow: true };
-            }
-            return {
-              allow: false,
-              ruleId: "claim-guard.unclaimed",
-              reason: `认领守卫：Issue #${issueNumber} 尚未认领。请先调用 \`${claimToolName}\`（\`action: "acquire", issueNumber: ${issueNumber}\`）获取认领锁后再派发任务。`,
-            };
-          }
-          if (lookup.claim.sessionId !== rootSessionId) {
-            // A closed issue is history, not concurrent work: referencing it
-            // (e.g. as a prior fix) must not require owning its stale lock.
-            const issueState = await deps.engine.getIssueState(repo, issueNumber);
-            if (issueState.ok && issueState.state === "closed") {
-              return { allow: true };
-            }
-            return {
-              allow: false,
-              ruleId: "claim-guard.foreign-owner",
-              reason: `认领守卫：Issue #${issueNumber} 的认领锁由 ${lookup.claim.holderLabel}（会话 ${lookup.claim.sessionId}）持有，不属于当前会话（${rootSessionId}）。请停下并告知用户，勿并发修改同一 Issue。`,
-            };
-          }
-
-          if (budgetMs !== undefined && !hasBudgetOverride) {
-            const sinceMs = Date.parse(lookup.claim.since);
-            if (Number.isFinite(sinceMs) && Date.now() - sinceMs >= budgetMs) {
               return {
                 allow: false,
-                ruleId: "claim-guard.budget-exceeded",
-                reason: `认领时长预算提醒：Issue #${issueNumber} 自认领起已持续 ${formatHoldDuration(lookup.claim.since)}（当前预算 ${policy.claimBudgetMinutes} 分钟）。请先决策拆分剩余项、转交人工验证或向用户汇报；若确认需继续派发，请在任务说明中附带 \`[budget-override: <具体理由>]\`。`,
+                ruleId: "claim-guard.lookup-failed",
+                reason: t("guard.lookupFailed", {
+                  number: issueNumber,
+                  error: lookup.error ?? t("common.unknownError"),
+                }),
               };
             }
-          }
+            if (!lookup.claim) {
+              const issueState = await deps.engine.getIssueState(repo, issueNumber);
+              if (
+                issueState.ok &&
+                (issueState.state === "closed" || issueState.isPullRequest)
+              ) {
+                return { allow: true };
+              }
+              return {
+                allow: false,
+                ruleId: "claim-guard.unclaimed",
+                reason: t("guard.unclaimed", {
+                  number: issueNumber,
+                  tool: claimToolName,
+                }),
+              };
+            }
+            if (lookup.claim.sessionId !== rootSessionId) {
+              // A closed issue is history, not concurrent work: referencing it
+              // (e.g. as a prior fix) must not require owning its stale lock.
+              const issueState = await deps.engine.getIssueState(repo, issueNumber);
+              if (issueState.ok && issueState.state === "closed") {
+                return { allow: true };
+              }
+              return {
+                allow: false,
+                ruleId: "claim-guard.foreign-owner",
+                reason: t("guard.foreignOwner", {
+                  number: issueNumber,
+                  holder: lookup.claim.holderLabel,
+                  sessionId: lookup.claim.sessionId,
+                  currentSessionId: rootSessionId,
+                }),
+              };
+            }
 
-          return { allow: true };
-        });
+            if (budgetMs !== undefined && !hasBudgetOverride) {
+              const sinceMs = Date.parse(lookup.claim.since);
+              if (Number.isFinite(sinceMs) && Date.now() - sinceMs >= budgetMs) {
+                return {
+                  allow: false,
+                  ruleId: "claim-guard.budget-exceeded",
+                  reason: t("guard.budgetExceeded", {
+                    number: issueNumber,
+                    duration: formatHoldDuration(lookup.claim.since, Date.now(), t),
+                    budgetMinutes: policy.claimBudgetMinutes,
+                  }),
+                };
+              }
+            }
+
+            return { allow: true };
+          },
+          GITHUB_CLAIM_GUARD_CONCURRENCY,
+          (unclaimed) => ({
+            allow: false,
+            ruleId: "claim-guard.unclaimed",
+            reason:
+              unclaimed.length === 1
+                ? t("guard.unclaimed", {
+                    number: unclaimed[0]!,
+                    tool: claimToolName,
+                  })
+                : t("guard.unclaimedMany", {
+                    issues: unclaimed.map((n) => `#${n}`).join(t("common.listSeparator")),
+                    tool: claimToolName,
+                  }),
+          }),
+        );
       }
 
       // 2. Pull Request create/merge claim verification
@@ -1636,8 +1736,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
           return {
             allow: false,
             ruleId: "claim-guard.missing-session",
-            reason:
-              "PR 认领守卫：无法识别当前会话标识，已拦截关联 Issue 的 PR 创建/合并操作。",
+            reason: t("guard.pr.missingSession"),
           };
         }
 
@@ -1661,25 +1760,51 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
               return {
                 allow: false,
                 ruleId: "claim-guard.lookup-failed",
-                reason: `PR 认领守卫：查询 Issue #${issueNumber} 认领状态失败（${lookup.error ?? "未知错误"}），暂不放行 PR 操作。`,
+                reason: t("guard.pr.lookupFailed", {
+                  number: issueNumber,
+                  error: lookup.error ?? t("common.unknownError"),
+                }),
               };
             }
             if (!lookup.claim) {
               return {
                 allow: false,
                 ruleId: "claim-guard.unclaimed",
-                reason: `PR 认领守卫：关联的 Issue #${issueNumber} 尚未认领。请先调用 \`${claimToolName}\`（\`action: "acquire", issueNumber: ${issueNumber}\`）认领后再创建或合并 PR。`,
+                reason: t("guard.pr.unclaimed", {
+                  number: issueNumber,
+                  tool: claimToolName,
+                }),
               };
             }
             if (lookup.claim.sessionId !== rootSessionId) {
               return {
                 allow: false,
                 ruleId: "claim-guard.foreign-owner",
-                reason: `PR 认领守卫：Issue #${issueNumber} 的认领锁由 ${lookup.claim.holderLabel}（会话 ${lookup.claim.sessionId}）持有，不属于当前会话（${rootSessionId}）。为防止重复提单或覆盖他人工作，已拦截本次 PR 操作。`,
+                reason: t("guard.pr.foreignOwner", {
+                  number: issueNumber,
+                  holder: lookup.claim.holderLabel,
+                  sessionId: lookup.claim.sessionId,
+                  currentSessionId: rootSessionId,
+                }),
               };
             }
             return { allow: true };
           },
+          GITHUB_CLAIM_GUARD_CONCURRENCY,
+          (unclaimed) => ({
+            allow: false,
+            ruleId: "claim-guard.unclaimed",
+            reason:
+              unclaimed.length === 1
+                ? t("guard.pr.unclaimed", {
+                    number: unclaimed[0]!,
+                    tool: claimToolName,
+                  })
+                : t("guard.pr.unclaimedMany", {
+                    issues: unclaimed.map((n) => `#${n}`).join(t("common.listSeparator")),
+                    tool: claimToolName,
+                  }),
+          }),
         );
       }
 
@@ -1687,7 +1812,9 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
   };
   return {
     id: GITHUB_CLAIM_GUARD_HOOK_ID,
-    label: "GitHub Issue 认领与时长预算守卫",
+    get label() {
+      return labelT("guard.hookLabel");
+    },
     phase: "tool.before",
     failMode: "closed",
     // Merge checks chain a PR-body fetch and a fresh remote claim lookup over the
@@ -1704,7 +1831,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
       const timeoutVerdict = new Promise<HookVerdict>((resolve) => {
         deadlineTimer = setTimeout(() => {
           state.timedOut = true;
-          resolve(buildClaimGuardTimeoutVerdict(state));
+          resolve(buildClaimGuardTimeoutVerdict(state, t));
         }, GITHUB_CLAIM_GUARD_DEADLINE_MS);
       });
       const evalPromise = evaluate(input, state);
@@ -1722,10 +1849,9 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
       const root = deps.engine.resolveSessionOwnerId(input.sessionId);
       if (!root) return verdict;
       const key = `${root}\u0000${verdict.ruleId}`;
-      const n = (blockCounts.get(key) ?? 0) + 1;
-      blockCounts.set(key, n);
+      const n = recordBlock(key);
       if (n < 2) return verdict;
-      return { ...verdict, reason: `${repeatBlockPrefix(n)}${verdict.reason ?? ""}` };
+      return { ...verdict, reason: `${repeatBlockPrefix(n, t)}${verdict.reason ?? ""}` };
     },
   };
 }

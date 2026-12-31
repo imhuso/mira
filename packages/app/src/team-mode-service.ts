@@ -3,6 +3,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import {
+  ISSUE_PROVIDER_POINT,
+  extractSessionIssueSignals,
+  type IssueDetail,
+  type IssueProvider,
+  type SessionIssueReference,
+} from "@mira/issue-api";
 import type { Kernel, Unsubscribe } from "@mira/kernel";
 import { resolveContextTokens } from "@mira/runtime-api";
 import type { AgentRecord, Store } from "@mira/store-api";
@@ -60,6 +67,7 @@ import {
 } from "./agent-verdict.ts";
 import { shellAnalysis } from "./powershell-analysis.ts";
 import { fetchSharedVerdicts } from "./shared-verdicts.ts";
+import { sessionGitEnv } from "./untrusted-worktree.ts";
 import {
   collectSessionAuthorAttributions,
   formatConflictingAuthors,
@@ -106,6 +114,7 @@ import type { SessionInboxService } from "./session-inbox.ts";
 import type {
   SessionRuntimeEventPayload,
   SessionService,
+  SessionInboxNotice,
 } from "./session-service.ts";
 
 import {
@@ -1568,6 +1577,7 @@ export class TeamModeService {
           type: "approval.request",
           approvalId: event.id,
           agentId,
+          name: agentName,
           agentName,
           role: agentRole,
           action: event.action,
@@ -2201,11 +2211,12 @@ export class TeamModeService {
         if (!fs.existsSync(gitEntry)) {
           return { files: [], patch: "" };
         }
+        const env = sessionGitEnv(resolvedCwd);
         // Fast 1-process cleanliness + path check instead of 13-process staged/unstaged full diff
         const statusRes = await execFileAsync(
           "git",
           ["-C", resolvedCwd, "status", "--porcelain=v1", "-uall"],
-          { encoding: "utf8", maxBuffer: 2 * 1024 * 1024 },
+          { encoding: "utf8", maxBuffer: 2 * 1024 * 1024, env },
         ).catch(() => ({ stdout: "" }));
         if (!statusRes.stdout.trim()) {
           return { files: [], patch: "" };
@@ -2226,7 +2237,7 @@ export class TeamModeService {
         const patchRes = await execFileAsync(
           "git",
           ["-C", resolvedCwd, "diff", "HEAD"],
-          { encoding: "utf8", maxBuffer: 2 * 1024 * 1024 },
+          { encoding: "utf8", maxBuffer: 2 * 1024 * 1024, env },
         ).catch(() => ({ stdout: "" }));
         return { files, patch: patchRes.stdout ?? "" };
       } catch {
@@ -2610,94 +2621,15 @@ export class TeamModeService {
   }
 
   private extractBoundSessionIssueSignals(rootSessionId: string): {
+    readonly issueRefs: readonly SessionIssueReference[];
     readonly issueNumbers: readonly number[];
     readonly fallbackTitle?: string;
   } {
     const sess = this.getSessions()?.getSession(rootSessionId);
     if (!sess) {
-      return { issueNumbers: [] };
+      return { issueRefs: [], issueNumbers: [] };
     }
-    const meta = sess.metadata;
-    const nums: number[] = [];
-    const pushNum = (val: unknown) => {
-      const n = Number(val);
-      if (Number.isInteger(n) && n > 0 && !nums.includes(n)) {
-        nums.push(n);
-      }
-    };
-    if (meta?.issueNumber !== undefined) {
-      pushNum(meta.issueNumber);
-    }
-    if (Array.isArray(meta?.issueNumbers)) {
-      for (const item of meta.issueNumbers) {
-        pushNum(item);
-      }
-    }
-    const pushTrailingNumber = (raw: unknown) => {
-      if (typeof raw !== "string") return;
-      const match = /#(\d+)\s*$/.exec(raw.trim());
-      if (match) pushNum(Number(match[1]));
-    };
-    const metaProvider =
-      typeof meta?.issueProviderId === "string" ? meta.issueProviderId : undefined;
-    const pushGithubId = (raw: unknown) => {
-      if (typeof raw !== "string" || !raw.trim().startsWith("github:")) return;
-      pushTrailingNumber(raw);
-    };
-    const pushGithubKey = (raw: unknown) => {
-      if (metaProvider !== undefined && metaProvider !== "github") return;
-      pushTrailingNumber(raw);
-    };
-    pushGithubId(meta?.issueId);
-    if (Array.isArray(meta?.issueIds)) {
-      for (const item of meta.issueIds) pushGithubId(item);
-    }
-    pushGithubKey(meta?.issueKey);
-    if (Array.isArray(meta?.issueKeys)) {
-      for (const item of meta.issueKeys) pushGithubKey(item);
-    }
-    const rawSources: unknown[] = Array.isArray(meta?.sources)
-      ? meta.sources
-      : meta?.source
-        ? [meta.source]
-        : [];
-    let sourceTitle: string | undefined;
-    for (const src of rawSources) {
-      if (!src || typeof src !== "object") continue;
-      const rec = src as Record<string, unknown>;
-      const isGithubIssueSource =
-        rec.kind === "github-issue" ||
-        rec.pluginId === "github-issues" ||
-        rec.kind === "issue" ||
-        rec.pluginId === "issue-board";
-      if (!isGithubIssueSource) continue;
-      if (rec.number !== undefined) {
-        pushNum(rec.number);
-      } else {
-        for (const rawRef of [
-          rec.itemId,
-          rec.issueId,
-          rec.issueKey,
-          rec.issueKeys,
-        ]) {
-          if (Array.isArray(rawRef)) {
-            for (const item of rawRef) pushTrailingNumber(item);
-          } else {
-            pushTrailingNumber(rawRef);
-          }
-        }
-      }
-      if (!sourceTitle && typeof rec.title === "string" && rec.title.trim()) {
-        sourceTitle = rec.title.trim();
-      }
-    }
-    if (
-      !sourceTitle &&
-      typeof meta?.issueTitle === "string" &&
-      meta.issueTitle.trim()
-    ) {
-      sourceTitle = meta.issueTitle.trim();
-    }
+    const extracted = extractSessionIssueSignals(sess.metadata);
     const rawSessionTitle = typeof sess.title === "string" ? sess.title.trim() : "";
     const usableSessionTitle =
       rawSessionTitle &&
@@ -2705,45 +2637,40 @@ export class TeamModeService {
       rawSessionTitle !== "新会话"
         ? rawSessionTitle
         : undefined;
-    const fallbackTitle = sourceTitle ?? usableSessionTitle;
+    const fallbackTitle = extracted.sourceTitle ?? usableSessionTitle;
     return {
-      issueNumbers: nums,
+      issueRefs: extracted.refs,
+      issueNumbers: extracted.issueNumbers,
       ...(fallbackTitle ? { fallbackTitle } : {}),
     };
   }
 
-  private parseIssueRecordFields(raw: unknown): {
-    readonly title?: string;
-    readonly body?: string;
-    readonly labels: readonly string[];
-  } | null {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-    const rec = raw as Record<string, unknown>;
-    const title = typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : undefined;
-    const body = typeof rec.body === "string" && rec.body.trim() ? rec.body : undefined;
-    const labels: string[] = [];
-    if (Array.isArray(rec.labels)) {
-      for (const l of rec.labels) {
-        if (typeof l === "string" && l.trim()) {
-          labels.push(l.trim());
-        } else if (
-          l &&
-          typeof l === "object" &&
-          typeof (l as Record<string, unknown>).name === "string"
-        ) {
-          const name = String((l as Record<string, unknown>).name).trim();
-          if (name) labels.push(name);
-        }
+  private async lookupIssueDetail(
+    cwd: string,
+    ref: SessionIssueReference,
+    providers: readonly IssueProvider[],
+    getDetectedProviders: () => Promise<readonly IssueProvider[]>,
+  ): Promise<IssueDetail | null> {
+    const scope = { cwd };
+    if (ref.providerId) {
+      const provider = providers.find((p) => p.id === ref.providerId);
+      if (!provider) return null;
+      try {
+        return await provider.get(scope, ref.key);
+      } catch {
+        return null;
       }
     }
-    if (title === undefined && body === undefined && labels.length === 0) {
-      return null;
+    const detected = await getDetectedProviders();
+    const candidates = detected.length > 0 ? detected : providers;
+    for (const provider of candidates) {
+      try {
+        return await provider.get(scope, ref.key);
+      } catch {
+        // Try next provider
+      }
     }
-    return {
-      ...(title !== undefined ? { title } : {}),
-      ...(body !== undefined ? { body } : {}),
-      labels,
-    };
+    return null;
   }
 
   private computeSyncFallbackSizing(
@@ -2754,7 +2681,7 @@ export class TeamModeService {
     const cwd = this.resolveSessionCwd(rootId || undefined, cwdOverride);
     const bound = rootId
       ? this.extractBoundSessionIssueSignals(rootId)
-      : { issueNumbers: [] };
+      : { issueRefs: [], issueNumbers: [] };
     const primaryIssue = bound.issueNumbers[0];
     const { team } = this.resolveTeamConfig(cwd);
     const boundLabels = rootId ? this.getBoundSessionIssueLabels(rootId) : [];
@@ -2816,7 +2743,7 @@ export class TeamModeService {
     const cwd = this.resolveSessionCwd(rootId ?? rawSid, options.cwd);
     const bound = rootId
       ? this.extractBoundSessionIssueSignals(rootId)
-      : { issueNumbers: [] };
+      : { issueRefs: [], issueNumbers: [] };
 
     const explicitIssue =
       typeof options.issue === "number" &&
@@ -2826,6 +2753,10 @@ export class TeamModeService {
         : undefined;
     const issueNumbers =
       explicitIssue !== undefined ? [explicitIssue] : bound.issueNumbers;
+    const issueRefs: readonly SessionIssueReference[] =
+      explicitIssue !== undefined
+        ? [{ key: String(explicitIssue), number: explicitIssue }]
+        : bound.issueRefs;
     const primaryIssue = issueNumbers[0];
 
     const collectedTitles: string[] = [];
@@ -2834,69 +2765,44 @@ export class TeamModeService {
       rootId ? this.getBoundSessionIssueLabels(rootId) : [],
     );
 
-    if (issueNumbers.length > 0) {
-      const showCmd = this.kernel.contributions
-        .getAll<CommandDefinition>(COMMAND_CONTRIBUTION_POINT)
-        .find((c) => c?.id === "github.show");
-      let cachedValues: unknown[] | undefined;
-      const loadCachedIssues = async (): Promise<unknown[]> => {
-        if (cachedValues !== undefined) return cachedValues;
-        cachedValues = [];
-        const store = this.getStore();
-        if (!store) return cachedValues;
-        try {
-          const kvPrefix = "plugin:github-issues:issues:";
-          if (typeof store.kv.listEntries === "function") {
-            const entries = await store.kv.listEntries<unknown>(kvPrefix);
-            for (const entry of entries) cachedValues.push(entry.value);
-          } else {
-            const keys = await store.kv.list(kvPrefix);
-            for (const key of keys) {
-              cachedValues.push(await store.kv.get<unknown>(key));
+    if (issueRefs.length > 0) {
+      const providers = this.kernel.contributions.getAll<IssueProvider>(
+        ISSUE_PROVIDER_POINT,
+      );
+      let detectedCache: readonly IssueProvider[] | undefined;
+      const getDetectedProviders = async (): Promise<readonly IssueProvider[]> => {
+        if (detectedCache !== undefined) return detectedCache;
+        const results = await Promise.all(
+          providers.map(async (provider) => {
+            try {
+              const ok = await provider.detect({ cwd });
+              return ok ? provider : undefined;
+            } catch {
+              return undefined;
             }
-          }
-        } catch {
-          // Best-effort offline cache lookup
-        }
-        return cachedValues;
+          }),
+        );
+        detectedCache = results.filter(
+          (p): p is IssueProvider => p !== undefined,
+        );
+        return detectedCache;
       };
 
-      for (const issueNum of issueNumbers.slice(0, 10)) {
-        let parsedIssue: ReturnType<TeamModeService["parseIssueRecordFields"]> = null;
-        if (showCmd) {
-          try {
-            const res = await showCmd.handler({ number: issueNum, cwd });
-            parsedIssue = this.parseIssueRecordFields(res);
-          } catch {
-            parsedIssue = null;
-          }
-        }
-        if (!parsedIssue) {
-          const values = await loadCachedIssues();
-          for (const val of values) {
-            const candidates = Array.isArray(val)
-              ? val
-              : val &&
-                  typeof val === "object" &&
-                  Array.isArray((val as { issues?: unknown }).issues)
-                ? (val as { issues: unknown[] }).issues
-                : [val];
-            const matched = candidates.find(
-              (item) =>
-                item &&
-                typeof item === "object" &&
-                Number((item as Record<string, unknown>).number) === issueNum,
-            );
-            if (matched) {
-              parsedIssue = this.parseIssueRecordFields(matched);
-              if (parsedIssue) break;
+      for (const ref of issueRefs.slice(0, 10)) {
+        const detail = await this.lookupIssueDetail(
+          cwd,
+          ref,
+          providers,
+          getDetectedProviders,
+        );
+        if (detail) {
+          if (detail.title?.trim()) collectedTitles.push(detail.title.trim());
+          if (detail.body?.trim()) collectedBodies.push(detail.body);
+          for (const lbl of detail.labels) {
+            if (typeof lbl === "string" && lbl.trim()) {
+              collectedLabels.add(lbl.trim());
             }
           }
-        }
-        if (parsedIssue) {
-          if (parsedIssue.title) collectedTitles.push(parsedIssue.title);
-          if (parsedIssue.body) collectedBodies.push(parsedIssue.body);
-          for (const lbl of parsedIssue.labels) collectedLabels.add(lbl);
         }
       }
     }
@@ -4732,15 +4638,15 @@ export class TeamModeService {
     const explicitShape = this.getSessionShape(rootId);
     if (explicitShape && validated.shape && validated.shape !== explicitShape) {
       throw new Error(
-        `用户已通过 --shape 指定形态「${explicitShape}」，主控不得改为「${validated.shape}」。`,
+        `The user locked the team shape to "${explicitShape}" via --shape; the lead cannot change it to "${validated.shape}".`,
       );
     }
     const suggestedHint = this.sizingHints.get(rootId);
     const shape = validated.shape ?? explicitShape;
     if (!shape) {
-      const suggested = suggestedHint ? `（建议形态：${suggestedHint.shape}）` : "";
+      const suggested = suggestedHint ? ` (suggested: ${suggestedHint.shape})` : "";
       throw new Error(
-        `team://plan 必须填写 "shape"${suggested}，可选值：${VALID_TEAM_SHAPES.join("、")}。`,
+        `team://plan must specify "shape"${suggested}. Allowed values: ${VALID_TEAM_SHAPES.join(", ")}.`,
       );
     }
     const rawManifest: TeamPlanManifest = { ...validated, shape };
@@ -4751,7 +4657,7 @@ export class TeamModeService {
       !rawManifest.deviationReason?.trim()
     ) {
       throw new Error(
-        `偏离编制建议（建议形态：${suggestedHint.shape}，当前：${rawManifest.shape}）时，必须在 team://plan 中填写 "deviationReason" 说明理由。`,
+        `Deviating from the sizing suggestion (suggested: ${suggestedHint.shape}, current: ${rawManifest.shape}) requires a non-empty "deviationReason" in team://plan.`,
       );
     }
 
@@ -4881,6 +4787,15 @@ export class TeamModeService {
                     previousVersion: prev.version,
                     summary: noticeText,
                     body: noticeText,
+                    notice: {
+                      code: "contractUpdated",
+                      agents: [],
+                      params: {
+                        id: next.id,
+                        version: next.version,
+                        previousVersion: prev.version,
+                      },
+                    } satisfies SessionInboxNotice,
                     refUrl: `contract://${next.id}@${next.version}`,
                   },
                 });

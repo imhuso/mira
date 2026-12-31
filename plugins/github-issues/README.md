@@ -39,7 +39,7 @@ The plugin has built-in script-free mechanisms for task claim locks, path overla
 - **maxActiveClaimsPerSession**: Upper limit on in-flight claims a single session may hold at once (default `0` for no limit).
 - **claimBudgetMinutes**: Time budget for a single issue claim (minutes, default `0` for no limit; with the claim guard enabled, continuing to dispatch past the budget prompts to split or confirm).
 - **enforceClaimGuard**: Enable claim guard interception — before dispatching execution subagents or running `gh pr create / merge`, automatically verify the claim ownership and time budget of the linked issue (disabled by default; when dispatching a subagent, if a referenced unclaimed issue is closed (`state=closed`) it is skipped automatically, while query failures still block per the safety policy).
-- **checkBlockedDependencies**: Automatically verify unclosed GitHub native `blockedBy` dependencies before remote claims and starting work (enabled by default).
+- **checkBlockedDependencies**: Automatically verify unclosed dependency issues (the union of body references and paginated GitHub native `blockedBy` links) before remote claims and starting work (enabled by default). Provider `get`, claims, start checks, and flow dependency conditions all use the same resolver, with claims, start checks, and fresh flow evaluations always querying GitHub live. Automation candidate selection still checks only body references (`issue.blockedBy`), though `issue.start` enforces the full live check before starting. A linked pull request that is merged counts as completed across resolver paths.
 - **skipParentIssues**: Parent issues with unclosed GitHub native sub-issues (`subIssuesSummary` not all complete) do not start automatically — automation, Smart start, and batch auto-pick all skip them (skip reason `parent_issue`, stating the sub-issue count); manual `mira github start` refuses by default and allows it only when explicitly passed `--ignore-parent "<reason>"`; normal behavior resumes once all sub-issues are closed (enabled by default).
 - **requiredCommentHeading**: Text that a Markdown heading in an issue comment (or the body) must contain before the issue starts, such as `Design notes`. Only trusted authors count. Issues without it are skipped with reason `missing_required_comment`; when comments cannot be read, the issue does not start either (empty by default: no check).
 - **requiredCommentPrompt**: What to do when that comment is missing. Autopilot starts one read-only triage session per issue with these instructions, two at a time per project, and starts the issue once the comment exists (empty by default: the issue is only skipped).
@@ -103,6 +103,11 @@ By default the plugin accesses GitHub with your personal GitHub login; when mult
 Comments, PRs, and commits made through the App appear as `<App name>[bot]`. To change the name, avatar, or repository scope, click "Manage" to modify it on GitHub; "Disconnect" deletes the App key stored on this machine and switches back to personal login — the App on GitHub must be deleted by you. You can also connect from the CLI: `mira github app connect --name <name>`.
 
 By default the App requests read/write access to Issues, Pull requests, and Contents, plus read-only Metadata, Commit statuses, and Checks; read-only Commit statuses is used to read CI status of commits. If you connected an App before this feature launched, go to that App's settings, set **Commit statuses** to **Read-only**, save, and accept the new permissions on the page that opens or during reinstallation; otherwise CI status for related repositories will fail to read.
+
+## Flow trigger and safeguard overrides
+
+- Contributes trigger **`pullRequest.merged`** (optional param: `number`) with occurrence key `<owner/repo>#<number>`, emitted live when merges are detected and recovered by scanning recently merged pull requests when `task-flow` runs.
+- `github.start` declares `safeguardOverrides` (`ignoreBlocked`, `ignoreParent`, `takeover`, `forceClaim`, `allowOverlap`, `fromTriage`), so automated rules cannot bypass those checks.
 
 ## Agent built-in tools
 

@@ -66,7 +66,7 @@ function CopyButton({ text, label }: { readonly text: string; readonly label: st
   );
 }
 
-function JobOutput({ output }: { readonly output: string }) {
+export function JobOutput({ output }: { readonly output: string }) {
   const ref = useRef<HTMLPreElement>(null);
   const follow = useRef(true);
   const savedTop = useRef(0);

@@ -44,11 +44,14 @@ interface CacheEntry {
   readonly headers: readonly (readonly [string, string])[];
 }
 
+import { defaultTranslate, type PluginTranslator } from "./i18n.ts";
+
 export interface GithubClientOptions {
   readonly fetchImpl?: typeof fetch;
   readonly tokenProvider?: TokenProvider;
   readonly timeoutMs?: number;
   readonly now?: () => number;
+  readonly t?: PluginTranslator;
 }
 
 export interface GithubRequestInit extends RequestInit {
@@ -86,6 +89,7 @@ export class GithubClient {
   private readonly tokenProvider: TokenProvider | undefined;
   private readonly timeoutMs: number;
   private readonly now: () => number;
+  private readonly t: PluginTranslator;
   private readonly etagCache = new Map<string, CacheEntry>();
   private readonly limits = new Map<string, RateLimitSnapshot>();
   private cooldownUntil = 0;
@@ -95,6 +99,14 @@ export class GithubClient {
     this.tokenProvider = options.tokenProvider;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.now = options.now ?? Date.now;
+    this.t = options.t ?? defaultTranslate;
+  }
+
+  /** Clears cached ETags, rate-limit snapshots, and cool-down state (e.g. on plugin dispose). */
+  reset(): void {
+    this.etagCache.clear();
+    this.limits.clear();
+    this.cooldownUntil = 0;
   }
 
   /** Latest observed quota for a resource (`core`, `graphql`, …). */
@@ -113,7 +125,7 @@ export class GithubClient {
     if (this.cooldownUntil > now) {
       const secs = Math.ceil((this.cooldownUntil - now) / 1000);
       return guardResponse(
-        `GitHub API 已限流，约 ${Math.ceil(secs / 60)} 分钟后恢复`,
+        this.t("githubClient.rateLimited", { minutes: Math.ceil(secs / 60) }),
         secs,
       );
     }
@@ -128,7 +140,11 @@ export class GithubClient {
     ) {
       const secs = Math.ceil((snap.resetAt - now) / 1000);
       return guardResponse(
-        `GitHub API 额度不足（剩余 ${snap.remaining}/${snap.limit}），后台请求已暂停，约 ${Math.ceil(secs / 60)} 分钟后恢复`,
+        this.t("githubClient.quotaLow", {
+          remaining: snap.remaining,
+          limit: snap.limit,
+          minutes: Math.ceil(secs / 60),
+        }),
         secs,
       );
     }

@@ -523,4 +523,47 @@ describe("@mira/store-sqlite", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("queries external SQLite databases read-only via store.externalSqlite without creating or modifying files", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-ext-sqlite-"));
+    const mainDbPath = path.join(tmpDir, "state.sqlite");
+    const extDbPath = path.join(tmpDir, "external.sqlite");
+    const missingDbPath = path.join(tmpDir, "missing.sqlite");
+    try {
+      // Seed an external SQLite database using a separate SqliteStore instance
+      const extStore = createSqliteStore({ filename: extDbPath });
+      await extStore.kv.set("greeting", { text: "hello" });
+      await extStore.close();
+
+      const bytesBefore = fs.readFileSync(extDbPath);
+      const store = createSqliteStore({ filename: mainDbPath });
+
+      const rows = store.externalSqlite.query(extDbPath, (query) =>
+        query("SELECT key, value_json FROM kv_entries WHERE key = ?", ["greeting"]),
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.key).toBe("greeting");
+      expect(rows[0]?.value_json).toBe(JSON.stringify({ text: "hello" }));
+
+      // Missing database throws and is never created
+      expect(() =>
+        store.externalSqlite.query(missingDbPath, (query) =>
+          query("SELECT 1 AS ok"),
+        ),
+      ).toThrow();
+      expect(fs.existsSync(missingDbPath)).toBe(false);
+
+      // Write statements fail on the read-only connection and leave the file unchanged
+      expect(() =>
+        store.externalSqlite.query(extDbPath, (query) =>
+          query("CREATE TABLE should_fail (id INTEGER PRIMARY KEY)"),
+        ),
+      ).toThrow();
+      expect(fs.readFileSync(extDbPath).equals(bytesBefore)).toBe(true);
+
+      await store.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

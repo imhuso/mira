@@ -85,6 +85,7 @@ import {
   type SessionService,
   type SessionSummary,
   type SessionUserPromptPayload,
+  type SessionInboxNotice,
 } from "./session-service.ts";
 import {
   assertUserOnlyAction,
@@ -701,7 +702,23 @@ export class UnattendedService {
     return false;
   }
 
+  private isUntrustedOriginSession(sessionId: string): boolean {
+    const seen = new Set<string>();
+    let curId: string | undefined = sessionId;
+    while (curId && !seen.has(curId)) {
+      seen.add(curId);
+      const sess = this.sessions.getSession(curId);
+      if (!sess) break;
+      if (sess.metadata?.untrustedOrigin === true) return true;
+      curId = sess.parentSessionId;
+    }
+    return false;
+  }
+
   isActiveForSession(sessionId: string): boolean {
+    if (this.isUntrustedOriginSession(sessionId)) {
+      return false;
+    }
     if (this.isGlobalOn()) {
       return true;
     }
@@ -710,11 +727,17 @@ export class UnattendedService {
 
   /** True when this session itself (not global away) has solo unattended turned on. */
   isSoloUnattendedOn(sessionId: string): boolean {
+    if (this.isUntrustedOriginSession(sessionId)) {
+      return false;
+    }
     const mainId = this.resolveTargetMainSessionId(sessionId);
     return Boolean(this.states.get(mainId)?.on || this.states.get(sessionId)?.on);
   }
 
   getActiveScopeForSession(sessionId: string): UnattendedStateRecord | undefined {
+    if (this.isUntrustedOriginSession(sessionId)) {
+      return undefined;
+    }
     const mainId = this.resolveTargetMainSessionId(sessionId);
     const direct = this.states.get(mainId);
     if (direct?.on) return direct;
@@ -890,6 +913,7 @@ export class UnattendedService {
       category === "secret-read" ? ` ${SECRET_READ_CONFIG_GUIDANCE_ZH}` : "";
     await this.sessions.respond(sessionId, approvalId, {
       kind: "deny",
+      automatic: true,
       reason: `${baseReason}${guidance}`,
     });
   }
@@ -2895,6 +2919,7 @@ export class UnattendedService {
     readonly label: string;
     readonly shortTitle: string;
     readonly inboxTitle: string;
+    readonly notice: SessionInboxNotice;
     readonly body: string;
     readonly sourceId: string;
   }): Promise<{
@@ -2960,7 +2985,7 @@ export class UnattendedService {
               sessionId: target.id,
               kind: "system.notice",
               sourceId: params.sourceId,
-              payload: { title: params.inboxTitle, body: params.body },
+              payload: { title: params.inboxTitle, body: params.body, notice: params.notice },
             });
           }
           return { delivered: false, error: "秘书未启用，启用后再投递" };
@@ -2988,6 +3013,7 @@ export class UnattendedService {
               payload: {
                 title: params.inboxTitle,
                 body: params.body,
+                notice: params.notice,
               },
             });
             return { delivered: true, sessionId: target.id };
@@ -3100,6 +3126,15 @@ export class UnattendedService {
       label,
       shortTitle: question,
       inboxTitle: `已决定：${chosen}`,
+      notice: {
+        code: "decisionResolved",
+        agents: [],
+        params: {
+          question,
+          choice: chosen,
+          ...(entry.resolvedNote ? { note: entry.resolvedNote } : {}),
+        },
+      },
       body: lines.join("\n"),
       sourceId: "unattended.resolve",
     });
@@ -3109,7 +3144,7 @@ export class UnattendedService {
     original: UnattendedLedgerEntry,
     reversal: UnattendedLedgerEntry,
     withdraw: boolean,
-  ): { readonly inboxTitle: string; readonly body: string } {
+  ): { readonly inboxTitle: string; readonly body: string; readonly notice: SessionInboxNotice } {
     const topic = original.topic ?? original.summary;
     const prevChoice = original.choice ?? original.summary;
     const deciderText = formatDeciderDisplay(original.decider);
@@ -3132,6 +3167,16 @@ export class UnattendedService {
       inboxTitle: withdraw
         ? `用户撤回代决：${topic}`
         : `用户改判：${reversal.choice ?? topic}`,
+      notice: {
+        code: withdraw ? "decisionWithdrawn" : "decisionChanged",
+        agents: [],
+        params: {
+          question: topic,
+          previousChoice: prevChoice,
+          ...(!withdraw && reversal.choice ? { choice: reversal.choice } : {}),
+          ...(reversal.basis ? { note: reversal.basis } : {}),
+        },
+      },
       body: lines.join("\n"),
     };
   }
@@ -3418,6 +3463,7 @@ export class UnattendedService {
         label: atomic.reversal.id,
         shortTitle: topic,
         inboxTitle: msg.inboxTitle,
+        notice: msg.notice,
         body: msg.body,
         sourceId: "unattended.reverse",
       });
@@ -3627,6 +3673,7 @@ export class UnattendedService {
         label: activeReversal.id,
         shortTitle: origForMsg.topic ?? origForMsg.summary,
         inboxTitle: msg.inboxTitle,
+        notice: msg.notice,
         body: msg.body,
         sourceId: "unattended.redeliver",
       });

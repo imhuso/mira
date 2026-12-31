@@ -7,6 +7,15 @@
  */
 export const ISSUE_PROVIDER_POINT = "issue.provider";
 
+/** Kernel service id exposed by the issue-board host plugin when active. */
+export const ISSUE_BOARD_SERVICE_ID = "issue.board";
+/** Plugin id of the built-in issue-board host plugin. */
+export const ISSUE_BOARD_PLUGIN_ID = "issue-board";
+/** Page id of the unified issue board view. */
+export const ISSUE_BOARD_PAGE_ID = "issue.board";
+/** Standard `source.kind` for issue-bound session sources. */
+export const ISSUE_SOURCE_KIND = "issue";
+
 /** Five-state status model shared by all providers. */
 export type IssueStatus = "ready" | "in_progress" | "review" | "blocked" | "done";
 
@@ -49,6 +58,31 @@ export interface IssueLinkedPr {
   readonly url: string;
   readonly number: number;
   readonly state: IssueLinkedPrState;
+  /** ISO 8601 merge timestamp when known. */
+  readonly mergedAt?: string;
+}
+
+export type IssueCloseReason = "completed" | "not_planned";
+
+export type IssueDependencyState = "open" | "completed" | "not_planned" | "unknown";
+
+export interface IssueDependency {
+  readonly id: string;
+  readonly key: string;
+  readonly title?: string;
+  readonly state: IssueDependencyState;
+  /** Linked pull request state when known (e.g. `"closed"` without merging). */
+  readonly linkedPrState?: IssueLinkedPrState;
+  /** Where this dependency was declared. */
+  readonly source?: "body" | "native" | "both";
+}
+
+export interface IssueDependenciesResult {
+  readonly ok: boolean;
+  /** True when the provider could not authoritatively verify all dependencies or their states. */
+  readonly unknown?: boolean;
+  readonly dependencies: readonly IssueDependency[];
+  readonly message?: string;
 }
 
 export interface IssueSummary {
@@ -66,6 +100,12 @@ export interface IssueSummary {
   readonly createdAt?: string;
   /** ISO 8601 timestamp. */
   readonly updatedAt: string;
+  /** ISO 8601 completion timestamp when the issue is completed. */
+  readonly completedAt?: string;
+  /** Why a closed issue was closed (`completed` or `not_planned`). */
+  readonly closeReason?: IssueCloseReason;
+  /** Stable provider-derived completion identity (changes after reopen + complete). */
+  readonly completionKey?: string;
   readonly url?: string;
   /** Linked pull request, if the provider tracks PR delivery. */
   readonly linkedPr?: IssueLinkedPr;
@@ -296,6 +336,12 @@ export interface IssueProvider {
   ): Promise<IssueProviderScopeInfo | undefined> | IssueProviderScopeInfo | undefined;
   /** Optional remote/cache sync for the whole scope or a single issue key. */
   sync?(scope: IssueScope, key?: string): Promise<IssueSyncResult>;
+  /** Optional authoritative dependency resolution with each dependency's state. */
+  dependencies?(
+    scope: IssueScope,
+    key: string,
+    options?: { readonly fresh?: boolean; readonly signal?: AbortSignal },
+  ): Promise<IssueDependenciesResult>;
   list(scope: IssueScope, filter?: IssueFilter): Promise<readonly IssueSummary[]>;
   get(scope: IssueScope, key: string): Promise<IssueDetail>;
   create?(scope: IssueScope, input: IssueCreateInput): Promise<IssueDetail>;
@@ -454,4 +500,410 @@ export function matchesIssueFilter(
     }
   }
   return true;
+}
+
+const REPO_SLUG_RE = /^[^/\s#:]+\/[^/\s#]+$/;
+const REPO_SCOPED_ISSUE_KEY_RE = /^[^/\s#:]+(?:\/[^/\s#:]+)+#(\d+)\s*$/;
+
+/**
+ * Returns true if a session source binding object represents an issue source
+ * (the standard `kind: "issue"`, a legacy `*-issue` kind, the issue board page,
+ * an issue-board or `*-issues` plugin id, or an `itemId` carrying a valid
+ * `providerId:key` issue id).
+ */
+export function isIssueSourceRecord(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return false;
+  }
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.kind === "string") {
+    if (rec.kind === ISSUE_SOURCE_KIND || rec.kind.endsWith("-issue")) {
+      return true;
+    }
+  }
+  if (rec.pageId === ISSUE_BOARD_PAGE_ID) {
+    return true;
+  }
+  if (
+    typeof rec.pluginId === "string" &&
+    (rec.pluginId === ISSUE_BOARD_PLUGIN_ID || rec.pluginId.endsWith("-issues"))
+  ) {
+    return true;
+  }
+  if (typeof rec.itemId === "string" && rec.itemId.trim().length > 0) {
+    if (parseIssueId(rec.itemId) !== undefined) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if session metadata indicates the session is bound to an issue
+ * from any registered issue provider (or legacy persisted issue metadata).
+ */
+export function isIssueSessionMetadata(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+  if (!metadata) {
+    return false;
+  }
+  if (isIssueSourceRecord(metadata.source)) {
+    return true;
+  }
+  if (Array.isArray(metadata.sources) && metadata.sources.some(isIssueSourceRecord)) {
+    return true;
+  }
+  if (
+    typeof metadata.issueProviderId === "string" &&
+    metadata.issueProviderId.trim().length > 0
+  ) {
+    return true;
+  }
+  if (typeof metadata.issueId === "string" && parseIssueId(metadata.issueId) !== undefined) {
+    return true;
+  }
+  if (
+    Array.isArray(metadata.issueIds) &&
+    metadata.issueIds.some(
+      (id) => typeof id === "string" && parseIssueId(id) !== undefined,
+    )
+  ) {
+    return true;
+  }
+  if (typeof metadata.issueKey === "string" && metadata.issueKey.trim().length > 0) {
+    return true;
+  }
+  if (
+    Array.isArray(metadata.issueKeys) &&
+    metadata.issueKeys.some((k) => typeof k === "string" && k.trim().length > 0)
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(metadata.issueNumbers) &&
+    metadata.issueNumbers.some((n) => {
+      const num = Number(n);
+      return Number.isInteger(num) && num > 0;
+    })
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export interface SessionIssueReference {
+  readonly providerId?: string;
+  readonly key: string;
+  readonly number?: number;
+}
+
+function trailingIssueNumber(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  const hashMatch = /#(\d+)\s*$/.exec(trimmed);
+  if (hashMatch) {
+    const n = Number(hashMatch[1]);
+    return Number.isInteger(n) && n > 0 ? n : undefined;
+  }
+  const bare = Number(trimmed);
+  if (/^\d+$/.test(trimmed) && Number.isInteger(bare) && bare > 0) {
+    return bare;
+  }
+  return undefined;
+}
+
+/**
+ * Extract provider-agnostic issue references, numeric issue numbers, and an optional
+ * fallback title from session metadata.
+ */
+export function extractSessionIssueSignals(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): {
+  readonly refs: readonly SessionIssueReference[];
+  readonly issueNumbers: readonly number[];
+  readonly sourceTitle?: string;
+} {
+  if (!metadata) {
+    return { refs: [], issueNumbers: [] };
+  }
+  const refs: SessionIssueReference[] = [];
+  const seenRefKeys = new Set<string>();
+  const issueNumbers: number[] = [];
+  const pushNum = (val: unknown) => {
+    const n = Number(val);
+    if (Number.isInteger(n) && n > 0 && !issueNumbers.includes(n)) {
+      issueNumbers.push(n);
+    }
+  };
+  const pushRef = (providerId: string | undefined, key: string, num?: number) => {
+    const cleanKey = key.trim();
+    if (!cleanKey) return;
+    const resolvedNum = num ?? trailingIssueNumber(cleanKey);
+    if (resolvedNum !== undefined) {
+      pushNum(resolvedNum);
+    }
+    const dedupeKey = `${providerId ?? ""}:${cleanKey}`;
+    if (seenRefKeys.has(dedupeKey)) return;
+    if (providerId) {
+      const bareIdx = refs.findIndex(
+        (existing) => !existing.providerId && existing.key === cleanKey,
+      );
+      if (bareIdx >= 0) {
+        refs[bareIdx] = {
+          providerId,
+          key: cleanKey,
+          ...(resolvedNum !== undefined ? { number: resolvedNum } : {}),
+        };
+        seenRefKeys.add(dedupeKey);
+        return;
+      }
+    } else if (refs.some((existing) => existing.key === cleanKey)) {
+      return;
+    }
+    seenRefKeys.add(dedupeKey);
+    refs.push({
+      ...(providerId ? { providerId } : {}),
+      key: cleanKey,
+      ...(resolvedNum !== undefined ? { number: resolvedNum } : {}),
+    });
+  };
+  const pushIssueId = (raw: unknown) => {
+    if (typeof raw !== "string") return;
+    const parsed = parseIssueId(raw);
+    if (!parsed) return;
+    pushRef(parsed.providerId, parsed.key);
+  };
+  const metaProvider =
+    typeof metadata.issueProviderId === "string" && metadata.issueProviderId.trim()
+      ? metadata.issueProviderId.trim()
+      : undefined;
+  const pushIssueKey = (raw: unknown) => {
+    if (typeof raw !== "string" || !raw.trim()) return;
+    const parsed = parseIssueId(raw);
+    if (parsed) {
+      pushRef(parsed.providerId, parsed.key);
+    } else {
+      pushRef(metaProvider, raw.trim());
+    }
+  };
+
+  pushIssueId(metadata.issueId);
+  if (Array.isArray(metadata.issueIds)) {
+    for (const item of metadata.issueIds) pushIssueId(item);
+  }
+  pushIssueKey(metadata.issueKey);
+  if (Array.isArray(metadata.issueKeys)) {
+    for (const item of metadata.issueKeys) pushIssueKey(item);
+  }
+
+  const rawSources: unknown[] = Array.isArray(metadata.sources)
+    ? metadata.sources
+    : metadata.source
+      ? [metadata.source]
+      : [];
+  let sourceTitle: string | undefined;
+  for (const src of rawSources) {
+    if (!isIssueSourceRecord(src)) continue;
+    const rec = src as Record<string, unknown>;
+    const hasIssueKind =
+      typeof rec.kind === "string" &&
+      (rec.kind === ISSUE_SOURCE_KIND || rec.kind.endsWith("-issue"));
+    let addedFromSource = false;
+    const pushSourceRef = (raw: string, isItemId: boolean) => {
+      const trimmed = raw.trim();
+      if (!trimmed) return;
+      if (
+        isItemId &&
+        !hasIssueKind &&
+        parseIssueId(trimmed) === undefined &&
+        trailingIssueNumber(trimmed) === undefined
+      ) {
+        return;
+      }
+      pushIssueKey(trimmed);
+      addedFromSource = true;
+    };
+    for (const [field, rawRef] of [
+      ["itemId", rec.itemId],
+      ["issueId", rec.issueId],
+      ["issueKey", rec.issueKey],
+      ["issueKeys", rec.issueKeys],
+    ] as const) {
+      if (Array.isArray(rawRef)) {
+        for (const item of rawRef) {
+          if (typeof item === "string") {
+            pushSourceRef(item, field === "itemId");
+          }
+        }
+      } else if (typeof rawRef === "string") {
+        pushSourceRef(rawRef, field === "itemId");
+      }
+    }
+    if (rec.number !== undefined) {
+      const n = Number(rec.number);
+      if (Number.isInteger(n) && n > 0) {
+        pushNum(n);
+        if (!addedFromSource && !refs.some((r) => r.number === n)) {
+          const repoSlug =
+            typeof rec.repo === "string" && REPO_SLUG_RE.test(rec.repo.trim())
+              ? rec.repo.trim()
+              : undefined;
+          pushRef(metaProvider, repoSlug ? `${repoSlug}#${n}` : String(n), n);
+        }
+      }
+    }
+    if (!sourceTitle && typeof rec.title === "string" && rec.title.trim()) {
+      sourceTitle = rec.title.trim();
+    }
+  }
+
+  if (metadata.issueNumber !== undefined) {
+    const n = Number(metadata.issueNumber);
+    if (Number.isInteger(n) && n > 0) {
+      pushNum(n);
+      if (refs.length === 0) {
+        pushRef(metaProvider, String(n), n);
+      }
+    }
+  }
+  if (Array.isArray(metadata.issueNumbers)) {
+    for (const item of metadata.issueNumbers) {
+      const n = Number(item);
+      if (Number.isInteger(n) && n > 0) {
+        pushNum(n);
+        if (!refs.some((r) => r.number === n)) {
+          pushRef(metaProvider, String(n), n);
+        }
+      }
+    }
+  }
+
+  if (
+    !sourceTitle &&
+    typeof metadata.issueTitle === "string" &&
+    metadata.issueTitle.trim()
+  ) {
+    sourceTitle = metadata.issueTitle.trim();
+  }
+
+  return {
+    refs,
+    issueNumbers,
+    ...(sourceTitle ? { sourceTitle } : {}),
+  };
+}
+
+export interface RepoIssueNumberOptions {
+  /**
+   * Provider IDs whose issue numbers must not match repository pull requests
+   * (for example, registered providers with `capabilities.delivery !== "pr"`).
+   */
+  readonly excludeProviderIds?: ReadonlySet<string>;
+}
+
+/**
+ * Extract repository-scoped `owner/repo#<number>` issue numbers from session metadata
+ * (used when matching pull-request issue numbers without coupling to a specific provider id).
+ * Callers that know the registered providers should pass `excludeProviderIds` for providers
+ * that do not use PR delivery so their numbers cannot collide with repository PRs even when
+ * they share the `owner/repo#N` key format.
+ */
+export function extractRepoIssueNumbersFromMetadata(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+  options?: RepoIssueNumberOptions,
+): number[] {
+  if (!metadata) {
+    return [];
+  }
+  const excluded = options?.excludeProviderIds;
+  const metaProvider =
+    typeof metadata.issueProviderId === "string" && metadata.issueProviderId.trim()
+      ? metadata.issueProviderId.trim()
+      : undefined;
+  const found = new Set<number>();
+  let sawRef = false;
+  let sawIneligibleRef = false;
+
+  const recordRepoKey = (providerId: string | undefined, key: string) => {
+    sawRef = true;
+    if (providerId && excluded?.has(providerId)) {
+      sawIneligibleRef = true;
+      return;
+    }
+    const match = REPO_SCOPED_ISSUE_KEY_RE.exec(key.trim());
+    if (!match) {
+      sawIneligibleRef = true;
+      return;
+    }
+    const n = Number(match[1]);
+    if (Number.isInteger(n) && n > 0) {
+      found.add(n);
+    } else {
+      sawIneligibleRef = true;
+    }
+  };
+
+  const pushId = (raw: unknown) => {
+    if (typeof raw !== "string" || !raw.trim()) return;
+    const parsed = parseIssueId(raw);
+    if (!parsed) {
+      sawRef = true;
+      sawIneligibleRef = true;
+      return;
+    }
+    recordRepoKey(parsed.providerId, parsed.key);
+  };
+
+  const pushKey = (raw: unknown) => {
+    if (typeof raw !== "string" || !raw.trim()) return;
+    const parsed = parseIssueId(raw);
+    if (parsed) {
+      recordRepoKey(parsed.providerId, parsed.key);
+    } else {
+      recordRepoKey(metaProvider, raw);
+    }
+  };
+
+  pushId(metadata.issueId);
+  if (Array.isArray(metadata.issueIds)) {
+    for (const item of metadata.issueIds) pushId(item);
+  }
+  pushKey(metadata.issueKey);
+  if (Array.isArray(metadata.issueKeys)) {
+    for (const item of metadata.issueKeys) pushKey(item);
+  }
+
+  if (!sawRef) {
+    const rawSources: unknown[] = Array.isArray(metadata.sources)
+      ? metadata.sources
+      : metadata.source
+        ? [metadata.source]
+        : [];
+    for (const src of rawSources) {
+      if (!isIssueSourceRecord(src)) continue;
+      const rec = src as Record<string, unknown>;
+      if (typeof rec.itemId === "string" && rec.itemId.trim()) {
+        const parsed = parseIssueId(rec.itemId);
+        if (parsed) {
+          if (
+            excluded?.has(parsed.providerId) ||
+            !REPO_SCOPED_ISSUE_KEY_RE.test(parsed.key.trim())
+          ) {
+            sawIneligibleRef = true;
+          }
+        }
+      }
+    }
+  }
+
+  const metaExcluded = metaProvider !== undefined && excluded?.has(metaProvider) === true;
+  const direct = Array.isArray(metadata.issueNumbers)
+    ? metadata.issueNumbers
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+  if (direct.length > 0 && !sawIneligibleRef && !metaExcluded) {
+    return direct;
+  }
+  return [...found];
 }

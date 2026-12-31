@@ -89,11 +89,11 @@ describe("github credential preflight", () => {
     );
     expect(stateOf(r, "checks_read")).toBe("ok");
     expect(stateOf(r, "statuses_read")).toBe("ok");
-    expect(r.items.find((i) => i.id === "checks_read")?.note).toContain("未检测到 CI");
+    expect(r.items.find((i) => i.id === "checks_read")?.note).toContain("No CI detected");
     // Machine-readable reason lets UIs tell "no CI" apart from missing permission.
     expect(r.items.find((i) => i.id === "checks_read")?.reason).toBe("no_ci");
     expect(r.items.find((i) => i.id === "statuses_read")?.reason).toBe("no_ci");
-    expect(r.lang).toBe("zh");
+    expect(r.lang).toBe("en");
     expect(r.hasMissing).toBe(false);
   });
 
@@ -153,7 +153,7 @@ describe("github credential preflight", () => {
     expect(networkCalls).toBe(1);
     expect(r.items.every((i) => i.state === "unverifiable")).toBe(true);
     expect(r.items.every((i) => i.reason === "rate_limited")).toBe(true);
-    expect(r.items[0]?.detail).toContain("已限流");
+    expect(r.items[0]?.detail).toContain("rate limit");
   });
 
   it("GithubClient background quota guard → unverifiable + rate_limited, while user priority passes", async () => {
@@ -188,7 +188,7 @@ describe("github credential preflight", () => {
     expect(seen.length).toBe(callsAfterPrime);
     expect(bgReport.items.every((i) => i.state === "unverifiable")).toBe(true);
     expect(bgReport.items.every((i) => i.reason === "rate_limited")).toBe(true);
-    expect(bgReport.items[0]?.detail).toContain("额度不足");
+    expect(bgReport.items[0]?.detail).toContain("quota is low");
 
     const userReport = await runGithubCredentialPreflight({
       owner: "o",
@@ -221,7 +221,7 @@ describe("github credential preflight", () => {
     expect(r.guidance).toContain("GitHub Apps");
     expect(r.guidance).toContain("Checks: Read-only");
     expect(r.guidance).toContain("Commit statuses: Read-only");
-    expect(r.guidance).toContain("Installation");
+    expect(r.guidance).toContain("installation");
     expect(r.guidance).not.toContain("Fine-grained tokens");
     expect(r.guidance).toContain("gh api repos/o/r/commits/");
     expect(r.guidance).toContain("mira github preflight");
@@ -298,7 +298,7 @@ describe("github credential preflight", () => {
 
 describe("guidance", () => {
   it("gate hint states this is a permission problem, not missing CI", () => {
-    const zh = formatCiPermissionGateHint({ credentialKind: "unknown", owner: "o", repo: "r", ref: SHA, status: 403 });
+    const zh = formatCiPermissionGateHint({ credentialKind: "unknown", owner: "o", repo: "r", ref: SHA, status: 403, lang: "zh" });
     expect(zh).toContain("权限问题");
     expect(zh).toContain("不是仓库没配 CI");
     expect(zh).toContain(`gh api repos/o/r/commits/${SHA}/check-runs`);

@@ -5,6 +5,7 @@ import type {
 } from "@mira/ui-api";
 import { create } from "zustand";
 import { i18n } from "../i18n/index.ts";
+import { formatUserError } from "../lib/humanize-error.ts";
 import { isMacPlatform } from "../lib/keybindings.ts";
 import { revealInFileManager } from "../lib/project-actions.ts";
 import { getCoreClient, useSessionStore } from "./session-store.ts";
@@ -213,11 +214,7 @@ export const useOpenInStore = create<OpenInState>((set, get) => ({
       }
       return true;
     } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : i18n.t("openIn.openFailed");
-      toast.error(msg);
+      toast.error(err ? formatUserError(err) : i18n.t("openIn.openFailed"));
       void get().refresh(true);
       return false;
     }
@@ -248,9 +245,7 @@ export const useOpenInStore = create<OpenInState>((set, get) => ({
         defaultAppId: res.defaultAppId,
       });
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : i18n.t("openIn.openFailed"),
-      );
+      toast.error(err ? formatUserError(err) : i18n.t("openIn.openFailed"));
     }
   },
 

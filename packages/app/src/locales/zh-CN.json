@@ -25,6 +25,7 @@
     "pendingMessage": "{{repo}} 有 {{count}} 项待处理事项"
   },
   "browser": {
+    "allowSitesAction": "允许浏览器访问 {{count}} 个网站",
     "allowAccessAction": "允许浏览器访问 {{origin}}",
     "waitingSignInTitle": "浏览器等待人工登录或验证（{{profile}}）",
     "waitingSignInSummary": "请在右侧浏览器面板完成登录或验证后点击继续执行。",
@@ -54,7 +55,12 @@
     "invalidBranch": "无效的 Git 分支名「{{branch}}」",
     "branchInMain": "分支「{{branch}}」已在仓库主检出「{{path}}」中检出，请使用独立的工作副本分支名。",
     "worktreeExists": "工作副本目录已存在：{{path}}",
-    "worktreeCreateFailed": "无法在「{{path}}」创建 Git 工作副本"
+    "worktreeCreateFailed": "无法在「{{path}}」创建 Git 工作副本",
+    "untrustedRepo": {
+      "credentials": "该项目的 Git 配置里含有凭据，不能在这里开始外部需求的任务。请把凭据移到凭据助手后重试。",
+      "program": "该项目的 Git 配置会运行无法安全关闭的程序，不能在这里开始外部需求的任务。请移除该设置后重试。",
+      "gitVersion": "已安装的 Git 版本过旧，无法安全处理外部需求的任务。请更新 Git 后重试。"
+    }
   },
   "secretary": {
     "instructTopic": "向 {{issueId}} 下达指令",

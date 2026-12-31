@@ -1,3 +1,4 @@
+import type { UserAttachment } from "@mira/runtime-api";
 import { useCallback, useSyncExternalStore } from "react";
 import type {
   ComposerAttachmentItem,
@@ -49,6 +50,25 @@ let attachmentSeq = 0;
 
 export function nextAttachmentId(): string {
   return `att-${Date.now().toString(36)}-${++attachmentSeq}`;
+}
+
+/** Attachments of a sent or queued message as items the input card can hold again. */
+export function toComposerAttachments(
+  items: readonly UserAttachment[] | undefined,
+): ComposerAttachmentItem[] {
+  const restored: ComposerAttachmentItem[] = [];
+  for (const att of items ?? []) {
+    if (att.type !== "image" || !att.path) continue;
+    restored.push({
+      id: nextAttachmentId(),
+      status: "ready",
+      name: att.name ?? att.path.split("/").filter(Boolean).pop() ?? "image",
+      path: att.path,
+      ...(att.mimeType ? { mimeType: att.mimeType } : {}),
+      ...(att.size !== undefined ? { size: att.size } : {}),
+    });
+  }
+  return restored;
 }
 
 /** `sessionId` is null while there is no saved thread yet. */

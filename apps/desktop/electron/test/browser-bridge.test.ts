@@ -8,7 +8,14 @@ interface FakeSessionRecord {
   readonly proxyCalls: Array<Record<string, unknown>>;
   readonly cookiesStore: Array<Record<string, unknown>>;
   readonly clearStorageCalls: Array<Record<string, unknown>>;
+  clearCacheCount: number;
+  clearAuthCacheCount: number;
+  flushCount: number;
+  failNextProxy?: boolean;
   readonly listeners: Map<string, Handler[]>;
+  permissionRequest?: (wc: unknown, permission: string, done: (ok: boolean) => void) => void;
+  permissionCheck?: (wc: unknown, permission: string) => boolean;
+  devicePermission?: (details: unknown) => boolean;
 }
 
 const fakeSessions = new Map<string, FakeSessionRecord>();
@@ -212,7 +219,10 @@ class FakeWebContentsView {
     },
   };
 
-  constructor(_opts?: Record<string, unknown>) {
+  readonly options: Record<string, unknown>;
+
+  constructor(opts: Record<string, unknown> = {}) {
+    this.options = opts;
     createdViews.push(this);
   }
   setBounds(b: { x: number; y: number; width: number; height: number }) {
@@ -240,6 +250,9 @@ function getOrCreateFakeSession(partition: string): FakeSessionRecord {
       proxyCalls: [],
       cookiesStore: [],
       clearStorageCalls: [],
+      clearCacheCount: 0,
+      clearAuthCacheCount: 0,
+      flushCount: 0,
       listeners: new Map(),
     };
     fakeSessions.set(partition, rec);
@@ -271,11 +284,18 @@ vi.mock("electron", () => ({
       const rec = getOrCreateFakeSession(partition);
       return {
         setProxy: async (cfg: Record<string, unknown>) => {
+          if (rec.failNextProxy) {
+            rec.failNextProxy = false;
+            throw new Error("proxy apply failed");
+          }
           rec.proxyCalls.push(cfg);
         },
         cookies: {
           get: async () => [...rec.cookiesStore],
           set: async (cookie: Record<string, unknown>) => {
+            if (cookie.name === "__bad_cookie__") {
+              throw new Error(`Rejected bad cookie value=${String(cookie.value)}`);
+            }
             rec.cookiesStore.push(cookie);
           },
         },
@@ -285,10 +305,33 @@ vi.mock("electron", () => ({
             rec.cookiesStore.length = 0;
           }
         },
+        clearCache: async () => {
+          rec.clearCacheCount++;
+        },
+        clearAuthCache: async () => {
+          rec.clearAuthCacheCount++;
+        },
+        flushStorageData: () => {
+          rec.flushCount++;
+        },
+        setPermissionRequestHandler: (fn: FakeSessionRecord["permissionRequest"]) => {
+          rec.permissionRequest = fn;
+        },
+        setPermissionCheckHandler: (fn: FakeSessionRecord["permissionCheck"]) => {
+          rec.permissionCheck = fn;
+        },
+        setDevicePermissionHandler: (fn: FakeSessionRecord["devicePermission"]) => {
+          rec.devicePermission = fn;
+        },
         on: (event: string, fn: Handler) => {
           const list = rec.listeners.get(event) ?? [];
           list.push(fn);
           rec.listeners.set(event, list);
+        },
+        removeListener: (event: string, fn: Handler) => {
+          const list = rec.listeners.get(event) ?? [];
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
         },
       };
     },
@@ -559,12 +602,434 @@ describe("ElectronCdpBridge", () => {
     expect(popout.children).toEqual([]);
     expect(scales().at(-1)).toBe(1);
     expect(bridge.setMountedView("gone", half)).toBe(false);
+
+    // Remounting rescales from the stored metrics; a newer viewport must still be the last write.
+    bridge.setMountedView(first.targetId, half);
+    const resize = bridge.handleCommand(
+      "Emulation.setDeviceMetricsOverride",
+      { width: 419, height: 439, deviceScaleFactor: 2, mobile: false },
+      sessionId,
+    );
+    bridge.setMountedView(first.targetId, { x: 0, y: 0, width: 200, height: 200 });
+    await resize;
+    expect(view.debuggerCalls.at(-1)?.params).toMatchObject({ width: 419, height: 439 });
+  });
+
+  it("warms up every new document even in a visible mounted view, without waiting forever", async () => {
+    const { targetId } = (await bridge.handleCommand("Target.createTarget", {
+      url: "about:blank",
+    })) as { targetId: string };
+    const { sessionId } = (await bridge.handleCommand("Target.attachToTarget", {
+      targetId,
+    })) as { sessionId: string };
+    const view = createdViews.at(-1)!;
+    bridge.setMountedView(targetId, { x: 0, y: 0, width: 640, height: 480 });
+    mainWin.visible = true;
+    const move = () =>
+      bridge.handleCommand(
+        "Input.dispatchMouseEvent",
+        { type: "mouseMoved", x: 1, y: 1 },
+        sessionId,
+      );
+
+    await move();
+    for (const listener of view.wcListeners.get("did-navigate") ?? []) listener();
+    view.debuggerCalls.length = 0;
+    await move();
+    expect(view.debuggerCalls.map((c) => c.method)).toEqual([
+      "Page.captureScreenshot",
+      "Input.dispatchMouseEvent",
+    ]);
+
+    // A screenshot that never settles must not hold the input back.
+    for (const listener of view.wcListeners.get("did-navigate") ?? []) listener();
+    const send = view.webContents.debugger.sendCommand;
+    view.webContents.debugger.sendCommand = (method, params, sid) =>
+      method === "Page.captureScreenshot"
+        ? new Promise<never>(() => {})
+        : send(method, params, sid);
+    view.debuggerCalls.length = 0;
+    vi.useFakeTimers();
+    try {
+      const moved = move();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await moved;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(view.debuggerCalls.map((c) => c.method)).toEqual(["Input.dispatchMouseEvent"]);
+  });
+
+  it("opens target=_blank and login popups as child pages of the same session", async () => {
+    type Handled = {
+      action: string;
+      createWindow?: (options: Record<string, unknown>) => unknown;
+    };
+    const { browserContextId } = (await bridge.handleCommand("Target.createBrowserContext", {
+      persistentContextId: "popups",
+      proxyServer: "127.0.0.1:4001",
+    })) as { browserContextId: string };
+    const { targetId } = (await bridge.handleCommand("Target.createTarget", {
+      browserContextId,
+    })) as { targetId: string };
+    const opener = createdViews.at(-1)!;
+    const { sessionId } = (await bridge.handleCommand("Target.attachToTarget", {
+      targetId,
+    })) as { sessionId: string };
+    const open = (url: string) =>
+      (opener.windowOpenHandler as unknown as (d: { url: string }) => Handled)({ url });
+    await bridge.handleCommand("Target.allowPopups", { targetId });
+
+    const handled = open("https://example.com/login");
+    expect(handled.action).toBe("allow");
+    for (const url of ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "mira://x"]) {
+      expect(open(url)).toEqual({ action: "deny" });
+    }
+
+    handled.createWindow!({});
+    const child = createdViews.at(-1)!;
+    expect(child).not.toBe(opener);
+    // Proxy and permission handlers belong to the session, which the popup shares.
+    const childPrefs = child.options.webPreferences as Record<string, unknown>;
+    const openerPrefs = opener.options.webPreferences as Record<string, unknown>;
+    expect(childPrefs.session).toBe(openerPrefs.session);
+    expect(childPrefs).toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false });
+    expect(child.webrtcPolicy).toBe("disable_non_proxied_udp");
+    await vi.waitFor(() =>
+      expect(emitted.at(-1)).toMatchObject({
+        method: "Target.popupCreated",
+        sessionId,
+        params: { targetId: child.frameId },
+      }),
+    );
+
+    // The page closing itself tells the client and leaves the opener usable.
+    const { sessionId: childSession } = (await bridge.handleCommand("Target.attachToTarget", {
+      targetId: child.frameId,
+    })) as { sessionId: string };
+    child.destroyed = true;
+    child.emitWc("destroyed");
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        method: "Target.detachedFromTarget",
+        params: expect.objectContaining({ sessionId: childSession }),
+      }),
+    );
+    await vi.waitFor(async () => {
+      const after = (await bridge.handleCommand("Target.getTargets")) as {
+        targetInfos: Array<{ targetId: string }>;
+      };
+      expect(after.targetInfos.map((t) => t.targetId)).toEqual([targetId]);
+    });
+
+    // Repeated popups are cut off.
+    const actions = Array.from({ length: 12 }, () => {
+      const next = open("about:blank");
+      next.createWindow?.({});
+      return next.action;
+    });
+    expect(actions.filter((a) => a === "allow")).toHaveLength(4);
+    expect(actions.at(-1)).toBe("deny");
+  });
+
+  it("denies sensitive permissions in the default, ephemeral and saved contexts", async () => {
+    await bridge.handleCommand("Target.createTarget", { url: "about:blank" });
+    const { browserContextId } = (await bridge.handleCommand(
+      "Target.createBrowserContext",
+      {},
+    )) as { browserContextId: string };
+    await bridge.handleCommand("Target.createBrowserContext", {
+      persistentKey: "prof_perm",
+      proxyServer: "http://127.0.0.1:8888",
+    });
+
+    for (const partition of [
+      "persist:mira-browser-default",
+      `mira-ephemeral-${browserContextId}`,
+      "persist:mira-browser-profile-prof_perm",
+    ]) {
+      const rec = fakeSessions.get(partition)!;
+      const requested = (permission: string) => {
+        let granted: boolean | undefined;
+        rec.permissionRequest?.(null, permission, (ok) => {
+          granted = ok;
+        });
+        return granted;
+      };
+      for (const permission of [
+        "media",
+        "geolocation",
+        "openExternal",
+        "clipboard-read",
+        "notifications",
+        "display-capture",
+        "local-network-access",
+      ]) {
+        expect([partition, permission, requested(permission)]).toEqual([partition, permission, false]);
+        expect(rec.permissionCheck?.(null, permission)).toBe(false);
+      }
+      expect(requested("fullscreen")).toBe(true);
+      expect(requested("clipboard-sanitized-write")).toBe(true);
+      expect(rec.devicePermission?.({})).toBe(false);
+    }
   });
 
   it("rejects unknown session commands cleanly", async () => {
     await expect(bridge.handleCommand("Runtime.evaluate", {}, "missing")).rejects.toThrow(
       /Unsupported CDP command or unknown sessionId/,
     );
+  });
+
+  it("keeps a single active will-download listener per Session across reopen and removes it on dispose", async () => {
+    const { browserContextId: ctx1 } = (await bridge.handleCommand("Target.createBrowserContext", {
+      persistentKey: "prof_dl",
+      proxyServer: "http://127.0.0.1:9201",
+    })) as { browserContextId: string };
+    const ses = fakeSessions.get("persist:mira-browser-profile-prof_dl")!;
+
+    await bridge.handleCommand("Browser.setDownloadBehavior", {
+      browserContextId: ctx1,
+      behavior: "deny",
+      downloadPath: "/tmp/dl-old",
+      eventsEnabled: true,
+    });
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(1);
+
+    // Calling setDownloadBehavior repeatedly on the same context must not pile up listeners.
+    await bridge.handleCommand("Browser.setDownloadBehavior", {
+      browserContextId: ctx1,
+      behavior: "deny",
+      downloadPath: "/tmp/dl-old-2",
+      eventsEnabled: true,
+    });
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(1);
+
+    // Disposing the context removes the listener completely so nothing acts after dispose.
+    await bridge.handleCommand("Target.disposeBrowserContext", { browserContextId: ctx1 });
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(0);
+
+    // Reopening the profile with allow settings must not be canceled by old settings or duplicate events.
+    const { browserContextId: ctx2 } = (await bridge.handleCommand("Target.createBrowserContext", {
+      persistentKey: "prof_dl",
+      proxyServer: "http://127.0.0.1:9202",
+    })) as { browserContextId: string };
+    await bridge.handleCommand("Browser.setDownloadBehavior", {
+      browserContextId: ctx2,
+      behavior: "allow",
+      downloadPath: "/tmp/dl-new",
+      eventsEnabled: true,
+    });
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(1);
+
+    let canceled = false;
+    let savedTo = "";
+    let doneHandler: Handler | undefined;
+    const item = {
+      getFilename: () => "report.pdf",
+      getURL: () => "https://example.com/report.pdf",
+      setSavePath: (p: string) => {
+        savedTo = p;
+      },
+      getSavePath: () => savedTo,
+      getTotalBytes: () => 42,
+      getReceivedBytes: () => 42,
+      cancel: () => {
+        canceled = true;
+      },
+      on: (ev: string, fn: Handler) => {
+        if (ev === "done") doneHandler = fn;
+      },
+    };
+    emitted.length = 0;
+    for (const fn of [...(ses.listeners.get("will-download") ?? [])]) fn({}, item);
+    expect(canceled).toBe(false);
+    expect(savedTo).toBe("/tmp/dl-new/report.pdf");
+    expect(emitted.filter((e) => e.method === "Browser.downloadWillBegin")).toHaveLength(1);
+
+    doneHandler?.({}, "completed");
+    expect(emitted.filter((e) => e.method === "Browser.downloadProgress")).toHaveLength(1);
+
+    // Overlapping second context on the same session updates the single handler to the new context.
+    const { browserContextId: ctx3 } = (await bridge.handleCommand("Target.createBrowserContext", {
+      persistentKey: "prof_dl",
+      proxyServer: "http://127.0.0.1:9203",
+    })) as { browserContextId: string };
+    await bridge.handleCommand("Browser.setDownloadBehavior", {
+      browserContextId: ctx3,
+      behavior: "allow",
+      downloadPath: "/tmp/dl-ctx3",
+      eventsEnabled: false,
+    });
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(1);
+    // Disposing the older ctx2 must NOT remove ctx3's handler.
+    await bridge.handleCommand("Target.disposeBrowserContext", { browserContextId: ctx2 });
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(1);
+
+    let savedCtx3 = "";
+    emitted.length = 0;
+    for (const fn of [...(ses.listeners.get("will-download") ?? [])]) {
+      fn({}, { ...item, setSavePath: (p: string) => { savedCtx3 = p; }, getSavePath: () => savedCtx3 });
+    }
+    expect(savedCtx3).toBe("/tmp/dl-ctx3/report.pdf");
+    expect(emitted).toHaveLength(0);
+
+    // Disposing the bridge removes all remaining download listeners.
+    await bridge.dispose();
+    expect(ses.listeners.get("will-download") ?? []).toHaveLength(0);
+  });
+
+  it("isolates persistent contexts per profile, validates keys, rejects unknown context ids, and fails closed on proxy", async () => {
+    // Strict persistentKey validation
+    for (const bad of ["", "../escape", "a/b", "a:b", "-bad", ".bad", "a".repeat(65)]) {
+      await expect(
+        bridge.handleCommand("Target.createBrowserContext", {
+          persistentKey: bad,
+          proxyServer: "http://127.0.0.1:9001",
+        }),
+      ).rejects.toThrow(/Invalid persistentKey/);
+    }
+
+    // Persistent context requires proxyServer and fails closed when setProxy rejects
+    await expect(
+      bridge.handleCommand("Target.createBrowserContext", {
+        persistentKey: "prof_noproxy",
+      }),
+    ).rejects.toThrow(/requires a non-empty proxyServer/);
+
+    const failSes = getOrCreateFakeSession("persist:mira-browser-profile-prof_failproxy");
+    failSes.failNextProxy = true;
+    await expect(
+      bridge.handleCommand("Target.createBrowserContext", {
+        persistentKey: "prof_failproxy",
+        proxyServer: "http://127.0.0.1:9002",
+      }),
+    ).rejects.toThrow(/proxy apply failed/);
+
+    // Two profiles get distinct persist: partitions and do not share cookies or targets
+    const { browserContextId: ctxA } = (await bridge.handleCommand("Target.createBrowserContext", {
+      persistentKey: "prof_alpha",
+      proxyServer: "http://127.0.0.1:9101",
+    })) as { browserContextId: string };
+    const { browserContextId: ctxB } = (await bridge.handleCommand("Target.createBrowserContext", {
+      persistentKey: "prof_beta",
+      proxyServer: "http://127.0.0.1:9102",
+    })) as { browserContextId: string };
+
+    const sesA = fakeSessions.get("persist:mira-browser-profile-prof_alpha")!;
+    const sesB = fakeSessions.get("persist:mira-browser-profile-prof_beta")!;
+    expect(sesA.proxyCalls).toEqual([
+      { proxyRules: "http://127.0.0.1:9101", proxyBypassRules: "<-loopback>" },
+    ]);
+    expect(sesB.proxyCalls).toEqual([
+      { proxyRules: "http://127.0.0.1:9102", proxyBypassRules: "<-loopback>" },
+    ]);
+
+    // Explicit unknown browserContextId MUST error and never hit default context
+    await expect(
+      bridge.handleCommand("Target.createTarget", {
+        url: "about:blank",
+        browserContextId: "ctx_unknown_999",
+      }),
+    ).rejects.toThrow(/Unknown browserContextId/);
+    await expect(
+      bridge.handleCommand("Storage.getCookies", { browserContextId: "ctx_unknown_999" }),
+    ).rejects.toThrow(/Unknown browserContextId/);
+    await expect(
+      bridge.handleCommand("Storage.setCookies", {
+        browserContextId: "ctx_unknown_999",
+        cookies: [],
+      }),
+    ).rejects.toThrow(/Unknown browserContextId/);
+    await expect(
+      bridge.handleCommand("Storage.clearCookies", { browserContextId: "ctx_unknown_999" }),
+    ).rejects.toThrow(/Unknown browserContextId/);
+    expect(fakeSessions.has("persist:mira-browser-default")).toBe(false);
+
+    // Cookie fidelity: host-only (no leading dot), domain (leading dot), session, expiry, SameSite,
+    // and one bad cookie must not abort the batch.
+    const setRes = (await bridge.handleCommand("Storage.setCookies", {
+      browserContextId: ctxA,
+      cookies: [
+        {
+          name: "host_only",
+          value: "hv",
+          domain: "app.example.com",
+          path: "/",
+          session: true,
+          httpOnly: true,
+          secure: true,
+          sameSite: "Strict",
+        },
+        {
+          name: "__bad_cookie__",
+          value: "SECRET_VALUE_MUST_NOT_LEAK",
+          domain: ".example.com",
+          path: "/",
+        },
+        {
+          name: "domain_persistent",
+          value: "dv",
+          domain: ".example.com",
+          path: "/sub",
+          expires: 1900000000,
+          sameSite: "Lax",
+        },
+      ],
+    })) as { applied: number; failed: number };
+    expect(setRes).toEqual({ applied: 2, failed: 1 });
+    expect(sesA.cookiesStore).toHaveLength(2);
+    expect(sesA.cookiesStore[0]).not.toHaveProperty("domain");
+    expect(sesA.cookiesStore[0]).not.toHaveProperty("expirationDate");
+    expect(sesA.cookiesStore[1]).toMatchObject({
+      name: "domain_persistent",
+      domain: ".example.com",
+      expirationDate: 1900000000,
+      sameSite: "lax",
+    });
+    expect(sesB.cookiesStore).toHaveLength(0);
+
+    // Storage.getCookies reports session cookies accurately
+    const gotA = (await bridge.handleCommand("Storage.getCookies", {
+      browserContextId: ctxA,
+    })) as { cookies: Array<Record<string, unknown>> };
+    expect(gotA.cookies.find((c) => c.name === "host_only")).toMatchObject({
+      session: true,
+      expires: -1,
+      sameSite: "Strict",
+    });
+    expect(gotA.cookies.find((c) => c.name === "domain_persistent")).toMatchObject({
+      session: false,
+      expires: 1900000000,
+      sameSite: "Lax",
+    });
+
+    // Disposing a persistent context closes its targets but keeps its data and leaves others alone
+    const tgtA = (await bridge.handleCommand("Target.createTarget", {
+      url: "about:blank",
+      browserContextId: ctxA,
+    })) as { targetId: string };
+    const tgtB = (await bridge.handleCommand("Target.createTarget", {
+      url: "about:blank",
+      browserContextId: ctxB,
+    })) as { targetId: string };
+    await bridge.handleCommand("Target.disposeBrowserContext", { browserContextId: ctxA });
+    expect(sesA.clearStorageCalls).toHaveLength(0);
+    expect(sesA.cookiesStore).toHaveLength(2);
+    const remainingTargets = (await bridge.handleCommand("Target.getTargets")) as {
+      targetInfos: Array<{ targetId: string }>;
+    };
+    expect(remainingTargets.targetInfos.map((t) => t.targetId)).toEqual([tgtB.targetId]);
+    expect(tgtA.targetId).not.toBe(tgtB.targetId);
+
+    // Explicit clearPersistentContext wipes ONLY that profile's partition (data, cache, auth, targets)
+    await bridge.handleCommand("Mira.clearPersistentContext", { persistentKey: "prof_alpha" });
+    expect(sesA.clearStorageCalls).toEqual([{}]);
+    expect(sesA.clearCacheCount).toBe(1);
+    expect(sesA.clearAuthCacheCount).toBe(1);
+    expect(sesA.flushCount).toBe(1);
+    expect(sesA.cookiesStore).toHaveLength(0);
+    expect(sesB.clearStorageCalls).toHaveLength(0);
+    expect(((await bridge.handleCommand("Target.getTargets")) as { targetInfos: unknown[] }).targetInfos).toHaveLength(1);
   });
 
   it("shows, tracks, hides, and destroys transparent overlay windows for main and popout", async () => {
@@ -764,6 +1229,11 @@ describe("ElectronBrowserHostClient", () => {
       type: "auth",
       token: "bad-tok",
       protocolVersion: BROWSER_HOST_PROTOCOL_VERSION,
+      capabilities: {
+        nativeView: true,
+        persistentContexts: true,
+        popupTabs: true,
+      },
     });
 
     // Simulate `error` firing right before `close(4401)`

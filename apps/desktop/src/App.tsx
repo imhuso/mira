@@ -32,6 +32,9 @@ import { useTranslation } from "react-i18next";
 import { OtherDecisionsBar } from "./components/decision/PendingDecisions.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { EmptyHome } from "./components/EmptyHome.tsx";
+import { useSkinBackground } from "./components/skin/use-skin-background.ts";
+import { useSkinStore } from "./store/skin-store.ts";
+import { cn } from "./lib/cn.ts";
 import { useDelayedLoading } from "./lib/use-ui-motion.ts";
 import { HoldToQuitOverlay } from "./components/HoldToQuitOverlay.tsx";
 import { UpdateIndicator } from "./components/sidebar/UpdateIndicator.tsx";
@@ -45,6 +48,7 @@ import { SessionTeamModeBadge } from "./components/TeamTopbarControl.tsx";
 import { HostingStartDialog } from "./components/hosting/entry/HostingStartDialog.tsx";
 import { TopbarControls } from "./components/topbar/TopbarControls.tsx";
 import type { TopbarControlsProps } from "./components/topbar/topbar-types.ts";
+import type { InspectorViewMemory } from "./components/InspectorPanel.tsx";
 import { TopbarCustomizeDialog } from "./components/topbar/TopbarCustomizeDialog.tsx";
 import { AutopilotCockpitAura } from "./components/autopilot/AutopilotCockpitAura.tsx";
 import { AutopilotSessionBanner } from "./components/autopilot/AutopilotSessionBanner.tsx";
@@ -205,6 +209,7 @@ import {
   requestComposerAttachPaths,
   requestComposerFocus,
 } from "./lib/composer-focus.ts";
+import { useBrowserPanelAutoOpen } from "./lib/browser-panel-auto-open.ts";
 import { useIsCoarsePointer, useLayoutMode } from "./lib/layout-mode.ts";
 import { useVisualViewportInset } from "./lib/use-visual-viewport.ts";
 import {
@@ -304,6 +309,11 @@ export function App() {
   const { t } = useTranslation();
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorEverOpened, setInspectorEverOpened] = useState(false);
+  // Carries the panel's view across a remount (the drawer unmounts under Settings).
+  const inspectorViewRef = useRef<InspectorViewMemory | null>(null);
+  useEffect(() => {
+    if (!inspectorOpen) inspectorViewRef.current = null;
+  }, [inspectorOpen]);
   useEffect(() => {
     if (inspectorOpen && !inspectorEverOpened) {
       setInspectorEverOpened(true);
@@ -399,17 +409,13 @@ export function App() {
       setOpenSkillReq(null);
     }
   }, [activeSessionId]);
-  const sessions = useSessionStore((s) => s.sessions);
-  const sessionTitles = useSessionStore((s) => s.sessionTitles);
-  const hasMessagesBySession = useSessionStore((s) => s.hasMessagesBySession);
-  const approvalsBySession = useSessionStore((s) => s.approvalsBySession);
   const activeAgentForSession = useAgentHubStore((s) =>
     activeSessionId ? (s.agentByChildSession[activeSessionId] ?? null) : null,
   );
   const isEmpty = useSessionStore((s) => {
     if (!s.activeSessionId) return true;
     if (s.loadingHistoryBySession[s.activeSessionId]) return false;
-    const sess = s.sessions.find((x) => x.id === s.activeSessionId);
+    const sess = s.sessionsById[s.activeSessionId];
     if (sess?.parentSessionId) return false;
     return !s.hasMessagesBySession[s.activeSessionId];
   }) && !activeAgentForSession;
@@ -473,15 +479,15 @@ export function App() {
       .catch(() => {});
   }, [connectionState, activeSessionId]);
 
-  const firstBackgroundWaitingSessionId = useMemo(() => {
-    for (const [sid, list] of Object.entries(approvalsBySession)) {
-      if (sid === activeSessionId) continue;
+  const firstBackgroundWaitingSessionId = useSessionStore((s) => {
+    for (const [sid, list] of Object.entries(s.approvalsBySession)) {
+      if (sid === s.activeSessionId) continue;
       if (list.some((a) => a.status === "pending")) {
         return sid;
       }
     }
     return null;
-  }, [approvalsBySession, activeSessionId]);
+  });
   const hasBackgroundWaiting = firstBackgroundWaitingSessionId !== null;
 
   const defaultCwd = useSettingsStore((s) => s.defaultCwd);
@@ -499,20 +505,17 @@ export function App() {
   const fetchSessionTeamState = useAgentHubStore((s) => s.fetchSessionTeamState);
   const subscribeAgentHubEvents = useAgentHubStore((s) => s.subscribeCoreEvents);
 
-  const currentActiveSession = useMemo(
-    () => sessions.find((s) => s.id === activeSessionId) ?? null,
-    [sessions, activeSessionId],
+  const currentActiveSession = useSessionStore((s) =>
+    s.activeSessionId ? (s.sessionsById[s.activeSessionId] ?? null) : null,
   );
   const activeParentSessionId =
     currentActiveSession?.parentSessionId ??
     activeAgentForSession?.parentSessionId ??
     null;
-  const activeParentSession = useMemo(
-    () =>
-      activeParentSessionId
-        ? sessions.find((s) => s.id === activeParentSessionId) ?? null
-        : null,
-    [sessions, activeParentSessionId],
+  const activeParentSession = useSessionStore((s) =>
+    activeParentSessionId
+      ? (s.sessionsById[activeParentSessionId] ?? null)
+      : null,
   );
   const activeWorktreePath =
     currentActiveSession?.worktree?.path ?? activeParentSession?.worktree?.path;
@@ -693,6 +696,8 @@ export function App() {
   const closePluginPage = usePluginAppsStore((s) => s.closePage);
   const fetchPluginPages = usePluginAppsStore((s) => s.fetchPages);
   const fetchContentRules = useContentRenderStore((s) => s.fetchDescriptors);
+  const fetchSkins = useSkinStore((s) => s.fetchSkins);
+  const windowBackground = useSkinBackground("window.background");
   const fetchToolMetadata = useToolMetadataStore((s) => s.fetchTools);
   const requestedItemTarget = usePluginAppsStore((s) => s.requestedItemTarget);
   const requestOpenItem = usePluginAppsStore((s) => s.requestOpenItem);
@@ -701,7 +706,6 @@ export function App() {
   const browserTabs = useBrowserStore((s) => s.tabs);
   const browserUnreadIds = useBrowserStore((s) => s.unreadActivityTabIds);
   const browserExplicitOpenNonce = useBrowserStore((s) => s.explicitOpenRequestNonce);
-  const browserAutoFocusNonce = useBrowserStore((s) => s.autoFocusRequestNonce);
   const refreshBrowserTabs = useBrowserStore((s) => s.refreshTabs);
   const hasBrowserAttentionDot =
     !inspectorOpen &&
@@ -767,6 +771,7 @@ export function App() {
       void fetchPluginPages();
       void refreshBrowserTabs().catch(() => {});
       void fetchContentRules();
+      void fetchSkins();
       void fetchToolMetadata();
       void fetchShortcuts();
       void useOpenInStore.getState().refresh(false);
@@ -785,6 +790,7 @@ export function App() {
     connectionState,
     fetchPluginPages,
     fetchContentRules,
+    fetchSkins,
     fetchToolMetadata,
     fetchShortcuts,
     refreshAgentHub,
@@ -1127,10 +1133,7 @@ export function App() {
     updateSettings,
   ]);
 
-  const activeSession = useMemo(
-    () => sessions.find((x) => x.id === activeSessionId),
-    [sessions, activeSessionId],
-  );
+  const activeSession = currentActiveSession ?? undefined;
   const globalRuntimeId = useSessionStore((s) => s.runtimeId);
   const runtimes = useSessionStore((s) => s.runtimes);
   const activeSessionRuntimeBadge = useMemo(() => {
@@ -1172,49 +1175,44 @@ export function App() {
     return "";
   }, [activeSessionId, activeParentSession, activeSession, projects]);
 
-  const waitingSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const [sid, list] of Object.entries(approvalsBySession)) {
+  const canLocateActiveSession = useSessionStore((s) => {
+    if (!s.activeSessionId) return false;
+    const waitingSessionIds = new Set<string>();
+    for (const [sid, list] of Object.entries(s.approvalsBySession)) {
       if (list.some((a) => a.status === "pending")) {
-        ids.add(sid);
+        waitingSessionIds.add(sid);
       }
     }
-    return ids;
-  }, [approvalsBySession]);
-
-  const canLocateActiveSession = useMemo(
-    () =>
-      canRevealSessionInSidebar({
-        targetSessionId: activeSessionId,
-        sessions,
-        sessionsById: useSessionStore.getState().sessionsById,
-        projects,
-        sessionTitles,
-        hasMessagesBySession,
-        waitingSessionIds,
-      }),
-    [
-      activeSessionId,
-      sessions,
+    return canRevealSessionInSidebar({
+      targetSessionId: s.activeSessionId,
+      sessions: s.sessions,
+      sessionsById: s.sessionsById,
       projects,
-      sessionTitles,
-      hasMessagesBySession,
+      sessionTitles: s.sessionTitles,
+      hasMessagesBySession: s.hasMessagesBySession,
       waitingSessionIds,
-    ],
-  );
+    });
+  });
 
   const jumpStack = useSyncExternalStore(
     subscribeSessionJumpStack,
     getSessionJumpStackSnapshot,
     getSessionJumpStackSnapshot,
   );
-  const jumpReturnSession = useMemo(() => {
-    const returnId = resolveSessionJumpReturnTarget(activeSessionId, jumpStack);
-    if (!returnId) return undefined;
-    return sessions.find((s) => s.id === returnId && s.status !== "disposed");
-  }, [activeSessionId, jumpStack, sessions]);
+  const jumpReturnId = useMemo(
+    () => resolveSessionJumpReturnTarget(activeSessionId, jumpStack),
+    [activeSessionId, jumpStack],
+  );
+  const jumpReturnSession = useSessionStore((s) => {
+    if (!jumpReturnId) return undefined;
+    const found = s.sessionsById[jumpReturnId];
+    return found && found.status !== "disposed" ? found : undefined;
+  });
+  const jumpReturnTitleOverride = useSessionStore((s) =>
+    jumpReturnSession ? s.sessionTitles[jumpReturnSession.id] : undefined,
+  );
   const jumpReturnTitle = jumpReturnSession
-    ? (sessionTitles[jumpReturnSession.id] ??
+    ? (jumpReturnTitleOverride ??
       jumpReturnSession.title ??
       t("common.newThread"))
     : undefined;
@@ -1363,11 +1361,14 @@ export function App() {
       toggleInspectorPluginPage,
     ],
   );
+  const rootThreadTitleOverride = useSessionStore((s) =>
+    rootThreadSessionId ? s.sessionTitles[rootThreadSessionId] : undefined,
+  );
   const threadTitle =
     activeSession?.metadata?.role === "secretary"
       ? t("secretary.title")
       : !isEmpty && rootThreadSessionId
-        ? (sessionTitles[rootThreadSessionId] ??
+        ? (rootThreadTitleOverride ??
           activeParentSession?.title ??
           activeSession?.title ??
           t("common.newThread"))
@@ -1450,38 +1451,16 @@ export function App() {
   }, [rootThreadSessionId]);
   const layoutMode = useLayoutMode();
   useEffect(() => {
-    syncSecretaryViewportOverlay(
-      layoutMode !== "wide" || splitLayout.inspectorOverlay,
-    );
-  }, [layoutMode, splitLayout.inspectorOverlay, syncSecretaryViewportOverlay]);
+    syncSecretaryViewportOverlay(layoutMode !== "wide");
+  }, [layoutMode, syncSecretaryViewportOverlay]);
   // Composer and bottom sheets both sit on top of the soft keyboard.
   useVisualViewportInset(layoutMode === "compact" || coarsePointer);
   useAppShellSync();
-  // When the foreground session's agent opens (or pauses) a browser tab, reveal the
-  // right panel on the Browser tab so the user can watch live. Phones keep the badge only.
-  const lastBrowserAutoNonceRef = useRef(browserAutoFocusNonce);
-  useEffect(() => {
-    if (browserAutoFocusNonce === lastBrowserAutoNonceRef.current) return;
-    lastBrowserAutoNonceRef.current = browserAutoFocusNonce;
-    if (layoutMode === "compact") return;
-    const store = useBrowserStore.getState();
-    // The panel is already on screen; the store picks the tab to show.
-    if (store.inspectorVisible && store.tabs.some((bt) => bt.id === store.selectedTabId)) return;
-    const foregroundTab = [
-      ...store.tabs.filter((bt) => bt.id === store.selectedTabId),
-      ...store.tabs.toReversed(),
-    ].find(
-      (bt) =>
-        (bt.controlState === "agent" || bt.controlState === "paused_auth") &&
-        (!bt.rootSessionId ||
-          bt.rootSessionId === activeSessionId ||
-          bt.ownerSessionId === activeSessionId),
-    );
-    if (foregroundTab) {
-      store.requestOpenBrowserInspector(foregroundTab.id);
-    }
-  }, [browserAutoFocusNonce, layoutMode, activeSessionId]);
-
+  useBrowserPanelAutoOpen({
+    activeSessionId,
+    layoutMode,
+    panelOpen: isEmpty ? null : inspectorOpen,
+  });
 
   const currentSecretaryId = secretaryBoard?.activeSecretarySessionId ?? null;
   const switchPendingFrom = useSecretaryStore((s) => s.switchPendingFrom);
@@ -1706,7 +1685,6 @@ export function App() {
         open={secretaryWorkbenchOpen}
         width={splitLayout.renderedInspectorWidth}
         maxWidth={splitLayout.effectiveInspectorMax}
-        overlay={splitLayout.inspectorOverlay}
         onSelectDispatchedSession={(sid, targetCwd) => {
           const norm = pathKey(targetCwd);
           const matchedProj = projects.find(
@@ -1728,10 +1706,10 @@ export function App() {
     (inspectorEverOpened || inspectorOpen) && (
       <Suspense fallback={null}>
         <InspectorPanel
+          viewMemory={inspectorViewRef}
           open={inspectorOpen}
           width={splitLayout.renderedInspectorWidth}
           maxWidth={splitLayout.effectiveInspectorMax}
-          overlay={splitLayout.inspectorOverlay}
           expandTarget={splitLayout.inspectorExpandTarget}
           initialFilePath={inspectorFile}
           reviewRequestNonce={reviewRequestNonce}
@@ -1768,7 +1746,8 @@ export function App() {
   // compact: bottom sheet. The panels fill the AdaptivePanel container outside wide.
   const rightPanel = (
     <AdaptivePanel
-      open={rightPanelOpen}
+      // The drawer and sheet are modal layers above Settings; keep them away while it is open.
+      open={rightPanelOpen && !settingsOpen}
       onOpenChange={(open) => {
         if (open) return;
         if (isSecretarySession) {
@@ -1953,7 +1932,13 @@ export function App() {
 
   return (
     <TooltipProvider delayDuration={400}>
-      <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
+      <div
+        style={windowBackground}
+        className={cn(
+          "flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg)] text-[var(--fg)]",
+          windowBackground && "skin-background",
+        )}
+      >
         <div
           inert={settingsOpen || undefined}
           className={

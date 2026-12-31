@@ -4,6 +4,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import {
+  resolveGithubDependencies,
+  type GithubDependencyCachedIssue,
+  type ResolveGithubDependenciesResult,
+} from "./dependencies.ts";
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
@@ -39,6 +44,7 @@ import {
   type GithubIssueWorkflowPolicy,
   type IssueLifecycleStage,
 } from "./policy.ts";
+import { defaultTranslate, type PluginTranslator } from "./i18n.ts";
 
 export interface ParsedRepo {
   readonly owner: string;
@@ -127,12 +133,23 @@ export function openSubIssueCount(summary: SubIssuesSummary | null): number {
   return summary ? Math.max(0, summary.total - summary.completed) : 0;
 }
 
+/** Linear alternative to `/[chars]+$/`, which backtracks on long runs. */
+export function trimTrailingChars(value: string, chars: string): string {
+  let end = value.length;
+  while (end > 0 && chars.includes(value[end - 1]!)) end--;
+  return value.slice(0, end);
+}
+
 /** Run-record / rejection wording shared by every parent-issue skip. */
 export function formatParentIssueReason(
   issueNumber: number,
   summary: SubIssuesSummary,
+  t: PluginTranslator = defaultTranslate,
 ): string {
-  return `#${issueNumber} 有 ${openSubIssueCount(summary)} 个未关闭子 Issue，属于总纲，不自动开工`;
+  return t("claims.parentIssueReason", {
+    number: issueNumber,
+    count: openSubIssueCount(summary),
+  });
 }
 
 export interface PathOverlapConflict {
@@ -251,12 +268,19 @@ export interface GithubClaimEngineOptions {
   readonly buildHeaders: () => Record<string, string>;
   readonly storage: ClaimStorageAdapter;
   readonly getSession?: (sessionId: string) => SessionLineageNode | undefined;
+  readonly resolveLinkedPrState?: (
+    repo: ParsedRepo,
+    issueNumber: number,
+    cached: GithubDependencyCachedIssue | undefined,
+  ) => Promise<"open" | "draft" | "merged" | "closed" | undefined>;
   readonly cacheTtlMs?: number;
+  readonly t?: PluginTranslator;
 }
 
 const LOCAL_CLAIMS_STORAGE_PREFIX = "localClaims:";
 const REMOTE_TOKENS_STORAGE_PREFIX = "claimTokens:";
 const DEFAULT_CACHE_TTL_MS = 10_000;
+const DEFAULT_DEPENDENCY_CACHE_TTL_MS = 60_000;
 const GIT_ZERO_OID = "0000000000000000000000000000000000000000";
 
 function normalizeBaseUrl(raw: string): string {
@@ -372,10 +396,7 @@ export function parsePathsInput(raw: unknown): string[] {
   const normalized: string[] = [];
   const seen = new Set<string>();
   for (const entry of items) {
-    const cleaned = entry
-      .trim()
-      .replace(/^\.\//, "")
-      .replace(/\/+$/, "");
+    const cleaned = trimTrailingChars(entry.trim().replace(/^\.\//, ""), "/");
     if (!cleaned || seen.has(cleaned)) continue;
     seen.add(cleaned);
     normalized.push(cleaned);
@@ -681,19 +702,25 @@ function removeGitCommonClaimToken(
   }
 }
 
-export function formatHoldDuration(sinceIso: string, nowMs = Date.now()): string {
+export function formatHoldDuration(
+  sinceIso: string,
+  nowMs = Date.now(),
+  t: PluginTranslator = defaultTranslate,
+): string {
   const parsed = Date.parse(sinceIso);
-  if (!Number.isFinite(parsed)) return "刚刚";
+  if (!Number.isFinite(parsed)) return t("claims.hold.justNow");
   const diffMin = Math.max(0, Math.floor((nowMs - parsed) / 60_000));
-  if (diffMin < 1) return "刚刚";
-  if (diffMin < 60) return `${diffMin} 分钟`;
+  if (diffMin < 1) return t("claims.hold.justNow");
+  if (diffMin < 60) return t("claims.hold.minutes", { minutes: diffMin });
   const hours = Math.floor(diffMin / 60);
   const remMin = diffMin % 60;
   if (hours < 24) {
-    return remMin > 0 ? `${hours} 小时 ${remMin} 分钟` : `${hours} 小时`;
+    return remMin > 0
+      ? t("claims.hold.hoursMinutes", { hours, minutes: remMin })
+      : t("claims.hold.hours", { hours });
   }
   const days = Math.floor(hours / 24);
-  return `${days} 天`;
+  return t("claims.hold.days", { days });
 }
 
 export class GithubClaimEngine {
@@ -702,7 +729,9 @@ export class GithubClaimEngine {
   private readonly buildHeaders: () => Record<string, string>;
   private readonly storage: ClaimStorageAdapter;
   private readonly getSession?: (sessionId: string) => SessionLineageNode | undefined;
+  private readonly resolveLinkedPrState?: GithubClaimEngineOptions["resolveLinkedPrState"];
   private readonly cacheTtlMs: number;
+  private readonly t: PluginTranslator;
 
   private readonly singleClaimCache = new Map<
     string,
@@ -725,6 +754,14 @@ export class GithubClaimEngine {
     string,
     { readonly message: string; readonly kind: "commit" | "tag" }
   >();
+  private readonly dependencyCache = new Map<
+    string,
+    { readonly at: number; readonly result: ResolveGithubDependenciesResult }
+  >();
+  private readonly dependencyInFlight = new Map<
+    string,
+    Promise<ResolveGithubDependenciesResult>
+  >();
   private readonly storageLocks = new Map<string, Promise<unknown>>();
 
   constructor(options: GithubClaimEngineOptions) {
@@ -739,7 +776,9 @@ export class GithubClaimEngine {
     this.buildHeaders = options.buildHeaders;
     this.storage = options.storage;
     this.getSession = options.getSession;
+    this.resolveLinkedPrState = options.resolveLinkedPrState;
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+    this.t = options.t ?? defaultTranslate;
   }
 
   private withStorageLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -762,6 +801,7 @@ export class GithubClaimEngine {
     if (!repoSlug) {
       this.singleClaimCache.clear();
       this.repoClaimsCache.clear();
+      this.dependencyCache.clear();
       return;
     }
     const keySlug = repoSlug.toLowerCase();
@@ -772,10 +812,20 @@ export class GithubClaimEngine {
           this.singleClaimCache.delete(k);
         }
       }
+      for (const k of this.dependencyCache.keys()) {
+        if (k.startsWith(`${keySlug}#${issueNumber}:`)) {
+          this.dependencyCache.delete(k);
+        }
+      }
     } else {
       for (const k of this.singleClaimCache.keys()) {
         if (k.startsWith(`${keySlug}#`)) {
           this.singleClaimCache.delete(k);
+        }
+      }
+      for (const k of this.dependencyCache.keys()) {
+        if (k.startsWith(`${keySlug}#`)) {
+          this.dependencyCache.delete(k);
         }
       }
     }
@@ -1033,12 +1083,12 @@ export class GithubClaimEngine {
     const objType = refBody.object?.type ?? "";
     const objSha = refBody.object?.sha ?? "";
     if (!objType || !objSha) {
-      return { ok: false, claim: null, error: "远端认领引用缺少目标对象信息" };
+      return { ok: false, claim: null, error: this.t("claims.remoteMissingObject") };
     }
 
     const obj = await this.fetchRemoteObjectMessage(repo, objType, objSha);
     if (!obj.ok || obj.message === undefined) {
-      return { ok: false, claim: null, error: "读取远端认领对象说明失败" };
+      return { ok: false, claim: null, error: this.t("claims.remoteReadObjectFailed") };
     }
 
     const parsed = parseClaimMessage(obj.message, {
@@ -1234,72 +1284,92 @@ export class GithubClaimEngine {
     return { ok: true, claims: out };
   }
 
+  async resolveDependencies(
+    repo: ParsedRepo,
+    issueNumber: number,
+    options?: {
+      readonly body?: string;
+      readonly cachedIssues?: readonly GithubDependencyCachedIssue[];
+      readonly fresh?: boolean;
+      readonly signal?: AbortSignal;
+      readonly resolveLinkedPrState?: (
+        issueNumber: number,
+        cached: GithubDependencyCachedIssue | undefined,
+      ) => Promise<"open" | "draft" | "merged" | "closed" | undefined>;
+    },
+  ): Promise<ResolveGithubDependenciesResult> {
+    const effectiveResolveLinkedPrState =
+      options?.resolveLinkedPrState ??
+      (this.resolveLinkedPrState
+        ? (depNum: number, cached: GithubDependencyCachedIssue | undefined) =>
+            this.resolveLinkedPrState!(repo, depNum, cached)
+        : undefined);
+    const run = () =>
+      resolveGithubDependencies({
+        repo,
+        issueNumber,
+        ...(options?.body !== undefined ? { body: options.body } : {}),
+        ...(options?.cachedIssues ? { cachedIssues: options.cachedIssues } : {}),
+        getApiBaseUrl: this.getApiBaseUrl,
+        buildHeaders: this.buildHeaders,
+        fetchImpl: this.fetchFn,
+        ...(effectiveResolveLinkedPrState
+          ? { resolveLinkedPrState: effectiveResolveLinkedPrState }
+          : {}),
+        ...(options?.fresh !== undefined ? { fresh: options.fresh } : {}),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+
+    if (options?.fresh) {
+      return run();
+    }
+
+    const bodyKey = options?.body ?? "";
+    const cacheKey = `${repo.slug.toLowerCase()}#${issueNumber}:${bodyKey}`;
+    const cached = this.dependencyCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < DEFAULT_DEPENDENCY_CACHE_TTL_MS) {
+      return cached.result;
+    }
+    const existing = this.dependencyInFlight.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+    const promise = run()
+      .then((result) => {
+        if (result.ok) {
+          this.dependencyCache.set(cacheKey, { at: Date.now(), result });
+        }
+        return result;
+      })
+      .finally(() => {
+        if (this.dependencyInFlight.get(cacheKey) === promise) {
+          this.dependencyInFlight.delete(cacheKey);
+        }
+      });
+    this.dependencyInFlight.set(cacheKey, promise);
+    return promise;
+  }
+
   async fetchOpenBlockers(
     repo: ParsedRepo,
     issueNumber: number,
+    options?: {
+      readonly body?: string;
+    },
   ): Promise<readonly BlockedIssueRef[]> {
-    const apiBase = normalizeBaseUrl(this.getApiBaseUrl());
-    const graphqlUrl = `${apiBase}/graphql`;
-    const query = `query($owner: String!, $repo: String!, $number: Int!) {
-      repository(owner: $owner, name: $repo) {
-        issue(number: $number) {
-          blockedBy(first: 20) {
-            nodes {
-              number
-              title
-              state
-            }
-          }
-        }
+    // Gate decisions must always query live dependency state and never rely on cachedIssues or dependencyCache.
+    const resolved = await this.resolveDependencies(repo, issueNumber, {
+      ...(options?.body !== undefined ? { body: options.body } : {}),
+      fresh: true,
+    });
+    const blockers: BlockedIssueRef[] = [];
+    for (const dep of resolved.dependencies) {
+      // Closed dependencies (including not_planned/duplicate) never block claims or manual starts.
+      if (dep.state === "open") {
+        blockers.push({ number: dep.number, title: dep.title ?? "" });
       }
-    }`;
-    try {
-      const res = await this.fetchFn(graphqlUrl, {
-        method: "POST",
-        headers: {
-          ...this.buildHeaders(),
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          query,
-          variables: {
-            owner: repo.owner,
-            repo: repo.repo,
-            number: issueNumber,
-          },
-        }),
-      });
-      if (!res.ok) return [];
-      const payload = (await res.json()) as {
-        readonly data?: {
-          readonly repository?: {
-            readonly issue?: {
-              readonly blockedBy?: {
-                readonly nodes?: ReadonlyArray<{
-                  readonly number?: number;
-                  readonly title?: string;
-                  readonly state?: string;
-                } | null>;
-              };
-            };
-          };
-        };
-      };
-      const nodes = payload.data?.repository?.issue?.blockedBy?.nodes ?? [];
-      const blockers: BlockedIssueRef[] = [];
-      for (const n of nodes) {
-        if (
-          n &&
-          typeof n.number === "number" &&
-          String(n.state ?? "").toUpperCase() === "OPEN"
-        ) {
-          blockers.push({ number: n.number, title: n.title ?? "" });
-        }
-      }
-      return blockers;
-    } catch {
-      return [];
     }
+    return blockers;
   }
 
   /**
@@ -1699,7 +1769,11 @@ export class GithubClaimEngine {
     if (!commitRes.ok) {
       const detail = (await commitRes.text().catch(() => "")).trim().slice(0, 180);
       throw new Error(
-        `获取仓库基准分支 (${defaultBranch}) 树对象失败（HTTP ${commitRes.status}${detail ? `: ${detail}` : ""}）`,
+        this.t("claims.baseTreeFailed", {
+          branch: defaultBranch,
+          status: commitRes.status,
+          detail: detail ? `: ${detail}` : "",
+        }),
       );
     }
     const commitJson = (await commitRes.json()) as {
@@ -1708,7 +1782,7 @@ export class GithubClaimEngine {
     };
     const treeSha = commitJson.commit?.tree?.sha ?? commitJson.tree?.sha;
     if (!treeSha) {
-      throw new Error("远端仓库基准提交缺少 tree SHA");
+      throw new Error(this.t("claims.baseMissingTreeSha"));
     }
 
     this.repoTreeShaCache.set(slugKey, {
@@ -1776,12 +1850,15 @@ export class GithubClaimEngine {
     if (!res.ok) {
       const detail = (await res.text().catch(() => "")).trim().slice(0, 180);
       throw new Error(
-        `创建远端认领记录对象失败（HTTP ${res.status}${detail ? `: ${detail}` : ""}）`,
+        this.t("claims.createCommitFailed", {
+          status: res.status,
+          detail: detail ? `: ${detail}` : "",
+        }),
       );
     }
     const body = (await res.json()) as { readonly sha?: string };
     if (!body.sha) {
-      throw new Error("创建远端认领记录对象未返回 SHA");
+      throw new Error(this.t("claims.createCommitNoSha"));
     }
     return body.sha;
   }
@@ -1798,7 +1875,7 @@ export class GithubClaimEngine {
       return {
         ok: false,
         code: "CLAIMS_DISABLED",
-        message: "当前策略已关闭任务认领锁",
+        message: this.t("claims.disabled"),
       };
     }
 
@@ -1808,7 +1885,7 @@ export class GithubClaimEngine {
       return {
         ok: false,
         code: "REMOTE_ERROR",
-        message: "缺少有效的会话标识，无法认领 Issue",
+        message: this.t("claims.missingSessionId"),
       };
     }
 
@@ -1820,7 +1897,10 @@ export class GithubClaimEngine {
       return {
         ok: false,
         code: "REMOTE_ERROR",
-        message: `查询 #${issueNumber} 认领锁失败：${existingLookup.error ?? "未知错误"}`,
+        message: this.t("claims.queryFailed", {
+          number: issueNumber,
+          error: existingLookup.error ?? this.t("common.unknownError"),
+        }),
       };
     }
     const kind: ClaimKind = input.kind === "triage" ? "triage" : "work";
@@ -1855,7 +1935,7 @@ export class GithubClaimEngine {
         return {
           ok: true,
           claim: existing,
-          message: `#${issueNumber} 已由当前会话持有认领锁`,
+          message: this.t("claims.alreadyOwned", { number: issueNumber }),
         };
       }
 
@@ -1869,14 +1949,28 @@ export class GithubClaimEngine {
               ok: false,
               code: "LEASE_EXPIRED",
               conflictHolder: existing,
-              message: `Issue #${issueNumber} 认领已过期，需要手动接管（持有者：${existing.holderLabel}，会话 ${existing.sessionId}，过期时间：${existing.expiresAt}）`,
+              message: this.t("claims.triageExpired", {
+                number: issueNumber,
+                holder: existing.holderLabel,
+                sessionId: existing.sessionId,
+                expiresAt: existing.expiresAt ?? "",
+              }),
             };
           }
           return {
             ok: false,
             code: "ALREADY_CLAIMED",
             conflictHolder: existing,
-            message: `Issue #${issueNumber} 已被 ${existing.holderLabel}（会话 ${existing.sessionId}）${claimKindOf(existing) === "triage" ? "复核中" : "认领"}，跳过复核`,
+            message: this.t("claims.triageAlreadyHeld", {
+              number: issueNumber,
+              holder: existing.holderLabel,
+              sessionId: existing.sessionId,
+              kind: this.t(
+                claimKindOf(existing) === "triage"
+                  ? "claims.kind.triage"
+                  : "claims.kind.work",
+              ),
+            }),
           };
         }
         return this.handoverClaim({
@@ -1907,14 +2001,32 @@ export class GithubClaimEngine {
             ok: false,
             code: "LEASE_EXPIRED",
             conflictHolder: existing,
-            message: `Issue #${issueNumber} 认领已过期，需要手动接管（持有者：${existing.holderLabel} · 会话 ${existing.sessionId}，已于 ${existing.expiresAt} 过期）。过期锁不会被自动抢占，确认接管请传 --takeover`,
+            message: this.t("claims.leaseExpired", {
+              number: issueNumber,
+              holder: existing.holderLabel,
+              sessionId: existing.sessionId,
+              expiresAt: existing.expiresAt ?? "",
+            }),
           };
         }
         return {
           ok: false,
           code: "ALREADY_CLAIMED",
           conflictHolder: existing,
-          message: `Issue #${issueNumber} 已被 ${existing.holderLabel}（会话 ${existing.sessionId}）${claimKindOf(existing) === "triage" ? "复核中" : "认领"}（已持锁 ${formatHoldDuration(existing.since)}${existing.expiresAt ? `，租约至 ${existing.expiresAt}` : ""}）`,
+          message: this.t("claims.alreadyHeld", {
+            number: issueNumber,
+            holder: existing.holderLabel,
+            sessionId: existing.sessionId,
+            kind: this.t(
+              claimKindOf(existing) === "triage"
+                ? "claims.kind.triage"
+                : "claims.kind.work",
+            ),
+            duration: formatHoldDuration(existing.since, Date.now(), this.t),
+            expiry: existing.expiresAt
+              ? this.t("claims.leaseUntil", { expiresAt: existing.expiresAt })
+              : "",
+          }),
         };
       }
     }
@@ -1932,7 +2044,10 @@ export class GithubClaimEngine {
         return {
           ok: false,
           code: "BLOCKING_LABEL",
-          message: `Issue #${issueNumber} 带有受限标签「${hitLabel}」，默认暂缓认领；确认继续请显式放行`,
+          message: this.t("claims.blockingLabel", {
+            number: issueNumber,
+            label: hitLabel,
+          }),
         };
       }
     }
@@ -1948,12 +2063,15 @@ export class GithubClaimEngine {
       if (blockers.length > 0) {
         const summary = blockers
           .map((b) => `#${b.number}${b.title ? ` ${b.title}` : ""}`)
-          .join("、");
+          .join(this.t("common.listSeparator"));
         return {
           ok: false,
           code: "BLOCKED_DEPENDENCY",
           blockers,
-          message: `Issue #${issueNumber} 被尚未关闭的前置依赖阻塞：${summary}`,
+          message: this.t("claims.blockedDependency", {
+            number: issueNumber,
+            summary,
+          }),
         };
       }
     }
@@ -1971,7 +2089,9 @@ export class GithubClaimEngine {
           ok: false,
           code: "PARENT_ISSUE",
           subIssues,
-          message: `${formatParentIssueReason(issueNumber, subIssues)}；确认开工请显式放行并说明理由`,
+          message: this.t("claims.parentIssue", {
+            reason: formatParentIssueReason(issueNumber, subIssues, this.t),
+          }),
         };
       }
     }
@@ -1987,12 +2107,17 @@ export class GithubClaimEngine {
         baseBranch: policy.overlapBaseBranch || undefined,
       });
       if (overlap.hasOverlap) {
-        const sources = overlap.conflicts.map((c) => c.label).join("；");
+        const sources = overlap.conflicts
+          .map((c) => c.label)
+          .join(this.t("common.semicolon"));
         return {
           ok: false,
           code: "PATH_OVERLAP",
           overlap,
-          message: `Issue #${issueNumber} 声明的改动路径与在途工作重叠（${sources}）`,
+          message: this.t("claims.pathOverlap", {
+            number: issueNumber,
+            sources,
+          }),
         };
       }
     }
@@ -2010,11 +2135,17 @@ export class GithubClaimEngine {
             claimKindOf(c) === "work",
         );
         if (heldBySession.length >= effectiveCap) {
-          const heldList = heldBySession.map((c) => `#${c.issueNumber}`).join("、");
+          const heldList = heldBySession
+            .map((c) => `#${c.issueNumber}`)
+            .join(this.t("common.listSeparator"));
           return {
             ok: false,
             code: "SESSION_LIMIT_REACHED",
-            message: `当前会话已持有 ${heldBySession.length} 个在途认领（上限 ${effectiveCap}：${heldList}），请先完成当前批次或调高在途上限`,
+            message: this.t("claims.sessionLimit", {
+              count: heldBySession.length,
+              cap: effectiveCap,
+              heldList,
+            }),
           };
         }
       }
@@ -2074,7 +2205,10 @@ export class GithubClaimEngine {
       return {
         ok: true,
         claim: record,
-        message: `已认领 #${issueNumber}（本机锁 · ${holderLabel}）`,
+        message: this.t("claims.acquiredLocal", {
+          number: issueNumber,
+          holder: holderLabel,
+        }),
       };
     }
 
@@ -2135,14 +2269,20 @@ export class GithubClaimEngine {
             code: "ALREADY_CLAIMED",
             ...(raceWinner.claim ? { conflictHolder: raceWinner.claim } : {}),
             message: raceWinner.claim
-              ? `Issue #${issueNumber} 已被 ${raceWinner.claim.holderLabel} 抢先认领`
-              : `Issue #${issueNumber} 远端认领引用已存在`,
+              ? this.t("claims.raceWinner", {
+                  number: issueNumber,
+                  holder: raceWinner.claim.holderLabel,
+                })
+              : this.t("claims.remoteRefExists", { number: issueNumber }),
           };
         }
         return {
           ok: false,
           code: "REMOTE_ERROR",
-          message: `创建远端认领锁失败（HTTP ${createRes.status}）${errBody ? `: ${errBody.trim().slice(0, 180)}` : ""}`,
+          message: this.t("claims.createRemoteFailed", {
+            status: createRes.status,
+            detail: errBody ? `: ${errBody.trim().slice(0, 180)}` : "",
+          }),
         };
       }
 
@@ -2180,7 +2320,10 @@ export class GithubClaimEngine {
       return {
         ok: true,
         claim: record,
-        message: `已原子认领 #${issueNumber}（远端锁 · ${holderLabel}）`,
+        message: this.t("claims.acquiredRemote", {
+          number: issueNumber,
+          holder: holderLabel,
+        }),
       };
     } catch (err) {
       return {
@@ -2197,7 +2340,7 @@ export class GithubClaimEngine {
       return {
         ok: false,
         code: "CLAIMS_DISABLED",
-        message: "当前策略已关闭任务认领锁",
+        message: this.t("claims.disabled"),
       };
     }
 
@@ -2210,7 +2353,10 @@ export class GithubClaimEngine {
       return {
         ok: false,
         code: "REMOTE_ERROR",
-        message: `读取 #${issueNumber} 当前认领状态失败：${currentRes.error ?? "未知错误"}`,
+        message: this.t("claims.readCurrentFailed", {
+          number: issueNumber,
+          error: currentRes.error ?? this.t("common.unknownError"),
+        }),
       };
     }
     const current = currentRes.claim;
@@ -2218,7 +2364,7 @@ export class GithubClaimEngine {
       return {
         ok: false,
         code: "NOT_CLAIMED",
-        message: `Issue #${issueNumber} 当前未被认领，请直接执行认领（acquire）`,
+        message: this.t("claims.notClaimedAcquire", { number: issueNumber }),
       };
     }
 
@@ -2232,7 +2378,10 @@ export class GithubClaimEngine {
       return {
         ok: true,
         claim: current,
-        message: `Issue #${issueNumber} 认领锁已绑定至会话 ${rootSessionId}`,
+        message: this.t("claims.boundToSession", {
+          number: issueNumber,
+          sessionId: rootSessionId,
+        }),
       };
     }
 
@@ -2252,7 +2401,11 @@ export class GithubClaimEngine {
         ok: false,
         code: "NOT_OWNER",
         conflictHolder: current,
-        message: `Issue #${issueNumber} 当前由 ${current.holderLabel}（会话 ${current.sessionId}）持有，凭证不匹配；如需强制接手请确认强制换手`,
+        message: this.t("claims.notOwnerHandover", {
+          number: issueNumber,
+          holder: current.holderLabel,
+          sessionId: current.sessionId,
+        }),
       };
     }
 
@@ -2311,7 +2464,10 @@ export class GithubClaimEngine {
             localResult = {
               ok: true,
               claim: latest,
-              message: `Issue #${issueNumber} 认领锁已绑定至会话 ${rootSessionId}`,
+              message: this.t("claims.boundToSession", {
+                number: issueNumber,
+                sessionId: rootSessionId,
+              }),
             };
             return;
           }
@@ -2325,8 +2481,12 @@ export class GithubClaimEngine {
               code: latest ? "NOT_OWNER" : "NOT_CLAIMED",
               ...(latest ? { conflictHolder: latest } : {}),
               message: latest
-                ? `Issue #${issueNumber} 认领锁已被 ${latest.holderLabel}（会话 ${latest.sessionId}）接管`
-                : `Issue #${issueNumber} 认领锁已不存在`,
+                ? this.t("claims.takenOverByOther", {
+                    number: issueNumber,
+                    holder: latest.holderLabel,
+                    sessionId: latest.sessionId,
+                  })
+                : this.t("claims.claimGone", { number: issueNumber }),
             };
             return;
           }
@@ -2343,8 +2503,15 @@ export class GithubClaimEngine {
         claim: nextRecord,
         ...(input.takeoverFrom ? { takenOverFrom: input.takeoverFrom } : {}),
         message: input.takeoverFrom
-          ? `已接管 #${issueNumber} 过期认领锁（原持有者 ${input.takeoverFrom.holderLabel} · 会话 ${input.takeoverFrom.sessionId}）`
-          : `已将 #${issueNumber} 认领锁接手至会话 ${rootSessionId}`,
+          ? this.t("claims.takenOverExpired", {
+              number: issueNumber,
+              holder: input.takeoverFrom.holderLabel,
+              sessionId: input.takeoverFrom.sessionId,
+            })
+          : this.t("claims.handedOverLocal", {
+              number: issueNumber,
+              sessionId: rootSessionId,
+            }),
       };
     }
 
@@ -2440,7 +2607,10 @@ export class GithubClaimEngine {
             return {
               ok: true,
               claim: refreshed.claim,
-              message: `已确认 #${issueNumber} 认领锁绑定至会话 ${rootSessionId}`,
+              message: this.t("claims.confirmedBound", {
+                number: issueNumber,
+                sessionId: rootSessionId,
+              }),
             };
           }
           if (refreshed.claim && refreshed.claim.commitSha !== current.commitSha) {
@@ -2448,7 +2618,10 @@ export class GithubClaimEngine {
               ok: false,
               code: "ALREADY_CLAIMED",
               conflictHolder: refreshed.claim,
-              message: `换手竞争落败：#${issueNumber} 已被 ${refreshed.claim.holderLabel} 更新`,
+              message: this.t("claims.handoverRaceLost", {
+                number: issueNumber,
+                holder: refreshed.claim.holderLabel,
+              }),
             };
           }
           const errMsg =
@@ -2457,7 +2630,7 @@ export class GithubClaimEngine {
           return {
             ok: false,
             code: "REMOTE_ERROR",
-            message: `远端原子换手失败：${errMsg}`,
+            message: this.t("claims.remoteHandoverFailed", { error: errMsg }),
           };
         }
       } else {
@@ -2478,7 +2651,10 @@ export class GithubClaimEngine {
           return {
             ok: false,
             code: "REMOTE_ERROR",
-            message: `更新远端认领锁失败（HTTP ${patchRes.status}${detail ? `: ${detail}` : ""}）`,
+            message: this.t("claims.remoteUpdateFailed", {
+              status: patchRes.status,
+              detail: detail ? `: ${detail}` : "",
+            }),
           };
         }
       }
@@ -2530,8 +2706,15 @@ export class GithubClaimEngine {
         claim: nextRecord,
         ...(input.takeoverFrom ? { takenOverFrom: input.takeoverFrom } : {}),
         message: input.takeoverFrom
-          ? `已原子接管 #${issueNumber} 过期认领锁（原持有者 ${input.takeoverFrom.holderLabel} · 会话 ${input.takeoverFrom.sessionId}）`
-          : `已原子接手 #${issueNumber} 认领锁（会话 ${rootSessionId}）`,
+          ? this.t("claims.takenOverExpiredRemote", {
+              number: issueNumber,
+              holder: input.takeoverFrom.holderLabel,
+              sessionId: input.takeoverFrom.sessionId,
+            })
+          : this.t("claims.handedOverRemote", {
+              number: issueNumber,
+              sessionId: rootSessionId,
+            }),
       };
     } catch (err) {
       if (expectedSessionId && expectedSessionId !== rootSessionId) {
@@ -2562,7 +2745,10 @@ export class GithubClaimEngine {
           return {
             ok: true,
             claim: refreshed.claim,
-            message: `已确认 #${issueNumber} 认领锁绑定至会话 ${rootSessionId}`,
+            message: this.t("claims.confirmedBound", {
+              number: issueNumber,
+              sessionId: rootSessionId,
+            }),
           };
         }
       }
@@ -2582,7 +2768,7 @@ export class GithubClaimEngine {
   async renewClaim(input: RenewClaimInput): Promise<ClaimOperationResult> {
     const { policy, repo, issueNumber } = input;
     if (policy.claimMode === "off") {
-      return { ok: true, renewed: false, message: "当前策略未启用认领锁" };
+      return { ok: true, renewed: false, message: this.t("claims.notEnabled") };
     }
     const rootSessionId =
       this.resolveSessionOwnerId(input.sessionId) ?? input.sessionId.trim();
@@ -2593,7 +2779,10 @@ export class GithubClaimEngine {
       return {
         ok: false,
         code: "REMOTE_ERROR",
-        message: `查询 #${issueNumber} 认领锁失败：${currentRes.error ?? "未知错误"}`,
+        message: this.t("claims.queryFailed", {
+          number: issueNumber,
+          error: currentRes.error ?? this.t("common.unknownError"),
+        }),
       };
     }
     const current = currentRes.claim;
@@ -2601,7 +2790,7 @@ export class GithubClaimEngine {
       return {
         ok: false,
         code: "NOT_CLAIMED",
-        message: `Issue #${issueNumber} 当前未被认领，无法续租`,
+        message: this.t("claims.notClaimedRenew", { number: issueNumber }),
       };
     }
     if (current.sessionId !== rootSessionId) {
@@ -2609,7 +2798,12 @@ export class GithubClaimEngine {
         ok: false,
         code: "NOT_OWNER",
         conflictHolder: current,
-        message: `Issue #${issueNumber} 当前由 ${current.holderLabel}（会话 ${current.sessionId}）持有，无法为会话 ${rootSessionId} 续租`,
+        message: this.t("claims.notOwnerRenew", {
+          number: issueNumber,
+          holder: current.holderLabel,
+          sessionId: current.sessionId,
+          sessionIdCurrent: rootSessionId,
+        }),
       };
     }
     if (!isClaimLeaseRenewalDue(current, policy)) {
@@ -2617,7 +2811,10 @@ export class GithubClaimEngine {
         ok: true,
         renewed: false,
         claim: current,
-        message: `#${issueNumber} 认领租约有效至 ${current.expiresAt}，无需续租`,
+        message: this.t("claims.renewNotDue", {
+          number: issueNumber,
+          expiresAt: current.expiresAt ?? "",
+        }),
       };
     }
     const res = await this.handoverClaim({
@@ -2633,14 +2830,17 @@ export class GithubClaimEngine {
     return {
       ...res,
       renewed: true,
-      message: `已续租 #${issueNumber} 认领锁至 ${res.claim?.expiresAt ?? "未知"}`,
+      message: this.t("claims.renewed", {
+        number: issueNumber,
+        expiresAt: res.claim?.expiresAt ?? this.t("common.unknown"),
+      }),
     };
   }
 
   async releaseClaim(input: ReleaseClaimInput): Promise<ClaimOperationResult> {
     const { policy, repo, issueNumber } = input;
     if (policy.claimMode === "off") {
-      return { ok: true, message: "当前策略未启用认领锁" };
+      return { ok: true, message: this.t("claims.notEnabled") };
     }
 
     const currentRes = await this.getClaim(repo, issueNumber, policy, {
@@ -2650,7 +2850,10 @@ export class GithubClaimEngine {
       return {
         ok: false,
         code: "REMOTE_ERROR",
-        message: `查询 #${issueNumber} 认领锁失败：${currentRes.error ?? "未知错误"}`,
+        message: this.t("claims.queryFailed", {
+          number: issueNumber,
+          error: currentRes.error ?? this.t("common.unknownError"),
+        }),
       };
     }
     const current = currentRes.claim;
@@ -2666,7 +2869,7 @@ export class GithubClaimEngine {
       this.invalidateCache(repo.slug, issueNumber);
       return {
         ok: true,
-        message: `Issue #${issueNumber} 当前无活跃认领锁`,
+        message: this.t("claims.noActiveClaim", { number: issueNumber }),
       };
     }
 
@@ -2690,7 +2893,7 @@ export class GithubClaimEngine {
           ok: false,
           code: "CLAIM_CHANGED",
           conflictHolder: current,
-          message: `Issue #${issueNumber} 认领锁已发生变化，放弃回收`,
+          message: this.t("claims.claimChanged", { number: issueNumber }),
         };
       }
       if (policy.claimMode === "local") {
@@ -2700,7 +2903,10 @@ export class GithubClaimEngine {
           const map = await this.loadLocalClaimsMap(repo.slug);
           const stored = map[String(issueNumber)];
           if (!stored) {
-            outcome = { ok: true, message: `Issue #${issueNumber} 认领锁已释放` };
+            outcome = {
+              ok: true,
+              message: this.t("claims.alreadyReleased", { number: issueNumber }),
+            };
             return;
           }
           if (
@@ -2713,7 +2919,7 @@ export class GithubClaimEngine {
               ok: false,
               code: "CLAIM_CHANGED",
               conflictHolder: stored,
-              message: `Issue #${issueNumber} 认领锁已发生变化，放弃回收`,
+              message: this.t("claims.claimChanged", { number: issueNumber }),
             };
             return;
           }
@@ -2732,7 +2938,7 @@ export class GithubClaimEngine {
         );
         return {
           ok: true,
-          message: `已回收 #${issueNumber} 的过期占位认领锁`,
+          message: this.t("claims.reclaimedExpiredLocal", { number: issueNumber }),
         };
       }
 
@@ -2742,7 +2948,7 @@ export class GithubClaimEngine {
           ok: false,
           code: "CLAIM_CAS_UNAVAILABLE",
           conflictHolder: current,
-          message: `Issue #${issueNumber} 缺少可比较的提交哈希，已放弃回收（不执行无条件删除）`,
+          message: this.t("claims.missingCommitSha", { number: issueNumber }),
         };
       }
       const repoNodeId = await this.resolveRepoNodeId(repo);
@@ -2751,7 +2957,7 @@ export class GithubClaimEngine {
           ok: false,
           code: "CLAIM_CAS_UNAVAILABLE",
           conflictHolder: current,
-          message: `无法获取仓库节点 ID，已放弃回收 #${issueNumber}（不执行无条件删除）`,
+          message: this.t("claims.missingRepoNodeId", { number: issueNumber }),
         };
       }
 
@@ -2800,7 +3006,7 @@ export class GithubClaimEngine {
             this.invalidateCache(repo.slug, issueNumber);
             return {
               ok: true,
-              message: `Issue #${issueNumber} 认领锁已释放`,
+              message: this.t("claims.alreadyReleased", { number: issueNumber }),
             };
           }
           if (
@@ -2811,7 +3017,7 @@ export class GithubClaimEngine {
               ok: false,
               code: "CLAIM_CHANGED",
               conflictHolder: refreshed.claim,
-              message: `Issue #${issueNumber} 认领锁已发生变化，放弃回收`,
+              message: this.t("claims.claimChanged", { number: issueNumber }),
             };
           }
           const errMsg =
@@ -2821,7 +3027,7 @@ export class GithubClaimEngine {
             ok: false,
             code: "REMOTE_ERROR",
             conflictHolder: refreshed.claim ?? current,
-            message: `远端比较后删除认领锁失败：${errMsg}`,
+            message: this.t("claims.remoteCasDeleteFailed", { error: errMsg }),
           };
         }
       } catch (err) {
@@ -2844,7 +3050,7 @@ export class GithubClaimEngine {
       this.invalidateCache(repo.slug, issueNumber);
       return {
         ok: true,
-        message: `已回收 #${issueNumber} 的过期占位远端认领锁`,
+        message: this.t("claims.reclaimedExpiredRemote", { number: issueNumber }),
       };
     }
 
@@ -2863,7 +3069,11 @@ export class GithubClaimEngine {
         ok: false,
         code: "NOT_OWNER",
         conflictHolder: current,
-        message: `Issue #${issueNumber} 认领锁由 ${current.holderLabel}（会话 ${current.sessionId}）持有，未执行释放；如需强制释放请显式确认`,
+        message: this.t("claims.notOwnerRelease", {
+          number: issueNumber,
+          holder: current.holderLabel,
+          sessionId: current.sessionId,
+        }),
       };
     }
 
@@ -2877,7 +3087,7 @@ export class GithubClaimEngine {
       this.invalidateCache(repo.slug, issueNumber);
       return {
         ok: true,
-        message: `已释放 #${issueNumber} 的认领锁`,
+        message: this.t("claims.releasedLocal", { number: issueNumber }),
       };
     }
 
@@ -2894,7 +3104,10 @@ export class GithubClaimEngine {
       return {
         ok: false,
         code: "REMOTE_ERROR",
-        message: `删除远端认领锁失败（HTTP ${delRes.status}${detail ? `: ${detail}` : ""}）`,
+        message: this.t("claims.remoteDeleteFailed", {
+          status: delRes.status,
+          detail: detail ? `: ${detail}` : "",
+        }),
       };
     }
 
@@ -2909,7 +3122,7 @@ export class GithubClaimEngine {
     this.invalidateCache(repo.slug, issueNumber);
     return {
       ok: true,
-      message: `已释放 #${issueNumber} 的远端认领锁`,
+      message: this.t("claims.releasedRemote", { number: issueNumber }),
     };
   }
 
@@ -2922,12 +3135,15 @@ export class GithubClaimEngine {
     const { repo, issueNumber, stage, policy } = options;
     const managedLabels = allConfiguredStatusLabels(policy.statusLabels);
     if (managedLabels.length === 0) {
-      return { ok: false, message: "未配置有效的状态标签映射" };
+      return { ok: false, message: this.t("claims.statusLabel.noMap") };
     }
     const targetLabel =
       stage === "clear" ? undefined : policy.statusLabels[stage]?.trim();
     if (stage !== "clear" && !targetLabel) {
-      return { ok: false, message: `未配置阶段 ${stage} 对应的标签名称` };
+      return {
+        ok: false,
+        message: this.t("claims.statusLabel.missingStage", { stage }),
+      };
     }
 
     const apiBase = normalizeBaseUrl(this.getApiBaseUrl());
@@ -2939,7 +3155,10 @@ export class GithubClaimEngine {
       if (!getRes.ok) {
         return {
           ok: false,
-          message: `读取 #${issueNumber} 标签失败（HTTP ${getRes.status}）`,
+          message: this.t("claims.statusLabel.readFailed", {
+            number: issueNumber,
+            status: getRes.status,
+          }),
         };
       }
       const issueData = (await getRes.json()) as {
@@ -2949,7 +3168,7 @@ export class GithubClaimEngine {
       if (stage !== "clear" && issueData.state === "closed") {
         return {
           ok: false,
-          message: `Issue #${issueNumber} 已关闭，拒绝写入进行态标签`,
+          message: this.t("claims.statusLabel.closed", { number: issueNumber }),
         };
       }
 
@@ -2970,8 +3189,11 @@ export class GithubClaimEngine {
           ok: true,
           labels: nextLabels,
           message: targetLabel
-            ? `#${issueNumber} 状态标签已是「${targetLabel}」`
-            : `#${issueNumber} 无需清理状态标签`,
+            ? this.t("claims.statusLabel.alreadySet", {
+                number: issueNumber,
+                label: targetLabel,
+              })
+            : this.t("claims.statusLabel.alreadyClean", { number: issueNumber }),
         };
       }
 
@@ -2987,15 +3209,22 @@ export class GithubClaimEngine {
         const detail = (await patchRes.text().catch(() => "")).trim().slice(0, 180);
         return {
           ok: false,
-          message: `更新 #${issueNumber} 状态标签失败（HTTP ${patchRes.status}${detail ? `: ${detail}` : ""}）`,
+          message: this.t("claims.statusLabel.updateFailed", {
+            number: issueNumber,
+            status: patchRes.status,
+            detail: detail ? `: ${detail}` : "",
+          }),
         };
       }
       return {
         ok: true,
         labels: nextLabels,
         message: targetLabel
-          ? `已将 #${issueNumber} 状态标签更新为「${targetLabel}」`
-          : `已清理 #${issueNumber} 的状态标签`,
+          ? this.t("claims.statusLabel.updated", {
+              number: issueNumber,
+              label: targetLabel,
+            })
+          : this.t("claims.statusLabel.cleared", { number: issueNumber }),
       };
     } catch (err) {
       return {

@@ -200,13 +200,58 @@ afterEach(() => {
 });
 
 describe("UsageSettingsTab", () => {
-  it("shows totals, unpriced label without displaying free, completeness date, and opens active threads only", async () => {
+  it("shows the four figures with priced and unpriced cost kept apart", async () => {
     renderPage();
 
-    await waitFor(() => expect(screen.getAllByText("15K").length).toBeGreaterThanOrEqual(1));
+    await waitFor(() => expect(screen.getByText("Total tokens")).toBeTruthy());
+    expect(screen.getByText("Input 12K · Output 3K")).toBeTruthy();
+    expect(screen.getByText("Cache read")).toBeTruthy();
+    expect(screen.getByText("Plus 5K tokens without price")).toBeTruthy();
+    expect(screen.getByText("Calls")).toBeTruthy();
+    expect(screen.getByText("1 in background")).toBeTruthy();
+    // No cache reads: there is no hit rate to show.
+    expect(screen.queryByText(/hit rate/)).toBeNull();
     expect(screen.getByText(/Complete since 2026-12-29/)).toBeTruthy();
     expect(screen.getByText(/from 2026-12-23/)).toBeTruthy();
-    expect(screen.getAllByText(/5K tokens without price/).length).toBeGreaterThan(0);
+  });
+
+  it("shows the cache hit rate over all prompt tokens", async () => {
+    core.replies["usage.overview"] = () => ({
+      ...SAMPLE_OVERVIEW,
+      totals: { ...SAMPLE_OVERVIEW.totals, cacheReadTokens: 36_000 },
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("75% hit rate")).toBeTruthy());
+  });
+
+  it("never shows usage without any price as zero cost", async () => {
+    const unpriced = { knownCostUsd: 0, unpricedTokens: 15_000 };
+    core.replies["usage.overview"] = () => ({
+      ...SAMPLE_OVERVIEW,
+      totals: { ...SAMPLE_OVERVIEW.totals, ...unpriced },
+      models: SAMPLE_OVERVIEW.models.map((model) => ({ ...model, ...unpriced })),
+    });
+    const { container } = renderPage();
+    await waitFor(() => expect(screen.getAllByText("No price")).toHaveLength(2));
+    expect(container.textContent).not.toContain("$0.00");
+  });
+
+  it("keeps the chosen ranking across ranges and opens only threads that still exist", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("claude-sonnet-4")).toBeTruthy());
+
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Threads" }));
+    expect(screen.queryByText("claude-sonnet-4")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "30 days" }));
+    await waitFor(() =>
+      expect(core.calls).toContainEqual({
+        name: "usage.overview",
+        params: { range: "30d", limit: 10 },
+      }),
+    );
+    expect(screen.getByRole("tab", { name: "Threads" }).getAttribute("aria-selected")).toBe("true");
+
     // Deleted thread row is not a button, keeps saved title, and has a Deleted badge.
     expect(screen.getByText("Old deleted run")).toBeTruthy();
     expect(screen.getByText("Deleted")).toBeTruthy();
@@ -218,9 +263,33 @@ describe("UsageSettingsTab", () => {
     expect(useSettingsStore.getState().settingsOpen).toBe(false);
   });
 
+  it("selects the ranking a settings search jumped to", async () => {
+    render(
+      <TooltipProvider>
+        <UsageSettingsTab requestedSetting={{ id: "usage.projects", nonce: 1 }} />
+      </TooltipProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "Projects" }).getAttribute("aria-selected")).toBe(
+        "true",
+      ),
+    );
+  });
+
+  it("drops the chart for a single day", async () => {
+    core.replies["usage.overview"] = (params: { range: string }) => ({
+      ...SAMPLE_OVERVIEW,
+      range: params.range,
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByRole("group", { name: "By day" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Today" }));
+    await waitFor(() => expect(screen.queryByRole("group", { name: "By day" })).toBeNull());
+  });
+
   it("handles switching ranges, empty state, error retry, and disconnected state", async () => {
     renderPage();
-    await waitFor(() => expect(screen.getAllByText("15K").length).toBeGreaterThanOrEqual(1));
+    await waitFor(() => expect(screen.getByText("Total tokens")).toBeTruthy());
 
     core.replies["usage.overview"] = (params: { range: string }) => ({
       ...SAMPLE_OVERVIEW,
@@ -255,10 +324,12 @@ describe("UsageSettingsTab", () => {
     };
     fireEvent.click(screen.getByRole("button", { name: "Today" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy());
+    // The failure leaves the previous answer on screen.
+    expect(screen.getByText("No usage recorded in this period.")).toBeTruthy();
 
     core.replies["usage.overview"] = () => SAMPLE_OVERVIEW;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(screen.getAllByText("15K").length).toBeGreaterThanOrEqual(1));
+    await waitFor(() => expect(screen.getByText("Total tokens")).toBeTruthy());
 
     // Disconnected notice.
     useSessionStore.setState({ connectionState: "disconnected" } as never);

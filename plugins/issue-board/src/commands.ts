@@ -25,6 +25,7 @@ import {
   snapshotOfClaim,
 } from "./claim-bridge.ts";
 import { ISSUE_BOARD_PAGE_ID, type IssueBoardSettings } from "./config.ts";
+import { fallbackIssueBoardT, type IssueBoardTranslate } from "./i18n.ts";
 import type { IssueProviderSource } from "./registry.ts";
 import {
   resolveClaimSessionId,
@@ -46,6 +47,8 @@ export interface IssueCommandDeps {
   readonly holderName: () => string;
   readonly startSkill?: (cwd: string) => Promise<StartSkillResolution | undefined>;
   readonly inFlightStarts?: InFlightStartTracker;
+  readonly t?: IssueBoardTranslate;
+  readonly onIssueUpdated?: (detail: IssueDetail, cwd: string) => void;
 }
 
 interface CommandInput {
@@ -67,15 +70,18 @@ function optionalString(value: unknown): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
-function requireCwd(input: CommandInput): string {
+function requireCwd(input: CommandInput, t: IssueBoardTranslate): string {
   const cwd = optionalString(input.cwd);
   if (!cwd) {
-    throw new Error("缺少项目目录");
+    throw new Error(t("common.missingCwd"));
   }
   return cwd;
 }
 
-function optionalStringList(value: unknown): string[] | undefined {
+function optionalStringList(
+  value: unknown,
+  t: IssueBoardTranslate,
+): string[] | undefined {
   if (value === undefined) {
     return undefined;
   }
@@ -86,7 +92,7 @@ function optionalStringList(value: unknown): string[] | undefined {
       .filter((part) => part.length > 0);
   }
   if (!Array.isArray(value)) {
-    throw new Error("需要字符串列表");
+    throw new Error(t("command.stringListRequired"));
   }
   return value
     .filter((item): item is string | number => typeof item === "string" || typeof item === "number")
@@ -94,18 +100,23 @@ function optionalStringList(value: unknown): string[] | undefined {
     .filter((item) => item.length > 0);
 }
 
-function requireId(input: CommandInput): string {
+function requireId(input: CommandInput, t: IssueBoardTranslate): string {
   const id = optionalString(input.id);
   if (!id) {
-    throw new Error("缺少需求编号");
+    throw new Error(t("common.missingId"));
   }
   return id;
 }
 
-function parseStatus(value: unknown): IssueStatus {
+function parseStatus(value: unknown, t: IssueBoardTranslate): IssueStatus {
   const status = optionalString(value);
   if (!status || !(ISSUE_STATUSES as readonly string[]).includes(status)) {
-    throw new Error(`无效的状态：${String(value)}（可用：${ISSUE_STATUSES.join("、")}）`);
+    throw new Error(
+      t("command.invalidStatus", {
+        value: String(value),
+        statuses: ISSUE_STATUSES.join(t("common.listSeparator")),
+      }),
+    );
   }
   return status as IssueStatus;
 }
@@ -135,14 +146,15 @@ async function resolveDetail(
 async function applyPatch(
   deps: IssueCommandDeps,
   input: CommandInput,
+  t: IssueBoardTranslate,
 ): Promise<IssueDetail> {
-  const cwd = requireCwd(input);
-  const id = requireId(input);
+  const cwd = requireCwd(input, t);
+  const id = requireId(input, t);
   const providerId = optionalString(input.provider);
   const resolved = await resolveDetail(deps, { cwd }, providerId, id);
   const provider = resolved.provider;
   if (!provider.capabilities.edit || !provider.update) {
-    throw new Error("该需求来源不支持修改需求");
+    throw new Error(t("command.editUnsupported"));
   }
   const rawPatch =
     input.patch && typeof input.patch === "object" && !Array.isArray(input.patch)
@@ -162,24 +174,24 @@ async function applyPatch(
   const titleRaw = pick("title");
   if (titleRaw !== undefined) {
     if (typeof titleRaw !== "string" || !titleRaw.trim()) {
-      throw new Error("需求标题不能为空");
+      throw new Error(t("command.titleRequired"));
     }
     patch.title = titleRaw.trim();
   }
   const bodyRaw = pick("body");
   if (bodyRaw !== undefined) {
     if (typeof bodyRaw !== "string") {
-      throw new Error("需求正文必须是文本");
+      throw new Error(t("command.bodyMustBeString"));
     }
     patch.body = bodyRaw;
   }
   const statusRaw = pick("status");
   if (statusRaw !== undefined) {
-    patch.status = parseStatus(statusRaw);
+    patch.status = parseStatus(statusRaw, t);
   }
   const labelsRaw = pick("labels");
   if (labelsRaw !== undefined) {
-    patch.labels = normalizeIssueLabels(optionalStringList(labelsRaw) ?? []);
+    patch.labels = normalizeIssueLabels(optionalStringList(labelsRaw, t) ?? []);
   }
   const assigneeRaw = pick("assignee");
   if (assigneeRaw !== undefined) {
@@ -188,7 +200,7 @@ async function applyPatch(
     } else if (typeof assigneeRaw === "string") {
       patch.assignee = assigneeRaw.trim() || null;
     } else {
-      throw new Error("负责人必须是文本");
+      throw new Error(t("command.assigneeMustBeString"));
     }
   }
   const parentRaw = pick("parent");
@@ -198,7 +210,7 @@ async function applyPatch(
     } else if (typeof parentRaw === "string") {
       patch.parent = parentRaw.trim() || null;
     } else {
-      throw new Error("上级需求必须是文本");
+      throw new Error(t("command.parentMustBeString"));
     }
   }
   const blockedRaw = pick("blockedBy");
@@ -206,13 +218,14 @@ async function applyPatch(
     if (blockedRaw === null) {
       patch.blockedBy = [];
     } else {
-      patch.blockedBy = [...new Set(optionalStringList(blockedRaw) ?? [])];
+      patch.blockedBy = [...new Set(optionalStringList(blockedRaw, t) ?? [])];
     }
   }
   if (Object.keys(patch).length === 0) {
-    throw new Error("没有需要更新的内容");
+    throw new Error(t("command.noChanges"));
   }
   const detail = await provider.update(resolved.scope, resolved.detail.ref.key, patch as IssueWritePatch);
+  deps.onIssueUpdated?.(detail, resolved.scope.cwd);
   deps.app.views.invalidate(ISSUE_BOARD_PAGE_ID);
   return detail;
 }
@@ -220,15 +233,15 @@ async function applyPatch(
 const cwdSchema: JsonSchema = {
   type: "string",
   format: "local-path",
-  description: "项目目录（默认使用当前目录）",
+  description: "Project directory (defaults to the current directory)",
 };
 const providerSchema: JsonSchema = {
   type: "string",
-  description: "需求来源标识（默认自动选择）",
+  description: "Issue provider id (auto-selected by default)",
 };
 const idSchema: JsonSchema = {
   type: "string",
-  description: "需求标识，例如 local:3 或 3",
+  description: "Issue identifier, e.g. local:3 or 3",
 };
 
 const listInputSchema: JsonSchema = {
@@ -236,9 +249,9 @@ const listInputSchema: JsonSchema = {
   properties: {
     cwd: cwdSchema,
     provider: providerSchema,
-    status: { type: "string", enum: [...ISSUE_STATUSES], description: "按状态筛选" },
-    label: { type: "string", description: "按标签筛选" },
-    query: { type: "string", description: "按标题、标签或负责人搜索" },
+    status: { type: "string", enum: [...ISSUE_STATUSES], description: "Filter by status" },
+    label: { type: "string", description: "Filter by label" },
+    query: { type: "string", description: "Search by title, label, or assignee" },
   },
 };
 
@@ -247,19 +260,19 @@ const createInputSchema: JsonSchema = {
   properties: {
     cwd: cwdSchema,
     provider: providerSchema,
-    title: { type: "string", description: "需求标题" },
-    body: { type: "string", format: "multiline", description: "需求正文（Markdown）" },
+    title: { type: "string", description: "Issue title" },
+    body: { type: "string", format: "multiline", description: "Issue body (Markdown)" },
     labels: {
       type: "array",
       items: { type: "string" },
-      description: "标签列表",
+      description: "List of labels",
     },
-    status: { type: "string", enum: [...ISSUE_STATUSES], description: "初始状态" },
-    parent: { type: "string", description: "上级需求" },
+    status: { type: "string", enum: [...ISSUE_STATUSES], description: "Initial status" },
+    parent: { type: "string", description: "Parent issue" },
     blockedBy: {
       type: "array",
       items: { type: "string" },
-      description: "依赖的需求列表",
+      description: "List of blocking issues",
     },
   },
   required: ["title"],
@@ -273,7 +286,7 @@ const updateInputSchema: JsonSchema = {
     id: idSchema,
     patch: {
       type: "object",
-      description: "要修改的字段集合",
+      description: "Fields to update",
       properties: {
         title: { type: "string" },
         body: { type: "string" },
@@ -281,13 +294,13 @@ const updateInputSchema: JsonSchema = {
         labels: { type: "array", items: { type: "string" } },
       },
     },
-    title: { type: "string", description: "需求标题" },
-    body: { type: "string", format: "multiline", description: "需求正文（Markdown）" },
-    status: { type: "string", enum: [...ISSUE_STATUSES], description: "需求状态" },
-    labels: { type: "array", items: { type: "string" }, description: "标签列表" },
-    assignee: { type: "string", description: "负责人（留空清除）" },
-    parent: { type: "string", description: "上级需求（留空清除）" },
-    blockedBy: { type: "array", items: { type: "string" }, description: "依赖的需求列表" },
+    title: { type: "string", description: "Issue title" },
+    body: { type: "string", format: "multiline", description: "Issue body (Markdown)" },
+    status: { type: "string", enum: [...ISSUE_STATUSES], description: "Issue status" },
+    labels: { type: "array", items: { type: "string" }, description: "List of labels" },
+    assignee: { type: "string", description: "Assignee (leave empty to clear)" },
+    parent: { type: "string", description: "Parent issue (leave empty to clear)" },
+    blockedBy: { type: "array", items: { type: "string" }, description: "List of blocking issues" },
   },
   required: ["id"],
 };
@@ -300,82 +313,83 @@ const startInputSchema: JsonSchema = {
     ids: {
       type: "array",
       items: { type: "string" },
-      description: "要开工的需求列表",
+      description: "Issues to start",
     },
-    id: { type: "string", description: "单个需求标识" },
+    id: { type: "string", description: "Single issue identifier" },
     mode: {
       type: "string",
       enum: ["single", "batch", "smart"],
-      description: "开工方式：单个、批量或自动筛选",
+      description: "Start mode: single, batch, or smart selection",
     },
     batchMode: {
       type: "string",
       enum: ["per-issue", "team-session"],
-      description: "批量开工方式：逐条会话或合并到同一会话",
+      description: "Batch mode: one session per issue or one shared session",
     },
     label: {
       type: "string",
-      description: "自动筛选时按标签过滤",
+      description: "Filter by label in smart mode",
     },
     query: {
       type: "string",
-      description: "自动筛选时按关键字搜索",
+      description: "Search query in smart mode",
     },
     fromTriage: {
       type: "string",
-      description: "从分诊会话转为开工时传入分诊会话 ID",
+      description: "Triage session ID when converting from triage to start",
     },
     paths: {
       type: "array",
       items: { type: "string" },
-      description: "本次开工涉及的路径前缀",
+      description: "Path prefixes touched by this work",
     },
-    prompt: { type: "string", format: "multiline", description: "追加的开工说明" },
-    branch: { type: "string", description: "自定义工作副本分支名" },
+    prompt: { type: "string", format: "multiline", description: "Additional start instructions" },
+    branch: { type: "string", description: "Custom worktree branch name" },
     allowOverlap: {
       type: "string",
-      description: "仅改动共享文件时的说明",
+      description: "Reason when touching only shared files",
     },
     deliveryTarget: {
       type: "string",
-      description: "交付目标（auto / pr）",
+      description: "Delivery target (auto / pr)",
     },
     model: {
       type: "string",
       format: "model-ref",
-      description: "使用的模型，格式：来源/模型[:思考强度]",
+      description: "Model in provider/model[:thinking] format",
     },
-    thinkingLevel: { type: "string", description: "思考强度" },
-    teamMode: { type: "boolean", description: "是否启用团队协作模式" },
-    worktree: { type: "boolean", description: "是否使用独立工作副本" },
+    thinkingLevel: { type: "string", description: "Thinking level" },
+    teamMode: { type: "boolean", description: "Enable team collaboration mode" },
+    worktree: { type: "boolean", description: "Use an isolated Git worktree" },
     permissionMode: {
       type: "string",
       format: "permission-mode",
-      description: "权限模式",
+      description: "Permission mode",
     },
     promptMode: {
       type: "string",
       enum: ["minimal", "full"],
-      description: "提示词包含的上下文多少",
+      description: "Amount of context included in the prompt",
     },
-    limit: { type: "integer", description: "本次最多开工几个需求" },
-    ignoreBlocked: { type: "boolean", description: "忽略未完成的依赖" },
-    ignoreParent: { type: "boolean", description: "忽略总纲/父需求限制" },
-    requireReady: { type: "boolean", description: "需求已不是可开工状态时跳过" },
-    takeover: { type: "boolean", description: "接手已被认领的需求" },
-    forceClaim: { type: "boolean", description: "强制覆盖已有认领" },
+    limit: { type: "integer", description: "Maximum number of issues to start" },
+    ignoreBlocked: { type: "boolean", description: "Ignore unfinished dependencies" },
+    ignoreParent: { type: "boolean", description: "Ignore parent/tracking issue restriction" },
+    requireReady: { type: "boolean", description: "Skip issues that are no longer ready" },
+    takeover: { type: "boolean", description: "Take over an already claimed issue" },
+    forceClaim: { type: "boolean", description: "Force overwrite an existing claim" },
   },
 };
 
 export function createIssueCommands(
   deps: IssueCommandDeps,
 ): readonly CommandDefinition[] {
+  const t = deps.t ?? fallbackIssueBoardT;
   const providersCommand: CommandDefinition = {
     id: "issue.providers",
     domain: "issue",
     action: "providers",
     kind: "query",
-    description: "列出当前项目可用的需求来源",
+    description: "List issue providers available for the current project",
     cwdFromShell: true,
     inputSchema: {
       type: "object",
@@ -383,7 +397,7 @@ export function createIssueCommands(
     },
     async handler(rawInput) {
       const input = inputRecord(rawInput);
-      const cwd = requireCwd(input);
+      const cwd = requireCwd(input, t);
       const providers = await deps.source.providerInfos({ cwd });
       return { providers };
     },
@@ -394,16 +408,16 @@ export function createIssueCommands(
     domain: "issue",
     action: "list",
     kind: "query",
-    description: "列出项目里的需求",
+    description: "List issues in the project",
     cwdFromShell: true,
     inputSchema: listInputSchema,
     async handler(rawInput) {
       const input = inputRecord(rawInput);
-      const cwd = requireCwd(input);
+      const cwd = requireCwd(input, t);
       const providerId = optionalString(input.provider);
       const statusRaw = optionalString(input.status);
       const filter = {
-        ...(statusRaw ? { status: parseStatus(statusRaw) } : {}),
+        ...(statusRaw ? { status: parseStatus(statusRaw, t) } : {}),
         ...(optionalString(input.label) ? { label: optionalString(input.label)! } : {}),
         ...(optionalString(input.query) ? { query: optionalString(input.query)! } : {}),
       };
@@ -441,7 +455,7 @@ export function createIssueCommands(
     action: "get",
     aliases: ["show"],
     kind: "query",
-    description: "查看单个需求的正文和评论",
+    description: "Show an issue body and comments",
     cwdFromShell: true,
     positionalArgs: ["id"],
     inputSchema: {
@@ -455,8 +469,8 @@ export function createIssueCommands(
     },
     async handler(rawInput) {
       const input = inputRecord(rawInput);
-      const cwd = requireCwd(input);
-      const resolved = await resolveDetail(deps, { cwd }, optionalString(input.provider), requireId(input));
+      const cwd = requireCwd(input, t);
+      const resolved = await resolveDetail(deps, { cwd }, optionalString(input.provider), requireId(input, t));
       const target = await claimTargetForIssue(
         resolved.provider,
         resolved.scope,
@@ -490,32 +504,32 @@ export function createIssueCommands(
     id: "issue.create",
     domain: "issue",
     action: "create",
-    description: "新建一个需求",
+    description: "Create a new issue",
     cwdFromShell: true,
     positionalArgs: ["title"],
     inputSchema: createInputSchema,
     async handler(rawInput) {
       const input = inputRecord(rawInput);
-      const cwd = requireCwd(input);
+      const cwd = requireCwd(input, t);
       const scope: IssueScope = { cwd };
       const resolved = await deps.source.resolveProvider(scope, optionalString(input.provider));
       const provider = resolved.provider;
       if (!provider.capabilities.create || !provider.create) {
-        throw new Error("该需求来源不支持新建需求");
+        throw new Error(t("command.createUnsupported"));
       }
       const title = optionalString(input.title);
       if (!title) {
-        throw new Error("需求标题不能为空");
+        throw new Error(t("command.titleRequired"));
       }
       const statusRaw = optionalString(input.status);
       const detail = await provider.create(resolved.scope, {
         title,
         body: typeof input.body === "string" ? input.body : "",
-        labels: normalizeIssueLabels(optionalStringList(input.labels) ?? []),
-        ...(statusRaw ? { status: parseStatus(statusRaw) } : {}),
+        labels: normalizeIssueLabels(optionalStringList(input.labels, t) ?? []),
+        ...(statusRaw ? { status: parseStatus(statusRaw, t) } : {}),
         ...(optionalString(input.parent) ? { parent: optionalString(input.parent)! } : {}),
         ...(input.blockedBy !== undefined
-          ? { blockedBy: optionalStringList(input.blockedBy) ?? [] }
+          ? { blockedBy: optionalStringList(input.blockedBy, t) ?? [] }
           : {}),
       });
       deps.app.views.invalidate(ISSUE_BOARD_PAGE_ID);
@@ -527,12 +541,12 @@ export function createIssueCommands(
     id: "issue.update",
     domain: "issue",
     action: "update",
-    description: "修改需求标题、正文、状态、标签或依赖",
+    description: "Update an issue's title, body, status, labels, or dependencies",
     cwdFromShell: true,
     positionalArgs: ["id"],
     inputSchema: updateInputSchema,
     async handler(rawInput) {
-      return applyPatch(deps, inputRecord(rawInput));
+      return applyPatch(deps, inputRecord(rawInput), t);
     },
   };
 
@@ -540,7 +554,7 @@ export function createIssueCommands(
     id: "issue.close",
     domain: "issue",
     action: "close",
-    description: "把需求标记为已完成",
+    description: "Mark an issue as done",
     cwdFromShell: true,
     positionalArgs: ["id"],
     inputSchema: {
@@ -554,7 +568,7 @@ export function createIssueCommands(
     },
     async handler(rawInput) {
       const input = inputRecord(rawInput);
-      return applyPatch(deps, { ...input, status: "done" });
+      return applyPatch(deps, { ...input, status: "done" }, t);
     },
   };
 
@@ -562,7 +576,7 @@ export function createIssueCommands(
     id: "issue.reopen",
     domain: "issue",
     action: "reopen",
-    description: "把已完成的需求重新打开为可开工",
+    description: "Reopen a completed issue as ready",
     cwdFromShell: true,
     positionalArgs: ["id"],
     inputSchema: {
@@ -576,7 +590,7 @@ export function createIssueCommands(
     },
     async handler(rawInput) {
       const input = inputRecord(rawInput);
-      return applyPatch(deps, { ...input, status: "ready" });
+      return applyPatch(deps, { ...input, status: "ready" }, t);
     },
   };
 
@@ -584,7 +598,7 @@ export function createIssueCommands(
     id: "issue.comment",
     domain: "issue",
     action: "comment",
-    description: "在需求下追加一条评论",
+    description: "Add a comment to an issue",
     cwdFromShell: true,
     positionalArgs: ["id", "body"],
     inputSchema: {
@@ -593,23 +607,23 @@ export function createIssueCommands(
         cwd: cwdSchema,
         provider: providerSchema,
         id: idSchema,
-        body: { type: "string", format: "multiline", description: "评论内容" },
-        author: { type: "string", description: "评论显示的名字" },
+        body: { type: "string", format: "multiline", description: "Comment body" },
+        author: { type: "string", description: "Author name to display on the comment" },
       },
       required: ["id", "body"],
     },
     async handler(rawInput) {
       const input = inputRecord(rawInput);
-      const cwd = requireCwd(input);
-      const id = requireId(input);
+      const cwd = requireCwd(input, t);
+      const id = requireId(input, t);
       const body = typeof input.body === "string" ? input.body : "";
       if (!body.trim()) {
-        throw new Error("评论内容不能为空");
+        throw new Error(t("command.commentEmpty"));
       }
       const resolved = await resolveDetail(deps, { cwd }, optionalString(input.provider), id);
       const provider = resolved.provider;
       if (!provider.capabilities.comment || !provider.comment) {
-        throw new Error("该需求来源不支持评论");
+        throw new Error(t("command.commentUnsupported"));
       }
       const author = optionalString(input.author);
       await provider.comment(
@@ -627,13 +641,21 @@ export function createIssueCommands(
     domain: "issue",
     action: "start",
     automationAction: true,
-    description: "为需求创建会话并开始工作",
+    safeguardOverrides: [
+      "ignoreBlocked",
+      "ignoreParent",
+      "takeover",
+      "forceClaim",
+      "allowOverlap",
+      "fromTriage",
+    ],
+    description: "Create a session and start working on issues",
     cwdFromShell: true,
     positionalArgs: ["ids"],
     inputSchema: startInputSchema,
     async handler(rawInput): Promise<IssueStartResult> {
       const input = inputRecord(rawInput);
-      const cwd = requireCwd(input);
+      const cwd = requireCwd(input, t);
       const idsRaw = input.ids;
       const ids: string[] = [];
       if (typeof idsRaw === "string") {
@@ -700,8 +722,8 @@ export function createIssueCommands(
         ...(optionalString(input.fromTriage)
           ? { fromTriage: optionalString(input.fromTriage)! }
           : {}),
-        ...(optionalStringList(input.paths)
-          ? { paths: optionalStringList(input.paths)! }
+        ...(optionalStringList(input.paths, t)
+          ? { paths: optionalStringList(input.paths, t)! }
           : {}),
         ...(optionalString(input.allowOverlap)
           ? { allowOverlap: optionalString(input.allowOverlap)! }
@@ -733,6 +755,7 @@ export function createIssueCommands(
           holderName: deps.holderName,
           ...(deps.startSkill ? { startSkill: deps.startSkill } : {}),
           ...(deps.inFlightStarts ? { inFlightStarts: deps.inFlightStarts } : {}),
+          t,
         },
         startInput,
       );
@@ -744,7 +767,7 @@ export function createIssueCommands(
     domain: "issue",
     action: "triage",
     automationAction: true,
-    description: "为需求创建分诊会话，评估需求并补充信息（不创建 worktree）",
+    description: "Create a triage session to evaluate an issue and add notes (without creating a worktree)",
     cwdFromShell: true,
     positionalArgs: ["id"],
     inputSchema: {
@@ -753,29 +776,29 @@ export function createIssueCommands(
         cwd: cwdSchema,
         provider: providerSchema,
         id: idSchema,
-        model: { type: "string", format: "model-ref", description: "使用的模型" },
-        thinkingLevel: { type: "string", description: "思考强度" },
-        teamMode: { type: "boolean", description: "是否启用团队协作模式" },
+        model: { type: "string", format: "model-ref", description: "Model to use" },
+        thinkingLevel: { type: "string", description: "Thinking level" },
+        teamMode: { type: "boolean", description: "Enable team collaboration mode" },
         permission: {
           type: "string",
           format: "permission-mode",
           enum: ["review", "default", "auto", "turbo"],
-          description: "权限模式",
+          description: "Permission mode",
         },
         promptMode: {
           type: "string",
           enum: ["minimal", "full"],
-          description: "提示词包含的上下文多少",
+          description: "Amount of context included in the prompt",
         },
-        prompt: { type: "string", format: "multiline", description: "追加的分诊说明" },
-        marker: { type: "string", description: "分诊评论标记" },
+        prompt: { type: "string", format: "multiline", description: "Additional triage instructions" },
+        marker: { type: "string", description: "Triage comment marker" },
       },
       required: ["id"],
     },
     async handler(rawInput): Promise<IssueStartResult> {
       const input = inputRecord(rawInput);
-      const cwd = requireCwd(input);
-      const id = requireId(input);
+      const cwd = requireCwd(input, t);
+      const id = requireId(input, t);
       const modelRaw = input.model;
       const model: IssueStartInput["model"] =
         typeof modelRaw === "string"
@@ -792,6 +815,7 @@ export function createIssueCommands(
           settings: deps.settings,
           holderName: deps.holderName,
           ...(deps.inFlightStarts ? { inFlightStarts: deps.inFlightStarts } : {}),
+          t,
         },
         {
           cwd,
@@ -826,7 +850,7 @@ export function createIssueCommands(
     id: "issue.claim",
     domain: "issue",
     action: "claim",
-    description: "认领一个需求",
+    description: "Claim an issue",
     cwdFromShell: true,
     positionalArgs: ["id"],
     inputSchema: {
@@ -853,8 +877,8 @@ export function createIssueCommands(
     },
     async handler(rawInput) {
       const input = inputRecord(rawInput);
-      const cwd = requireCwd(input);
-      const resolved = await resolveDetail(deps, { cwd }, optionalString(input.provider), requireId(input));
+      const cwd = requireCwd(input, t);
+      const resolved = await resolveDetail(deps, { cwd }, optionalString(input.provider), requireId(input, t));
       const target = await claimTargetForIssue(
         resolved.provider,
         resolved.scope,
@@ -878,8 +902,8 @@ export function createIssueCommands(
             ...(input.ignoreParent === true ? { ignoreParent: true } : {}),
             ...(input.force === true ? { forceClaim: true } : {}),
             ...(input.takeover === true ? { takeover: true } : {}),
-            ...(optionalStringList(input.paths)
-              ? { paths: optionalStringList(input.paths)! }
+            ...(optionalStringList(input.paths, t)
+              ? { paths: optionalStringList(input.paths, t)! }
               : {}),
             ...(optionalString(input.allowOverlap)
               ? { allowOverlap: optionalString(input.allowOverlap)! }
@@ -887,10 +911,12 @@ export function createIssueCommands(
           },
         );
         if (checked && !checked.ok) {
-          throw new Error(checked.message ?? `需求 #${resolved.detail.ref.key} 未通过认领检查`);
+          throw new Error(
+            checked.message ?? t("error.claimCheckFailed", { key: resolved.detail.ref.key }),
+          );
         }
       }
-      const paths = optionalStringList(input.paths);
+      const paths = optionalStringList(input.paths, t);
       const result = await acquireClaimWithBridge(
         deps.claims,
         resolved.provider,
@@ -945,7 +971,7 @@ export function createIssueCommands(
     id: "issue.release",
     domain: "issue",
     action: "release",
-    description: "释放需求的认领",
+    description: "Release an issue claim",
     cwdFromShell: true,
     positionalArgs: ["id"],
     inputSchema: {
@@ -963,8 +989,8 @@ export function createIssueCommands(
     },
     async handler(rawInput) {
       const input = inputRecord(rawInput);
-      const cwd = requireCwd(input);
-      const resolved = await resolveDetail(deps, { cwd }, optionalString(input.provider), requireId(input));
+      const cwd = requireCwd(input, t);
+      const resolved = await resolveDetail(deps, { cwd }, optionalString(input.provider), requireId(input, t));
       const target = await claimTargetForIssue(
         resolved.provider,
         resolved.scope,
@@ -1014,7 +1040,7 @@ export function createIssueCommands(
     id: "issue.sync",
     domain: "issue",
     action: "sync",
-    description: "同步外部需求来源的最新状态",
+    description: "Sync the latest state from external issue providers",
     cwdFromShell: true,
     positionalArgs: ["id"],
     inputSchema: {
@@ -1024,13 +1050,13 @@ export function createIssueCommands(
         provider: providerSchema,
         id: {
           type: "string",
-          description: "可选：仅同步指定需求（例如 github:owner/repo#12）",
+          description: "Optional: sync only a specific issue (e.g. github:owner/repo#12)",
         },
       },
     },
     async handler(rawInput) {
       const input = inputRecord(rawInput);
-      const cwd = requireCwd(input);
+      const cwd = requireCwd(input, t);
       const scope: IssueScope = { cwd };
       const providerId = optionalString(input.provider);
       const id = optionalString(input.id);
@@ -1038,10 +1064,10 @@ export function createIssueCommands(
       if (id) {
         const resolved = await deps.source.resolveProvider(scope, providerId, id);
         if (!resolved.provider.capabilities.sync || !resolved.provider.sync) {
-          throw new Error(`需求来源「${resolved.provider.label}」不支持同步`);
+          throw new Error(t("command.syncUnsupported", { label: resolved.provider.label }));
         }
         if (!resolved.key) {
-          throw new Error("缺少需求编号");
+          throw new Error(t("common.missingId"));
         }
         const res = await resolved.provider.sync(resolved.scope, resolved.key);
         deps.app.views.invalidate(ISSUE_BOARD_PAGE_ID);
@@ -1055,7 +1081,7 @@ export function createIssueCommands(
       if (providerId) {
         const resolved = await deps.source.resolveProvider(scope, providerId);
         if (!resolved.provider.capabilities.sync || !resolved.provider.sync) {
-          throw new Error(`需求来源「${resolved.provider.label}」不支持同步`);
+          throw new Error(t("command.syncUnsupported", { label: resolved.provider.label }));
         }
         const res = await resolved.provider.sync(resolved.scope);
         deps.app.views.invalidate(ISSUE_BOARD_PAGE_ID);
@@ -1070,7 +1096,7 @@ export function createIssueCommands(
       if (syncable.length === 0) {
         return {
           ok: false,
-          message: "当前项目没有支持同步的需求来源",
+          message: t("command.noSyncProvider"),
           results: [],
         };
       }
@@ -1107,10 +1133,10 @@ export function createIssueCommands(
         ok: allOk,
         message:
           messages.length > 0
-            ? messages.join("；")
+            ? messages.join(t("common.semicolonSeparator"))
             : allOk
-              ? "已完成同步"
-              : "部分来源同步失败",
+              ? t("command.syncDone")
+              : t("command.syncPartialFailure"),
         ...(latestSyncedAt ? { syncedAt: latestSyncedAt } : {}),
         results,
       };

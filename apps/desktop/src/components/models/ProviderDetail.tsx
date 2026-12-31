@@ -466,7 +466,7 @@ export function ProviderDetail({
     provider.source === "runtime" && engineLabel
       ? resolveRuntimeEngineBadgeLabel(engineLabel, provider.label, t)
       : resolveProviderSourceBadge(provider, t, plugins);
-  const pluginDisplayName = resolvePluginDisplayName(provider, plugins, t);
+  const pluginDisplayName = resolvePluginDisplayName(provider, plugins);
   const statusReasonInfo = resolveProviderStatusReason(provider, t);
 
   const isSigningIn = Boolean(loginState?.busy);

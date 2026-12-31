@@ -2181,4 +2181,84 @@ describe("@mira/runtime-agy", () => {
 
     await rt.dispose();
   });
+
+  it("omits additionalDirectories and denies out-of-worktree read-only requests for untrustedOrigin sessions", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mira-agy-ut-"));
+    const worktreeDir = path.join(tmpRoot, "wt");
+    const outsideDir = path.join(tmpRoot, "outside");
+    fs.mkdirSync(worktreeDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const insideFile = path.join(worktreeDir, "a.txt");
+    const outsideFile = path.join(outsideDir, "secret.txt");
+    const symFile = path.join(worktreeDir, "link.txt");
+    const sshKeyFile = path.join(worktreeDir, ".ssh", "id_rsa");
+    fs.mkdirSync(path.dirname(sshKeyFile), { recursive: true });
+    fs.writeFileSync(insideFile, "ok", "utf8");
+    fs.writeFileSync(outsideFile, "secret", "utf8");
+    fs.writeFileSync(sshKeyFile, "private-key", "utf8");
+    fs.symlinkSync(outsideFile, symFile);
+
+    const newPayloads: Record<string, unknown>[] = [];
+    const fakeClient = new FakeAcpClient();
+    fakeClient.onRequest("session/new", async (params) => {
+      newPayloads.push(params as Record<string, unknown>);
+      return { sessionId: "agy-ut-1", models: [] };
+    });
+    const rt = createAgyRuntime({
+      command: "/fake/agy",
+      clientFactory: () => fakeClient,
+      dataDir: tmpRoot,
+    });
+    try {
+      const sess = (await rt.createSession({
+        cwd: worktreeDir,
+        allowedWriteRoots: [outsideDir],
+        metadata: { untrustedOrigin: true },
+        evaluateToolPermission: () => false,
+      })) as unknown as {
+        handlePermissionRequest: (params: unknown) => Promise<{
+          outcome: { optionId: string };
+        }>;
+      };
+      expect(newPayloads[0]?.additionalDirectories).toBeUndefined();
+
+      const opts = [
+        { optionId: "allow", kind: "allow_once" },
+        { optionId: "deny", kind: "reject_once" },
+      ];
+      const okRes = await sess.handlePermissionRequest({
+        toolCall: { toolCallId: "1", name: "read_file", kind: "read", args: { Path: insideFile } },
+        options: opts,
+      });
+      expect(okRes.outcome.optionId).toBe("allow");
+
+      for (const bad of [
+        outsideFile,
+        path.join(worktreeDir, "..", "outside", "secret.txt"),
+        symFile,
+        sshKeyFile,
+        "session://other",
+      ]) {
+        const denyRes = await sess.handlePermissionRequest({
+          toolCall: { toolCallId: bad, name: "read_file", kind: "read", args: { Path: bad } },
+          options: opts,
+        });
+        expect(denyRes.outcome.optionId, bad).toBe("deny");
+      }
+      const searchEscapeRes = await sess.handlePermissionRequest({
+        toolCall: {
+          toolCallId: "grep-escape",
+          name: "grep_search",
+          kind: "search",
+          args: { SearchPath: outsideDir, Query: "secret" },
+          locations: [{ path: insideFile }],
+        },
+        options: opts,
+      });
+      expect(searchEscapeRes.outcome.optionId).toBe("deny");
+    } finally {
+      await rt.dispose();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

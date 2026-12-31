@@ -12,11 +12,13 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@mira/issue-api": "workspace:*",
     "@mira/kernel": "workspace:*",
     "@mira/memory-api": "workspace:*",
     "@mira/privacy-api": "workspace:*",
     "@mira/model-api": "workspace:*",
     "@mira/runtime-api": "workspace:*",
+    "@mira/sandbox-api": "workspace:*",
     "@mira/storage-api": "workspace:*",
     "@mira/store-api": "workspace:*",
     "@mira/supervisor-api": "workspace:*",

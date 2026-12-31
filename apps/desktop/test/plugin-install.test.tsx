@@ -15,6 +15,16 @@ const plugin = (id: string, builtin: boolean) => ({
   enabled: true,
   essential: false,
   state: "active",
+  ...(builtin
+    ? {}
+    : {
+        origin: {
+          source: "git",
+          dir: `/plugins/.sources/x/${id}`,
+          repository: "https://github.com/acme/plugins",
+          managed: true,
+        },
+      }),
 });
 
 let list = [plugin("core-thing", true), plugin("my-plugin", false)];
@@ -164,6 +174,56 @@ describe("online plugin install", () => {
     await openDetail("core-thing");
     expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+  });
+
+  it("keeps unsaved text in other fields, saves with Enter and never shows a stored secret", async () => {
+    query.mockImplementation((async ({ name }: { name: string }) =>
+      name === "plugin.list"
+        ? list
+        : name === "plugin.settings.get"
+          ? {
+              id: "my-plugin",
+              values: { url: "old", note: "", token: { configured: true } },
+              schema: {
+                properties: {
+                  url: { type: "string" },
+                  note: { type: "string" },
+                  token: { type: "string" },
+                },
+              },
+            }
+          : []) as never);
+    await openDetail("my-plugin");
+    fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
+    const url = (await screen.findByRole("textbox", { name: "url" })) as HTMLInputElement;
+    const note = screen.getByRole("textbox", { name: "note" }) as HTMLInputElement;
+    const token = screen.getByLabelText("token") as HTMLInputElement;
+    expect(token.type).toBe("password");
+    expect(token.value).toBe("");
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+
+    fireEvent.change(note, { target: { value: "draft" } });
+    fireEvent.change(url, { target: { value: "new" } });
+    await act(async () => {
+      fireEvent.keyDown(url, { key: "Enter" });
+    });
+    expect(dispatch).toHaveBeenCalledWith({
+      name: "plugin.settings.set",
+      payload: { id: "my-plugin", key: "url", value: "new" },
+    });
+    expect(note.value).toBe("draft");
+  });
+
+  it("offers no update or remove for a plugin put into the folder by hand", async () => {
+    list = [
+      {
+        ...plugin("by-hand", false),
+        origin: { source: "local", dir: "/Users/me/.mira/plugins/by-hand", repository: "", managed: false },
+      },
+    ];
+    await openDetail("by-hand");
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(screen.getByText(/delete its folder/)).toBeTruthy();
   });
 
   it("hides actions the caller may not run", async () => {

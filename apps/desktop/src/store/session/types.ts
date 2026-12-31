@@ -1,3 +1,4 @@
+import type { LocalizedPlugin } from "../../components/plugins/plugin-types.ts";
 import type { ProviderAuthRecovery } from "../../lib/provider-auth-recovery.ts";
 import type {
   Decision,
@@ -329,6 +330,8 @@ export interface InboxDeliveryItemMeta {
   readonly modelSwitch?: import("../../lib/agent-reasons.ts").AgentModelSwitchView;
   readonly stalled?: boolean;
   readonly notice?: InboxNoticeView;
+  /** Background command behind a `job.*` item. */
+  readonly job?: { readonly command: string; readonly exitCode?: number };
 }
 
 export interface InboxDeliveryMeta {
@@ -437,10 +440,9 @@ export interface ChatMessage {
   readonly timestamp: number;
 }
 
-export interface PluginInfoRecord {
-  readonly id: string;
+export interface PluginInfoRecord extends LocalizedPlugin {
   readonly state: string;
-  readonly name?: string;
+  readonly builtin?: boolean;
 }
 
 export interface DesktopRuntimeEntry {
@@ -726,6 +728,8 @@ export interface RollbackResult {
   readonly undoToken?: string;
   /** Number of turns removed (this turn and everything after it). */
   readonly droppedTurns: number;
+  /** Queued messages that were never sent; the caller puts them back in the composer. */
+  readonly takenQueue?: readonly QueuedPromptItem[];
 }
 
 export interface EditMessageResult {
@@ -943,8 +947,10 @@ export interface SessionStoreState {
       readonly jobs?: boolean;
       /** Surface a failed abort to the caller instead of ignoring the race. */
       readonly throwOnError?: boolean;
+      /** Take queued messages out of the queue; they are the resolved value. */
+      readonly takeQueue?: boolean;
     },
-  ) => Promise<void>;
+  ) => Promise<readonly QueuedPromptItem[]>;
   selectSession: (sessionId: string) => void;
   upsertSessionSummary: (summary: SessionSummary) => void;
   prefetchSessionHistory: (sessionId: string) => void;
@@ -989,11 +995,12 @@ export interface SessionStoreState {
    * Rewinds the conversation to just before `userMessageId` (Core `session.rollback`).
    * Returns the removed prompt so the caller can refill the composer, plus an `undoToken`
    * when the runtime supports undo. Never refills the composer nor disposes the session itself.
+   * Also stops subagents and background jobs and empties the queue, unless `keepWork` is set.
    */
   rollbackToMessage: (
     sessionId: string,
     userMessageId: string,
-    options?: { readonly restoreFiles?: boolean },
+    options?: { readonly restoreFiles?: boolean; readonly keepWork?: boolean },
   ) => Promise<RollbackResult | null>;
   /** Edit a past user message in place and resend from there (Core `session.edit`). */
   editMessage: (
@@ -1019,10 +1026,11 @@ export interface SessionStoreState {
   ) => Promise<void>;
   setSessionNote: (sessionId: string, text: string) => Promise<boolean>;
   clearSessionNote: (sessionId: string) => Promise<boolean>;
+  /** Stops the active session's turn and puts queued messages back in the composer. */
   abortActive: () => Promise<void>;
   /**
-   * Esc while running: abort; if the turn has no output yet, retract it and refill the composer
-   * (with an undo toast when Core returns an undo token).
+   * Esc Esc while running: abort and put queued messages back in the composer; if the turn has no
+   * output yet, retract it into the composer too (with an undo toast when Core returns an undo token).
    */
   abortOrRetract: () => Promise<void>;
   handleUiEvent: (event: UiEvent) => void;

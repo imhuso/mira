@@ -13,6 +13,8 @@ import {
   type AutomationAction,
   type AutomationActiveWindow,
   type AutomationDailyTokenUsage,
+  type AutomationEnabledChange,
+  type AutomationEnabledChangeOrigin,
   type AutomationPolicy,
   type AutomationQuery,
   type AutomationRecord,
@@ -54,7 +56,6 @@ import {
   registerBuiltinAutomationSources,
   sourceUnavailableMessage,
 } from "./automation-command-source.ts";
-import type { ChannelService } from "./channel-service.ts";
 import { AppError } from "./errors.ts";
 import { createScopedTranslator } from "./i18n/index.ts";
 import automationEn from "./locales/en/automation.json";
@@ -83,6 +84,14 @@ import {
   type SessionSummary,
 } from "./session-service.ts";
 import type { UnattendedService } from "./unattended-service.ts";
+
+const MAX_ENABLED_CHANGES = 20;
+const MAX_ENABLED_CHANGE_REASON_LENGTH = 300;
+
+/** Enabled and not held back by the daily token budget. */
+function canAutomationRun(auto: AutomationRecord): boolean {
+  return auto.enabled && auto.state.pausedReason !== "budget";
+}
 
 export const AUTOMATION_UPDATED_TOPIC = "automation.updated";
 export const AUTOMATION_COMMAND_APPROVAL_TOPIC = "automation.commandApproval.changed";
@@ -1245,18 +1254,6 @@ export class AutomationService {
       } catch {
         // Best-effort unified notification dispatch
       }
-    } else if (options.channelId) {
-      const channels = this.kernel.services.tryGet<ChannelService>("channels");
-      if (channels) {
-        try {
-          await channels.send(options.channelId, {
-            text: `[${options.title}] ${options.message}`,
-            lane: "activity",
-          });
-        } catch {
-          // Best-effort channel notification
-        }
-      }
     }
   }
 
@@ -1569,7 +1566,7 @@ export class AutomationService {
           },
         };
         delete (updated.state as { pausedReason?: string }).pausedReason;
-        await this.persistAutomation(updated);
+        await this.persistAutomation(updated, { source: "budget" });
       }
     }
   }
@@ -2120,7 +2117,7 @@ export class AutomationService {
           },
         };
       }
-      await this.persistAutomation(updated);
+      await this.persistAutomation(updated, { source: "once" });
 
       if (isMissed && auto.policy.catchUp === "skip") {
         continue;
@@ -2144,7 +2141,44 @@ export class AutomationService {
     return Boolean(secretary && typeof secretary.isEnabled === "function" && !secretary.isEnabled());
   }
 
-  private async persistAutomation(record: AutomationRecord): Promise<void> {
+  /** Adds an audit entry when `next` switches the automation on or off. */
+  private withEnabledChange(
+    next: AutomationRecord,
+    origin: AutomationEnabledChangeOrigin,
+  ): AutomationRecord {
+    const previous = this.automations.get(next.id);
+    if (!previous) return next;
+    // Take the log from the live record: `next` may be built from an older snapshot.
+    const log = previous.state.enabledChanges;
+    const enabled = canAutomationRun(next);
+    if (previous.enabled === next.enabled && canAutomationRun(previous) === enabled) {
+      return next.state.enabledChanges === log
+        ? next
+        : { ...next, state: { ...next.state, enabledChanges: log } };
+    }
+    const change: AutomationEnabledChange = {
+      ...origin,
+      ...(origin.reason
+        ? { reason: origin.reason.slice(0, MAX_ENABLED_CHANGE_REASON_LENGTH) }
+        : {}),
+      at: this.clock.now(),
+      enabled,
+    };
+    return {
+      ...next,
+      state: {
+        ...next.state,
+        enabledChanges: [change, ...(log ?? []).slice(0, MAX_ENABLED_CHANGES - 1)],
+      },
+    };
+  }
+
+  /** `origin` labels the audit entry if this write switches the automation on or off. */
+  private async persistAutomation(
+    next: AutomationRecord,
+    origin: AutomationEnabledChangeOrigin = { source: "system" },
+  ): Promise<AutomationRecord> {
+    const record = this.withEnabledChange(next, origin);
     this.automations.set(record.id, record);
     const autoStore = this.getAutomationStore();
     if (autoStore) {
@@ -2157,6 +2191,7 @@ export class AutomationService {
     this.scheduleNextWake();
     this.kernel.events.emit(AUTOMATION_UPDATED_TOPIC, record);
     this.kernel.events.emit(LEGACY_SCHEDULE_UPDATED_TOPIC, this.toLegacySchedule(record));
+    return record;
   }
 
   private async persistRun(run: AutomationRunRecord): Promise<void> {
@@ -2656,7 +2691,11 @@ export class AutomationService {
     return record;
   }
 
-  async update(id: string, patch: UpdateAutomationPatch): Promise<AutomationRecord> {
+  async update(
+    id: string,
+    patch: UpdateAutomationPatch,
+    origin?: AutomationEnabledChangeOrigin,
+  ): Promise<AutomationRecord> {
     const existing = this.automations.get(id);
     if (!existing) {
       throw new Error(`Automation "${id}" not found`);
@@ -2755,14 +2794,13 @@ export class AutomationService {
       }
     }
 
-    await this.persistAutomation(updated);
-    return updated;
+    return this.persistAutomation(updated, origin);
   }
 
   async setEnabled(
     id: string,
     enabled: boolean,
-    pausedReason: "manual" | "autopilot" = "manual",
+    origin: AutomationEnabledChangeOrigin = { source: "system" },
   ): Promise<AutomationRecord> {
     const existing = this.automations.get(id);
     if (!existing) {
@@ -2783,14 +2821,13 @@ export class AutomationService {
         ...(nextRunAt !== undefined ? { nextRunAt } : { nextRunAt: undefined }),
         ...(enabled
           ? { consecutiveFailures: 0, pausedReason: undefined, completedAt: undefined }
-          : { pausedReason }),
+          : { pausedReason: origin.source === "autopilot" ? "autopilot" : "manual" }),
       },
     };
     if (enabled) {
       delete (updated.state as { completedAt?: number }).completedAt;
     }
-    await this.persistAutomation(updated);
-    return updated;
+    return this.persistAutomation(updated, origin);
   }
 
   async remove(id: string): Promise<boolean> {
@@ -3109,8 +3146,7 @@ export class AutomationService {
           state: { ...currentAuto.state },
         };
         delete (cleared.state as { pausedReason?: string }).pausedReason;
-        await this.persistAutomation(cleared);
-        currentAuto = cleared;
+        currentAuto = await this.persistAutomation(cleared, { source: "budget" });
       }
       if (gate.exceeded) {
         activeSet.delete(runId);
@@ -3129,8 +3165,7 @@ export class AutomationService {
               pausedReason: "budget",
             },
           };
-          await this.persistAutomation(pausedAuto);
-          currentAuto = pausedAuto;
+          currentAuto = await this.persistAutomation(pausedAuto, { source: "budget" });
         }
         const notifyKey = `${today}::${currentAuto.id}`;
         // A due one-shot does not resume tomorrow; recordSkippedRun sends its own notice.
@@ -3203,8 +3238,7 @@ export class AutomationService {
           nextRunAt: undefined,
         },
       };
-      await this.persistAutomation(disabledOnce);
-      activeAuto = disabledOnce;
+      activeAuto = await this.persistAutomation(disabledOnce, { source: "once" });
     }
     const initialRun: AutomationRunRecord = {
       id: runId,
@@ -3368,18 +3402,6 @@ export class AutomationService {
         });
       } catch {
         // Best-effort unified notification dispatch
-      }
-    } else if (channelId) {
-      const channels = this.kernel.services.tryGet<ChannelService>("channels");
-      if (channels) {
-        try {
-          await channels.send(channelId, {
-            text: `[${auto.name}] ${message}`,
-            lane: "activity",
-          });
-        } catch {
-          // Best-effort channel notification
-        }
       }
     }
   }
@@ -3742,14 +3764,6 @@ export class AutomationService {
             ? { overrideChannels: [automation.action.channel] }
             : {}),
         });
-      } else if (automation.action.channel) {
-        const channels = this.kernel.services.tryGet<ChannelService>("channels");
-        if (channels) {
-          await channels.send(automation.action.channel, {
-            text: renderedMsg,
-            lane: "activity",
-          });
-        }
       }
       return { skipped: false };
     }
@@ -4349,7 +4363,12 @@ export class AutomationService {
       if (completedAt === undefined) {
         delete (updatedAuto.state as { completedAt?: number }).completedAt;
       }
-      await this.persistAutomation(updatedAuto);
+      await this.persistAutomation(
+        updatedAuto,
+        autoPausedNow
+          ? { source: "failures", ...(error ? { reason: error } : {}) }
+          : { source: isUserOnce ? "once" : "system" },
+      );
     }
 
     this.kernel.events.emit(AUTOMATION_RUN_FINISHED_TOPIC, finalRun);

@@ -1,0 +1,4 @@
+{
+  "name": "自定义模型服务",
+  "description": "管理并热加载用户在配置中添加的 OpenAI、Anthropic、Gemini、OpenRouter、Ollama 等模型服务端点。"
+}

@@ -1,18 +1,11 @@
-import { requestComposerDraft } from "../../lib/composer-focus.ts";
 import { RpcError } from "../../lib/core-client.ts";
 import { formatUserError } from "../../lib/humanize-error.ts";
-import { readComposerDraft } from "../../lib/composer-drafts.ts";
 import { i18n } from "../../i18n/index.ts";
 import { toast } from "../toast-store.ts";
 import type { RollbackUndoResult } from "./types.ts";
 
 /** How long the undo action stays offered after a rollback / edit. */
 export const ROLLBACK_UNDO_TOAST_MS = 8000;
-
-/** Composer text of a session, captured before a rollback so undo can put it back. */
-export function readSessionComposerDraft(sessionId: string): string {
-  return readComposerDraft(`session:${sessionId}`);
-}
 
 function isUndoExpired(err: unknown): boolean {
   if (!(err instanceof RpcError)) return false;
@@ -22,15 +15,12 @@ function isUndoExpired(err: unknown): boolean {
 
 /**
  * Shows the post-rollback toast. With an undo callback it carries an "Undo" action; on success
- * the composer gets back what it held before the rollback when the rollback had overwritten it.
+ * `restoreComposer` takes the rewound prompt out of the composer again.
  */
 export function showRollbackUndoToast(input: {
   readonly message: string;
   readonly undo?: () => Promise<RollbackUndoResult>;
-  /** Composer text captured before the rollback. */
-  readonly prevDraft: string;
-  /** True when the rollback refilled the composer with the removed prompt. */
-  readonly composerRefilled: boolean;
+  readonly restoreComposer: () => void;
 }): void {
   const { undo } = input;
   if (!undo) {
@@ -43,11 +33,7 @@ export function showRollbackUndoToast(input: {
       label: i18n.t("stream.undo.action"),
       onClick: () => {
         void undo().then(
-          () => {
-            if (input.composerRefilled || input.prevDraft) {
-              requestComposerDraft(input.prevDraft);
-            }
-          },
+          () => input.restoreComposer(),
           (err: unknown) => {
             if (isUndoExpired(err)) {
               toast.error(i18n.t("stream.undo.expired"));

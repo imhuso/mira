@@ -138,6 +138,11 @@ export class ElectronBrowserHostClient {
         type: "auth",
         token: info.token,
         protocolVersion: BROWSER_HOST_PROTOCOL_VERSION,
+        capabilities: {
+          nativeView: true,
+          persistentContexts: true,
+          popupTabs: true,
+        },
       });
     });
 

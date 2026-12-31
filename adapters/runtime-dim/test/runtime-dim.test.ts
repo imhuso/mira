@@ -899,4 +899,128 @@ server.listen(sockPath, () => console.log(JSON.stringify({ unixPath: sockPath })
       await dim.dispose();
     }
   });
+
+  it("denies out-of-worktree read-only approval requests on untrustedOrigin sessions without prompting owner", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mira-dim-ut-"));
+    const wtDir = path.join(tmpRoot, "wt");
+    const outDir = path.join(tmpRoot, "out");
+    const homeDir = path.join(tmpRoot, "home");
+    const sockPath = path.join(tmpRoot, "dim.sock");
+    const fakeServer = path.join(tmpRoot, "fake-dim.mjs");
+    fs.mkdirSync(wtDir, { recursive: true });
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.mkdirSync(homeDir, { recursive: true });
+    const insideFile = path.join(wtDir, "ok.ts");
+    const outsideFile = path.join(outDir, "secret.ts");
+    const symFile = path.join(wtDir, "escape.ts");
+    const sshKeyFile = path.join(wtDir, ".ssh", "id_rsa");
+    fs.mkdirSync(path.dirname(sshKeyFile), { recursive: true });
+    fs.writeFileSync(insideFile, "export const ok = 1;\n", "utf8");
+    fs.writeFileSync(outsideFile, "export const secret = 1;\n", "utf8");
+    fs.writeFileSync(sshKeyFile, "private-key\n", "utf8");
+    fs.symlinkSync(outsideFile, symFile);
+    const logPath = path.join(tmpRoot, "responses.json");
+    fs.writeFileSync(
+      fakeServer,
+      `
+import fs from "node:fs";
+import net from "node:net";
+if (process.argv.includes("--version")) {
+  console.log("dimcode 0.1.0-alpha.31");
+  process.exit(0);
+}
+const sockPath = process.argv[process.argv.indexOf("--unix") + 1];
+const logPath = ${JSON.stringify(logPath)};
+const decisions = [];
+const server = net.createServer((socket) => {
+  let buf = "";
+  const send = (obj) => socket.write(JSON.stringify(obj) + "\\n");
+  socket.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    let nl;
+    while ((nl = buf.indexOf("\\n")) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      const { id, method, params = {} } = JSON.parse(line);
+      if (method === "hello") {
+        send({ jsonrpc: "2.0", id, result: { protocolVersion: 4, serverVersion: "0.1.0-alpha.31", features: ["session.create","session.submit","session.stop","session.history","session.model.update","session.permission.get","session.permission.update"] } });
+      } else if (method === "session.create") {
+        send({ jsonrpc: "2.0", id, result: { sessionId: "s-ut", sequence: 1, model: { providerId: "demo", modelId: "m1" } } });
+      } else if (method === "session.attach") {
+        send({ jsonrpc: "2.0", id, result: { sessionId: params.sessionId, cwd: ${JSON.stringify(wtDir)}, sequence: 1, defaultBranch: { branchId: "main", sequence: 1 } } });
+      } else if (method === "session.history") {
+        send({ jsonrpc: "2.0", id, result: { events: [], through: 1, nextAfter: 1, done: true } });
+      } else if (method === "session.submit") {
+        send({ jsonrpc: "2.0", id, result: { event: { id: "e1", sequence: 2, type: "input", name: "message" } } });
+        send({ jsonrpc: "2.0", method: "approval.request", params: { sessionId: "s-ut", branchId: "main", requestId: "req-ok", toolName: "read_file", input: { path: ${JSON.stringify(insideFile)} } } });
+        send({ jsonrpc: "2.0", method: "approval.request", params: { sessionId: "s-ut", branchId: "main", requestId: "req-abs", toolName: "read_file", input: { path: ${JSON.stringify(outsideFile)} } } });
+        send({ jsonrpc: "2.0", method: "approval.request", params: { sessionId: "s-ut", branchId: "main", requestId: "req-dot", toolName: "read_file", input: { path: "../out/secret.ts" } } });
+        send({ jsonrpc: "2.0", method: "approval.request", params: { sessionId: "s-ut", branchId: "main", requestId: "req-sym", toolName: "read_file", input: { path: ${JSON.stringify(symFile)} } } });
+        send({ jsonrpc: "2.0", method: "approval.request", params: { sessionId: "s-ut", branchId: "main", requestId: "req-url", toolName: "read_file", input: { path: "session://other" } } });
+        send({ jsonrpc: "2.0", method: "approval.request", params: { sessionId: "s-ut", branchId: "main", requestId: "req-nopath", toolName: "grep", input: { pattern: "secret" } } });
+        send({ jsonrpc: "2.0", method: "approval.request", params: { sessionId: "s-ut", branchId: "main", requestId: "req-search", toolName: "grep_search", input: { searchPath: ${JSON.stringify(outDir)}, pattern: "secret" } } });
+        send({ jsonrpc: "2.0", method: "approval.request", params: { sessionId: "s-ut", branchId: "main", requestId: "req-ssh", toolName: "read_file", input: { path: ${JSON.stringify(sshKeyFile)} } } });
+        setTimeout(() => {
+          send({ jsonrpc: "2.0", method: "session.event", params: { sessionId: "s-ut", branchId: "main", event: { sequence: 3, type: "turn", name: "end", data: { status: "completed" } } } });
+        }, 60);
+      } else if (method === "approval.respond") {
+        decisions.push({ requestId: params.requestId, decision: params.decision });
+        fs.writeFileSync(logPath, JSON.stringify(decisions));
+        send({ jsonrpc: "2.0", id, result: {} });
+      } else if (method === "session.detach" || method === "session.stop" || method === "daemon.shutdown") {
+        send({ jsonrpc: "2.0", id, result: {} });
+        if (method === "daemon.shutdown") server.close(() => process.exit(0));
+      }
+    }
+  });
+});
+server.listen(sockPath, () => console.log(JSON.stringify({ unixPath: sockPath })));
+`,
+    );
+    const dim = createDimRuntime({
+      command: process.execPath,
+      commandArgs: [fakeServer],
+      homeDir,
+      socketPath: sockPath,
+    });
+    dim.registerModelProvider({
+      id: "demo",
+      label: "Demo",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      apiKey: async () => "sk-demo",
+      models: [{ id: "m1", name: "M1", provider: "demo" }],
+    });
+    const approvalPrompts: string[] = [];
+    try {
+      const session = await dim.createSession({
+        cwd: wtDir,
+        model: { provider: "demo", id: "m1" },
+        metadata: { untrustedOrigin: true },
+        evaluateToolPermission: () => false,
+      });
+      for await (const ev of session.prompt({ text: "read files" })) {
+        if (ev.type === "approval.request") approvalPrompts.push(ev.id);
+      }
+      expect(approvalPrompts).toEqual([]);
+      const decisions = JSON.parse(fs.readFileSync(logPath, "utf8")) as Array<{
+        requestId: string;
+        decision: string;
+      }>;
+      expect(decisions).toEqual([
+        { requestId: "req-ok", decision: "allow" },
+        { requestId: "req-abs", decision: "deny" },
+        { requestId: "req-dot", decision: "deny" },
+        { requestId: "req-sym", decision: "deny" },
+        { requestId: "req-url", decision: "deny" },
+        { requestId: "req-nopath", decision: "deny" },
+        { requestId: "req-search", decision: "deny" },
+        { requestId: "req-ssh", decision: "deny" },
+      ]);
+    } finally {
+      await dim.dispose();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

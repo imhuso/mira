@@ -7,7 +7,12 @@ import {
   type UpdateErrorCode,
 } from "@mira/ui-api";
 import { UPDATE_MANIFEST_ASSET } from "./update-asset.ts";
-import { parseUpdateManifest, type UpdateManifest } from "./update-manifest.ts";
+import {
+  parseUpdateManifest,
+  resolveManifestPackage,
+  type UpdateManifest,
+  type UpdatePlatform,
+} from "./update-manifest.ts";
 
 /**
  * Releases are read from github.com, not the GitHub API: the API allows 60 anonymous requests an
@@ -106,16 +111,18 @@ async function downloadManifest(version: string, request: ReleaseRequest): Promi
   return manifest;
 }
 
-/** Highest release on the channel whose build is attached; undefined while none is. */
+/** Highest release on the channel whose build covers `targetPlatform`; undefined while none does. */
 export async function findRelease(
   channel: UpdateChannel,
   request: ReleaseRequest,
+  targetPlatform: UpdatePlatform = "macos-arm64",
 ): Promise<UpdateManifest | undefined> {
   const versions = await listVersions(channel, request);
   if (versions.length === 0) throw new UpdateError("no-release", "No published release was found");
   for (const version of versions) {
     try {
-      return await downloadManifest(version, request);
+      const manifest = await downloadManifest(version, request);
+      if (resolveManifestPackage(manifest, targetPlatform)) return manifest;
     } catch (err) {
       // No manifest: the release is still being built, or was withdrawn and only its tag is left.
       if (!(err instanceof UpdateError && err.code === "no-release")) throw err;

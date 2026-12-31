@@ -14,10 +14,38 @@ export interface BrowserHostSocketLike {
   close(code?: number, reason?: string): void;
 }
 
+export interface BrowserHostCapabilities {
+  readonly nativeView: boolean;
+  readonly persistentContexts: boolean;
+  readonly popupTabs: boolean;
+}
+
+export const DEFAULT_LEGACY_BROWSER_HOST_CAPABILITIES: BrowserHostCapabilities = {
+  nativeView: true,
+  persistentContexts: false,
+  popupTabs: false,
+};
+
+function parseBrowserHostCapabilities(raw: unknown): BrowserHostCapabilities {
+  if (raw === undefined || raw === null) {
+    return DEFAULT_LEGACY_BROWSER_HOST_CAPABILITIES;
+  }
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return { nativeView: false, persistentContexts: false, popupTabs: false };
+  }
+  const rec = raw as Record<string, unknown>;
+  return {
+    nativeView: rec.nativeView === true,
+    persistentContexts: rec.persistentContexts === true,
+    popupTabs: rec.popupTabs === true,
+  };
+}
+
 export interface BrowserHostStatus {
   readonly connected: boolean;
   readonly protocolVersion?: number;
   readonly connectedAt?: number;
+  readonly capabilities?: BrowserHostCapabilities;
 }
 
 interface PendingCommand {
@@ -55,7 +83,10 @@ export function verifyBrowserHostToken(provided: unknown, expected: string): boo
 export class CdpBrowserHostConnection implements CdpConnection {
   readonly kind = "browser-host" as const;
   readonly managedExternally = true;
-  readonly supportsNativeView = true;
+  readonly capabilities: BrowserHostCapabilities;
+  readonly supportsNativeView: boolean;
+  readonly supportsPersistentContexts: boolean;
+  readonly supportsPopupTabs: boolean;
   private socket: BrowserHostSocketLike | null;
   private nextId = 1;
   private closed = false;
@@ -64,9 +95,19 @@ export class CdpBrowserHostConnection implements CdpConnection {
   private readonly eventListeners = new Set<(ev: CdpEventMessage) => void>();
   private readonly closeListeners = new Set<() => void>();
 
-  constructor(socket: BrowserHostSocketLike, options?: { readonly defaultTimeoutMs?: number }) {
+  constructor(
+    socket: BrowserHostSocketLike,
+    options?: {
+      readonly defaultTimeoutMs?: number;
+      readonly capabilities?: BrowserHostCapabilities;
+    },
+  ) {
     this.socket = socket;
     this.defaultTimeoutMs = options?.defaultTimeoutMs ?? DEFAULT_BROWSER_HOST_CDP_TIMEOUT_MS;
+    this.capabilities = options?.capabilities ?? DEFAULT_LEGACY_BROWSER_HOST_CAPABILITIES;
+    this.supportsNativeView = this.capabilities.nativeView;
+    this.supportsPersistentContexts = this.capabilities.persistentContexts;
+    this.supportsPopupTabs = this.capabilities.popupTabs;
   }
 
   isConnected(): boolean {
@@ -268,6 +309,7 @@ export class BrowserHostRegistry {
       connected: true,
       ...(this.protocolVersion !== undefined ? { protocolVersion: this.protocolVersion } : {}),
       ...(this.connectedAt !== undefined ? { connectedAt: this.connectedAt } : {}),
+      capabilities: conn.capabilities,
     };
   }
 
@@ -368,9 +410,11 @@ export class BrowserHostRegistry {
         }
 
         settled = true;
+        const capabilities = parseBrowserHostCapabilities(parsed.capabilities);
         const previous = this.active;
         const nextConn = new CdpBrowserHostConnection(socket, {
           defaultTimeoutMs: this.defaultCommandTimeoutMs,
+          capabilities,
         });
         conn = nextConn;
         this.active = nextConn;

@@ -541,8 +541,9 @@
     "privacyUnsupported": "No masking",
     "privacyUnsupportedTitle": "This model does not support masking",
     "privacyUnsupportedHint": "An external program connects it to its provider directly. Messages and the files it reads are sent as they are.",
-    "rewindHint": {
-      "armed": "Press Esc again to choose a rewind point",
+    "escHint": {
+      "interrupt": "Press Esc again to stop",
+      "rewind": "Press Esc again to choose a rewind point",
       "unsupported": "This runtime doesn't support rewinding"
     },
     "teamSuggestion": {
@@ -699,6 +700,7 @@
     "tooLarge": "This image is too large to upload",
     "imageFallbackName": "Image",
     "previewAria": "Preview image {{name}}",
+    "viewAllAria": "View all {{count}} images",
     "removeAria": "Remove image {{name}}",
     "loadFailed": "Could not load image",
     "missingFile": "Original image file was moved or deleted",
@@ -1215,6 +1217,7 @@
       "desc_other": "This will revert this and the next turns ({{count}} in total) and put the original message back in the input box so you can edit and resend.",
       "restoreFiles_one": "Also restore {{count}} changed file",
       "restoreFiles_other": "Also restore {{count}} changed files",
+      "stopsWork": "The reply in progress, agents and background jobs will stop, and undoing does not restart them. Queued messages go back to the input box.",
       "restoreFilesHint": "When off, only conversation history is reverted and workspace files stay untouched.",
       "confirm": "Revert",
       "cancel": "Cancel"
@@ -1248,6 +1251,8 @@
       "memberCount_one": "{{count}} member",
       "memberCount_other": "{{count}} members",
       "statusNotice": "Notice",
+      "statusAccepted": "Accepted",
+      "statusRejected": "Rejected",
       "summaryCompleted": "done",
       "summaryNotice_one": "notice",
       "summaryNotice_other": "notices",
@@ -1405,7 +1410,70 @@
       },
       "openSubagentTooltip": "Open subagent session: {{name}}",
       "openAgentHubTooltip": "View in Agent Hub: {{name}}",
+      "job": {
+        "unnamed": "Background command",
+        "finished": "The command finished",
+        "failed": "The command failed",
+        "failedWithCode": "The command failed (exit code {{code}})",
+        "killed": "The command was terminated",
+        "matched": "The command printed the text being waited for",
+        "noOutput": "No output",
+        "showCommand": "Command"
+      },
+      "messages": {
+        "approvalRequest": "Requests approval for: {{action}}",
+        "forPeer": "(Originally for {{name}})",
+        "fixForPeer": "(Requested fixes, originally for {{name}})"
+      },
       "notices": {
+        "browserReady": "Browser step done, ready to continue",
+        "browserClosed": "Browser tab closed, step not completed",
+        "browserTakenOver": "You took over the browser",
+        "browserHandedBack": "Browser handed back, ready to continue",
+        "issueUpdated": "Issue {{issue}} was updated",
+        "issueContentChanged": "Title or description edited",
+        "contractUpdated": "Contract {{id}} updated to v{{version}}",
+        "decisionResolved": "You answered a pending question",
+        "decisionChanged": "You changed an earlier decision",
+        "decisionWithdrawn": "You withdrew an earlier decision",
+        "proposalAccepted": "You accepted a proposal",
+        "proposalRejected": "You rejected a proposal",
+        "worktreeKeptChanged": "Isolated worktree kept: branch renamed or new work added",
+        "worktreeKeptInUse": "Isolated worktree kept: other teammates still use it",
+        "worktreeRemoved": "Isolated worktree removed, unsaved changes backed up",
+        "autopilot": {
+          "ask_pending": "A question is waiting for an answer",
+          "approval_pending": "An action is waiting for approval",
+          "batch_approval_pending": "A new batch is waiting for approval",
+          "session_stalled": "A session has made no progress for a while",
+          "session_interrupted": "A session was interrupted",
+          "session_failed": "A session failed",
+          "session_blocked": "A session is blocked",
+          "issue_on_hold": "An issue is on hold",
+          "pr_open": "A pull request is open and needs attention",
+          "item_pr_merged": "A pull request was merged",
+          "batch_completed": "The batch is complete",
+          "autopilot_standby": "Autopilot is on standby",
+          "autopilot_stopped": "Autopilot stopped",
+          "other": "Autopilot update"
+        },
+        "labels": {
+          "issueId": "Issue",
+          "reason": "Reason",
+          "question": "Question",
+          "previousChoice": "Previous decision",
+          "choice": "Decision",
+          "note": "Note",
+          "change": "Change",
+          "commentAuthors": "New comments by",
+          "previousVersion": "Previous version",
+          "proposal": "Proposal",
+          "summary": "Summary",
+          "result": "Result",
+          "users": "In use by",
+          "path": "Folder",
+          "patchPath": "Backup file"
+        },
         "agentsResumed": "Resumed {{count}} subagent(s) after restart",
         "agentsInterrupted": "Restart interrupted {{count}} subagent(s)",
         "agentsWaitingOnLead": "{{count}} teammate(s) waiting for your reply",
@@ -1660,9 +1728,24 @@
       },
       "refresh": "Refresh",
       "tokensUnit": "tokens",
-      "costLabel": "Cost",
-      "unpricedBadge": "Partial price",
-      "noPriceBadge": "No price",
+      "noPrice": "No price",
+      "figures": {
+        "totalTokens": "Total tokens",
+        "cacheRead": "Cache read",
+        "hitRate": "{{percent}}% hit rate",
+        "cost": "Known cost",
+        "alsoUnpriced": "Plus {{note}}",
+        "calls": "Calls",
+        "background": "{{count}} in background"
+      },
+      "ranking": {
+        "label": "Ranking",
+        "models": "Models",
+        "projects": "Projects",
+        "sessions": "Threads",
+        "threadCount_one": "{{count}} thread",
+        "threadCount_other": "{{count}} threads"
+      },
       "unpricedTokens": "{{count}} tokens without price",
       "unpricedEvents": "{{count}} events without price",
       "empty": "No usage recorded in this period.",
@@ -1679,23 +1762,15 @@
         "output": "Output {{count}}",
         "cacheRead": "Cache read {{count}}",
         "cacheWrite": "Cache write {{count}}",
-        "reasoning": "Reasoning {{count}}",
-        "background": "Background {{count}}"
+        "reasoning": "Output includes {{count}} reasoning"
       },
       "daily": {
         "title": "By day",
         "noActivity": "No usage",
-        "unpricedLegend": "Includes usage without a known price"
+        "peak": "Peak {{count}}"
       },
       "projects": {
-        "title": "Top projects",
         "none": "No project"
-      },
-      "models": {
-        "title": "Top models"
-      },
-      "sessions": {
-        "title": "Top threads"
       }
     },
     "storage": {
@@ -2018,20 +2093,31 @@
       }
     },
     "browser": {
-      "profilesTitle": "Browser Profiles (Multi-Identity Fixtures)",
-      "profilesDesc": "Persist isolated sign-in cookies and site storage per test persona (such as admin or buyer), with reproducible snapshots and parallel forked runs.",
+      "profilesTitle": "Browser profiles",
+      "defaultProfileHint": "Created automatically for this project; the agent uses it unless told otherwise.",
+      "loginOpening": "Opening…",
+      "snapshotCookies": "Cookies saved: {{count}}",
+      "profilesDesc": "Each profile keeps its own sign-ins, so you can use different accounts, such as an admin and a customer.",
       "profileNamePlaceholder": "Profile name (e.g. admin, buyer)",
       "profileScopeAria": "Profile visibility scope",
       "scopeProject": "Current Project",
       "scopeGlobal": "Global",
       "createProfileBtn": "New Profile",
-      "noProfilesHint": "No named profiles created yet. Browser runs default to a clean ephemeral context, or create a named profile here to persist sign-in state.",
+      "noProfilesHint": "No profiles yet. Create one to stay signed in between tasks.",
       "declaredMissingBadge": "Declared in project · Not created",
       "leasedByUser": "In use by user",
-      "leasedByAgent": "Leased by test",
+      "leasedByAgent": "In use by agent",
       "createAndLoginBtn": "Create & Sign In",
       "loginBtn": "Sign In",
-      "saveSnapshotTip": "Save clean storageState snapshot",
+      "signInAgainBtn": "Sign in again",
+      "signInRequired": "The previous sign-in could not be brought over. Sign in again to keep using this profile.",
+      "hostLabel": "Browser",
+      "hostAuto": "Automatic (recommended)",
+      "hostExternal": "External",
+      "hostHelp": "Automatic uses the embedded browser in Mira. Choose External if a site does not work or refuses sign-in there. The two keep separate sign-ins, so after switching you may need to sign in again.",
+      "hostInUse": "In use. Close its tabs to change.",
+      "hostLocalOnly": "Can only be changed on the computer running Mira.",
+      "saveSnapshotTip": "Save a copy of the current sign-ins",
       "viewSnapshotsTip": "View & restore snapshots",
       "clearProfileTip": "Clear cookies and site data",
       "noSnapshots": "No saved snapshots yet",
@@ -2043,8 +2129,8 @@
       "snapshotRestoredToast": "Restored profile to selected snapshot",
       "deleteProfileConfirmTitle": "Delete browser profile",
       "deleteProfileConfirmDesc": "Permanently delete profile \"{{name}}\" along with its cookies and saved snapshots? This cannot be undone.",
-      "rulesTitle": "Outbound Access Rules",
-      "rulesDesc": "Control which domains or local ports (e.g. localhost:5173 vs localhost:8080) browser tasks may reach. Local dev servers started by the active session are trusted automatically.",
+      "rulesTitle": "Site access rules",
+      "rulesDesc": "Choose which sites and local ports the agent may open. Servers started by the current session are always allowed.",
       "rulePolicyAria": "Access policy",
       "policyAllow": "Allow",
       "policyAsk": "Ask",
@@ -2053,16 +2139,16 @@
       "policy_ask": "Ask",
       "policy_deny": "Deny",
       "addRuleBtn": "Add Rule",
-      "engineTitle": "Browser Engine & External Connection",
-      "engineDesc": "Prefers a pinned testing browser build for deterministic behavior, falling back to an installed local Chromium browser.",
+      "engineTitle": "External browser",
+      "engineDesc": "Used when a profile is set to External, or when the desktop app is not connected. Uses the browser Mira downloads, or one already installed on this computer.",
       "engineReady": "Local browser engine detected",
       "engineMissing": "No browser detected; install the managed testing browser or Google Chrome",
-      "installCftBtn": "Install Managed Browser ({{version}})",
-      "engineInstalledToast": "Managed testing browser installed",
-      "externalCdpLabel": "Allow external debug browser attachment (High Risk)",
-      "externalCdpHint": "Off by default. Attaching to an external debug endpoint bypasses Mira's outbound proxy and loopback isolation.",
-      "externalCdpRiskTitle": "Enable external debug browser attachment?",
-      "externalCdpRiskDesc": "Traffic inside an externally attached browser is not protected by Mira's outbound proxy or private-network guardrails, and may expose personal sessions in that browser. Enable only temporarily for controlled local debugging.",
+      "installCftBtn": "Download browser ({{version}})",
+      "engineInstalledToast": "Browser downloaded",
+      "externalCdpLabel": "Allow connecting to another browser (high risk)",
+      "externalCdpHint": "Off by default. Site access rules do not apply inside a browser you connect this way.",
+      "externalCdpRiskTitle": "Allow connecting to another browser?",
+      "externalCdpRiskDesc": "Mira cannot limit which sites or local network addresses that browser opens, and the agent may see accounts you are signed in to there. Turn this on only for short, local debugging.",
       "externalCdpConfirmBtn": "I Understand, Enable",
       "clearProfileConfirmTitle": "Clear sign-in data",
       "clearProfileConfirmDesc": "Clears cookies, site data and sign-ins for profile \"{{name}}\". You will need to sign in again. Saved snapshots are kept.",
@@ -2129,14 +2215,15 @@
       "revokedToast": "Revoked device \"{{name}}\"",
       "imSection": "Messaging Remote Control",
       "imApprovalLabel": "Allow single-use low-risk approvals in chat",
-      "imApprovalHint": "Permits single-use approval of routine edits, tests, and dependency installs from bound private chats; high-risk actions such as git push, deletions, secret access, and external tools always require opening the Mira app.",
+      "imApprovalHint": "Permits single-use approval of routine edits, tests, and dependency installs from the bound private chat or group, where only the person who bound it can approve; high-risk actions such as git push, deletions, secret access, and external tools always require opening the Mira app.",
       "imBoundBadge": "Bound",
       "imUnboundBadge": "Unbound",
       "imBotNotConfiguredBadge": "Not configured",
       "imReauthRequired": "Re-scan required",
       "imReauthHint": "Login session expired. Scan the QR code again to reconnect.",
       "imPushSleeping": "Send a message to wake push",
-      "imBoundPeer": "Chat: {{peer}}",
+      "imBoundPeer": "Private chat: {{peer}}",
+      "imBoundGroupPeer": "Group chat: {{peer}}",
       "imTargetSecretary": "Target: Secretary",
       "imTargetSession": "Target: {{title}}",
       "imQrUnboundHint": "Scan to bind your private chat, then get notifications and handle pending items there.",
@@ -2153,7 +2240,15 @@
       "imTopicsUnavailableToast": "This chat has no topics; messages go to one conversation",
       "imScanBind": "Scan QR",
       "imRescanBind": "Re-scan QR",
-      "imBindPrivateChat": "Bind chat",
+      "imBindPrivateChat": "Bind private chat",
+      "imBindGroupChat": "Bind group chat",
+      "imBind": "Bind",
+      "imBindTargetLabel": "Bind to",
+      "imCodeUnboundAnyHint": "Bind a private or group chat to get notifications and handle pending items there.",
+      "imSendGroupCommandHint": "Add the bot to your group, then send this one-time command there as yourself (not as an anonymous admin):",
+      "imUnbindGroupConfirmTitle": "Unbind group chat?",
+      "imBoundGroupToast": "Bound group chat for \"{{name}}\"",
+      "imUnboundGroupToast": "Unbound group chat for \"{{name}}\"",
       "imRefreshBind": "Regenerate",
       "imUnbind": "Unbind",
       "imUnbindConfirmTitle": "Unbind private chat?",
@@ -2185,6 +2280,7 @@
       "recording": "Press keys…",
       "resetOne": "Reset to default",
       "resetAll": "Reset all",
+      "unbound": "Not set",
       "groups": {
         "workspace": "Sessions & Models",
         "navigation": "Panels & Navigation",
@@ -2226,6 +2322,10 @@
         "recentSession": {
           "label": "Switch to recent thread",
           "desc": "Press once for the previous thread; hold the modifier and press again to pick from recent ones"
+        },
+        "quoteSelection": {
+          "label": "Quote selected text",
+          "desc": "Quote the text selected in a message into the composer"
         },
         "historySearch": {
           "label": "Search prompt history",
@@ -2954,7 +3054,10 @@
       "themeDark": "Dark",
       "themeLight": "Light",
       "colorThemeLabel": "Color Theme",
-      "colorThemeHint": "Choose a built-in palette, finely calibrated for both light and dark modes.",
+      "colorThemeUnavailable": "Skin unavailable",
+      "colorThemeHint": "Choose a built-in palette, or a skin provided by a plugin.",
+      "makeSkin": "Make a skin",
+      "skinGuideUrl": "https://github.com/imhuso/mira/blob/main/docs/skins.md",
       "themes": {
         "graphite": {
           "label": "Graphite",
@@ -3190,7 +3293,7 @@
       "updateUpToDate": "You have the latest version on this channel.",
       "updateAvailable": "v{{version}} is available.",
       "updateOlderAvailable": "You are ahead of this channel: its latest version is v{{version}}. Wait for a newer one, or install it now.",
-      "updateUnsupported": "Available only in the installed Mira app on a Mac with Apple silicon.",
+      "updateUnsupported": "Available only in the installed Mira app on an Apple silicon Mac or Windows x64.",
       "updateChannelLabel": "Update channel",
       "updateChannelHint": "Beta versions arrive earlier and may be less reliable.",
       "updateChannelStable": "Stable",
@@ -3200,7 +3303,7 @@
       "updateDowngradeTitle": "Install the older v{{version}}?",
       "updateDowngradeDescription": "You are running v{{current}}. Data or settings created by the newer version may not work in v{{version}}. Mira checks that the older version can start before switching.",
       "updateErrors": {
-        "unsupported": "Available only in the installed Mira app on a Mac with Apple silicon.",
+        "unsupported": "Available only in the installed Mira app on an Apple silicon Mac or Windows x64.",
         "busy": "An update is already in progress.",
         "restart-required": "Reopen Mira to finish the installed update first.",
         "network": "Could not reach GitHub. Check your connection and try again.",
@@ -3399,10 +3502,10 @@
       "advancedToggle": "Advanced: engine capabilities & custom system prompt"
     },
     "plugins": {
-      "description": "Browse and manage built-in and external plugins. Click any card to view its README documentation and settings.",
+      "description": "Turn plugins on or off, and select one to see its guide and settings.",
       "empty": "No plugins registered yet",
       "noMatch": "No matching plugins",
-      "searchPlaceholder": "Search plugin name, ID, or capability…",
+      "searchPlaceholder": "Search by name, ID or path…",
       "install": {
         "title": "Install plugin",
         "trust": "Plugins run with the same access as Mira. Only install plugins from sources you trust.",
@@ -3416,15 +3519,34 @@
         "installName": "Install {{name}}",
         "installedName": "{{name}} is installed",
         "done": "Installed {{id}}",
-        "startFailed": "{{id}} was installed but could not start. Open it to see details."
+        "startFailed": "{{id}} was installed but could not start. Open it to see details.",
+        "chooseFolder": "Choose a local folder"
       },
       "official": {
-        "telegram": { "name": "Telegram", "description": "Notifications and remote control through a Telegram bot" },
-        "weixin": { "name": "WeChat", "description": "Remote control from a personal WeChat chat" },
-        "secretary": { "name": "Secretary", "description": "A cross-project secretary role" },
-        "models-magpie": { "name": "Magpie", "description": "Models from a local Magpie gateway" },
-        "models-ccswitch": { "name": "CC Switch", "description": "Model services configured in CC Switch" },
-        "memory-hindsight": { "name": "Hindsight", "description": "Long-term memory in a Hindsight service" }
+        "telegram": {
+          "name": "Telegram",
+          "description": "Notifications and remote control through a Telegram bot"
+        },
+        "weixin": {
+          "name": "WeChat",
+          "description": "Remote control from a personal WeChat chat"
+        },
+        "secretary": {
+          "name": "Secretary",
+          "description": "A cross-project secretary role"
+        },
+        "models-magpie": {
+          "name": "Magpie",
+          "description": "Models from a local Magpie gateway"
+        },
+        "models-ccswitch": {
+          "name": "CC Switch",
+          "description": "Model services configured in CC Switch"
+        },
+        "memory-hindsight": {
+          "name": "Hindsight",
+          "description": "Long-term memory in a Hindsight service"
+        }
       },
       "manage": {
         "update": "Update",
@@ -3432,8 +3554,13 @@
         "removeTitle": "Remove {{name}}?",
         "removeDescription": "The plugin is uninstalled. Its settings and stored keys are kept.",
         "removeConfirm": "Remove plugin",
-        "updated": "Updated {{id}}",
-        "removed": "Removed {{id}}"
+        "updated": "Updated {{name}}",
+        "removed": "Removed {{name}}",
+        "reload": "Reload",
+        "reloaded": "Reloaded {{name}}",
+        "reloadHint": "After you change the code, reload to use the new version.",
+        "unmanagedHint": "This plugin was put into the plugins folder by hand. To remove it, delete its folder.",
+        "removeLocalDescription": "Mira stops using the plugin. Its folder, settings and stored keys are kept."
       },
       "builtinBadge": "Built-in",
       "recommendedBadge": "Recommended",
@@ -3451,7 +3578,6 @@
       "openInWorkspace": "Open in workspace",
       "backToList": "All plugins",
       "noReadme": "No README documentation provided for this plugin.",
-      "noSettings": "This plugin has no configurable settings.",
       "slotCrashed": "{{title}}: stopped working",
       "save": "Save",
       "githubAppPanel": {
@@ -3536,7 +3662,10 @@
         "all": "All",
         "enabled": "Enabled",
         "builtin": "Built-in",
-        "external": "External"
+        "external": "Downloaded",
+        "ariaLabel": "Filter plugins by status or source",
+        "failed": "Failed",
+        "local": "Private"
       },
       "categories": {
         "all": "All categories",
@@ -3548,161 +3677,36 @@
         "workflow": "Workflows & integrations"
       },
       "tabs": {
-        "readme": "README",
+        "readme": "Guide",
         "console": "Console",
         "settings": "Settings",
-        "manifest": "Manifest"
+        "manifest": "Details"
       },
       "manifest": {
         "id": "Plugin ID",
         "source": "Source",
-        "sourceBuiltin": "Built-in plugin (bundled with Mira)",
-        "sourceExternal": "External plugin",
+        "sourceBuiltin": "Built into Mira",
+        "sourceExternal": "Downloaded from a repository",
         "api": "Host API range",
         "extensionPoints": "Extension points",
         "requires": "Required services",
-        "provides": "Provided services"
-      },
-      "catalog": {
-        "models-pi": {
-          "name": "Runtime Model Bridge",
-          "description": "Read-only bridge for model providers and capability metadata already configured in the active Agent Runtime."
-        },
-        "models-custom": {
-          "name": "Custom Model Providers",
-          "description": "Manages and hot-reloads user-configured OpenAI, Anthropic, Gemini, OpenRouter, and local Ollama endpoints."
-        },
-        "ecosystem-discovery": {
-          "name": "Ecosystem discovery",
-          "description": "Read-only discovery of skills, MCP servers, and workspace AGENTS.md chains that other coding tools on this machine already have.",
-          "fields": {
-            "agentsMd": {
-              "label": "Load AGENTS.md",
-              "description": "Load AGENTS.md context files from the active workspace."
-            },
-            "agentsSkills": {
-              "label": "Discover .agents Skills",
-              "description": "Discover skills from ~/.agents/skills and <repo>/.agents/skills."
-            },
-            "claudeSkills": {
-              "label": "Discover .claude Skills",
-              "description": "Discover skills from ~/.claude/skills and <repo>/.claude/skills."
-            },
-            "runtimeSkills": {
-              "label": "Import Runtime Skills",
-              "description": "Import built-in skills from the active agent runtime."
-            }
-          }
-        },
-        "privacy-rules": {
-          "name": "Privacy Detection Rules",
-          "description": "Detects keys, passwords, email addresses, phone numbers and other sensitive content on this computer for privacy masking."
-        },
-        "memory-file": {
-          "name": "File Memory",
-          "description": "Default lightweight memory backend storing plain Markdown lists in ~/.mira/memory/MEMORY.md and <repo>/.mira/memory/MEMORY.md with zero model calls."
-        },
-        "github-issues": {
-          "name": "GitHub Issues",
-          "description": "Syncs GitHub repository issues to the task board with one-click isolated Git Worktree sessions and status notifications.",
-          "fields": {
-            "repo": {
-              "label": "Target Repository",
-              "description": "Target GitHub repository in owner/repo format (e.g. acme/demo)."
-            },
-            "token": {
-              "label": "Personal Access Token",
-              "description": "GitHub Personal Access Token (required for private repos; falls back to GITHUB_TOKEN when empty)."
-            },
-            "labels": {
-              "label": "Label Filter",
-              "description": "Optional comma-separated issue labels to filter by."
-            },
-            "state": {
-              "label": "Issue State",
-              "description": "Which issue states to sync from GitHub.",
-              "options": {
-                "open": "Open",
-                "closed": "Closed",
-                "all": "All"
-              }
-            },
-            "defaultWorkspace": {
-              "label": "Default Workspace Path",
-              "description": "Default workspace directory when starting an issue (uses the active workspace if empty)."
-            },
-            "defaultModel": {
-              "label": "Default Lead Model",
-              "description": "Fixed lead model when starting work; leave unset to auto-match from the dynamic lead candidate pool in Team Mode, or follow the Default Thread model."
-            },
-            "defaultTeamMode": {
-              "label": "Enable Team Mode by Default",
-              "description": "Start GitHub Issue sessions in Team Mode by default so the lead dynamically matches per task and coordinates subagents."
-            },
-            "useWorktree": {
-              "label": "Auto-create Worktree",
-              "description": "Automatically create an isolated Git Worktree branch when starting an issue."
-            },
-            "defaultPermissionMode": {
-              "label": "Default Permission Mode",
-              "description": "Default permission mode when starting work on an issue (defaults to Turbo / full auto while destructive commands remain guarded).",
-              "options": {
-                "review": "Review",
-                "default": "Default",
-                "auto": "Auto",
-                "turbo": "Turbo (Full Auto)"
-              }
-            },
-            "promptMode": {
-              "label": "Default Prompt Mode",
-              "description": "Initial prompt verbosity when starting work on an issue.",
-              "options": {
-                "minimal": "Issue # only",
-                "full": "Include body & comments"
-              }
-            },
-            "credentialPreflight": {
-              "label": "Credential Permission Check",
-              "description": "When the token or repository settings change, or a project is opened for the first time, check with read-only requests whether Mira's GitHub credential has the permissions it needs, and show how to fix anything missing. Run `mira github preflight` any time to check manually."
-            },
-            "syncIntervalMinutes": {
-              "label": "Auto-sync Interval (min)",
-              "description": "Background sync interval in minutes (default 3, 0 for manual sync only). Unchanged results do not consume GitHub quota; background sync pauses while less than 20% of the quota remains."
-            },
-            "apiBaseUrl": {
-              "label": "API Base URL",
-              "description": "GitHub REST API base URL (customize for GitHub Enterprise or proxy)."
-            }
-          }
-        },
-        "web-search": {
-          "name": "Web Search",
-          "description": "Multi-engine web search backend (Parallel, Exa, Tavily, Perplexity, Brave, SearXNG, DuckDuckGo, and Hacker News) with zero-key out-of-the-box support and automatic fallback."
-        },
-        "issue-board": {
-          "name": "Issue Board",
-          "description": "View, create, claim, and start work on project issues in one place without requiring GitHub."
-        },
-        "word-completion": {
-          "name": "Word Completion",
-          "description": "Suggests the rest of the word you are typing as gray text, learned from the messages you sent. Runs on this computer and does not call a model.",
-          "fields": {
-            "learnFromOtherTools": {
-              "label": "Learn from Claude Code and Codex",
-              "description": "Also learns from the prompts you wrote in Claude Code and Codex on this computer. They are not added to the Mira input history."
-            }
-          }
-        },
-        "issue-local": {
-          "name": "Local Issues",
-          "description": "Stores project issues as Markdown files in the repository so any project can use the issue board."
-        }
+        "provides": "Provided services",
+        "sourceLocal": "Folder on this computer",
+        "folder": "Folder"
       },
       "state": {
         "active": "Active",
         "failed": "Failed",
         "pending": "Starting",
         "disabled": "Disabled"
+      },
+      "localBadge": "Private",
+      "localTooltip": "Private plugin: runs from a folder on this computer",
+      "clearSecret": "Clear",
+      "secretConfigured": "Saved. Enter a new value to replace it",
+      "origin": {
+        "copyAddress": "Copy address",
+        "openRepository": "Open repository"
       }
     },
     "memory": {
@@ -3817,6 +3821,10 @@
       "globalConfigFile": "Global configuration file",
       "sessionStoreFile": "Session & state store",
       "diagnosticsSection": "Runtime Diagnostics & Performance",
+      "debugLogLabel": "Debug log",
+      "debugLogHint": "Turn on when something goes wrong, make it happen again, then copy the log for the developers. Conversations are not recorded.",
+      "debugLogOnHint": "Recording. Make the problem happen, then copy the log. You can still copy it after turning this off; turning it on again starts over.",
+      "debugLogCopy": "Copy log",
       "perfHudLabel": "Bottom-right performance HUD",
       "perfHudHint": "Off by default so shared builds stay clean; toggle anytime via {{shortcut}}, the command palette, or mira perf toggle.",
       "healthIssues": "{{count}} configuration issues found",
@@ -4513,12 +4521,13 @@
     "allowSession": "Allow {{name}} for this session",
     "allowSessionShort": "Allow session",
     "allowAlways": "Always allow this site",
-    "allowSiteForNow": "Allow this site for now",
+    "allowSiteForNow": "Allow for this session",
+    "allowAlwaysSites": "Always allow these sites",
     "effect": {
       "once": {
         "tool": "This call only",
         "request": "This request only",
-        "site": "This site, until the agent's browser closes"
+        "site": "The listed sites, for the rest of this session"
       },
       "session": "Stops asking about {{name}} in this session, at most until restart; risky calls still ask",
       "agentSession": "Stops asking this sub-agent about {{name}}, at most until restart; risky calls still ask",
@@ -4526,7 +4535,7 @@
       "deny": {
         "tool": "Blocks this call only",
         "request": "Rejects this request only",
-        "site": "Blocks this site until the agent's browser closes"
+        "site": "Blocks the listed sites for the rest of this session"
       },
       "instruct": "Blocks this call and tells the agent what to do instead"
     },
@@ -5434,6 +5443,7 @@
     "expand": "Expand task list",
     "markDone": "Mark as done",
     "markPending": "Mark as pending",
+    "paused": "Paused",
     "focusTask": "Focus agent on this task",
     "progressTooltip": "{{done}} of {{total}} completed",
     "progressTooltipWithDropped": "{{done}} of {{total}} completed ({{dropped}} skipped)",
@@ -5866,7 +5876,8 @@
     "inFlightSummary": "{{count}} running"
   },
   "recentSessions": {
-    "title": "Recent threads"
+    "title": "Recent threads",
+    "hint": "Release {{key}} to switch · Esc to cancel"
   },
   "sessionSwitcher": {
     "title": "Quick Session Switcher",
@@ -6124,6 +6135,9 @@
       "intakeOffHint": "No new issues; stops when current work is done",
       "pauseFailed": "Could not stop taking new issues",
       "resumeFailed": "Could not resume",
+      "continueHint": "Stopped; new issues are not picked up. Continue to work on every ready issue on the board, up to {{size}} at a time, and pick up new ones automatically.",
+      "continueIntake": "Keep taking issues",
+      "continueAdjust": "Adjust and start",
       "queueHoldTitle": "Paused starting new issues — teammate queue is long",
       "queueHoldDetail": "{{queued}} queued ({{occupancy}} in use); resumes automatically at {{resumeAt}} or fewer"
     },
@@ -6862,7 +6876,23 @@
       "resetAllConfirmDesc": "This clears every deduplication entry of \"{{name}}\". Items that still match are processed again from the next run, up to {{max}} per run, which may create new threads and use tokens. This cannot be undone.",
       "resetAllConfirmDescItems": "This clears every deduplication entry of \"{{name}}\", not only the items shown in recent runs ({{items}}). Items that still match are processed again from the next run, up to {{max}} per run, which may create new threads and use tokens. This cannot be undone.",
       "runTokens": "{{tokens}} tokens",
-      "runCacheRead": "(cache read {{tokens}})"
+      "runCacheRead": "(cache read {{tokens}})",
+      "changesTitle": "On/off changes",
+      "changeEnabled": "Turned on",
+      "changeDisabled": "Turned off"
+    },
+    "changeSource": {
+      "desktop": "Desktop app",
+      "mobile": "Mobile app",
+      "attention": "Attention card",
+      "cli": "Command line",
+      "chat": "Chat channel",
+      "agent": "Agent",
+      "autopilot": "Autopilot",
+      "failures": "Repeated failures",
+      "budget": "Daily token budget",
+      "once": "One-time run",
+      "system": "Mira"
     },
     "templates": {
       "githubAutoStart": {
@@ -7001,7 +7031,6 @@
     },
     "items": {
       "findInThread": "Find in current thread",
-      "quoteSelection": "Quote selected text",
       "pinThread": "Pin / unpin current thread",
       "archiveThread": "Archive current thread",
       "sendOrNewline": "Send / new line",
@@ -7189,6 +7218,7 @@
     "refresh": "Refresh Workbench",
     "tabBoard": "Workbench",
     "tabTrust": "Trust",
+    "fullOriginal": "Complete original message",
     "acceptProposal": "Confirm",
     "rejectProposal": "Reject",
     "needsYouHeading": "Needs You",
@@ -7382,7 +7412,46 @@
     "fieldBody": "Description (Markdown)",
     "cancel": "Cancel",
     "save": "Save",
-    "create": "Create"
+    "create": "Create",
+    "waiting": {
+      "startWhenReady": "Start when dependencies are done",
+      "saved": "It will start when its dependencies are done",
+      "title": "Starts when these are done",
+      "blocked": "Waiting stopped by a problem",
+      "failed": "Automatic start failed",
+      "running": "Starting automatically…",
+      "startNow": "Start now",
+      "cancel": "Cancel waiting",
+      "cancelled": "Waiting cancelled",
+      "confirmTitle": "Start without waiting?",
+      "confirmDescription": "These dependencies are not finished: {{list}}. The issue will start anyway.",
+      "confirmNoDependencies": "The issue will start now instead of waiting.",
+      "separator": ", ",
+      "loading": "Checking for a delayed start…",
+      "loadFailed": "Could not check for a delayed start. {{reason}}",
+      "retry": "Retry",
+      "disconnected": "Not connected. Actions are unavailable until the connection returns.",
+      "stateNotPlanned": "closed as not planned",
+      "statePrClosed": "pull request closed without merging",
+      "stateCycle": "dependencies form a loop",
+      "stateUnknown": "status could not be checked",
+      "lastRefusal": "Last refusal: {{reason}}",
+      "reason": {
+        "interrupted": "The start was interrupted, so it may not have finished. Check the issue before starting it again.",
+        "cycle": "Stopped because automatic actions kept triggering each other. Start it yourself if you still want to.",
+        "rateLimited": "Stopped because it ran too often in a short time. Start it yourself later.",
+        "attemptsExhausted": "The start was tried several times and did not succeed. Fix the cause, then use Start now.",
+        "scanError": "Could not check for completed work. It will try again.",
+        "conditionError": "Could not check the dependencies. It will try again.",
+        "contributionMissing": "A required feature is unavailable. Check that the plugins it uses are turned on.",
+        "actionInvalid": "The saved start settings are no longer accepted. Cancel waiting and set it up again.",
+        "cancelled": "Waiting was cancelled.",
+        "unknown": "Something stopped the automatic start. You can start it yourself or cancel waiting."
+      },
+      "mark": "Waiting",
+      "markBlocked": "Start blocked",
+      "markFailed": "Start failed"
+    }
   },
   "decision": {
     "title": "Waiting for you",
@@ -7480,9 +7549,12 @@
     "storageRunActiveHint": "Wait for it to finish or cancel it first",
     "storageRunNotWaiting": "This cleanup is no longer waiting for confirmation",
     "storageRunNotWaitingHint": "It was cancelled, expired or already confirmed",
+    "browserProfilesBusy": "{{list}} are using every browser profile slot, so close the tabs of one of them and try again",
     "autopilotNotRunning": "Autopilot is no longer running for this project",
     "autopilotSwitchFailed": "The new driver could not take over; the previous one is still in charge",
     "autopilotUnknownDriver": "The selected driver is not available",
+    "browserProfileInUse": "This profile is in use, so close its tabs and try again",
+    "localOnly": "This can only be done on the computer running Mira",
     "worktreeInUse": "This worktree is already in use",
     "providerAuthNotInstalled": "The command-line tool this needs is not installed on this computer",
     "providerAuthNotInstalledHint": "Install it to sign in",
@@ -7613,6 +7685,11 @@
   },
   "browser": {
     "thinking": "Thinking…",
+    "awaitingSiteApproval": "Waiting for you to approve opening",
+    "leavePageHint": "Press Shift+Esc to leave the page",
+    "agentHoldsAddress": "The agent is in control. Take over before opening a page.",
+    "takeoverAndOpen": "Take over and open",
+    "unsupportedAddress": "This address can't be opened. Only web addresses are supported.",
     "siteInfo": "Site information",
     "security": {
       "secure": "Connection is encrypted",
@@ -7621,6 +7698,7 @@
       "none": "No site open"
     },
     "environment": {
+      "notChecked": "Not checked yet",
       "title": "Browser environment",
       "checking": "Checking network and browser characteristics…",
       "summaryPass": "No obvious issues found",
@@ -7693,10 +7771,40 @@
     "projectProfile": "This project (keeps sign-ins)",
     "ephemeralProfile": "Ephemeral context (clean)",
     "profileBadgeLabel": "Active profile",
+    "host": {
+      "embedded": "Embedded",
+      "external": "External"
+    },
+    "hostDetail": {
+      "embedded": "Runs in the embedded browser",
+      "external": "Runs in an external browser"
+    },
+    "isolatedStatus": "Not saved",
+    "isolatedDetail": "This tab is in a temporary environment. Nothing is saved after you close it.",
+    "isolatedSignedOutStatus": "Signed out · not saved",
+    "isolatedSignedOutDetail": "The sign-in from “{{profile}}” was not carried over. Nothing is saved after you close this tab.",
+    "temporaryEnvironment": "Temporary",
+    "agentUsing": "Agent using",
     "back": "Back",
     "forward": "Forward",
     "reload": "Reload page",
     "urlPlaceholder": "Search or enter address",
+    "addressBar": "Address bar",
+    "startAddress": "Address or search",
+    "recentSites": "Recent sites",
+    "loadError": {
+      "title": "This page did not open",
+      "retry": "Try again",
+      "openRules": "View access rules",
+      "details": "Error code",
+      "reason": {
+        "blocked_rule": "An access rule blocks this site.",
+        "blocked_private": "This address is on a private network and was blocked.",
+        "declined": "Opening this site was not approved.",
+        "dns": "The site's address could not be found. Check the spelling.",
+        "network": "The site could not be reached. Check your connection."
+      }
+    },
     "viewportPresets": "Switch viewport size",
     "screenshotToChat": "Add screenshot to chat",
     "screenshotAddedToast": "Added browser screenshot to message input",
@@ -7705,16 +7813,16 @@
     "emptyTitle": "Live Browser Ready",
     "connectingStream": "Connecting live viewport…",
     "inputProxyAria": "Browser remote keyboard and IME input proxy",
-    "agentWorking": "Browser verification running…",
-    "stopAndTakeover": "Stop & Take Over",
-    "waitingForSignIn": "Waiting for manual sign-in or verification",
-    "signedInResume": "Signed in, Resume",
+    "agentWorking": "Agent in control",
+    "stopAndTakeover": "Take Over",
+    "waitingForSignIn": "Sign-in needed",
+    "signedInResume": "Resume",
     "userInControl": "You're in control",
     "handBack": "Hand Back & Continue",
     "revealWindow": "Finish in browser window",
     "taskEnded": "Task finished · You can use the page directly",
     "taskEndedReadOnly": "Task finished",
-    "watchOnlyRemote": "Read-only live view (enable Browser Control scope to interact)",
+    "watchOnlyRemote": "Read-only · needs Browser Control scope",
     "expandWindow": "Pop out to detached window",
     "focusPopoutWindow": "Bring window to front",
     "collapseToSidebar": "Dock back to sidebar",

@@ -64,7 +64,7 @@ describe("@mira/store-sqlite unattended_ledger v23", () => {
         .user_version,
     );
     checkDb.close();
-    expect(ver).toBe(26);
+    expect(ver).toBe(27);
 
     const legacy = await store.unattended.getLedger("ul_legacy_1");
     expect(legacy).toBeDefined();

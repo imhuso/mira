@@ -268,7 +268,7 @@ describe("scheduled/unattended approval notification & timeout auto-deny", () =>
       detail: { userOnly: true, toolName: "change_gate" },
     });
 
-    expect(decision.kind).toBe("deny");
+    expect(decision).toMatchObject({ kind: "deny", automatic: true });
     expect(decision.kind === "deny" ? decision.reason : "").toContain("timed out");
     const immediate = notifications.find((n) => n.attentionKind === "approval");
     expect(immediate).toBeDefined();

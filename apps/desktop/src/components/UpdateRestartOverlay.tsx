@@ -110,14 +110,16 @@ export function UpdateRestartOverlay() {
     const timer = setTimeout(() => {
       attemptedRef.current = true;
       saveRelaunch(version);
-      useDaemonStore
-        .getState()
-        .reopenDesktopApp()
-        .catch((err: unknown) => {
-          clearRelaunch();
-          setRestart(null);
-          toast.error(formatUserError(err, t));
-        });
+      const daemon = useDaemonStore.getState();
+      const restartAction =
+        useUpdateStore.getState().status?.restartMode === "quit"
+          ? daemon.quitDesktopApp()
+          : daemon.reopenDesktopApp();
+      restartAction.catch((err: unknown) => {
+        clearRelaunch();
+        setRestart(null);
+        toast.error(formatUserError(err, t));
+      });
     }, REOPEN_DELAY_MS);
     return () => clearTimeout(timer);
   }, [stage, t, version]);

@@ -11,6 +11,7 @@ import {
   type IssueScope,
   type IssueSummary,
 } from "@mira/issue-api";
+import { fallbackIssueBoardT, type IssueBoardTranslate } from "./i18n.ts";
 
 export interface IssueProviderInfo {
   readonly id: string;
@@ -67,9 +68,14 @@ function normalizeDetail(providerId: string, detail: IssueDetail): IssueDetail {
 
 export class IssueProviderSource {
   private readonly getProviders: () => readonly IssueProvider[];
+  private readonly t: IssueBoardTranslate;
 
-  constructor(getProviders: () => readonly IssueProvider[]) {
+  constructor(
+    getProviders: () => readonly IssueProvider[],
+    t: IssueBoardTranslate = fallbackIssueBoardT,
+  ) {
     this.getProviders = getProviders;
+    this.t = t;
   }
 
   all(): readonly IssueProvider[] {
@@ -160,7 +166,7 @@ export class IssueProviderSource {
     if (requestedId) {
       const provider = this.byId(requestedId);
       if (!provider) {
-        throw new Error(`未知的需求来源：${requestedId}`);
+        throw new Error(this.t("registry.unknownProvider", { id: requestedId }));
       }
       if (!parsedId) {
         let applies = false;
@@ -170,7 +176,7 @@ export class IssueProviderSource {
           applies = false;
         }
         if (!applies) {
-          throw new Error(`需求来源「${provider.label}」不适用于当前项目`);
+          throw new Error(this.t("registry.providerNotApplicable", { label: provider.label }));
         }
       }
       const key = parsedId?.key ?? (rawId?.trim() || undefined);
@@ -179,7 +185,7 @@ export class IssueProviderSource {
     const detected = await this.detected(scope);
     const provider = detected[0];
     if (!provider) {
-      throw new Error("当前项目没有可用的需求来源");
+      throw new Error(this.t("registry.noProvider"));
     }
     const key = rawId?.trim() || undefined;
     if (key && detected.length > 1) {
@@ -208,13 +214,21 @@ export class IssueProviderSource {
     }
     if (hit) {
       const ids = hits.map(({ provider, detail }) => normalizeDetail(provider.id, detail).id);
-      throw new Error(`编号 ${key} 在多个需求来源中都存在，请使用完整编号：${ids.join("、")}`);
+      throw new Error(
+        this.t("registry.ambiguousId", {
+          key,
+          ids: ids.join(this.t("common.listSeparator")),
+        }),
+      );
     }
     const reasons = results.map((result, index) => {
       const reason = result.status === "rejected" ? result.reason : undefined;
-      return `${providers[index]!.label}：${reason instanceof Error ? reason.message : String(reason)}`;
+      return this.t("registry.providerError", {
+        label: providers[index]!.label,
+        message: reason instanceof Error ? reason.message : String(reason),
+      });
     });
-    throw new Error(reasons.join("；"));
+    throw new Error(reasons.join(this.t("common.semicolonSeparator")));
   }
 
   async getIssue(
@@ -232,7 +246,7 @@ export class IssueProviderSource {
     }
     const resolved = await this.resolveProvider(scope, providerId, rawId);
     if (!resolved.key) {
-      throw new Error("缺少需求编号");
+      throw new Error(this.t("common.missingId"));
     }
     const detail = await resolved.provider.get(resolved.scope, resolved.key);
     return {

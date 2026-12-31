@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { ISSUE_PROVIDER_POINT, type IssueProvider } from "@mira/issue-api";
 import { createKernel } from "@mira/kernel";
 import type {
   AgentRuntime,
@@ -12,7 +13,6 @@ import type {
   TurnContext,
   UserInput,
 } from "@mira/runtime-api";
-import { COMMAND_CONTRIBUTION_POINT, type CommandDefinition } from "@mira/ui-api";
 import { afterEach, describe, expect, it } from "vitest";
 import { AgentService } from "../src/agent-service.ts";
 import { CoreCommandRegistry } from "../src/command-registry.ts";
@@ -270,32 +270,53 @@ describe("Team Mode v2.1 Zero-LLM Sizing Suggestion & Dynamic Tail Injection", (
       "core",
     );
 
-    // Register decoupled `github.show` command contribution (no plugin import!)
-    const fakeGithubShow: CommandDefinition = {
-      id: "github.show",
-      domain: "github",
-      action: "show",
-      kind: "query",
-      description: "Fake github.show for test",
-      inputSchema: { type: "object" },
-      handler: async (p) => {
-        if (p.number === 2541) {
+    // Register decoupled `issue.provider` contribution (no plugin import!)
+    const fakeIssueProvider: IssueProvider = {
+      id: "fake",
+      label: "Fake Issues",
+      capabilities: {
+        create: false,
+        edit: false,
+        comment: false,
+        dependencies: false,
+        claim: "none",
+        delivery: "pr",
+      },
+      async detect() {
+        return true;
+      },
+      async list() {
+        return [];
+      },
+      async get(_scope, key) {
+        const num = Number(key.replace(/^.*#/, ""));
+        if (num === 2541) {
           return {
-            number: 2541,
+            id: `fake:${key}`,
+            ref: { providerId: "fake", key },
             title: "[Feature] 跨前后端收款链接",
             body: "同时改动 `server/payment/link.ts` 与 `web/admin/PaymentLink.tsx` 并增加数据库迁移。",
+            status: "ready",
             labels: ["enhancement", "migration"],
+            blockedBy: [],
+            updatedAt: "2026-01-01T00:00:00Z",
+            comments: [],
           };
         }
         return {
-          number: p.number,
+          id: `fake:${key}`,
+          ref: { providerId: "fake", key },
           title: "[Bug] 修复 server/auth/token.ts 刷新逻辑",
           body: "仅改动 `server/auth/token.ts`。",
+          status: "ready",
           labels: ["bug"],
+          blockedBy: [],
+          updatedAt: "2026-01-01T00:00:00Z",
+          comments: [],
         };
       },
     };
-    kernel.contributions.add(COMMAND_CONTRIBUTION_POINT, fakeGithubShow, "github-issues");
+    kernel.contributions.add(ISSUE_PROVIDER_POINT, fakeIssueProvider, "fake-issues");
 
     const sessions = new SessionService(kernel);
     const inbox = new SessionInboxService(kernel, sessions);

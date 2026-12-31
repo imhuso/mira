@@ -499,9 +499,9 @@ export class ReportBridge {
           });
 
           const continuePrompt = [
-            `[系统目标续跑 ${nextCount}/${dispatch.maxContinues}] 请围绕既定目标继续完成剩余步骤：`,
-            `目标：${dispatch.goal}`,
-            "若目标已全部达成，请调用 `report_outcome` 标记 `done` 并给出简洁结论；若遇外部阻塞或需用户拍板，请调用 `ask` 或标记 `blocked` / `needs_user`。",
+            `[System Goal Auto-Continue ${nextCount}/${dispatch.maxContinues}] Continue working on the remaining steps for the stated goal:`,
+            `Goal: ${dispatch.goal}`,
+            "If the goal is complete, call `report_outcome` with status `done` and a concise summary; if blocked externally or needing user input, call `ask` or report `blocked` / `needs_user`.",
           ].join("\n");
           const text = decision.correction ? `${decision.correction}\n${continuePrompt}` : continuePrompt;
           const send = () => {
@@ -628,6 +628,7 @@ export class ReportBridge {
         : {}),
       projectName: projectLabel,
       reportKind: params.reportKind,
+      ...(params.attentionKind ? { attentionKind: params.attentionKind } : {}),
       summary: params.summary,
       title: sessionLabel,
     } satisfies SecretaryDispatchReportedPayload);

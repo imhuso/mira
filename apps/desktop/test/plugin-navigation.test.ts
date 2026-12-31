@@ -144,6 +144,13 @@ describe("Plugin page placement across Sidebar, Settings, and CommandPalette", (
 
     expect(
       resolveInitialInspectorTab({
+        browserOpenRequestNonce: 1,
+        effectiveCwd: "/tmp/mira-repo",
+      }),
+    ).toBe("browser");
+
+    expect(
+      resolveInitialInspectorTab({
         openPluginPageId: "github.issues",
         pluginPageRequestNonce: 0,
         effectiveCwd: "/tmp/mira-repo",
@@ -171,7 +178,6 @@ describe("Plugin page placement across Sidebar, Settings, and CommandPalette", (
             open: true,
             width: 420,
             maxWidth: 680,
-            overlay: false,
             expandTarget: null,
             openPluginPageId: "github.issues",
             pluginPageRequestNonce: 1,

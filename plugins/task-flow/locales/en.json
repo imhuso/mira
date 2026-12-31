@@ -1,0 +1,4 @@
+{
+  "name": "Task Flow Rules",
+  "description": "Automatically runs follow-up tasks after work completes using deterministic triggers, conditions, and actions."
+}

@@ -61,6 +61,13 @@ export interface RuntimeCapabilities {
    */
   readonly nativeWorkspaceTools?: boolean;
   /**
+   * Whether an external runtime (`inProcessTools === false`) confines its native tools to the
+   * session worktree, or disables them, for sessions seeded from untrusted external content.
+   * Declare it only when no native tool call can bypass that confinement. When omitted or
+   * `false`, Core refuses to run such sessions on this runtime.
+   */
+  readonly untrustedSessionConfinement?: boolean;
+  /**
    * Whether the runtime supports lossless, model-free context shaking
    * (stripping bulky older tool results or images into concise placeholders).
    */
@@ -441,10 +448,13 @@ export interface RuntimeSessionToolContext {
   readonly sessionId?: string;
   readonly signal?: AbortSignal;
   readonly report?: (progress: ToolProgress) => void;
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface RuntimeSessionTool {
   readonly name: string;
+  /** Who contributed the tool. Tools without an origin are not treated as Core's own. */
+  readonly origin?: "core" | "plugin";
   readonly label?: string;
   readonly description: string;
   readonly inputSchema: Readonly<Record<string, unknown>>;
@@ -720,7 +730,12 @@ export type ApprovalRequestId = string;
 
 export type Decision =
   | { readonly kind: "allow"; readonly scope?: "once" | "session" | "always" }
-  | { readonly kind: "deny"; readonly reason?: string };
+  | {
+      readonly kind: "deny";
+      readonly reason?: string;
+      /** Set when no one refused: the request expired or was cancelled by the host. */
+      readonly automatic?: boolean;
+    };
 
 export interface TokenUsage {
   readonly inputTokens: number;
@@ -1249,6 +1264,10 @@ export interface OutboundPrivacyFilter {
 
 export interface AgentRuntime {
   readonly id: string;
+  /** Whether this runtime is Mira's bundled built-in engine rather than an external/managed runtime. */
+  readonly isBuiltin?: boolean;
+  /** Optional human-readable display name for this runtime (falls back to `id`). */
+  readonly displayName?: string;
   /** Required when `capabilities().outboundPrivacy` is true. */
   setOutboundPrivacyFilter?(filter: OutboundPrivacyFilter | undefined): void;
   capabilities(): RuntimeCapabilities;

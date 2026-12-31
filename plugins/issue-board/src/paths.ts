@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import { fallbackIssueBoardT, type IssueBoardTranslate } from "./i18n.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -327,6 +328,7 @@ export async function checkIssuePathOverlap(options: {
   readonly excludeWorktree?: string;
   readonly baseBranch?: string;
   readonly loadChanges?: () => Promise<readonly WorktreeChange[]>;
+  readonly t?: IssueBoardTranslate;
 }): Promise<
   | { readonly ok: true }
   | {
@@ -336,6 +338,7 @@ export async function checkIssuePathOverlap(options: {
       readonly conflicts?: readonly PathOverlapConflict[];
     }
 > {
+  const t = options.t ?? fallbackIssueBoardT;
   const prefixes = collectPathPrefixes(
     options.body,
     options.cwd,
@@ -350,11 +353,13 @@ export async function checkIssuePathOverlap(options: {
     ...(options.loadChanges ? { loadChanges: options.loadChanges } : {}),
   }).catch(() => undefined);
   if (!overlap?.hasOverlap) return { ok: true };
-  const sources = overlap.conflicts.map((conflict) => conflict.label).join("；");
+  const sources = overlap.conflicts
+    .map((conflict) => conflict.label)
+    .join(t("common.semicolonSeparator"));
   return {
     ok: false,
     code: "path_overlap",
-    message: `需求 #${options.key} 改动路径与在途工作重叠（${sources}）`,
+    message: t("error.pathOverlap", { key: options.key, sources }),
     conflicts: overlap.conflicts,
   };
 }

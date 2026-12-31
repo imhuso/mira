@@ -14,6 +14,7 @@ import type {
   CommandUsageRecord,
   EventAppendInput,
   EventQuery,
+  ExternalSqliteRow,
   PromptHistoryRecord,
   SessionSearchDocument,
   Store,
@@ -30,6 +31,7 @@ import {
   CoreRpcRouter,
   completeDirectoryPath,
   executeReadTool,
+  MiraConfigStore,
   resolveTitleSystemPrompt,
   type SessionSummary,
 } from "../src/index.ts";
@@ -272,6 +274,57 @@ function createInMemoryStore(): Store {
         );
       },
     },
+    externalSqlite: {
+      query(dbPath, fn) {
+        const req = createRequire(import.meta.url);
+        if ("Bun" in globalThis) {
+          const { Database } = req("bun:sqlite") as {
+            Database: new (
+              f: string,
+              o?: { readonly?: boolean },
+            ) => {
+              prepare(sql: string): {
+                all(...p: unknown[]): ExternalSqliteRow[];
+                finalize?(): void;
+              };
+              close(): void;
+            };
+          };
+          const db = new Database(dbPath, { readonly: true });
+          try {
+            return fn((sql, params = []) => {
+              const stmt = db.prepare(sql);
+              try {
+                return stmt.all(...params);
+              } finally {
+                try {
+                  stmt.finalize?.();
+                } catch {
+                  // ignore already-finalized statement
+                }
+              }
+            });
+          } finally {
+            db.close();
+          }
+        }
+        const { DatabaseSync } = req("node:sqlite") as {
+          DatabaseSync: new (
+            f: string,
+            o?: { readOnly?: boolean },
+          ) => {
+            prepare(sql: string): { all(...p: unknown[]): ExternalSqliteRow[] };
+            close(): void;
+          };
+        };
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          return fn((sql, params = []) => db.prepare(sql).all(...params));
+        } finally {
+          db.close();
+        }
+      },
+    },
     async close() {},
   };
 }
@@ -451,6 +504,9 @@ describe("E5-E8: Flow Parity", () => {
       }
       return `Now running in ${cwd}`;
     });
+    const configStore = new MiraConfigStore(path.join(tmp, "config.yml"));
+    configStore.update((cur) => ({ ...cur, language: "zh-CN" }));
+    kernel.services.register("mira.config.store", configStore, "test");
     kernel.services.register("store", store, "test");
     kernel.services.register("runtime", runtime, "test");
     const router = new CoreRpcRouter(kernel);
@@ -504,6 +560,10 @@ describe("E5-E8: Flow Parity", () => {
     }
     expect(calls.length).toBeGreaterThanOrEqual(2);
     expect(calls[calls.length - 1]?.cwd).toBe(path.resolve(dirB));
+    // The auto-continue prompt follows the interface language.
+    expect(calls[calls.length - 1]?.text).toContain(
+      `工作目录已从 ${path.resolve(dirA)} 切换到 ${path.resolve(dirB)}，请继续。`,
+    );
     // The auto-continue prompt is a folded system notice, not a user bubble.
     expect(userPrompts.at(-1)).toMatchObject({ source: "system", noticeKind: "cwd-moved" });
 
@@ -617,6 +677,24 @@ describe("E5-E8: Flow Parity", () => {
       query: "imported",
     })) as PromptHistoryEntry[];
     expect(afterImport.map((e) => e.text)).toEqual(["imported task one"]);
+
+    // When store / externalSqlite is absent, importFromOmp returns ok: false like an unreadable DB
+    const noStoreKernel = createKernel();
+    const noStoreRouter = new CoreRpcRouter(noStoreKernel);
+    const missingReaderRes = (await noStoreRouter.dispatch("prompt.history.import", {
+      from: "omp",
+      path: ompDbPath,
+    })) as { ok: boolean; imported: number; filtered: number; skipped: number; total: number; error?: string };
+    expect(missingReaderRes).toMatchObject({
+      ok: false,
+      imported: 0,
+      filtered: 0,
+      skipped: 0,
+      total: 0,
+    });
+    expect(missingReaderRes.error).toBe("Read-only SQLite reader is not available");
+    await noStoreRouter.dispose();
+    await noStoreKernel.dispose();
 
     await store.close();
   });

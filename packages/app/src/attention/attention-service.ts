@@ -326,6 +326,8 @@ function itemFingerprint(item: AttentionItem): string {
     title: item.title,
     summary: item.summary,
     detail: item.detail,
+    needsDecision: item.needsDecision,
+    card: item.card,
     riskLevel: item.riskLevel,
     actions: item.actions.map((a) => ({
       id: a.id,
@@ -1082,7 +1084,7 @@ export class AttentionService {
           id: "enable",
           label: "重新启用",
           command: "automation.enable",
-          params: { id: auto.id },
+          params: { id: auto.id, origin: "attention" },
           primary: true,
         });
       }

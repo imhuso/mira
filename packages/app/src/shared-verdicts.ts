@@ -11,6 +11,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { AgentVerdict, AgentVerdictKind, AgentVerdictOutcome } from "@mira/store-api";
 import type { VerdictCandidate } from "./team-rigor.ts";
+import { sessionGitEnv } from "./untrusted-worktree.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -47,7 +48,7 @@ async function runGitDetailed(
       cwd,
       maxBuffer: 4 * 1024 * 1024,
       timeout: 20_000,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: { ...sessionGitEnv(cwd), GIT_TERMINAL_PROMPT: "0" },
     });
     return { ok: true, stdout };
   } catch (err) {

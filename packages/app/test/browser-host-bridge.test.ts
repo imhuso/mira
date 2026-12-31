@@ -13,12 +13,16 @@ import {
   type BrowserHostSocketLike,
   BrowserService,
   CdpBrowserHostConnection,
+  decodeBrowserFramePacket,
   EgressProxy,
+  FrameHub,
   isBrowserHostUrlTokenForbidden,
   ProfileManager,
   type StreamSocketLike,
   verifyBrowserHostToken,
 } from "../src/browser/index.ts";
+import type { BrowserPageController } from "../src/browser/action-engine.ts";
+import type { CdpConnection } from "../src/browser/cdp-pipe.ts";
 
 class FakeSocket implements BrowserHostSocketLike {
   readyState = 1;
@@ -59,6 +63,37 @@ class FakeStreamSocket implements StreamSocketLike {
     this.closed = { code, reason };
   }
 }
+
+describe("screenshot frames", () => {
+  it("report the page's real size, not the one Core asked for", async () => {
+    const connection = {
+      isConnected: () => true,
+      onEvent: () => () => {},
+      send: async (method: string) => {
+        if (method === "Page.captureScreenshot") return { data: "anBlZw==" };
+        if (method === "Runtime.evaluate") return { result: { value: [1280, 800] } };
+        return {};
+      },
+    } as unknown as CdpConnection;
+    const hub = new FrameHub();
+    hub.registerTab({
+      tabId: "t",
+      getProfileName: () => "default",
+      getViewport: () => ({ width: 419, height: 439 }),
+      connection,
+      cdpSessionId: "s",
+    });
+    const socket = new FakeStreamSocket();
+    await hub.attachViewer(socket, "t", { kind: "local" });
+    await sleep(100);
+    const frame = socket.messages.find((m): m is Uint8Array => typeof m !== "string");
+    expect(frame && decodeBrowserFramePacket(frame).header).toMatchObject({
+      deviceWidth: 1280,
+      deviceHeight: 800,
+    });
+    await hub.disposeAll();
+  });
+});
 
 /**
  * Installs a tiny executable Node script implementing `--remote-debugging-pipe`
@@ -502,6 +537,176 @@ describe("Browser host bridge & fallback", () => {
     expect(browser.frameHub.getViewerCount(opened.tab.id)).toBe(1);
     expect(mobileSocket.readyState).toBe(1);
     expect(browser.frameHub.isScreencastActive(opened.tab.id)).toBe(true);
+  });
+
+  async function popupSetup(options?: {
+    readonly unreachableUrl?: string;
+    readonly beforePopup?: (browser: BrowserService, openerTabId: string) => void;
+  }) {
+    const chromeBin = writeFakePipeChromeBinary(tmpDir);
+    const browser = new BrowserService({
+      kernel: createKernel(),
+      miraHome: path.join(tmpDir, "mira-popups"),
+      getBinary: () => chromeBin,
+      hostReconnectGraceMs: 20,
+    });
+    services.push(browser);
+    const sock = new FakeSocket();
+    const sess = browser.browserHost.attachSocket(sock, (t) => t === "tok");
+    sock.onCloseHook = () => sess.onClose();
+    await sess.onMessage(
+      JSON.stringify({
+        type: "auth",
+        token: "tok",
+        capabilities: { nativeView: true, persistentContexts: true, popupTabs: true },
+      }),
+    );
+    const commands: string[] = [];
+    const live = new Set<string>();
+    let attached = 0;
+    const origSend = sock.send.bind(sock);
+    sock.send = (raw: string) => {
+      origSend(raw);
+      const msg = JSON.parse(raw) as { id: number; method: string };
+      if (!msg.method) return;
+      commands.push(msg.method);
+      let result: Record<string, unknown> = {};
+      if (msg.method === "Target.createBrowserContext") result = { browserContextId: "ctx" };
+      else if (msg.method === "Target.createTarget") {
+        live.add("opener");
+        result = { targetId: "opener" };
+      } else if (msg.method === "Target.attachToTarget") {
+        result = { sessionId: `sid-${++attached}` };
+      } else if (msg.method === "Target.getTargets") {
+        result = { targetInfos: [...live].map((targetId) => ({ targetId, type: "page" })) };
+      } else if (msg.method === "Page.getFrameTree" && options?.unreachableUrl) {
+        result = {
+          frameTree: {
+            frame: {
+              id: "popup",
+              url: "chrome-error://chromewebdata/",
+              unreachableUrl: options.unreachableUrl,
+            },
+          },
+        };
+      } else if (msg.method === "Runtime.evaluate") {
+        result = {
+          result: {
+            type: "object",
+            value: { url: "about:blank", title: "", text: "", items: [], iframes: [] },
+          },
+        };
+      }
+      queueMicrotask(() => void sess.onMessage(JSON.stringify({ id: msg.id, result })));
+    };
+
+    const opened = await browser.openTab({ url: "about:blank", sessionId: "agent-1" });
+    const emit = (method: string, params: Record<string, unknown>) =>
+      sess.onMessage(JSON.stringify({ method, params, sessionId: "sid-1" }));
+    live.add("popup");
+    options?.beforePopup?.(browser, opened.tab.id);
+    const sentByOpen = commands.length;
+    await emit("Page.windowOpen", { url: "https://example.com/login" });
+    await emit("Target.popupCreated", { targetId: "popup" });
+    for (let i = 0; i < 40 && browser.listTabs().length < 2; i++) await sleep(25);
+    const popup = browser.listTabs().find((t) => t.id !== opened.tab.id)!;
+    return { browser, sock, sess, commands, sentByOpen, opened, popup };
+  }
+
+  function blockOn(browser: BrowserService, tabId: string, url: string) {
+    const { tabs } = browser as unknown as {
+      tabs: Map<string, { controller: BrowserPageController }>;
+    };
+    tabs.get(tabId)!.controller.recordEgressBlock({
+      url,
+      reason: "Unapproved target",
+      category: "rule_deny",
+    });
+  }
+
+  it("shows why a popup was blocked before it became a tab", async () => {
+    const { browser, popup } = await popupSetup({
+      unreachableUrl: "https://example.net/",
+      beforePopup: (b, openerTabId) => blockOn(b, openerTabId, "https://example.net:443"),
+    });
+    await sleep(100);
+    expect(browser.listTabs().find((t) => t.id === popup.id)).toMatchObject({
+      url: "https://example.net/",
+      loadError: { reason: "blocked_rule" },
+    });
+  });
+
+  it("shows why a popup was blocked when its error page arrives after it became a tab", async () => {
+    const { browser, sess, opened, popup } = await popupSetup({
+      beforePopup: (b, openerTabId) => blockOn(b, openerTabId, "https://example.net:443"),
+    });
+    await sleep(100);
+    await sess.onMessage(
+      JSON.stringify({
+        method: "Page.frameNavigated",
+        params: {
+          frame: {
+            id: "popup",
+            url: "chrome-error://chromewebdata/",
+            unreachableUrl: "https://example.net/",
+          },
+        },
+        sessionId: "sid-2",
+      }),
+    );
+    const tabs = browser.listTabs();
+    expect(tabs.find((t) => t.id === popup.id)).toMatchObject({
+      url: "https://example.net/",
+      loadError: { reason: "blocked_rule" },
+    });
+    expect(tabs.find((t) => t.id === opened.tab.id)?.loadError).toBeUndefined();
+  });
+
+  it("takes over a popup as a tab beside its opener", async () => {
+    const { browser, commands, sentByOpen, opened, popup } = await popupSetup();
+    expect(popup).toMatchObject({
+      openerTabId: opened.tab.id,
+      ownerSessionId: "agent-1",
+      controlState: "agent",
+      profileName: opened.tab.profileName,
+    });
+    // The host's page is used as is; the opener is not navigated to the popup's address.
+    expect(commands.filter((c) => c === "Target.createTarget")).toHaveLength(1);
+    expect(commands.slice(sentByOpen)).not.toContain("Page.navigate");
+
+    // Taking over either page takes over both.
+    browser.takeoverTab(popup.id);
+    expect(browser.listTabs().map((t) => t.controlState)).toEqual(["manual", "manual"]);
+
+    // A sign-in popup closes itself when done: the wait moves to the opener.
+    browser.resumeTab(popup.id);
+    const paused = browser.performAction({
+      action: "pause_for_human",
+      tabId: popup.id,
+      sessionId: "agent-1",
+    });
+    for (let i = 0; i < 40 && browser.listTabs()[0]?.controlState !== "paused_auth"; i++) {
+      await sleep(25);
+    }
+    await browser.closeTab(popup.id);
+    expect(browser.listTabs().map((t) => [t.id, t.controlState])).toEqual([
+      [opened.tab.id, "paused_auth"],
+    ]);
+    browser.resumeTab(opened.tab.id);
+    await paused;
+    expect(commands).not.toContain("Target.disposeBrowserContext");
+  });
+
+  it("drops popups and restores only their opener when the host goes away", async () => {
+    const { browser, sock, opened } = await popupSetup();
+    sock.close(1006, "Host crashed");
+    for (let i = 0; i < 60; i++) {
+      const tabs = browser.listTabs();
+      if (tabs.length === 1 && tabs[0]!.hostTargetId === undefined) break;
+      await sleep(50);
+    }
+    await sleep(200);
+    expect(browser.listTabs().map((t) => t.id)).toEqual([opened.tab.id]);
   });
 
   it("passes browserContextId in Browser.setDownloadBehavior for isolated contexts and omits it otherwise", async () => {

@@ -120,6 +120,17 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
           bun scripts/verify-package.ts $target
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The mira command: installing it extends the user's PATH and keeps the entries already there.
+          $env:MIRA_HOME = Join-Path $env:RUNNER_TEMP 'cli-home'
+          $key = 'HKCU:\Environment'
+          Set-ItemProperty $key Path '%USERPROFILE%\mira-ci-entry' -Type ExpandString
+          & "$target\bin\mira.cmd" cli install
+          if ($LASTEXITCODE -ne 0) { throw 'mira cli install failed' }
+          $raw = (Get-Item $key).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          if ($raw -ne "%USERPROFILE%\mira-ci-entry;$target\bin") { throw "Unexpected user PATH: $raw" }
+          $env:Path += ";$target\bin"
+          powershell -NoProfile -Command 'mira cli status; exit $LASTEXITCODE'
+          if ($LASTEXITCODE -ne 0) { throw 'The mira command does not run' }
       # v0.1.8 is the last release with the Tauri shell and its different installer.
       - name: Verify the upgrade from the Tauri release on Windows
         if: runner.os == 'Windows'
@@ -133,6 +144,8 @@ jobs:
           # Forget the copy installed by the previous step.
           $uninstaller = (Get-Item "$env:RUNNER_TEMP/installed-electron/Uninstall*.exe").FullName
           Start-Process -FilePath $uninstaller -ArgumentList '/S', "_?=$env:RUNNER_TEMP\installed-electron" -Wait
+          $raw = (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          if ($raw -ne '%USERPROFILE%\mira-ci-entry') { throw "The uninstaller left the user PATH as: $raw" }
           $old = Join-Path $env:RUNNER_TEMP 'mira-old.exe'
           Invoke-WebRequest 'https://github.com/imhuso/mira/releases/download/v0.1.8/Mira-v0.1.8-windows-x64.exe' -OutFile $old
           Install $old

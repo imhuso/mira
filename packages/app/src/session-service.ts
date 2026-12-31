@@ -2,6 +2,12 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import {
+  ISSUE_PROVIDER_POINT,
+  extractRepoIssueNumbersFromMetadata,
+  isIssueSessionMetadata,
+  type IssueProvider,
+} from "@mira/issue-api";
 import type { Kernel, Unsubscribe } from "@mira/kernel";
 import type { ModelUsageReport } from "@mira/model-api";
 import {
@@ -365,6 +371,7 @@ import {
 import { RuntimeService } from "./runtime-service.ts";
 import { defaultSessionFileLedger } from "./tools/file-ledger.ts";
 import { defaultOutputSpillStore } from "./tools/spill-store.ts";
+import { extractEditTargetPaths } from "./tools/edit-tool.ts";
 import { defaultWorkspaceFileIndex } from "./tools/workspace-index.ts";
 import {
   deriveSessionActivityState,
@@ -410,15 +417,29 @@ import {
   readModelFallbackConfig,
 } from "./parity-config.ts";
 import {
+  isGlobPatternConfinedForUntrusted,
+  isReadPathConfinedToWorktree,
+  isWritePathConfinedToWorktree,
+} from "./secretary/external-intake-guard.ts";
+import {
   type CustomHardGateRule,
   discoverGitWorktreeWriteRoots,
   type HardGateCategory,
   isDangerousApprovalRequest,
   isHardGated,
+  matchCustomHardGate,
   matchHardGate,
   requiresApprovalForToolClass,
   SECRET_READ_CONFIG_GUIDANCE_EN,
 } from "./tool-permissions.ts";
+import {
+  runExclusiveInTask,
+  SANDBOX_SERVICE_NAME,
+  type SandboxService,
+} from "./sandbox-service.ts";
+import { DEFAULT_BASH_TIMEOUT_SEC, MAX_BASH_TIMEOUT_SEC } from "./tools/bash-tool.ts";
+import { findUntrustedRepoProblem } from "./untrusted-worktree.ts";
+import { createCoreTranslator } from "./i18n/index.ts";
 import {
   REPORT_OUTCOME_TOOL_DEFINITION,
   restoreOutcomeDecision,
@@ -665,41 +686,6 @@ function toPositiveIntList(raw: unknown): number[] {
   return raw
     .map((n) => Number(n))
     .filter((n) => Number.isInteger(n) && n > 0);
-}
-
-/** Read issue numbers from legacy `metadata.issueNumbers` or unified `issueId(issueKey)` fields. */
-function readMetadataIssueNumbers(
-  metadata: Readonly<Record<string, unknown>> | undefined,
-): number[] {
-  const direct = toPositiveIntList(metadata?.issueNumbers);
-  if (direct.length > 0) return direct;
-  const found = new Set<number>();
-  const pushNumber = (raw: unknown) => {
-    if (typeof raw !== "string") return;
-    const match = /#(\d+)\s*$/.exec(raw.trim());
-    if (!match) return;
-    const n = Number(match[1]);
-    if (Number.isInteger(n) && n > 0) found.add(n);
-  };
-  const pushId = (raw: unknown) => {
-    if (typeof raw !== "string" || !raw.trim().startsWith("github:")) return;
-    pushNumber(raw);
-  };
-  const providerId =
-    typeof metadata?.issueProviderId === "string" ? metadata.issueProviderId : undefined;
-  const pushKey = (raw: unknown) => {
-    if (providerId !== undefined && providerId !== "github") return;
-    pushNumber(raw);
-  };
-  pushId(metadata?.issueId);
-  if (Array.isArray(metadata?.issueIds)) {
-    for (const item of metadata.issueIds) pushId(item);
-  }
-  pushKey(metadata?.issueKey);
-  if (Array.isArray(metadata?.issueKeys)) {
-    for (const item of metadata.issueKeys) pushKey(item);
-  }
-  return [...found];
 }
 
 /** Read `metadata.pullRequests` (falling back to `metadata.pullRequest`). */
@@ -1617,9 +1603,61 @@ export interface SessionInboxNoticeParamsMap {
     readonly count?: number;
     readonly limit?: number;
   };
+  readonly browserReady: { readonly reason?: string };
+  readonly browserClosed: { readonly reason?: string };
+  readonly browserTakenOver: { readonly reason?: string };
+  readonly browserHandedBack: { readonly reason?: string };
+  readonly issueUpdated: {
+    readonly issueId: string;
+    readonly contentChanged: boolean;
+    readonly commentAuthors: readonly string[];
+  };
+  readonly contractUpdated: {
+    readonly id: string;
+    readonly version: string | number;
+    readonly previousVersion: string | number;
+  };
+  readonly decisionResolved: SessionInboxDecisionParams;
+  readonly decisionChanged: SessionInboxDecisionParams;
+  readonly decisionWithdrawn: SessionInboxDecisionParams;
+  readonly proposalAccepted: SessionInboxProposalParams;
+  readonly proposalRejected: SessionInboxProposalParams;
+  readonly worktreeKeptChanged: { readonly path: string };
+  readonly worktreeKeptInUse: { readonly path: string; readonly users: readonly string[] };
+  readonly worktreeRemoved: { readonly path: string; readonly patchPath: string };
 }
 
+export interface SessionInboxDecisionParams {
+  readonly question: string;
+  readonly choice?: string;
+  readonly previousChoice?: string;
+  readonly note?: string;
+}
+
+export interface SessionInboxProposalParams {
+  readonly proposal: string;
+  readonly summary: string;
+  readonly reason?: string;
+}
+
+type SessionInboxEventCode = Exclude<
+  keyof SessionInboxNoticeParamsMap,
+  | "contextHandoff"
+  | "agentStalled"
+  | "agentWaitingExternal"
+  | "silenceWatch"
+  | "verifierTerminated"
+  | "watchAlert"
+>;
+
 export type SessionInboxNotice =
+  | {
+      readonly [Code in SessionInboxEventCode]: {
+        readonly code: Code;
+        readonly agents: readonly SessionInboxNoticeAgent[];
+        readonly params: SessionInboxNoticeParamsMap[Code];
+      };
+    }[SessionInboxEventCode]
   | {
       readonly code: "agentsResumed" | "agentsInterrupted" | "agentsWaitingOnLead";
       readonly agents: readonly SessionInboxNoticeAgent[];
@@ -1677,6 +1715,8 @@ export interface SessionInboxDeliveryItemMeta {
   readonly continuable?: boolean;
   readonly stalled?: boolean;
   readonly notice?: SessionInboxNotice;
+  /** Background command behind a `job.*` item, so UIs need not parse `body`. */
+  readonly job?: { readonly command: string; readonly exitCode?: number };
   readonly summary?: string;
   readonly body?: string;
 }
@@ -1887,6 +1927,11 @@ interface PendingTurnAddition {
 export interface RollbackSessionOptions {
   readonly turnIndex: number;
   readonly restoreFiles?: boolean;
+  /**
+   * Leave subagents, background jobs and queued prompts alone. For callers that only take back or
+   * resend a turn; a rewind otherwise stops the work that belongs to the abandoned turns.
+   */
+  readonly keepWork?: boolean;
 }
 
 export interface RollbackSessionResult {
@@ -1900,6 +1945,8 @@ export interface RollbackSessionResult {
   readonly forkedFromTurn?: number;
   readonly droppedTurns: number;
   readonly undoToken?: string;
+  /** Unsent user prompts taken out of the queue, oldest first. */
+  readonly takenQueue?: readonly QueuedPromptItem[];
 }
 
 export interface EditSessionOptions {
@@ -1915,6 +1962,8 @@ export interface EditSessionResult {
   readonly turnIndex: number;
   readonly filesRestored: boolean;
   readonly undoToken?: string;
+  /** Unsent user prompts taken out of the queue, oldest first. */
+  readonly takenQueue?: readonly QueuedPromptItem[];
 }
 
 export interface RollbackUndoResult {
@@ -2534,6 +2583,213 @@ interface SessionInboxHandoffHandler {
   markUserAborted?(sessionId: string): void;
 }
 
+/** Tools whose path arguments are checked against the session worktree. */
+const UNTRUSTED_ORIGIN_CONFINED_TOOLS: ReadonlySet<string> = new Set([
+  "read",
+  "grep",
+  "glob",
+  "write",
+  "edit",
+]);
+
+/**
+ * Tools that take no workspace path and only reach this session's own state, plus `bash`, which
+ * runs in the sandbox or refuses. Any Core tool in neither set (web access, `eval`, `debug`, the
+ * browser, language servers, `ast_edit`, memory, reminders, other sessions) and every tool that
+ * Core did not contribute itself is withheld from sessions seeded from untrusted content.
+ */
+const UNTRUSTED_ORIGIN_PASSTHROUGH_TOOLS: ReadonlySet<string> = new Set([
+  "bash",
+  "task",
+  "ask",
+  "todo",
+  "wait",
+  "stop_work",
+  "yield",
+  "report_outcome",
+  "enter_plan_mode",
+  "plan_write",
+  "exit_plan_mode",
+]);
+
+const UNTRUSTED_BASH_TOOL = {
+  description:
+    "Run one foreground shell command in a sandbox: only this worktree and a temporary directory are writable, `.git` is read-only, there is no network, and every process ends with the command. If commands are refused, make the changes with the file tools and report that no checks were run.",
+  inputSchema: {
+    type: "object",
+    required: ["command"],
+    properties: {
+      command: { type: "string" },
+      timeout: {
+        type: "number",
+        description: `Timeout in seconds (default ${DEFAULT_BASH_TIMEOUT_SEC}, max ${MAX_BASH_TIMEOUT_SEC}).`,
+      },
+    },
+  },
+} as const;
+
+/** Returns why an `edit` call would leave the worktree, or `undefined` when every target is inside. */
+async function findUnconfinedEditTarget(
+  worktreeRoot: string,
+  args: Readonly<Record<string, unknown>>,
+): Promise<string | undefined> {
+  for (const key of ["path", "file_path", "filePath", "target_file"]) {
+    const raw = args[key];
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    const check = isWritePathConfinedToWorktree(worktreeRoot, raw.trim());
+    if (!check.ok) return check.reason;
+  }
+  let targets: readonly string[];
+  try {
+    targets = extractEditTargetPaths(args, worktreeRoot);
+  } catch {
+    return "Edit input could not be parsed.";
+  }
+  if (targets.length === 0) return "Path is empty or invalid.";
+  for (const target of targets) {
+    const check = isWritePathConfinedToWorktree(worktreeRoot, target);
+    if (!check.ok) return check.reason;
+    if (fs.existsSync(target)) continue;
+    // `edit` resolves a missing path to a unique suffix match, which may be a symlink.
+    const resolved = await defaultWorkspaceFileIndex.resolveTargetPath(
+      worktreeRoot,
+      path.relative(path.resolve(worktreeRoot), target),
+    );
+    if (resolved.kind !== "unique-suffix" || !resolved.absPath) continue;
+    const resolvedCheck = isWritePathConfinedToWorktree(worktreeRoot, resolved.absPath);
+    if (!resolvedCheck.ok) return resolvedCheck.reason;
+  }
+  return undefined;
+}
+
+function hasUnsafeArchiveInnerPath(rawPath: string): boolean {
+  const archiveSep = rawPath.indexOf("!/");
+  if (archiveSep <= 0) return false;
+  let inner = rawPath.slice(archiveSep + 2).trim();
+  const selectorMatch = /:([0-9,\-]+|raw|outline|symbols)$/i.exec(inner);
+  if (selectorMatch && selectorMatch.index > 0) {
+    inner = inner.slice(0, selectorMatch.index);
+  }
+  const slash = inner.replace(/\\/g, "/");
+  return slash.startsWith("/") || slash.split("/").includes("..");
+}
+
+function stripUntrustedReadDecorators(rawPath: string): string {
+  const archiveSep = rawPath.indexOf("!/");
+  let working = (archiveSep > 0 ? rawPath.slice(0, archiveSep) : rawPath).trim();
+  if (/:raw$/i.test(working)) {
+    working = working.slice(0, -4);
+  } else if (/:(?:outline|symbols)$/i.test(working)) {
+    working = working.replace(/:(?:outline|symbols)$/i, "");
+  }
+  const selectorMatch = /:([0-9,\-]+)$/.exec(working);
+  if (selectorMatch && selectorMatch.index > 1) {
+    working = working.slice(0, selectorMatch.index);
+  }
+  return working;
+}
+
+function splitUntrustedTargets(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (!trimmed.includes(";") || /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    return [trimmed];
+  }
+  return trimmed
+    .split(";")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+function confineToolsForUntrustedOrigin(
+  tools: SessionOptions["tools"],
+  getWorktreeRoot: () => string,
+): SessionOptions["tools"] {
+  if (!tools) return tools;
+  return tools
+    .filter((tool) => {
+      const lower = tool.name.trim().toLowerCase();
+      return (
+        tool.origin === "core" &&
+        (UNTRUSTED_ORIGIN_CONFINED_TOOLS.has(lower) ||
+          UNTRUSTED_ORIGIN_PASSTHROUGH_TOOLS.has(lower))
+      );
+    })
+    .map((tool) => {
+      const lower = tool.name.trim().toLowerCase();
+      if (lower === "bash") return { ...tool, ...UNTRUSTED_BASH_TOOL };
+      if (!UNTRUSTED_ORIGIN_CONFINED_TOOLS.has(lower)) {
+        return tool;
+      }
+      return {
+        ...tool,
+        execute: (call, ctx) => runExclusiveInTask(getWorktreeRoot(), async () => {
+          const worktreeRoot = getWorktreeRoot();
+          const args = call.arguments ?? {};
+          const deny = (reason: string) => ({
+            content: [{ type: "text" as const, text: reason }],
+            isError: true as const,
+          });
+          if (lower === "read") {
+            const rawPath = typeof args.path === "string" ? args.path : "";
+            const targets = splitUntrustedTargets(rawPath);
+            if (targets.length === 0) {
+              return deny("Path is empty or invalid.");
+            }
+            for (const target of targets) {
+              if (hasUnsafeArchiveInnerPath(target)) {
+                return deny("Archive entry path escapes this session's worktree.");
+              }
+              const cleaned = stripUntrustedReadDecorators(target);
+              const check = isReadPathConfinedToWorktree(worktreeRoot, cleaned);
+              if (!check.ok) return deny(check.reason);
+            }
+          } else if (lower === "grep" || lower === "glob") {
+            const rawPath = typeof args.path === "string" ? args.path : "";
+            const targets = rawPath.trim() ? splitUntrustedTargets(rawPath) : ["."];
+            for (const target of targets) {
+              const check = isReadPathConfinedToWorktree(worktreeRoot, target);
+              if (!check.ok) return deny(check.reason);
+            }
+            if (lower === "glob") {
+              const rawPat = typeof args.pattern === "string" ? args.pattern.trim() : "";
+              const pats = rawPat
+                .split(";")
+                .map((s) => s.trim())
+                .filter(Boolean);
+              if (pats.length === 0 || pats.some((p) => !isGlobPatternConfinedForUntrusted(p))) {
+                return deny("Glob pattern escapes this session's worktree.");
+              }
+            } else if (typeof args.glob === "string" && args.glob.trim()) {
+              const globs = args.glob
+                .split(/[;,]/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+              if (globs.some((g) => !isGlobPatternConfinedForUntrusted(g))) {
+                return deny("Grep glob pattern escapes this session's worktree.");
+              }
+            }
+          } else if (lower === "edit") {
+            const reason = await findUnconfinedEditTarget(worktreeRoot, args);
+            if (reason) return deny(reason);
+          } else if (lower === "write") {
+            const rawPath = typeof args.path === "string" ? args.path : "";
+            const check = isWritePathConfinedToWorktree(worktreeRoot, rawPath);
+            if (!check.ok) return deny(check.reason);
+          }
+          return tool.execute(call, {
+            ...ctx,
+            cwd: worktreeRoot,
+            metadata: {
+              ...(ctx?.metadata ?? {}),
+              untrustedOrigin: true,
+            },
+          });
+        }),
+      };
+    });
+}
+
 export class SessionService {
   private readonly kernel: Kernel;
   private readonly runtimeServiceName: string;
@@ -3134,6 +3390,7 @@ export class SessionService {
     for (const rec of this.listTeammateApprovals(managed.id)) {
       void this.respond(managed.id, rec.id, {
         kind: "deny",
+        automatic: true,
         reason:
           "The lead session already reported completion and its pull request is merged. Skip this action and finish now.",
       }).catch(ignoreError("approval.leftoverAutoDeny"));
@@ -3374,7 +3631,7 @@ export class SessionService {
     const reason = `Approval request for "${action}" timed out after ${timeoutSec}s in a scheduled/unattended session and was automatically denied. Skip this action or choose a non-privileged alternative (avoid writing to /tmp or paths outside the workspace) and continue with the remaining work.`;
 
     try {
-      await this.respond(sessionId, reqId, { kind: "deny", reason });
+      await this.respond(sessionId, reqId, { kind: "deny", reason, automatic: true });
     } catch (err) {
       logIgnoredError("approval.timeoutAutoDeny", err);
       // Fallback: ensure pending approval state never stays stuck in waiting_approval.
@@ -3390,7 +3647,7 @@ export class SessionService {
         requestId: reqId,
         sessionId,
         status: "denied",
-        decision: { kind: "deny", reason },
+        decision: { kind: "deny", reason, automatic: true },
       } satisfies SessionApprovalResolvedPayload);
     }
 
@@ -3931,47 +4188,43 @@ export class SessionService {
     if (isToolLessServedModel(managed.servedModel)) return false;
     if (turn.noticeKind === "outcome-reminder") return true;
     // The user asked interactively while present and got a direct answer: nothing left unreported.
-    // Programmatic turns (automation, GitHub Issue start, secretary dispatch) still require a report.
+    // Programmatic turns (automation, issue start, secretary dispatch) still require a report.
     if (turn.source === "user" && !turn.programmatic && !turn.away && turn.replied) return false;
-    if (this.isAutomationOrGithubIssueSession(managed)) return true;
+    if (this.isAutomationOrIssueSession(managed)) return true;
     if (typeof meta?.dispatchedBySecretary === "string" && meta.dispatchedBySecretary.trim()) {
       return true;
     }
     return turn.away && turn.source === "system" && turn.noticeKind === "unattended-resume";
   }
 
-  private isAutomationOrGithubIssueSession(managed: ManagedSession): boolean {
+  private getNonPrIssueProviderIds(): ReadonlySet<string> | undefined {
+    const providers =
+      this.kernel.contributions.getAll<IssueProvider>(ISSUE_PROVIDER_POINT);
+    let excluded: Set<string> | undefined;
+    for (const provider of providers) {
+      if (provider?.capabilities?.delivery !== "pr") {
+        excluded ??= new Set<string>();
+        excluded.add(provider.id);
+      }
+    }
+    return excluded;
+  }
+
+  private readMetadataIssueNumbers(
+    metadata: Readonly<Record<string, unknown>> | undefined,
+  ): number[] {
+    return extractRepoIssueNumbersFromMetadata(metadata, {
+      excludeProviderIds: this.getNonPrIssueProviderIds(),
+    });
+  }
+
+  private isAutomationOrIssueSession(managed: ManagedSession): boolean {
     const meta = managed.metadata;
     if (!meta) return false;
     if (typeof meta.automationId === "string" && meta.automationId.trim().length > 0) {
       return true;
     }
-    const isIssueBoardGithubSource = (raw: unknown): boolean => {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
-      const rec = raw as Record<string, unknown>;
-      if (rec.pluginId === "github-issues" || rec.kind === "github-issue") {
-        return true;
-      }
-      return (
-        (rec.pluginId === "issue-board" && rec.kind === "issue") ||
-        rec.pageId === "issue.board"
-      );
-    };
-    if (isIssueBoardGithubSource(meta.source)) return true;
-    if (Array.isArray(meta.sources) && meta.sources.some(isIssueBoardGithubSource)) {
-      return true;
-    }
-    if (
-      meta.issueProviderId === "github" ||
-      (typeof meta.issueId === "string" && meta.issueId.startsWith("github:")) ||
-      (Array.isArray(meta.issueIds) &&
-        meta.issueIds.some(
-          (id) => typeof id === "string" && id.startsWith("github:"),
-        ))
-    ) {
-      return true;
-    }
-    return false;
+    return isIssueSessionMetadata(meta);
   }
 
   /** The session is asked once to report its own result before the user is bothered about it. */
@@ -4209,10 +4462,14 @@ export class SessionService {
           this.recoverMissingCwd(managed);
         }
         const liveCwd = managed?.cwd;
+        const untrusted = managed ? this.isUntrustedOriginSession(managed) : false;
         return tool.execute(call, {
           ...ctx,
           ...(canonicalId ? { sessionId: canonicalId } : {}),
           ...(liveCwd ? { cwd: liveCwd } : {}),
+          ...(untrusted
+            ? { metadata: { ...(ctx?.metadata ?? {}), untrustedOrigin: true } }
+            : {}),
         });
       },
     }));
@@ -4483,7 +4740,7 @@ export class SessionService {
         }
       }
       if (!created) {
-        const issues = readMetadataIssueNumbers(managed.metadata);
+        const issues = this.readMetadataIssueNumbers(managed.metadata);
         const matches = new Set(ownedEntries);
         if (!suggested) {
           for (const entry of candidates) {
@@ -4764,6 +5021,12 @@ export class SessionService {
           getTurnContext?(sessionId: string): Readonly<Record<string, string | undefined>>;
         }>("planMode");
     const planTurnCtx = planSvc?.getTurnContext?.(managed.id) ?? {};
+    if (
+      managed.metadata?.externalIntake === true ||
+      managed.metadata?.externalInvestigation === true
+    ) {
+      return {};
+    }
     return {
       presence: away ? "away" : "present",
       // Read per turn so a Settings language change applies to an already-running session.
@@ -5014,6 +5277,53 @@ export class SessionService {
     };
   }
 
+  private isUntrustedOriginSession(
+    managed: ManagedSession | undefined,
+    parentSessionId?: string,
+    directMetadata?: Readonly<Record<string, unknown>>,
+  ): boolean {
+    if (directMetadata?.untrustedOrigin === true) {
+      return true;
+    }
+    const seen = new Set<string>();
+    let cur: ManagedSession | undefined =
+      managed ?? (parentSessionId ? this.sessions.get(parentSessionId) : undefined);
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      if (cur.metadata?.untrustedOrigin === true) {
+        return true;
+      }
+      cur = cur.parentSessionId ? this.sessions.get(cur.parentSessionId) : undefined;
+    }
+    return false;
+  }
+
+  /** Refuses sessions handling untrusted external content on runtimes whose native tools Core cannot confine. */
+  private assertRuntimeConfinesUntrusted(
+    capabilities: RuntimeCapabilities,
+    runtimeId: string,
+    metadata: Readonly<Record<string, unknown>> | undefined,
+    untrustedOrigin: boolean,
+  ): void {
+    if (
+      capabilities.inProcessTools !== false ||
+      capabilities.untrustedSessionConfinement === true ||
+      !(
+        untrustedOrigin ||
+        metadata?.externalIntake === true ||
+        metadata?.externalInvestigation === true
+      )
+    ) {
+      return;
+    }
+    throw new AppError(
+      "CAPABILITY_UNSUPPORTED",
+      -32010,
+      `Runtime "${runtimeId}" cannot run sessions seeded from untrusted content: its native tools are not confined to the session worktree. Choose a model served by another runtime.`,
+      { runtimeId, capability: "untrustedSessionConfinement" },
+    );
+  }
+
   private buildToolPermissionEvaluator(
     getManaged: () => ManagedSession | undefined,
     fallbackCwd: string,
@@ -5025,24 +5335,29 @@ export class SessionService {
       const effectiveCwd = managed?.cwd ?? req.cwd ?? fallbackCwd;
       const effectiveParentId = managed?.parentSessionId ?? parentSessionId;
       const presenceAway = req.away ?? this.isPresenceAway();
-      // Away sessions seeded from untrusted content (or their
-      // subagents) run as `auto` + hard gates instead of `turbo`.
-      let untrustedOrigin = false;
-      if (presenceAway) {
-        const seen = new Set<string>();
-        let cur: ManagedSession | undefined =
-          managed ?? (effectiveParentId ? this.sessions.get(effectiveParentId) : undefined);
-        while (cur && !seen.has(cur.id)) {
-          seen.add(cur.id);
-          if (cur.metadata?.untrustedOrigin === true) {
-            untrustedOrigin = true;
-            break;
-          }
-          cur = cur.parentSessionId ? this.sessions.get(cur.parentSessionId) : undefined;
-        }
+      // Sessions seeded from untrusted content (or their subagents) never inherit
+      // away/`turbo` bypass or `auto` mode, regardless of presence: cap mode at
+      // `default` while preserving stricter `review`.
+      const untrustedOrigin = this.isUntrustedOriginSession(
+        managed,
+        effectiveParentId,
+      );
+      if (
+        untrustedOrigin &&
+        managed &&
+        req.toolName.trim().toLowerCase() === "bash" &&
+        this.kernel.services
+          .tryGet<SandboxService>(SANDBOX_SERVICE_NAME)
+          ?.refusesCommands(managed.id)
+      ) {
+        // The tool refuses the command, so there is nothing for the owner to approve.
+        return false;
       }
       const away = presenceAway && !untrustedOrigin;
-      const mode = untrustedOrigin ? "auto" : req.mode;
+      const mode =
+        untrustedOrigin && (req.mode === "turbo" || req.mode === "auto")
+          ? "default"
+          : req.mode;
       const baseExplicit = [
         ...(initialRoots ?? []),
         ...req.allowedWriteRoots,
@@ -5055,12 +5370,31 @@ export class SessionService {
         false,
       );
       const customHardGates = this.getCustomHardGates(effectiveCwd);
+      if (
+        managed &&
+        req.toolClass === "read-only" &&
+        this.kernel.services
+          .tryGet<{ isInvestigationTool?: (sessionId: string, toolName: string) => boolean }>(
+            "secretary",
+          )
+          ?.isInvestigationTool?.(managed.id, req.toolName)
+      ) {
+        // These tools confine themselves; the path gates would match the session's own workspace.
+        // The user's own rules still apply.
+        return (
+          matchCustomHardGate({ toolName: req.toolName, input: req.input, customHardGates }) !==
+            null && !this.consumeHardGateOnce(managed.id, req.toolName, req.input)
+        );
+      }
       const sessionBranches = this.collectSessionBranches(
         managed,
         effectiveParentId,
       );
+      // A session-wide "always allow" grant never covers sessions seeded from untrusted content.
+      const toolAllowlisted = untrustedOrigin ? false : req.toolAllowlisted;
       let needsApproval = requiresApprovalForToolClass({
         ...req,
+        toolAllowlisted,
         mode,
         cwd: effectiveCwd,
         allowedWriteRoots: mergedRoots,
@@ -5102,6 +5436,7 @@ export class SessionService {
         ) {
           needsApproval = requiresApprovalForToolClass({
             ...req,
+            toolAllowlisted,
             mode,
             cwd: effectiveCwd,
             allowedWriteRoots: refreshedRoots,
@@ -8460,18 +8795,21 @@ export class SessionService {
           return false;
         }
       }
+      if (isReadOnly) {
+        const allowedWhileReadOnly =
+          tool.name === "yield" ||
+          (tool.name === "task" && canSpawn) ||
+          (tool.name === "write" && reviewsPeers) ||
+          READ_ONLY_TOOL_SET.has(tool.name) ||
+          tool.toolClass === "read-only" ||
+          tool.readOnlyHint === true;
+        if (!allowedWhileReadOnly) return false;
+      }
       if (allowedTools && isSubagent) {
         if (tool.name === "yield") return true;
         if (tool.name === "task" && canSpawn) return true;
         if (tool.name === "write" && isReadOnly && reviewsPeers) return true;
         return allowedTools.has(tool.name);
-      }
-      if (isReadOnly) {
-        if (tool.name === "yield") return true;
-        if (tool.name === "task" && canSpawn) return true;
-        if (tool.name === "write" && reviewsPeers) return true;
-        if (READ_ONLY_TOOL_SET.has(tool.name)) return true;
-        return tool.toolClass === "read-only" || tool.readOnlyHint === true;
       }
       return true;
     });
@@ -8534,6 +8872,92 @@ export class SessionService {
           }
         : tool,
     );
+  }
+
+  /** The only place that decides which of the available tools a session is given. */
+  private async selectSessionTools(
+    tools: SessionOptions["tools"],
+    session: {
+      readonly metadata: Readonly<Record<string, unknown>> | undefined;
+      readonly cwd: string;
+      readonly hasParent: boolean;
+      readonly includeOutcomeRule: boolean;
+      readonly teamFilter: { readonly sessionId?: string; readonly teamModeOn?: boolean };
+      readonly untrustedOrigin: boolean;
+      readonly getWorktreeRoot: () => string;
+    },
+  ): Promise<SessionOptions["tools"]> {
+    const { metadata, cwd } = session;
+    if (metadata?.role === "secretary") {
+      const secretary = this.kernel.services.tryGet<{
+        buildSessionTools(
+          baseTools?: SessionOptions["tools"],
+          options?: {
+            readonly externalIntake?: boolean;
+            readonly externalInvestigation?: boolean;
+            readonly intakeHandlerId?: string;
+          },
+        ): SessionOptions["tools"];
+      }>("secretary");
+      return secretary
+        ? secretary.buildSessionTools(tools, {
+            externalIntake: metadata.externalIntake === true,
+            externalInvestigation: metadata.externalInvestigation === true,
+            ...(typeof metadata.intakeHandlerId === "string"
+              ? { intakeHandlerId: metadata.intakeHandlerId }
+              : {}),
+          })
+        : [];
+    }
+    const enriched = await this.enrichSessionToolsForCwd(
+      this.filterToolsForSession(tools, metadata, cwd, session.teamFilter),
+      cwd,
+      metadata,
+    );
+    const kept = enriched?.filter(
+      (t) =>
+        (session.includeOutcomeRule || t.name !== REPORT_OUTCOME_TOOL_DEFINITION.name) &&
+        !(session.hasParent && t.name === "automation"),
+    );
+    return session.untrustedOrigin
+      ? confineToolsForUntrustedOrigin(kept, session.getWorktreeRoot)
+      : kept;
+  }
+
+  private selectManagedSessionTools(
+    managed: ManagedSession,
+    tools: SessionOptions["tools"],
+  ): Promise<SessionOptions["tools"]> {
+    return this.selectSessionTools(tools, {
+      metadata: managed.metadata,
+      cwd: managed.cwd,
+      hasParent: Boolean(managed.parentSessionId),
+      includeOutcomeRule:
+        !managed.parentSessionId &&
+        this.getSessionExperienceConfig(managed.cwd).outcome.enabled,
+      teamFilter: { sessionId: managed.id },
+      untrustedOrigin: this.isUntrustedOriginSession(managed),
+      getWorktreeRoot: () => managed.cwd,
+    });
+  }
+
+  /**
+   * The tools a session handling external content is given, or `undefined` for every other session,
+   * which is not limited to a fixed set.
+   */
+  async listDeliveredTools(sessionId: string): Promise<SessionOptions["tools"]> {
+    const managed = this.sessions.get(sessionId);
+    if (
+      !managed ||
+      !(
+        this.isUntrustedOriginSession(managed) ||
+        managed.metadata?.externalIntake === true ||
+        managed.metadata?.externalInvestigation === true
+      )
+    ) {
+      return undefined;
+    }
+    return (await this.resolveLatestPrefixInputs(managed)).tools ?? [];
   }
 
   private async enrichSessionToolsForCwd(
@@ -8693,6 +9117,9 @@ export class SessionService {
    * enclosing git repository) exists, automatically moves the session back to
    * that valid directory so tools (`bash`, `eval`, etc.) and child subagents do
    * not fail with misleading `ENOENT` errors.
+   *
+   * Sessions of untrusted origin never fall back to the main checkout, which can
+   * hold files outside their worktree; only a subagent may move to its untrusted parent's cwd.
    */
   private recoverMissingCwd(
     managed: ManagedSession,
@@ -8709,11 +9136,16 @@ export class SessionService {
       // Proceed to fallback lookup below.
     }
 
+    const untrusted = this.isUntrustedOriginSession(managed);
     const candidates: string[] = [];
-    if (managed.worktree?.repoRoot && managed.worktree.repoRoot !== managed.cwd) {
+    if (
+      !untrusted &&
+      managed.worktree?.repoRoot &&
+      managed.worktree.repoRoot !== managed.cwd
+    ) {
       candidates.push(managed.worktree.repoRoot);
     }
-    if (managed.projectCwd && managed.projectCwd !== managed.cwd) {
+    if (!untrusted && managed.projectCwd && managed.projectCwd !== managed.cwd) {
       candidates.push(managed.projectCwd);
     }
     // A subagent dispatched into an already deleted worktree has `projectCwd === cwd`;
@@ -8721,8 +9153,10 @@ export class SessionService {
     const parent = managed.parentSessionId
       ? this.sessions.get(managed.parentSessionId)
       : undefined;
-    if (parent) {
+    if (parent && !untrusted) {
       candidates.push(parent.projectCwd, parent.cwd);
+    } else if (parent && this.isUntrustedOriginSession(parent)) {
+      candidates.push(parent.cwd);
     }
     let fallback: string | undefined;
     for (const candidate of candidates) {
@@ -8739,7 +9173,7 @@ export class SessionService {
     // have been removed while the session never recorded `worktree.repoRoot` or
     // `projectCwd` still points at the deleted directory. Fall back to the
     // nearest enclosing git repository so the session does not stay stuck.
-    if (!fallback) {
+    if (!fallback && !untrusted) {
       fallback = findEnclosingGitRepo(managed.cwd);
     }
     if (!fallback) {
@@ -8939,18 +9373,6 @@ export class SessionService {
     const isSubagent = Boolean(
       managed.parentSessionId || managed.metadata?.isSubagent === true,
     );
-    const secretarySvc = isSecretary
-      ? this.kernel.services.tryGet<{
-          buildSessionTools(
-            baseTools?: SessionOptions["tools"],
-          ): SessionOptions["tools"];
-          buildSystemPrompt(): string;
-        }>("secretary")
-      : undefined;
-    const includeOutcomeRule =
-      !isSecretary &&
-      !managed.parentSessionId &&
-      this.getSessionExperienceConfig(managed.cwd).outcome.enabled;
     const rawTools = resolvedCaps?.tools
       ? resolvedCaps.tools
       : capSvc?.buildSessionTools
@@ -8963,40 +9385,14 @@ export class SessionService {
             })
             .catch(() => undefined)
         : undefined;
-    const filtered = isSecretary
-      ? secretarySvc
-        ? secretarySvc.buildSessionTools(rawTools)
-        : []
-      : await (async () => {
-          const sessionFiltered = this.filterToolsForSession(
-            rawTools,
-            managed.metadata,
-            managed.cwd,
-            { sessionId: managed.id },
-          );
-          const enriched = await this.enrichSessionToolsForCwd(
-            sessionFiltered,
-            managed.cwd,
-            managed.metadata,
-          );
-          return enriched
-            ? enriched.filter((t) => {
-                if (
-                  !includeOutcomeRule &&
-                  t.name === REPORT_OUTCOME_TOOL_DEFINITION.name
-                ) {
-                  return false;
-                }
-                if (managed.parentSessionId && t.name === "automation") {
-                  return false;
-                }
-                return true;
-              })
-            : undefined;
-        })();
-    const boundTools = this.bindToolsToCanonicalSession(() => managed.id, filtered);
+    const boundTools = this.bindToolsToCanonicalSession(
+      () => managed.id,
+      await this.selectManagedSessionTools(managed, rawTools),
+    );
     const mcpServers =
-      isSecretary || isSubagent ? undefined : resolvedCaps?.mcpServers;
+      isSecretary || isSubagent || this.isUntrustedOriginSession(managed)
+        ? undefined
+        : resolvedCaps?.mcpServers;
     // Subagents spawned via AgentService explicitly embed AGENTS.md in systemPrompt
     // and pass `contextFiles: []` / `skills: []`; keep them empty unless the session's
     // initial snapshot explicitly carried non-empty entries.
@@ -9167,17 +9563,10 @@ export class SessionService {
             : undefined;
         const isSecretary = managed.metadata?.role === "secretary";
         const isSubagent = Boolean(managed.parentSessionId);
-        const secretarySvc = isSecretary
-          ? this.kernel.services.tryGet<{
-              buildSessionTools(
-                baseTools?: SessionOptions["tools"],
-              ): SessionOptions["tools"];
-              buildSystemPrompt(): string;
-            }>("secretary")
-          : undefined;
         let nextMcpOrder = managed.prefixSnapshot?.mcpServerOrder;
         let snapshotMutated = false;
-        if (!isSecretary && !isSubagent && resolvedCaps?.mcpServers) {
+        const untrustedOrigin = this.isUntrustedOriginSession(managed);
+        if (!isSecretary && !isSubagent && !untrustedOrigin && resolvedCaps?.mcpServers) {
           const reconciledMcp = managed.pendingPrefixSnapshotRefresh
             ? {
                 mcpServers: resolvedCaps.mcpServers,
@@ -9195,7 +9584,7 @@ export class SessionService {
           await managed.runtimeSession.updateMcpServers?.(
             reconciledMcp.mcpServers ?? [],
           );
-        } else if (isSecretary || isSubagent) {
+        } else if (isSecretary || isSubagent || untrustedOrigin) {
           await managed.runtimeSession.updateMcpServers?.([]);
         }
         const rawTools = resolvedCaps?.tools
@@ -9208,37 +9597,10 @@ export class SessionService {
                 sessionId: managed.id,
               })
             : (await capSvc?.resolveForSession?.(managed.cwd))?.tools;
-        const includeOutcomeRule =
-          !isSecretary &&
-          !managed.parentSessionId &&
-          this.getSessionExperienceConfig(managed.cwd).outcome.enabled;
-        const filtered = isSecretary
-          ? (secretarySvc ? secretarySvc.buildSessionTools(rawTools) : [])
-          : await (async () => {
-              const sessionFiltered = this.filterToolsForSession(
-                rawTools,
-                managed.metadata,
-                managed.cwd,
-                { sessionId: managed.id },
-              );
-              const enriched = await this.enrichSessionToolsForCwd(
-                sessionFiltered,
-                managed.cwd,
-                managed.metadata,
-              );
-              return enriched
-                ? enriched.filter((t) => {
-                    if (
-                      !includeOutcomeRule &&
-                      t.name === REPORT_OUTCOME_TOOL_DEFINITION.name
-                    ) {
-                      return false;
-                    }
-                    return true;
-                  })
-                : undefined;
-            })();
-        const bound = this.bindToolsToCanonicalSession(() => managed.id, filtered);
+        const bound = this.bindToolsToCanonicalSession(
+          () => managed.id,
+          await this.selectManagedSessionTools(managed, rawTools),
+        );
         if (bound) {
           const reconciledTools = managed.pendingPrefixSnapshotRefresh
             ? {
@@ -9315,6 +9677,12 @@ export class SessionService {
     const runtime = await this.getRuntimeService().ensureAvailable(
       managed.runtimeId,
     );
+    this.assertRuntimeConfinesUntrusted(
+      runtime.capabilities(),
+      managed.runtimeId,
+      managed.metadata,
+      this.isUntrustedOriginSession(managed),
+    );
     const capSvc = this.kernel.services.tryGet<{
       resolveForSession?(
         cwd: string,
@@ -9340,12 +9708,27 @@ export class SessionService {
           .catch(() => undefined)
       : undefined;
     const isSecretary = managed.metadata?.role === "secretary";
+    const isExternalIntake = managed.metadata?.externalIntake === true;
+    const isExternalInvestigation = managed.metadata?.externalInvestigation === true;
+    const intakeHandlerId =
+      typeof managed.metadata?.intakeHandlerId === "string"
+        ? managed.metadata.intakeHandlerId
+        : undefined;
     const secretarySvc = isSecretary
       ? this.kernel.services.tryGet<{
           buildSessionTools(
             baseTools?: SessionOptions["tools"],
+            options?: {
+              readonly externalIntake?: boolean;
+              readonly externalInvestigation?: boolean;
+              readonly intakeHandlerId?: string;
+            },
           ): SessionOptions["tools"];
-          buildSystemPrompt(): string;
+          buildSystemPrompt(options?: {
+            readonly externalIntake?: boolean;
+            readonly externalInvestigation?: boolean;
+            readonly intakeHandlerId?: string;
+          }): string;
         }>("secretary")
       : undefined;
     const includeOutcomeRule =
@@ -9359,35 +9742,10 @@ export class SessionService {
       isSubagent && managed.metadata?.readOnly === true,
     );
     managed.toolsDirty = false;
-    const filteredResumeTools = isSecretary
-      ? (secretarySvc ? secretarySvc.buildSessionTools(resolvedCaps?.tools) : [])
-      : await (async () => {
-          const sessionFilteredResumeTools = this.filterToolsForSession(
-            resolvedCaps?.tools,
-            managed.metadata,
-            managed.cwd,
-            { sessionId: managed.id },
-          );
-          const cwdEnrichedResumeTools = await this.enrichSessionToolsForCwd(
-            sessionFilteredResumeTools,
-            managed.cwd,
-            managed.metadata,
-          );
-          return cwdEnrichedResumeTools
-            ? cwdEnrichedResumeTools.filter((t) => {
-                if (
-                  !includeOutcomeRule &&
-                  t.name === REPORT_OUTCOME_TOOL_DEFINITION.name
-                ) {
-                  return false;
-                }
-                if (managed.parentSessionId && t.name === "automation") {
-                  return false;
-                }
-                return true;
-              })
-            : undefined;
-        })();
+    const filteredResumeTools = await this.selectManagedSessionTools(
+      managed,
+      resolvedCaps?.tools,
+    );
     const resumeToolNames = (
       runtime.capabilities().inProcessTools === false &&
       runtime.capabilities().nativeWorkspaceTools === true &&
@@ -9408,7 +9766,11 @@ export class SessionService {
         basePrompt: this.getDefaultSystemPrompt(),
         cwd: managed.cwd,
         isSecretary,
-        secretarySystemPrompt: secretarySvc?.buildSystemPrompt(),
+        secretarySystemPrompt: secretarySvc?.buildSystemPrompt({
+          externalIntake: isExternalIntake,
+          externalInvestigation: isExternalInvestigation,
+          ...(intakeHandlerId ? { intakeHandlerId } : {}),
+        }),
         ...(resumeToolNames ? { availableTools: resumeToolNames } : {}),
         readOnly: isReadOnlySubagent,
         includeOutcomeRule,
@@ -9448,7 +9810,9 @@ export class SessionService {
       await this.ensurePrefixSnapshotLoaded(managed);
     const initialCacheFingerprint = await this.ensureCacheFingerprintLoaded(managed);
     const latestResumeMcpServers =
-      isSecretary || isSubagent ? undefined : resolvedCaps?.mcpServers;
+      isSecretary || isSubagent || this.isUntrustedOriginSession(managed)
+        ? undefined
+        : resolvedCaps?.mcpServers;
     const latestResumeContextFiles =
       isSecretary ||
       (isSubagent &&
@@ -10781,6 +11145,17 @@ export class SessionService {
         { runtimeId: targetRuntimeId, capability: "teamMode" },
       );
     }
+    const isUntrustedCreate = this.isUntrustedOriginSession(
+      undefined,
+      rawParentSessionId,
+      opts.metadata,
+    );
+    this.assertRuntimeConfinesUntrusted(
+      runtimeCaps,
+      targetRuntimeId,
+      opts.metadata,
+      isUntrustedCreate,
+    );
 
     const resolvedWorktree =
       opts.worktree === true ? await this.resolveWorktreeState(opts.cwd) : undefined;
@@ -10788,11 +11163,24 @@ export class SessionService {
       resolvedWorktree && typeof opts.worktreeBranch === "string"
         ? opts.worktreeBranch.trim()
         : "";
+    if (isUntrustedCreate && resolvedWorktree) {
+      const problem = await findUntrustedRepoProblem(resolvedWorktree.repoRoot);
+      if (problem) {
+        const t = createCoreTranslator(this.getConfigStore()?.read()?.language);
+        throw new AppError(
+          "UNTRUSTED_REPO_UNSAFE",
+          -32004,
+          t(`git.untrustedRepo.${problem}`),
+          { problem },
+        );
+      }
+    }
     const eagerWorktree =
       resolvedWorktree && requestedWorktreeBranch.length > 0
         ? await this.getGitService().ensureWorktreeForBranch(
             resolvedWorktree.repoRoot,
             requestedWorktreeBranch,
+            { untrusted: isUntrustedCreate },
           )
         : undefined;
     const effectiveSessionCwd = eagerWorktree ? eagerWorktree.path : opts.cwd;
@@ -10836,18 +11224,32 @@ export class SessionService {
     const permissionSource: PermissionSource = hasExplicitPermission
       ? "session"
       : "settings";
-    const permissionMode: PermissionMode = hasExplicitPermission
+    const rawPermissionMode: PermissionMode = hasExplicitPermission
       ? opts.permissionMode!
       : resolvedCaps?.permissionMode && isValidPermissionMode(resolvedCaps.permissionMode)
         ? resolvedCaps.permissionMode
         : this.getDefaultPermissionMode();
+    const permissionMode: PermissionMode =
+      isUntrustedCreate &&
+      (rawPermissionMode === "turbo" || rawPermissionMode === "auto")
+        ? "default"
+        : rawPermissionMode;
 
     const secretarySvc = isSecretary
       ? this.kernel.services.tryGet<{
           buildSessionTools(
             baseTools?: SessionOptions["tools"],
+            options?: {
+              readonly externalIntake?: boolean;
+              readonly externalInvestigation?: boolean;
+              readonly intakeHandlerId?: string;
+            },
           ): SessionOptions["tools"];
-          buildSystemPrompt(): string;
+          buildSystemPrompt(options?: {
+            readonly externalIntake?: boolean;
+            readonly externalInvestigation?: boolean;
+            readonly intakeHandlerId?: string;
+          }): string;
         }>("secretary")
       : undefined;
     const isSubagent = Boolean(rawParentSessionId);
@@ -10855,8 +11257,9 @@ export class SessionService {
       rawParentSessionId && opts.metadata?.readOnly === true,
     );
 
-    let effectiveMcpServers = isSecretary ? undefined : opts.mcpServers;
-    if (!isSecretary && !isSubagent && resolvedCaps?.mcpServers) {
+    let effectiveMcpServers =
+      isSecretary || isUntrustedCreate ? undefined : opts.mcpServers;
+    if (!isSecretary && !isSubagent && !isUntrustedCreate && resolvedCaps?.mcpServers) {
       if (!opts.mcpServers) {
         effectiveMcpServers = resolvedCaps.mcpServers;
       } else {
@@ -10889,37 +11292,17 @@ export class SessionService {
             runtimeId: targetRuntimeId,
           })
         : resolvedCaps?.tools;
-    const effectiveTools = isSecretary
-      ? (secretarySvc
-          ? secretarySvc.buildSessionTools(opts.tools ?? modelAdaptedTools)
-          : [])
-      : await (async () => {
-          const sessionFilteredTools = this.filterToolsForSession(
-            opts.tools ?? modelAdaptedTools,
-            opts.metadata,
-            effectiveSessionCwd,
-            { teamModeOn: teamActiveForNewSession },
-          );
-          const cwdEnrichedTools = await this.enrichSessionToolsForCwd(
-            sessionFilteredTools,
-            effectiveSessionCwd,
-            opts.metadata,
-          );
-          return cwdEnrichedTools
-            ? cwdEnrichedTools.filter((t) => {
-                if (
-                  !includeOutcomeRule &&
-                  t.name === REPORT_OUTCOME_TOOL_DEFINITION.name
-                ) {
-                  return false;
-                }
-                if (opts.metadata?.parentSessionId && t.name === "automation") {
-                  return false;
-                }
-                return true;
-              })
-            : undefined;
-        })();
+    const effectiveTools = await this.selectSessionTools(opts.tools ?? modelAdaptedTools, {
+      metadata: opts.metadata,
+      cwd: effectiveSessionCwd,
+      hasParent: Boolean(opts.metadata?.parentSessionId),
+      includeOutcomeRule,
+      teamFilter: { teamModeOn: teamActiveForNewSession },
+      untrustedOrigin: isUntrustedCreate,
+      getWorktreeRoot: () =>
+        (createdCanonicalId ? this.sessions.get(createdCanonicalId)?.cwd : undefined) ??
+        effectiveSessionCwd,
+    });
     const explicitAllowedWriteRoots = worktreeState
       ? [
           ...(opts.allowedWriteRoots ?? []),
@@ -10944,6 +11327,7 @@ export class SessionService {
       requireAvailableModel: _requireAvailableModel,
       fallbackToLeadCandidates: _fallbackToLeadCandidates,
       systemPrompt: explicitPrompt,
+      mcpServers: _mcpServersFlag,
       ...runtimeOpts
     } = opts;
     const baseSystemPrompt =
@@ -10961,7 +11345,13 @@ export class SessionService {
       basePrompt: isSecretary ? explicitPrompt : baseSystemPrompt,
       cwd: effectiveSessionCwd,
       isSecretary,
-      secretarySystemPrompt: secretarySvc?.buildSystemPrompt(),
+      secretarySystemPrompt: secretarySvc?.buildSystemPrompt({
+        externalIntake: opts.metadata?.externalIntake === true,
+        externalInvestigation: opts.metadata?.externalInvestigation === true,
+        ...(typeof opts.metadata?.intakeHandlerId === "string"
+          ? { intakeHandlerId: opts.metadata.intakeHandlerId }
+          : {}),
+      }),
       ...(createToolNames ? { availableTools: createToolNames } : {}),
       readOnly: isReadOnlySubagent,
       includeOutcomeRule,
@@ -10980,7 +11370,9 @@ export class SessionService {
     );
     const initialProjectCwd =
       resolveLinkedWorktreeMainRepoRoot(opts.cwd) ?? opts.cwd;
-    let effectiveCreateMetadata = opts.metadata;
+    let effectiveCreateMetadata = isUntrustedCreate
+      ? { ...(opts.metadata ?? {}), untrustedOrigin: true }
+      : opts.metadata;
     if (isSubagent) {
       const existingPromptCwd =
         typeof effectiveCreateMetadata?.promptCwd === "string"
@@ -12274,7 +12666,10 @@ export class SessionService {
     if (shouldAutoContinue) {
       const res = await this.continueSession(sessionId, {
         noticeKind: "cwd-moved",
-        prompt: `Working directory moved from ${previousCwd} to ${resolvedCwd}. Please continue.`,
+        prompt: createScopedTranslator(
+          SESSION_LOCALE_CATALOGS,
+          this.getConfigStore()?.read().language,
+        )("cwdMovedPrompt", { from: previousCwd, to: resolvedCwd }),
       });
       void res.turn.catch(ignoreError("move.autoContinue"));
     }
@@ -14235,13 +14630,13 @@ export class SessionService {
     candidate: ManagedSession,
     liveRoots: readonly ManagedSession[],
   ): boolean {
-    const issues = readMetadataIssueNumbers(candidate.metadata);
+    const issues = this.readMetadataIssueNumbers(candidate.metadata);
     if (issues.length === 0) return false;
     return liveRoots.some(
       (other) =>
         other.id !== candidate.id &&
         other.createdAt > candidate.createdAt &&
-        readMetadataIssueNumbers(other.metadata).some((n) => issues.includes(n)),
+        this.readMetadataIssueNumbers(other.metadata).some((n) => issues.includes(n)),
     );
   }
 
@@ -14259,7 +14654,7 @@ export class SessionService {
     );
     if (openPrs.length === 0) return false;
     const urls = new Set(openPrs.map((pr) => pr.url));
-    const issues = new Set<number>(readMetadataIssueNumbers(candidate.metadata));
+    const issues = new Set<number>(this.readMetadataIssueNumbers(candidate.metadata));
     for (const pr of openPrs) for (const n of pr.issueNumbers) issues.add(n);
     return !liveRoots.some((other) => {
       if (other.id === candidate.id) return false;
@@ -14268,7 +14663,7 @@ export class SessionService {
       ) {
         return true;
       }
-      return readMetadataIssueNumbers(other.metadata).some((n) => issues.has(n));
+      return this.readMetadataIssueNumbers(other.metadata).some((n) => issues.has(n));
     });
   }
 
@@ -15996,7 +16391,10 @@ export class SessionService {
         ? this.resolveRootManagedSession(managed)
         : undefined;
       const memContextPromise: Promise<string> | undefined =
-        !managed.parentSessionId && !managed.memoryContextInjected
+        !managed.parentSessionId &&
+        !managed.memoryContextInjected &&
+        managed.metadata?.externalIntake !== true &&
+        managed.metadata?.externalInvestigation !== true
           ? (() => {
               managed.memoryContextInjected = true;
               const memSvc = this.kernel.services.tryGet<{
@@ -16679,8 +17077,9 @@ export class SessionService {
               ...(customHardGates.length > 0 ? { customHardGates } : {}),
             });
             const effects: ApprovalEffects = {
-              // Review mode asks every time, so a session grant changes nothing.
-              ...(managed.permissionMode === "review"
+              // Review mode and untrusted work ask every time, so a session grant changes nothing.
+              ...(managed.permissionMode === "review" ||
+              this.isUntrustedOriginSession(managed)
                 ? { approvalGrant: "request" as const }
                 : {}),
               ...(this.getRuntimeCapabilities(managed.runtimeId)
@@ -17468,6 +17867,26 @@ export class SessionService {
     };
   }
 
+  /** Takes the user's own unsent prompts out of the queue; other queued prompts stay unless dropped. */
+  private takeQueuedUserPrompts(
+    managed: ManagedSession,
+    options?: { readonly dropOthers?: boolean },
+  ): readonly QueuedPromptItem[] {
+    if (managed.queuedPrompts.length === 0) return [];
+    const taken: QueuedPromptItem[] = [];
+    const others: QueuedPromptItem[] = [];
+    for (const item of managed.queuedPrompts) {
+      const typedByUser = (item.source ?? "user") === "user" && !item.programmatic;
+      (typedByUser ? taken : others).push(item);
+    }
+    const kept = options?.dropOthers ? [] : others;
+    if (kept.length !== managed.queuedPrompts.length) {
+      managed.queuedPrompts.splice(0, managed.queuedPrompts.length, ...kept);
+      this.emitQueueUpdated(managed);
+    }
+    return taken;
+  }
+
   /**
    * Immediately steers (force-pushes) a prompt on the session by aborting any
    * currently running turn, waiting for it to settle, and starting the target
@@ -18063,6 +18482,8 @@ export class SessionService {
       readonly jobs?: boolean;
       readonly wait?: boolean;
       readonly waitTimeoutMs?: number;
+      /** Take the user's unsent prompts out of the queue once the turn has settled. */
+      readonly takeQueue?: boolean;
       /** Who stopped the session; omit when unknown. */
       readonly interruptedBy?: SessionInterruptedBy;
       readonly cascadeTermination?: {
@@ -18075,6 +18496,7 @@ export class SessionService {
   ): Promise<{
     readonly stoppedAgentsCount: number;
     readonly stoppedJobsCount: number;
+    readonly takenQueue?: readonly QueuedPromptItem[];
   }> {
     const managed = this.requireSession(sessionId);
     const activeTurn = managed.activePrompt;
@@ -18234,7 +18656,43 @@ export class SessionService {
         throw new Error(`Session "${sessionId}" is still running after abort`);
       }
     }
-    return { stoppedAgentsCount, stoppedJobsCount };
+    if (options?.takeQueue !== true) {
+      return { stoppedAgentsCount, stoppedJobsCount };
+    }
+    // Messages added to the turn but not yet read return to the queue only when it settles.
+    if (activeTurn) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        activeTurn.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 2_000);
+        }),
+      ]);
+      clearTimeout(timer);
+    }
+    return {
+      stoppedAgentsCount,
+      stoppedJobsCount,
+      takenQueue: this.takeQueuedUserPrompts(managed),
+    };
+  }
+
+  /** Stops the session's own turn, or the automatic retry it waits for, and lets it settle. */
+  private async stopOwnTurn(managed: ManagedSession): Promise<void> {
+    const active = managed.activePrompt;
+    if (
+      !active &&
+      managed.status !== "running" &&
+      !this.rateLimitRetryTimers.has(managed.id)
+    ) {
+      return;
+    }
+    try {
+      await this.abort(managed.id);
+    } catch (err: unknown) {
+      logIgnoredError("stopOwnTurn.abort", err);
+    }
+    await active?.catch(ignoreError("stopOwnTurn.awaitActiveTurn"));
   }
 
   /**
@@ -19809,6 +20267,8 @@ export class SessionService {
    * truncating runtime context and persisted events, and optionally restoring
    * workspace files to that turn's pre-prompt Git snapshot. What it removes is stashed
    * in memory so {@link undoRollback} can put it back until the next turn starts.
+   * Unless `opts.keepWork` is set, it also stops the session's subagents and background jobs, which
+   * undoing does not restart, and hands back the user's queued prompts.
    */
   async rollbackSession(
     sessionId: string,
@@ -19832,15 +20292,7 @@ export class SessionService {
       );
     }
 
-    const active = managed.activePrompt;
-    if (active || managed.status === "running") {
-      try {
-        await managed.runtimeSession?.abort();
-      } catch (err: unknown) {
-        logIgnoredError("rollback.abort", err);
-      }
-      await active?.catch(ignoreError("rollback.awaitActiveTurn"));
-    }
+    await this.stopOwnTurn(managed);
 
     await this.ensureCheckpointsLoaded(managed);
     const turnIndex = Math.floor(opts.turnIndex);
@@ -19872,6 +20324,12 @@ export class SessionService {
         `Runtime "${managed.runtimeId}" does not support conversation rewind`,
         { capability: "rewind", runtimeId: managed.runtimeId },
       );
+    }
+    let takenQueue: readonly QueuedPromptItem[] = [];
+    if (opts.keepWork !== true) {
+      // Before files are restored, so nothing still running writes over them.
+      await this.abort(sessionId, { cascade: true, jobs: true });
+      takenQueue = this.takeQueuedUserPrompts(managed, { dropOthers: true });
     }
     let filesRestored = false;
     const droppedTurns = managed.checkpoints.length - turnIndex;
@@ -19956,6 +20414,7 @@ export class SessionService {
         ...(target.attachments ? { attachments: target.attachments } : {}),
         filesRestored,
         droppedTurns,
+        ...(takenQueue.length > 0 ? { takenQueue } : {}),
       };
     }
 
@@ -20074,6 +20533,7 @@ export class SessionService {
       ...(forkedFromTurn !== undefined ? { forkedFromTurn } : {}),
       droppedTurns,
       ...(undoToken ? { undoToken } : {}),
+      ...(takenQueue.length > 0 ? { takenQueue } : {}),
     };
   }
 
@@ -20108,15 +20568,7 @@ export class SessionService {
     managed.rollbackUndo = undefined;
     managed.lastRolledBackTurn = undefined;
 
-    const active = managed.activePrompt;
-    if (active || managed.status === "running") {
-      try {
-        await managed.runtimeSession?.abort();
-      } catch (err: unknown) {
-        logIgnoredError("rollbackUndo.abort", err);
-      }
-      await active?.catch(ignoreError("rollbackUndo.awaitActiveTurn"));
-    }
+    await this.stopOwnTurn(managed);
 
     const turnIndex = stash.checkpoints[0]?.info.turnIndex ?? managed.checkpoints.length;
     managed.checkpoints.splice(turnIndex);
@@ -20220,6 +20672,7 @@ export class SessionService {
       turnIndex: rolled.turnIndex,
       filesRestored: rolled.filesRestored,
       ...(rolled.undoToken ? { undoToken: rolled.undoToken } : {}),
+      ...(rolled.takenQueue ? { takenQueue: rolled.takenQueue } : {}),
     };
   }
 
@@ -21370,7 +21823,7 @@ export class SessionService {
       this.clearApprovalTimeout(reqId);
       managed?.pendingApprovals.delete(reqId);
       managed?.pendingApprovalDetails.delete(reqId);
-      entry.resolve({ kind: "deny", reason });
+      entry.resolve({ kind: "deny", reason, automatic: true });
       this.kernel.events.emit(SESSION_APPROVAL_RESOLVED_TOPIC, {
         requestId: reqId,
         sessionId,
@@ -21781,7 +22234,7 @@ export class SessionService {
           const suggestedBase = suggested
             ? path.basename(suggested)
             : undefined;
-          const metaIssues = readMetadataIssueNumbers(s.metadata);
+          const metaIssues = this.readMetadataIssueNumbers(s.metadata);
           const matchesSuggested =
             Boolean(suggestedBase) &&
             (targetBase === suggestedBase ||

@@ -67,6 +67,7 @@ import { PluginUpdateWatcher } from "./plugin-watcher.ts";
 import { PRIVACY_SERVICE_NAME, PrivacyService } from "./privacy/privacy-service.ts";
 import { resolvePrivacyConfig } from "./config/config-schema.ts";
 import { PerfService } from "./perf-service.ts";
+import { DebugLogService } from "./debug-log-service.ts";
 import {
   HEAVY_TASKS_SERVICE_NAME,
   HeavyTaskService,
@@ -101,6 +102,7 @@ import {
   RemoteControlService,
 } from "./remote-control/remote-control-service.ts";
 import { ComposerCompletionService } from "./composer-completion-service.ts";
+import { SkinService } from "./skin-service.ts";
 import { PromptHistoryService } from "./prompt-history-service.ts";
 import { registerAgentsRpcCommands } from "./rpc/agents-rpc.ts";
 import { registerAutomationRpcCommands } from "./rpc/automation-rpc.ts";
@@ -122,6 +124,7 @@ import { registerModelRpcCommands } from "./rpc/model-rpc.ts";
 import { isRecord } from "./rpc/params.ts";
 import { registerPluginRpcCommands } from "./rpc/plugin-rpc.ts";
 import { registerPerfRpcCommands } from "./rpc/perf-rpc.ts";
+import { registerDebugLogRpcCommands } from "./rpc/debug-log-rpc.ts";
 import { registerHeavyTasksRpcCommands } from "./rpc/heavy-tasks-rpc.ts";
 import { registerPowerRpcCommands } from "./rpc/power-rpc.ts";
 import { registerAutostartRpcCommands } from "./rpc/autostart-rpc.ts";
@@ -231,6 +234,7 @@ export class CoreRpcRouter {
   readonly power: PowerService;
   readonly autostart: AutostartService;
   readonly perf: PerfService;
+  readonly debugLog: DebugLogService;
   readonly heavyTasks: HeavyTaskService;
   readonly openIn: OpenInService;
   readonly githubApp: GithubAppService;
@@ -265,6 +269,7 @@ export class CoreRpcRouter {
   readonly keybindings: KeybindingRegistry;
   readonly promptHistory: PromptHistoryService;
   private readonly composerCompletion: ComposerCompletionService;
+  private readonly skins: SkinService;
   readonly slashCommands: SlashCommandRegistry;
   readonly unattended: UnattendedService;
   readonly presence: PresenceService;
@@ -428,6 +433,7 @@ export class CoreRpcRouter {
             status: job.status,
             command: job.command,
             exitCode: job.exitCode,
+            ...(job.endedAt !== undefined ? { durationMs: job.endedAt - job.startedAt } : {}),
             body,
             refUrl: `proc://${job.id}`,
           },
@@ -687,6 +693,9 @@ export class CoreRpcRouter {
         commands: this.commands,
         listWorkspaces: () => this.listWorkspaces(),
         getSecrets: () => this.getSecrets(),
+        ...(options?.headless || options?.probe ? { headless: true } : {}),
+        dispatchCommand: (method, params, caller) =>
+          this.dispatch(method, params, caller),
       });
     if (!kernel.services.has(APP_SERVICE_NAME)) {
       kernel.services.register(APP_SERVICE_NAME, this.appHost, "core");
@@ -748,6 +757,7 @@ export class CoreRpcRouter {
       kernel.services.register("prompt.history", this.promptHistory, "core");
     }
     this.composerCompletion = new ComposerCompletionService(kernel, this.promptHistory);
+    this.skins = new SkinService(kernel);
     this.slashCommands =
       kernel.services.tryGet<SlashCommandRegistry>("commands.slash") ??
       new SlashCommandRegistry(kernel, {
@@ -826,6 +836,7 @@ export class CoreRpcRouter {
     if (!options?.headless) {
       this.pluginWatcher.start();
     }
+    this.debugLog = new DebugLogService(kernel);
     this.perf =
       kernel.services.tryGet<PerfService>("perf") ??
       new PerfService(kernel, {
@@ -1078,6 +1089,7 @@ export class CoreRpcRouter {
       power: this.power,
       autostart: this.autostart,
       perf: this.perf,
+      debugLog: this.debugLog,
       heavyTasks: this.heavyTasks,
       openIn: this.openIn,
       githubApp: this.githubApp,
@@ -1110,6 +1122,7 @@ export class CoreRpcRouter {
       keybindings: this.keybindings,
       promptHistory: this.promptHistory,
       composerCompletion: this.composerCompletion,
+      skins: this.skins,
       slashCommands: this.slashCommands,
       unattended: this.unattended,
       pluginWatcher: this.pluginWatcher,
@@ -1190,7 +1203,17 @@ export class CoreRpcRouter {
           apiVersion: this.kernel.apiVersion,
           runtimeId: activeRuntime ? activeRuntime.id : null,
           capabilities: activeRuntime ? activeRuntime.capabilities() : null,
-          plugins: this.kernel.listPlugins(),
+          // Remote devices read this too: no local paths, and texts stay in `plugin.list`.
+          plugins: this.kernel.listPlugins().map(({ dir, readme, locales, ...plugin }) => ({
+            ...plugin,
+            ...(locales
+              ? {
+                  locales: Object.fromEntries(
+                    Object.entries(locales).map(([tag, { name }]) => [tag, { name }]),
+                  ),
+                }
+              : {}),
+          })),
           archivedSessionCount: this.sessions.countArchivedRootSessions(),
         };
       },
@@ -1218,6 +1241,7 @@ export class CoreRpcRouter {
     registerPowerRpcCommands(ctx);
     registerAutostartRpcCommands(ctx);
     registerPerfRpcCommands(ctx);
+    registerDebugLogRpcCommands(ctx);
     registerHeavyTasksRpcCommands(ctx);
     registerCliRpcCommands(ctx);
     registerDaemonRpcCommands(ctx);
@@ -1615,6 +1639,7 @@ export class CoreRpcRouter {
     this.autostart.dispose();
     await this.power.dispose();
     this.perf.dispose();
+    this.debugLog.dispose();
     this.autopilot.dispose();
     this.automations.dispose();
     this.status.dispose();
@@ -1652,9 +1677,20 @@ export class CoreRpcRouter {
     ) {
       this.autopilot.assertExternalStartAllowed(params.cwd);
     }
-    const result = await this.callerStorage.run(effectiveCaller, () =>
-      cmd.handler(params ?? {}, effectiveCaller),
-    );
+    const startedAt = Date.now();
+    let result: unknown;
+    try {
+      result = await this.callerStorage.run(effectiveCaller, () =>
+        cmd.handler(params ?? {}, effectiveCaller),
+      );
+    } catch (err: unknown) {
+      this.debugLog.recordCommand(method, params, startedAt, err);
+      throw err;
+    }
+    // Queries only read and are polled, so only their failures are of interest.
+    if (cmd.kind === "command" && method !== "debugLog.record") {
+      this.debugLog.recordCommand(method, params, startedAt);
+    }
     return this.attachAutopilotSuggestion(method, params, result);
   }
 

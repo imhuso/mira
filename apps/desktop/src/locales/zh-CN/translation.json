@@ -541,8 +541,9 @@
     "privacyUnsupported": "不支持脱敏",
     "privacyUnsupportedTitle": "此模型不支持隐私脱敏",
     "privacyUnsupportedHint": "它由外部程序直接连接服务商，消息和读取的文件会按原文发送。",
-    "rewindHint": {
-      "armed": "再按 Esc 选择回退点",
+    "escHint": {
+      "interrupt": "再按一次 Esc 停止",
+      "rewind": "再按 Esc 选择回退点",
       "unsupported": "当前运行时不支持回退"
     },
     "teamSuggestion": {
@@ -699,6 +700,7 @@
     "tooLarge": "图片太大，无法上传",
     "imageFallbackName": "图片",
     "previewAria": "查看图片 {{name}}",
+    "viewAllAria": "查看全部 {{count}} 张图片",
     "removeAria": "移除图片 {{name}}",
     "loadFailed": "无法读取此图片",
     "missingFile": "原图片文件已移动或删除",
@@ -1215,6 +1217,7 @@
       "desc_other": "将撤回此条及之后的 {{count}} 轮对话，原消息内容将放回输入框，方便修改后重发。",
       "restoreFiles_one": "同时恢复 {{count}} 个文件改动",
       "restoreFiles_other": "同时恢复 {{count}} 个文件改动",
+      "stopsWork": "正在进行的回复、子代理和后台任务会一并停止，撤销回滚不会重新启动它们。排队中的消息会放回输入框。",
       "restoreFilesHint": "关闭时仅回滚对话记录，保留当前工作区文件。",
       "confirm": "确认回滚",
       "cancel": "取消"
@@ -1248,6 +1251,8 @@
       "memberCount_one": "{{count}} 位成员",
       "memberCount_other": "{{count}} 位成员",
       "statusNotice": "提醒",
+      "statusAccepted": "已确认",
+      "statusRejected": "已拒绝",
       "summaryCompleted": "完成",
       "summaryNotice_one": "提醒",
       "summaryNotice_other": "提醒",
@@ -1405,7 +1410,70 @@
       },
       "openSubagentTooltip": "跳转到子 Agent 会话：{{name}}",
       "openAgentHubTooltip": "在 Agent 中心查看：{{name}}",
+      "job": {
+        "unnamed": "后台命令",
+        "finished": "命令已执行完成",
+        "failed": "命令执行失败",
+        "failedWithCode": "命令执行失败（退出码 {{code}}）",
+        "killed": "命令已被终止",
+        "matched": "命令输出了正在等待的内容",
+        "noOutput": "没有输出内容",
+        "showCommand": "执行的命令"
+      },
+      "messages": {
+        "approvalRequest": "请求批准操作：{{action}}",
+        "forPeer": "（原本发给 {{name}}）",
+        "fixForPeer": "（修改意见，原本发给 {{name}}）"
+      },
       "notices": {
+        "browserReady": "浏览器操作已完成，可以继续",
+        "browserClosed": "浏览器标签页已关闭，该步骤未完成",
+        "browserTakenOver": "你已接管浏览器",
+        "browserHandedBack": "浏览器已交还，可以继续",
+        "issueUpdated": "Issue {{issue}} 有更新",
+        "issueContentChanged": "标题或描述已修改",
+        "contractUpdated": "契约 {{id}} 已更新到 v{{version}}",
+        "decisionResolved": "你已回复待决问题",
+        "decisionChanged": "你修改了之前的代决",
+        "decisionWithdrawn": "你撤回了之前的代决",
+        "proposalAccepted": "你已确认提案",
+        "proposalRejected": "你已拒绝提案",
+        "worktreeKeptChanged": "独立工作目录已保留：分支改名或有新改动",
+        "worktreeKeptInUse": "独立工作目录已保留：还有其他队员在使用",
+        "worktreeRemoved": "独立工作目录已清理，未保存的改动已备份",
+        "autopilot": {
+          "ask_pending": "有问题等待回答",
+          "approval_pending": "有操作等待批准",
+          "batch_approval_pending": "新一批任务等待批准",
+          "session_stalled": "会话长时间无进展",
+          "session_interrupted": "会话已中断",
+          "session_failed": "会话执行失败",
+          "session_blocked": "会话受阻",
+          "issue_on_hold": "Issue 已暂缓",
+          "pr_open": "PR 已创建，等待处理",
+          "item_pr_merged": "PR 已合并",
+          "batch_completed": "本批任务已完成",
+          "autopilot_standby": "自动驾驶已待命",
+          "autopilot_stopped": "自动驾驶已停止",
+          "other": "自动驾驶有新进展"
+        },
+        "labels": {
+          "issueId": "Issue",
+          "reason": "原因",
+          "question": "问题",
+          "previousChoice": "原决定",
+          "choice": "决定",
+          "note": "补充说明",
+          "change": "变更",
+          "commentAuthors": "新评论来自",
+          "previousVersion": "原版本",
+          "proposal": "提案",
+          "summary": "摘要",
+          "result": "结果",
+          "users": "使用中的队员",
+          "path": "目录",
+          "patchPath": "备份文件"
+        },
         "agentsResumed": "重启后已自动恢复 {{count}} 个子 Agent",
         "agentsInterrupted": "重启中断了 {{count}} 个子 Agent",
         "agentsWaitingOnLead": "{{count}} 个队员在等你回复",
@@ -1660,9 +1728,24 @@
       },
       "refresh": "刷新",
       "tokensUnit": "token",
-      "costLabel": "费用",
-      "unpricedBadge": "含无价格用量",
-      "noPriceBadge": "无价格",
+      "noPrice": "无价格",
+      "figures": {
+        "totalTokens": "总 token",
+        "cacheRead": "缓存读取",
+        "hitRate": "命中率 {{percent}}%",
+        "cost": "已知费用",
+        "alsoUnpriced": "另有 {{note}}",
+        "calls": "调用次数",
+        "background": "含后台 {{count}} 次"
+      },
+      "ranking": {
+        "label": "排行",
+        "models": "模型",
+        "projects": "项目",
+        "sessions": "会话",
+        "threadCount_one": "{{count}} 个会话",
+        "threadCount_other": "{{count}} 个会话"
+      },
       "unpricedTokens": "{{count}} token 无价格",
       "unpricedEvents": "{{count}} 次调用无价格",
       "empty": "该时间段内没有用量记录。",
@@ -1679,23 +1762,15 @@
         "output": "输出 {{count}}",
         "cacheRead": "缓存读取 {{count}}",
         "cacheWrite": "缓存写入 {{count}}",
-        "reasoning": "推理 {{count}}",
-        "background": "后台 {{count}}"
+        "reasoning": "输出中含推理 {{count}}"
       },
       "daily": {
         "title": "按天统计",
         "noActivity": "无用量",
-        "unpricedLegend": "包含没有价格的用量"
+        "peak": "最高 {{count}}"
       },
       "projects": {
-        "title": "项目排行",
         "none": "未绑定项目"
-      },
-      "models": {
-        "title": "模型排行"
-      },
-      "sessions": {
-        "title": "会话排行"
       }
     },
     "storage": {
@@ -2018,20 +2093,31 @@
       }
     },
     "browser": {
-      "profilesTitle": "浏览器测试档案（多身份 Profile）",
-      "profilesDesc": "为不同测试身份（如管理员、普通用户）保存独立的登录态与本地存储，支持一键快照还原与多子代理并行派生。",
+      "profilesTitle": "浏览器档案",
+      "defaultProfileHint": "为本项目自动创建，代理默认使用它。",
+      "loginOpening": "正在打开…",
+      "snapshotCookies": "已保存 Cookie：{{count}}",
+      "profilesDesc": "每个档案单独保存登录状态，可以分别使用不同账号，比如管理员和普通用户。",
       "profileNamePlaceholder": "档案名称（如 admin、buyer）",
       "profileScopeAria": "档案可见范围",
       "scopeProject": "当前项目",
       "scopeGlobal": "全局共享",
       "createProfileBtn": "新建档案",
-      "noProfilesHint": "尚未创建命名档案。默认每次测试使用用完即焚的临时隔离上下文，也可在此创建命名档案长期保存登录态。",
+      "noProfilesHint": "还没有档案。新建一个，任务之间就能保持登录。",
       "declaredMissingBadge": "项目已声明 · 待创建",
       "leasedByUser": "用户使用中",
-      "leasedByAgent": "测试占用中",
+      "leasedByAgent": "代理使用中",
       "createAndLoginBtn": "创建并登录",
       "loginBtn": "打开登录",
-      "saveSnapshotTip": "保存干净登录态快照",
+      "signInAgainBtn": "重新登录",
+      "signInRequired": "之前的登录状态没能带过来，请重新登录后继续使用这个档案。",
+      "hostLabel": "浏览器",
+      "hostAuto": "自动（推荐）",
+      "hostExternal": "外部",
+      "hostHelp": "“自动”使用 Mira 内置浏览器。某个网站在内置浏览器里无法使用或拒绝登录时，改用“外部”。两者分别保存登录状态，切换后可能需要重新登录。",
+      "hostInUse": "使用中，关闭其标签页后才能切换。",
+      "hostLocalOnly": "只能在运行 Mira 的电脑上修改。",
+      "saveSnapshotTip": "保存当前登录状态的副本",
       "viewSnapshotsTip": "查看与还原快照",
       "clearProfileTip": "清空站点数据与登录态",
       "noSnapshots": "暂无已保存的状态快照",
@@ -2043,8 +2129,8 @@
       "snapshotRestoredToast": "已还原至所选快照状态",
       "deleteProfileConfirmTitle": "删除浏览器档案",
       "deleteProfileConfirmDesc": "确认永久删除档案「{{name}}」及其所有登录数据与状态快照吗？此操作不可撤销。",
-      "rulesTitle": "出口访问规则",
-      "rulesDesc": "按域名或本地端口（如 localhost:5173 与 localhost:8080 独立隔离）控制代理可访问的目标站点；当前会话自身启动的本地服务端口会自动放行。",
+      "rulesTitle": "网站访问规则",
+      "rulesDesc": "选择代理可以打开哪些网站和本地端口。当前会话启动的服务始终允许。",
       "rulePolicyAria": "访问策略",
       "policyAllow": "允许",
       "policyAsk": "每次询问",
@@ -2053,16 +2139,16 @@
       "policy_ask": "询问",
       "policy_deny": "禁止",
       "addRuleBtn": "添加规则",
-      "engineTitle": "浏览器引擎与外部连接",
-      "engineDesc": "优先使用固定版本测试浏览器保证自动化行为稳定一致，无安装时自动回退至本机已安装的 Chromium 内核浏览器。",
+      "engineTitle": "外部浏览器",
+      "engineDesc": "档案设为“外部”或桌面应用未连接时使用。可以是 Mira 下载的浏览器，或本机已安装的浏览器。",
       "engineReady": "已检测到本机可用浏览器内核",
       "engineMissing": "未检测到可用浏览器，请安装托管测试浏览器或 Google Chrome",
-      "installCftBtn": "下载托管测试浏览器 ({{version}})",
-      "engineInstalledToast": "托管测试浏览器安装完成",
-      "externalCdpLabel": "允许连接外部调试浏览器（高风险）",
-      "externalCdpHint": "默认关闭。开启后可附加到外部调试端点，但该浏览器不受内置出口代理与回环隔离保护。",
-      "externalCdpRiskTitle": "确认开启外部调试浏览器连接？",
-      "externalCdpRiskDesc": "接入外部调试浏览器后，网页请求将绕过 Mira 的出口安全代理与内网防护，且可能暴露该浏览器中的个人登录凭据。请仅在受控本地调试时临时启用。",
+      "installCftBtn": "下载浏览器（{{version}}）",
+      "engineInstalledToast": "浏览器下载完成",
+      "externalCdpLabel": "允许连接其他浏览器（高风险）",
+      "externalCdpHint": "默认关闭。以这种方式连接的浏览器不受网站访问规则限制。",
+      "externalCdpRiskTitle": "确认允许连接其他浏览器？",
+      "externalCdpRiskDesc": "Mira 无法限制该浏览器访问哪些网站和内网地址，代理还可能看到你在其中登录的账号。请只在短时间本地调试时开启。",
       "externalCdpConfirmBtn": "已知悉风险，开启",
       "clearProfileConfirmTitle": "清空登录数据",
       "clearProfileConfirmDesc": "将清空档案「{{name}}」的 Cookie、站点数据与登录态，需要重新登录。已保存的快照不受影响。",
@@ -2129,7 +2215,7 @@
       "revokedToast": "已吊销设备「{{name}}」",
       "imSection": "即时通讯远程控制",
       "imApprovalLabel": "允许在聊天软件中单次批准低风险操作",
-      "imApprovalHint": "开启后可在已绑定私聊中单次批准常规文件编辑、测试与装依赖；代码推送、删除、密钥读取与外部扩展工具等高风险操作始终要求在应用内处理。",
+      "imApprovalHint": "开启后可在已绑定的私聊或群聊中单次批准常规文件编辑、测试与装依赖，群聊里只有绑定人本人能批准；代码推送、删除、密钥读取与外部扩展工具等高风险操作始终要求在应用内处理。",
       "imBoundBadge": "已绑定",
       "imUnboundBadge": "未绑定",
       "imBotNotConfiguredBadge": "未配置",
@@ -2137,6 +2223,7 @@
       "imReauthHint": "登录会话已过期，请重新扫码恢复连接。",
       "imPushSleeping": "等待互动激活推送",
       "imBoundPeer": "私聊：{{peer}}",
+      "imBoundGroupPeer": "群聊：{{peer}}",
       "imTargetSecretary": "当前对话：秘书",
       "imTargetSession": "当前对话：{{title}}",
       "imQrUnboundHint": "扫码绑定本人私聊，在聊天里接收通知并处理待办事项。",
@@ -2154,6 +2241,14 @@
       "imScanBind": "扫码绑定",
       "imRescanBind": "重新扫码",
       "imBindPrivateChat": "绑定私聊",
+      "imBindGroupChat": "绑定群聊",
+      "imBind": "绑定",
+      "imBindTargetLabel": "绑定到",
+      "imCodeUnboundAnyHint": "绑定私聊或群聊，在聊天里接收通知并处理待办事项。",
+      "imSendGroupCommandHint": "先把机器人拉进群，再用你本人的身份在群里发送以下一次性指令（不要用匿名管理员）：",
+      "imUnbindGroupConfirmTitle": "解除群聊绑定？",
+      "imBoundGroupToast": "已绑定「{{name}}」群聊",
+      "imUnboundGroupToast": "已解除「{{name}}」群聊绑定",
       "imRefreshBind": "重新生成",
       "imUnbind": "解绑",
       "imUnbindConfirmTitle": "解除私聊绑定？",
@@ -2185,6 +2280,7 @@
       "recording": "请按键…",
       "resetOne": "恢复默认快捷键",
       "resetAll": "恢复默认",
+      "unbound": "未设置",
       "groups": {
         "workspace": "会话与模型",
         "navigation": "面板与导航",
@@ -2226,6 +2322,10 @@
         "recentSession": {
           "label": "切回最近会话",
           "desc": "按一下回到上一个会话；按住修饰键继续按可在最近会话中选择"
+        },
+        "quoteSelection": {
+          "label": "引用选中内容",
+          "desc": "把消息里选中的文字引用到输入框"
         },
         "historySearch": {
           "label": "搜索输入历史",
@@ -2954,7 +3054,10 @@
       "themeDark": "深色",
       "themeLight": "浅色",
       "colorThemeLabel": "主题配色",
-      "colorThemeHint": "选择内置色彩风格，每套主题均针对浅色与深色模式精细调校。",
+      "colorThemeUnavailable": "皮肤不可用",
+      "colorThemeHint": "选择内置配色，或插件提供的皮肤。",
+      "makeSkin": "制作自己的皮肤",
+      "skinGuideUrl": "https://github.com/imhuso/mira/blob/main/docs/skins.zh-CN.md",
       "themes": {
         "graphite": {
           "label": "石墨",
@@ -3190,7 +3293,7 @@
       "updateUpToDate": "已是此通道的最新版本。",
       "updateAvailable": "有新版本 v{{version}}。",
       "updateOlderAvailable": "当前版本比此通道更新：通道最新为 v{{version}}。可以等待更高版本，也可以现在安装。",
-      "updateUnsupported": "仅在 Apple 芯片 Mac 上安装的 Mira 应用中可用。",
+      "updateUnsupported": "仅在 Apple 芯片 Mac 或 Windows x64 上安装的 Mira 应用中可用。",
       "updateChannelLabel": "更新通道",
       "updateChannelHint": "测试版更早推出，但可能不够稳定。",
       "updateChannelStable": "正式版",
@@ -3200,7 +3303,7 @@
       "updateDowngradeTitle": "安装较旧的 v{{version}}？",
       "updateDowngradeDescription": "当前运行的是 v{{current}}。新版本产生的数据或设置在 v{{version}} 中可能无法使用。切换前会先检查旧版本能否正常启动。",
       "updateErrors": {
-        "unsupported": "仅在 Apple 芯片 Mac 上安装的 Mira 应用中可用。",
+        "unsupported": "仅在 Apple 芯片 Mac 或 Windows x64 上安装的 Mira 应用中可用。",
         "busy": "更新正在进行中。",
         "restart-required": "请先重新打开 Mira，完成已安装的更新。",
         "network": "无法连接 GitHub，请检查网络后重试。",
@@ -3399,10 +3502,10 @@
       "advancedToggle": "高级：引擎能力与自定义系统提示词"
     },
     "plugins": {
-      "description": "浏览并管理内置与外部扩展插件，点击卡片查看 README 说明文档与配置项。",
+      "description": "在这里启用或停用插件，点开可查看说明和配置。",
       "empty": "暂未注册任何插件",
       "noMatch": "没有匹配的插件",
-      "searchPlaceholder": "搜索插件名称、ID 或扩展能力…",
+      "searchPlaceholder": "搜索名称、ID 或路径…",
       "install": {
         "title": "安装插件",
         "trust": "插件拥有与 Mira 相同的访问权限，请只安装来源可信的插件。",
@@ -3416,15 +3519,34 @@
         "installName": "安装 {{name}}",
         "installedName": "{{name}} 已安装",
         "done": "已安装 {{id}}",
-        "startFailed": "{{id}} 已安装，但启动失败。打开插件可查看详情。"
+        "startFailed": "{{id}} 已安装，但启动失败。打开插件可查看详情。",
+        "chooseFolder": "选择本地文件夹"
       },
       "official": {
-        "telegram": { "name": "Telegram", "description": "通过 Telegram Bot 接收通知和远程控制" },
-        "weixin": { "name": "微信", "description": "用个人微信聊天远程控制" },
-        "secretary": { "name": "秘书", "description": "跨项目的秘书角色" },
-        "models-magpie": { "name": "Magpie", "description": "使用本机 Magpie 网关的模型" },
-        "models-ccswitch": { "name": "CC Switch", "description": "导入 CC Switch 里配置的模型服务" },
-        "memory-hindsight": { "name": "Hindsight", "description": "用 Hindsight 服务保存长期记忆" }
+        "telegram": {
+          "name": "Telegram",
+          "description": "通过 Telegram Bot 接收通知和远程控制"
+        },
+        "weixin": {
+          "name": "微信",
+          "description": "用个人微信聊天远程控制"
+        },
+        "secretary": {
+          "name": "秘书",
+          "description": "跨项目的秘书角色"
+        },
+        "models-magpie": {
+          "name": "Magpie",
+          "description": "使用本机 Magpie 网关的模型"
+        },
+        "models-ccswitch": {
+          "name": "CC Switch",
+          "description": "导入 CC Switch 里配置的模型服务"
+        },
+        "memory-hindsight": {
+          "name": "Hindsight",
+          "description": "用 Hindsight 服务保存长期记忆"
+        }
       },
       "manage": {
         "update": "更新",
@@ -3432,8 +3554,13 @@
         "removeTitle": "卸载 {{name}}？",
         "removeDescription": "插件将被卸载，它的设置和已保存的密钥会保留。",
         "removeConfirm": "卸载插件",
-        "updated": "已更新 {{id}}",
-        "removed": "已卸载 {{id}}"
+        "updated": "已更新 {{name}}",
+        "removed": "已卸载 {{name}}",
+        "reload": "重新加载",
+        "reloaded": "已重新加载 {{name}}",
+        "reloadHint": "改完代码后，点「重新加载」使用新版本。",
+        "unmanagedHint": "这个插件是手动放进插件目录的，要卸载请删除它的文件夹。",
+        "removeLocalDescription": "Mira 不再使用这个插件。它的文件夹、设置和已保存的密钥都会保留。"
       },
       "builtinBadge": "内置",
       "recommendedBadge": "推荐",
@@ -3451,7 +3578,6 @@
       "openInWorkspace": "在工作区打开",
       "backToList": "所有插件",
       "noReadme": "该插件暂未提供 README 文档。",
-      "noSettings": "该插件没有可配置的设置项。",
       "slotCrashed": "{{title}}：此部分已停止工作",
       "save": "保存",
       "githubAppPanel": {
@@ -3536,7 +3662,10 @@
         "all": "全部",
         "enabled": "已启用",
         "builtin": "内置",
-        "external": "外部"
+        "external": "在线安装",
+        "ariaLabel": "按状态或来源筛选插件",
+        "failed": "异常",
+        "local": "私人"
       },
       "categories": {
         "all": "全部分类",
@@ -3548,161 +3677,36 @@
         "workflow": "工作流与集成"
       },
       "tabs": {
-        "readme": "说明文档",
+        "readme": "说明",
         "console": "面板",
         "settings": "配置",
-        "manifest": "清单与权限"
+        "manifest": "详细信息"
       },
       "manifest": {
         "id": "插件 ID",
         "source": "来源类型",
-        "sourceBuiltin": "内置插件（随应用发布）",
-        "sourceExternal": "外部插件",
+        "sourceBuiltin": "随 Mira 内置",
+        "sourceExternal": "从仓库下载",
         "api": "宿主 API 兼容范围",
         "extensionPoints": "贡献扩展点",
         "requires": "依赖服务",
-        "provides": "提供服务"
-      },
-      "catalog": {
-        "models-pi": {
-          "name": "Runtime 模型桥接",
-          "description": "只读桥接当前 Agent Runtime 已配置凭据的模型提供方与能力元数据，无需重复填写密钥。"
-        },
-        "models-custom": {
-          "name": "自定义模型服务",
-          "description": "管理并热加载用户在配置中添加的 OpenAI、Anthropic、Gemini、OpenRouter、Ollama 等模型服务端点。"
-        },
-        "ecosystem-discovery": {
-          "name": "外部生态发现",
-          "description": "只读发现本机其他编码工具已有的技能包、MCP 服务与工作区 AGENTS.md 指令链。",
-          "fields": {
-            "agentsMd": {
-              "label": "加载 AGENTS.md",
-              "description": "自动从当前工作区加载 AGENTS.md 上下文说明文件。"
-            },
-            "agentsSkills": {
-              "label": "发现 .agents 技能",
-              "description": "从 ~/.agents/skills 与项目 .agents/skills 目录导入技能。"
-            },
-            "claudeSkills": {
-              "label": "发现 .claude 技能",
-              "description": "从 ~/.claude/skills 与项目 .claude/skills 目录导入技能。"
-            },
-            "runtimeSkills": {
-              "label": "导入 Runtime 内置技能",
-              "description": "从当前启用的 Agent Runtime 导入其内置技能。"
-            }
-          }
-        },
-        "privacy-rules": {
-          "name": "隐私识别规则",
-          "description": "在本机识别密钥、密码、邮箱、手机号等敏感内容，供隐私脱敏使用。"
-        },
-        "memory-file": {
-          "name": "文件记忆",
-          "description": "默认长期记忆后端：读写 ~/.mira/memory/MEMORY.md 与项目 .mira/memory/MEMORY.md，纯 Markdown 列表，零模型调用。"
-        },
-        "github-issues": {
-          "name": "GitHub Issues 看板",
-          "description": "同步 GitHub 仓库 Issue 到任务看板，支持一键创建隔离 Worktree 分支开工、自动推进进度与通知汇报。",
-          "fields": {
-            "repo": {
-              "label": "目标仓库",
-              "description": "目标 GitHub 仓库，格式为 owner/repo（如 acme/demo）。"
-            },
-            "token": {
-              "label": "访问令牌",
-              "description": "GitHub Personal Access Token（私有仓库必填，留空时回退读取 GITHUB_TOKEN 环境变量）。"
-            },
-            "labels": {
-              "label": "标签过滤",
-              "description": "可选标签过滤条件，多个标签用英文逗号分隔。"
-            },
-            "state": {
-              "label": "同步状态",
-              "description": "需要同步的 Issue 状态范围。",
-              "options": {
-                "open": "进行中 (open)",
-                "closed": "已关闭 (closed)",
-                "all": "全部 (all)"
-              }
-            },
-            "defaultWorkspace": {
-              "label": "默认工作区路径",
-              "description": "开工时默认使用的工作区路径，留空则使用当前选中的工作区。"
-            },
-            "defaultModel": {
-              "label": "默认主控模型",
-              "description": "开工时指定的固定主控模型；留空则在团队模式下从动态主控候选列表自动匹配，否则跟随默认对话模型。"
-            },
-            "defaultTeamMode": {
-              "label": "默认开启团队模式",
-              "description": "从 GitHub Issues 开工时默认开启团队模式，由主控动态选模并负责任务拆解与调度子代理。"
-            },
-            "useWorktree": {
-              "label": "自动创建 Worktree",
-              "description": "开工时为该 Issue 自动创建隔离的 Git Worktree 分支。"
-            },
-            "defaultPermissionMode": {
-              "label": "默认权限模式",
-              "description": "从 GitHub Issues 开工时的默认执行权限（默认全速/全自动执行，高危破坏性命令仍受安全护栏保护）。",
-              "options": {
-                "review": "请求审阅",
-                "default": "默认",
-                "auto": "自动",
-                "turbo": "全速（全自动）"
-              }
-            },
-            "promptMode": {
-              "label": "默认提示词模式",
-              "description": "开工默认发送的提示词粒度：默认仅发 Issue 编号，由项目规范与工具自动读取。",
-              "options": {
-                "minimal": "仅发 Issue 编号",
-                "full": "附带完整描述与评论"
-              }
-            },
-            "credentialPreflight": {
-              "label": "凭证权限预检",
-              "description": "令牌或仓库设置变更、首次打开项目时，用只读请求检查 Mira 使用的 GitHub 凭证是否具备所需权限，缺什么会提示修复方法。随时可运行 mira github preflight 手动检查。"
-            },
-            "syncIntervalMinutes": {
-              "label": "自动同步间隔（分钟）",
-              "description": "定时自动拉取 Issue 的间隔分钟数，默认 3，填 0 表示仅手动同步。远端无变化时不消耗 GitHub 额度；额度剩余不足 20% 时自动暂停后台同步。"
-            },
-            "apiBaseUrl": {
-              "label": "API 基础地址",
-              "description": "GitHub REST API 基础地址（企业版或自建代理可在此修改）。"
-            }
-          }
-        },
-        "web-search": {
-          "name": "联网搜索",
-          "description": "内置多引擎网页搜索后端（Parallel、Exa、Tavily、Perplexity、Brave、SearXNG、DuckDuckGo 与 Hacker News），支持免密钥开箱即用与自动故障回退。"
-        },
-        "issue-board": {
-          "name": "需求看板",
-          "description": "在一个页面里查看、新建、认领和开工项目需求，不依赖 GitHub 也能使用。"
-        },
-        "word-completion": {
-          "name": "输入补全",
-          "description": "打字时用灰色文字提示当前词的剩余部分，从你发送过的消息学习。只在本机运行，不调用模型。",
-          "fields": {
-            "learnFromOtherTools": {
-              "label": "从 Claude Code 和 Codex 学习",
-              "description": "同时学习你在本机 Claude Code 和 Codex 里写过的内容，不会写入 Mira 的输入历史。"
-            }
-          }
-        },
-        "issue-local": {
-          "name": "本地需求",
-          "description": "用项目目录里的 Markdown 文件保存需求，没有 GitHub 的项目也能建立需求看板。"
-        }
+        "provides": "提供服务",
+        "sourceLocal": "这台电脑的文件夹",
+        "folder": "所在文件夹"
       },
       "state": {
         "active": "已启用",
         "failed": "异常",
         "pending": "启动中",
         "disabled": "已停用"
+      },
+      "localBadge": "私人",
+      "localTooltip": "私人插件：从这台电脑的文件夹加载",
+      "clearSecret": "清除",
+      "secretConfigured": "已保存，输入新值可替换",
+      "origin": {
+        "copyAddress": "复制地址",
+        "openRepository": "打开仓库"
       }
     },
     "memory": {
@@ -3817,6 +3821,10 @@
       "globalConfigFile": "全局配置文件",
       "sessionStoreFile": "会话与状态存储",
       "diagnosticsSection": "运行诊断与性能监控",
+      "debugLogLabel": "调试日志",
+      "debugLogHint": "遇到问题时打开，重现一次，再复制日志发给开发者。不记录对话内容。",
+      "debugLogOnHint": "正在记录。重现问题后复制日志。关闭后仍可复制，再次打开会重新记录。",
+      "debugLogCopy": "复制日志",
       "perfHudLabel": "右下角性能监控浮窗",
       "perfHudHint": "默认关闭，对外演示或分发时不露出；也可随时用 {{shortcut}}、命令面板或终端 mira perf toggle 显隐。",
       "healthIssues": "发现 {{count}} 项配置问题",
@@ -4513,12 +4521,13 @@
     "allowSession": "本会话允许 {{name}}",
     "allowSessionShort": "本会话允许",
     "allowAlways": "始终允许此网站",
-    "allowSiteForNow": "暂时允许此网站",
+    "allowSiteForNow": "本会话允许",
+    "allowAlwaysSites": "总是允许这些网站",
     "effect": {
       "once": {
         "tool": "仅这一次调用",
         "request": "仅这一次请求",
-        "site": "允许此网站，直到 Agent 的浏览器关闭"
+        "site": "本会话内允许列出的网站"
       },
       "session": "本会话不再询问 {{name}}（最迟到应用重启）；高风险调用仍会询问",
       "agentSession": "此子代理不再询问 {{name}}（最迟到应用重启）；高风险调用仍会询问",
@@ -4526,7 +4535,7 @@
       "deny": {
         "tool": "仅拦下这一次调用",
         "request": "仅拒绝这一次请求",
-        "site": "拦截此网站，直到 Agent 的浏览器关闭"
+        "site": "本会话内拦截列出的网站"
       },
       "instruct": "拦下这次调用，并告诉 Agent 怎么改"
     },
@@ -5434,6 +5443,7 @@
     "expand": "展开任务列表",
     "markDone": "标记为已完成",
     "markPending": "标记为待办",
+    "paused": "已暂停",
     "focusTask": "让 Agent 优先处理此任务",
     "progressTooltip": "已完成 {{done}} / {{total}} 项",
     "progressTooltipWithDropped": "已完成 {{done}} / {{total}} 项（已跳过 {{dropped}} 项）",
@@ -5866,7 +5876,8 @@
     "inFlightSummary": "{{count}} 运行中"
   },
   "recentSessions": {
-    "title": "最近会话"
+    "title": "最近会话",
+    "hint": "松开 {{key}} 切换 · Esc 取消"
   },
   "sessionSwitcher": {
     "title": "快速切换会话",
@@ -6124,6 +6135,9 @@
       "intakeOffHint": "不再接新任务，做完当前的就结束",
       "pauseFailed": "无法停止接新任务",
       "resumeFailed": "无法继续接单",
+      "continueHint": "已停止，不会再接新 Issue。继续后会接手看板上所有可开工的 Issue，同时最多 {{size}} 个，之后有新的也会自动接。",
+      "continueIntake": "继续接新 Issue",
+      "continueAdjust": "调整后开启",
       "queueHoldTitle": "因队员排队暂缓开工",
       "queueHoldDetail": "排队 {{queued}} 人（占用 {{occupancy}}），降到 {{resumeAt}} 人后自动继续"
     },
@@ -6862,7 +6876,23 @@
       "resetAllConfirmDesc": "「{{name}}」的全部去重记录都会清除。来源中仍然匹配的条目会从下一轮起重新处理，每轮最多 {{max}} 个，可能再次创建会话并消耗额度。此操作无法撤销。",
       "resetAllConfirmDescItems": "「{{name}}」的全部去重记录都会清除，不限于最近运行中显示的 {{items}} 个条目。来源中仍然匹配的条目会从下一轮起重新处理，每轮最多 {{max}} 个，可能再次创建会话并消耗额度。此操作无法撤销。",
       "runTokens": "{{tokens}} tokens",
-      "runCacheRead": "（缓存读取 {{tokens}}）"
+      "runCacheRead": "（缓存读取 {{tokens}}）",
+      "changesTitle": "启停记录",
+      "changeEnabled": "已启用",
+      "changeDisabled": "已停用"
+    },
+    "changeSource": {
+      "desktop": "桌面端",
+      "mobile": "移动端",
+      "attention": "待处理卡片",
+      "cli": "命令行",
+      "chat": "聊天渠道",
+      "agent": "智能体",
+      "autopilot": "自动驾驶",
+      "failures": "连续失败",
+      "budget": "每日 token 预算",
+      "once": "一次性任务",
+      "system": "Mira"
     },
     "templates": {
       "githubAutoStart": {
@@ -7001,7 +7031,6 @@
     },
     "items": {
       "findInThread": "在当前对话中查找",
-      "quoteSelection": "引用选中内容",
       "pinThread": "置顶 / 取消置顶当前会话",
       "archiveThread": "归档当前会话",
       "sendOrNewline": "发送 / 换行",
@@ -7189,6 +7218,7 @@
     "refresh": "刷新工作台",
     "tabBoard": "工作台",
     "tabTrust": "信任",
+    "fullOriginal": "完整原文",
     "acceptProposal": "确认执行",
     "rejectProposal": "拒绝",
     "needsYouHeading": "等你决定",
@@ -7382,7 +7412,46 @@
     "fieldBody": "描述（Markdown）",
     "cancel": "取消",
     "save": "保存",
-    "create": "新建"
+    "create": "新建",
+    "waiting": {
+      "startWhenReady": "依赖完成后开工",
+      "saved": "依赖完成后会自动开工",
+      "title": "以下需求完成后开工",
+      "blocked": "遇到问题，暂不能开工",
+      "failed": "自动开工失败",
+      "running": "正在自动开工…",
+      "startNow": "立即开工",
+      "cancel": "取消等待",
+      "cancelled": "已取消等待",
+      "confirmTitle": "不等依赖直接开工？",
+      "confirmDescription": "这些依赖还没完成：{{list}}。确认后仍会开工。",
+      "confirmNoDependencies": "确认后不再等待，立即开工。",
+      "separator": "、",
+      "loading": "正在查询是否已设置延后开工…",
+      "loadFailed": "没能查询延后开工状态。{{reason}}",
+      "retry": "重试",
+      "disconnected": "未连接，恢复连接后才能操作。",
+      "stateNotPlanned": "已按不再处理关闭",
+      "statePrClosed": "PR 未合并就关闭了",
+      "stateCycle": "依赖互相循环",
+      "stateUnknown": "暂时查不到状态",
+      "lastRefusal": "最近一次被拒原因：{{reason}}",
+      "reason": {
+        "interrupted": "开工过程中断，可能没有完成。请先查看该需求，再决定是否重新开工。",
+        "cycle": "自动操作互相触发，已停止。如仍需开工，请手动开工。",
+        "rateLimited": "短时间内执行次数过多，已停止。请稍后手动开工。",
+        "attemptsExhausted": "多次尝试开工都没有成功。解决原因后可点「立即开工」。",
+        "scanError": "暂时没能检查已完成的工作，稍后会再试。",
+        "conditionError": "暂时没能检查依赖，稍后会再试。",
+        "contributionMissing": "所需功能暂不可用，请确认相关插件已启用。",
+        "actionInvalid": "保存的开工设置已无法使用，请取消等待后重新设置。",
+        "cancelled": "已取消等待。",
+        "unknown": "自动开工遇到问题已停下。可以手动开工，或取消等待。"
+      },
+      "mark": "等待中",
+      "markBlocked": "开工受阻",
+      "markFailed": "开工失败"
+    }
   },
   "decision": {
     "title": "等你处理",
@@ -7480,10 +7549,13 @@
     "storageRunActiveHint": "请等待它完成，或先取消",
     "storageRunNotWaiting": "这项清理已不再等待确认",
     "storageRunNotWaitingHint": "它可能已取消、过期或已被确认",
+    "browserProfilesBusy": "浏览器档案名额已被 {{list}} 占满，请关掉其中一个档案的标签页后再试",
     "autopilotNotRunning": "这个项目已不在自动驾驶中",
     "autopilotSwitchFailed": "新的决策方未能接手，仍由原决策方负责",
     "autopilotUnknownDriver": "所选决策方不可用",
     "worktreeInUse": "这个 Worktree 正在使用中",
+    "browserProfileInUse": "这个档案正在使用中，请关闭它的标签页后再试",
+    "localOnly": "这项操作只能在运行 Mira 的电脑上进行",
     "providerAuthNotInstalled": "这台电脑上没有安装所需的命令行工具",
     "providerAuthNotInstalledHint": "安装后即可登录",
     "providerAuthOutdated": "已安装的命令行工具版本太旧，不支持在 Mira 里登录或退出",
@@ -7613,6 +7685,11 @@
   },
   "browser": {
     "thinking": "思考中…",
+    "awaitingSiteApproval": "等待你批准打开",
+    "leavePageHint": "按 Shift+Esc 离开页面",
+    "agentHoldsAddress": "代理正在操作，接管后才能打开网页。",
+    "takeoverAndOpen": "接管并打开",
+    "unsupportedAddress": "无法打开这个地址，仅支持网页地址。",
     "siteInfo": "网站信息",
     "security": {
       "secure": "连接已加密",
@@ -7621,6 +7698,7 @@
       "none": "未打开网站"
     },
     "environment": {
+      "notChecked": "尚未检测",
       "title": "浏览器环境检测",
       "checking": "正在检测网络与浏览器特征…",
       "summaryPass": "未发现明显异常",
@@ -7693,10 +7771,40 @@
     "projectProfile": "当前项目（保留登录状态）",
     "ephemeralProfile": "临时隔离环境（不留痕）",
     "profileBadgeLabel": "当前档案",
+    "host": {
+      "embedded": "内置",
+      "external": "外部"
+    },
+    "hostDetail": {
+      "embedded": "在内置浏览器中运行",
+      "external": "在外部浏览器中运行"
+    },
+    "isolatedStatus": "关闭后不保存",
+    "isolatedDetail": "此标签在临时环境中，关掉后不保存。",
+    "isolatedSignedOutStatus": "无登录状态 · 不保存",
+    "isolatedSignedOutDetail": "原档案「{{profile}}」的登录状态没有带过来；关掉标签后不保存。",
+    "temporaryEnvironment": "临时环境",
+    "agentUsing": "智能体使用中",
     "back": "后退",
     "forward": "前进",
     "reload": "刷新页面",
     "urlPlaceholder": "搜索或输入网址",
+    "addressBar": "地址栏",
+    "startAddress": "网址或搜索内容",
+    "recentSites": "最近访问的网站",
+    "loadError": {
+      "title": "网页没有打开",
+      "retry": "重试",
+      "openRules": "查看访问规则",
+      "details": "错误代码",
+      "reason": {
+        "blocked_rule": "访问规则禁止打开这个网站。",
+        "blocked_private": "这个地址在内网中，已被拦截。",
+        "declined": "打开这个网站的请求没有获得同意。",
+        "dns": "找不到这个网站的地址，请检查拼写。",
+        "network": "无法连接到这个网站，请检查网络。"
+      }
+    },
     "viewportPresets": "切换视口尺寸",
     "screenshotToChat": "截图插入对话",
     "screenshotAddedToast": "已将浏览器截图添加至对话输入框",
@@ -7705,16 +7813,16 @@
     "emptyTitle": "右侧实时浏览器就绪",
     "connectingStream": "正在连接实时画面…",
     "inputProxyAria": "浏览器远程键盘与输入法输入区",
-    "agentWorking": "浏览器测试执行中…",
+    "agentWorking": "代理正在操作",
     "stopAndTakeover": "停止并接管",
-    "waitingForSignIn": "等待人工完成登录或验证",
-    "signedInResume": "已完成，继续",
+    "waitingForSignIn": "需要登录",
+    "signedInResume": "继续",
     "userInControl": "你正在操作",
     "handBack": "交还并继续",
     "revealWindow": "在浏览器窗口中完成",
     "taskEnded": "任务已结束 · 可直接在画面内操作",
     "taskEndedReadOnly": "任务已结束",
-    "watchOnlyRemote": "远程只读观看模式（需开启浏览器接管权限方可操作）",
+    "watchOnlyRemote": "只读观看 · 需开启接管权限",
     "expandWindow": "弹出独立窗口",
     "focusPopoutWindow": "前置独立窗口",
     "collapseToSidebar": "收起回右侧面板",

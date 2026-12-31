@@ -174,7 +174,6 @@ describe("secretary managed projects", () => {
         <SecretaryWorkbenchPanel
           open
           embedded
-          overlay={false}
           width={320}
           onSelectDispatchedSession={(...args) => opened.push(args)}
           onNewSecretarySession={() => {}}

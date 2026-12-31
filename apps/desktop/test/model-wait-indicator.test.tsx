@@ -109,7 +109,7 @@ describe("model wait indicator", () => {
     });
 
     async function clickStopAll(query: (name: string) => Promise<unknown>) {
-      const abortSession = vi.fn(async () => {});
+      const abortSession = vi.fn(async () => []);
       vi.spyOn(getCoreClient(), "query").mockImplementation(((q: { name: string }) =>
         query(q.name)) as never);
       useSessionStore.setState({ abortSession });

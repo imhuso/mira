@@ -12,9 +12,9 @@ export function registerCliRpcCommands(ctx: RpcContext): void {
     handler: () => ctx.cliShim.getStatus(),
   });
 
-  const wrap = (fn: () => unknown) => () => {
+  const wrap = (fn: () => Promise<unknown>) => async () => {
     try {
-      return fn();
+      return await fn();
     } catch (err) {
       if (err instanceof CliShimError) {
         throw new RpcParamError(err.message);
@@ -28,7 +28,7 @@ export function registerCliRpcCommands(ctx: RpcContext): void {
     domain: "cli",
     action: "install",
     kind: "command",
-    description: "Install the terminal `mira` command (~/.local/bin/mira) and keep it installed",
+    description: "Install the terminal `mira` command and keep it installed",
     inputSchema: { type: "object", properties: {} },
     handler: wrap(() => ctx.cliShim.install()),
   });

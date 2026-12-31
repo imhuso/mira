@@ -105,21 +105,21 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     id: "usage.projects",
     tab: "usage",
     sectionKey: "settings.tabs.usage",
-    labelKey: "settings.usage.projects.title",
+    labelKey: "settings.usage.ranking.projects",
     keywords: ["project", "top", "rank", "项目", "排行"],
   },
   {
     id: "usage.models",
     tab: "usage",
     sectionKey: "settings.tabs.usage",
-    labelKey: "settings.usage.models.title",
+    labelKey: "settings.usage.ranking.models",
     keywords: ["model", "provider", "source", "top", "模型", "来源", "排行"],
   },
   {
     id: "usage.sessions",
     tab: "usage",
     sectionKey: "settings.tabs.usage",
-    labelKey: "settings.usage.sessions.title",
+    labelKey: "settings.usage.ranking.sessions",
     keywords: ["thread", "session", "top", "deleted", "会话", "对话", "排行"],
   },
   // ── Storage ───────────────────────────────────────────────────────────────
@@ -1331,7 +1331,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     tab: "remote",
     sectionKey: "settings.remote.imSection",
     labelKey: "settings.remote.imSection",
-    keywords: ["telegram", "wechat", "weixin", "bot", "qr", "im", "chat", "微信", "扫码绑定", "远程控制", "私聊"],
+    keywords: ["telegram", "wechat", "weixin", "bot", "qr", "im", "chat", "微信", "扫码绑定", "远程控制", "私聊", "群聊", "group"],
   },
   {
     id: "remoteControl.approval",
@@ -1353,7 +1353,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItemSpec[] = [
     tab: "about",
     labelKey: "settings.about.diagnosticsSection",
     labelDefault: "运行诊断与性能监控",
-    keywords: ["perf", "performance", "fps", "memory", "cpu", "hud", "latency", "性能", "帧率", "内存", "诊断"],
+    keywords: ["perf", "performance", "fps", "memory", "cpu", "hud", "latency", "debug", "log", "性能", "帧率", "内存", "诊断", "调试", "日志"],
   },
 ];
 

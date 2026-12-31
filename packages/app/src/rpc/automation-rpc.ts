@@ -1,5 +1,6 @@
 import type {
   AutomationAction,
+  AutomationEnabledChangeOrigin,
   AutomationRecord,
   AutomationPermissionMode,
   AutomationScope,
@@ -312,6 +313,36 @@ function assertUserCallerForCommandSource(caller?: CallerContext): void {
       { callerKind: caller.kind },
     );
   }
+}
+
+/** Optional audit fields of commands that can switch an automation on or off. */
+export const ENABLED_CHANGE_SCHEMA_PROPERTIES = {
+  origin: {
+    type: "string",
+    enum: ["attention"],
+    description: "Set by attention cards so the change history shows where the click came from",
+  },
+  invokerSessionId: {
+    type: "string",
+    description: "Agent session issuing the call (set by the CLI); kept in the change history",
+  },
+} as const;
+
+/** Labels a change for the history only; never use it for permission checks. */
+export function enabledChangeOrigin(
+  p: Record<string, unknown>,
+  caller?: CallerContext,
+): AutomationEnabledChangeOrigin {
+  const sessionId = optionalString(p, "invokerSessionId");
+  if (sessionId) return { source: "agent", sessionId };
+  const actor = caller?.kind === "remote-chat" ? caller.channel : caller?.deviceName;
+  const by = actor ? { actor } : {};
+  if (p.origin === "attention") return { source: "attention", ...by };
+  if (caller?.kind === "remote-chat") return { source: "chat", ...by };
+  if (caller?.surface === "desktop-ui") return { source: "desktop", ...by };
+  if (caller?.surface === "mobile-ui") return { source: "mobile", ...by };
+  if (caller?.surface === "cli") return { source: "cli", ...by };
+  return { source: "system", ...by };
 }
 
 export function registerAutomationRpcCommands(ctx: RpcContext): void {
@@ -674,6 +705,7 @@ export function registerAutomationRpcCommands(ctx: RpcContext): void {
         maxTokensPerRun: { type: "integer" },
         maxTokensPerDay: { type: "integer" },
         budgetWarnRatio: { type: "number" },
+        ...ENABLED_CHANGE_SCHEMA_PROPERTIES,
       },
     },
     handler: async (p, caller) => {
@@ -758,7 +790,7 @@ export function registerAutomationRpcCommands(ctx: RpcContext): void {
           ...(source !== undefined ? { source } : {}),
           ...(action ? { action } : {}),
           ...(policy ? { policy } : {}),
-        });
+        }, enabledChangeOrigin(p, caller));
       } catch (err) {
         if (err instanceof AppError) throw err;
         throw new RpcParamError(
@@ -858,9 +890,12 @@ export function registerAutomationRpcCommands(ctx: RpcContext): void {
     inputSchema: {
       type: "object",
       required: ["id"],
-      properties: { id: { type: "string", description: "Automation ID" } },
+      properties: {
+        id: { type: "string", description: "Automation ID" },
+        ...ENABLED_CHANGE_SCHEMA_PROPERTIES,
+      },
     },
-    handler: async (p) => {
+    handler: async (p, caller) => {
       const id = requireString(p, "id");
       if (!ctx.automations.get(id)) {
         throw new AppError(
@@ -870,7 +905,7 @@ export function registerAutomationRpcCommands(ctx: RpcContext): void {
           { id },
         );
       }
-      return ctx.automations.setEnabled(id, true);
+      return ctx.automations.setEnabled(id, true, enabledChangeOrigin(p, caller));
     },
   });
 
@@ -884,9 +919,12 @@ export function registerAutomationRpcCommands(ctx: RpcContext): void {
     inputSchema: {
       type: "object",
       required: ["id"],
-      properties: { id: { type: "string", description: "Automation ID" } },
+      properties: {
+        id: { type: "string", description: "Automation ID" },
+        ...ENABLED_CHANGE_SCHEMA_PROPERTIES,
+      },
     },
-    handler: async (p) => {
+    handler: async (p, caller) => {
       const id = requireString(p, "id");
       if (!ctx.automations.get(id)) {
         throw new AppError(
@@ -896,7 +934,7 @@ export function registerAutomationRpcCommands(ctx: RpcContext): void {
           { id },
         );
       }
-      return ctx.automations.setEnabled(id, false);
+      return ctx.automations.setEnabled(id, false, enabledChangeOrigin(p, caller));
     },
   });
 

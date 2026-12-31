@@ -42,7 +42,7 @@ function readThemeSignature(): string {
   if (typeof document === "undefined") return "dark:graphite";
   const el = document.documentElement;
   const mode = el.classList.contains("light") ? "light" : "dark";
-  const theme = el.getAttribute("data-theme") ?? "graphite";
+  const theme = el.getAttribute("data-skin") ?? el.getAttribute("data-theme") ?? "graphite";
   return `${mode}:${theme}`;
 }
 
@@ -149,7 +149,7 @@ function useThemeSignature(): string {
     });
     obs.observe(el, {
       attributes: true,
-      attributeFilter: ["class", "data-theme"],
+      attributeFilter: ["class", "data-theme", "data-skin"],
     });
     return () => obs.disconnect();
   }, []);

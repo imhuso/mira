@@ -32,7 +32,7 @@ function BannerShell({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="mira-thread-gutter pb-1.5">
+    <div className="mira-thread-gutter pb-1.5 pt-2">
       <div className="mira-thread-col">
         <div
           data-testid="autopilot-session-banner"

@@ -5,6 +5,7 @@ import {
   type BrowserActuationRule,
   type BrowserCursorEvent,
   type BrowserEngineStatus,
+  type BrowserProfileHostPreference,
   type BrowserProfileScope,
   type BrowserProfileSnapshotView,
   type BrowserProfileView,
@@ -23,6 +24,17 @@ const USER_HOLD_MS = 8_000;
 let clientGetter: (() => UiClient) | null = null;
 let activeSessionGetter: () => string | null = () => null;
 let subscriptionsInstalled = false;
+let lastProfilesCwd: string | undefined;
+let profilesRequestSeq = 0;
+
+/**
+ * In desktop state, `sessionStore.cwd` defaults to `"."` before a project is opened.
+ * Omit placeholder values so Core never resolves them to its own repo root.
+ */
+function normalizeBrowserCwd(cwd?: string): string | undefined {
+  const trimmed = cwd?.trim();
+  return trimmed && trimmed !== "." ? trimmed : undefined;
+}
 
 /** Agent tab of the session on screen; without one, of the session whose tab is shown. */
 function isForegroundAgentTab(
@@ -72,6 +84,12 @@ export function bindBrowserStoreClient(
   client.subscribe<{ readonly profiles: readonly BrowserProfileView[] }>(
     BROWSER_PROFILES_UPDATED_TOPIC,
     (ev) => {
+      if (lastProfilesCwd) {
+        // Core broadcasts only global profiles; re-query with the active project cwd
+        // so project-scoped profiles like `default` do not disappear from the UI.
+        void useBrowserStore.getState().refreshProfiles(lastProfilesCwd).catch(() => {});
+        return;
+      }
       if (Array.isArray(ev.payload?.profiles)) {
         useBrowserStore.setState({ profiles: ev.payload.profiles });
       }
@@ -142,6 +160,11 @@ export interface BrowserStoreState {
     readonly startUrl?: string;
   }) => Promise<BrowserProfileView>;
   loginProfile: (name: string, url?: string, cwd?: string) => Promise<BrowserTabView>;
+  setProfileHost: (
+    name: string,
+    hostPreference: BrowserProfileHostPreference,
+    cwd?: string,
+  ) => Promise<void>;
   clearProfile: (name: string, cwd?: string) => Promise<void>;
   deleteProfile: (name: string, cwd?: string) => Promise<void>;
   loadSnapshots: (name: string, cwd?: string) => Promise<readonly BrowserProfileSnapshotView[]>;
@@ -164,6 +187,9 @@ export interface BrowserStoreState {
     readonly confirmedRisk?: boolean;
   }) => Promise<BrowserEngineStatus>;
 }
+
+/** Local arrival time of each cursor event; Core's clock may differ from this one. */
+export const cursorReceivedAt = new WeakMap<BrowserCursorEvent, number>();
 
 export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
   tabs: EMPTY_BROWSER_TABS,
@@ -256,8 +282,15 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
         ? nextTabs.find((t) => t.id === selected)
         : undefined;
 
-      if (!currentSelectedTab) {
+      const popup = newlyOpenedTabs.findLast((t) => t.openerTabId === selected);
+      if (popup) {
+        // Sign-in continues in the popup of the tab being viewed.
+        selected = popup.id;
+      } else if (!currentSelectedTab) {
+        // A popup that closed itself returns to the page that opened it.
+        const openerId = selected ? prevById.get(selected)?.openerTabId : undefined;
         selected =
+          nextTabs.find((t) => t.id === openerId)?.id ??
           newlyOpenedAgentTabs[newlyOpenedAgentTabs.length - 1]?.id ??
           newlyOpenedTabs[newlyOpenedTabs.length - 1]?.id ??
           nextTabs[nextTabs.length - 1]?.id ??
@@ -311,6 +344,7 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
   },
 
   applyCursorEvent(ev) {
+    cursorReceivedAt.set(ev, Date.now());
     set((state) => {
       const currentSelectedTab = state.selectedTabId
         ? state.tabs.find((t) => t.id === state.selectedTabId)
@@ -371,25 +405,31 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
   },
 
   async refreshProfiles(cwd) {
+    const cleanCwd = normalizeBrowserCwd(cwd);
+    lastProfilesCwd = cleanCwd;
+    const seq = ++profilesRequestSeq;
     const res = await requireClient().query<
       { readonly cwd?: string },
       { readonly profiles: readonly BrowserProfileView[] }
     >({
       name: "browser.profile.list",
-      params: cwd ? { cwd } : {},
+      params: cleanCwd ? { cwd: cleanCwd } : {},
     });
     const profiles = res?.profiles ?? EMPTY_BROWSER_PROFILES;
-    set({ profiles });
+    if (seq === profilesRequestSeq) {
+      set({ profiles });
+    }
     return profiles;
   },
 
   async refreshRules(cwd) {
+    const cleanCwd = normalizeBrowserCwd(cwd);
     const res = await requireClient().query<
       { readonly cwd?: string },
       { readonly rules: readonly BrowserActuationRule[] }
     >({
       name: "browser.rules.list",
-      params: cwd ? { cwd } : {},
+      params: cleanCwd ? { cwd: cleanCwd } : {},
     });
     const rules = res?.rules ?? EMPTY_BROWSER_RULES;
     set({ rules });
@@ -406,12 +446,20 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
   },
 
   async openUrl(input) {
+    const cleanCwd = normalizeBrowserCwd(input.cwd);
+    const payload = {
+      url: input.url,
+      ...(input.tabId ? { tabId: input.tabId } : {}),
+      ...(input.profile ? { profile: input.profile } : {}),
+      ...(input.fork ? { fork: input.fork } : {}),
+      ...(cleanCwd ? { cwd: cleanCwd } : {}),
+    };
     const res = await requireClient().dispatch<
-      typeof input,
+      typeof payload,
       { readonly tab: BrowserTabView }
     >({
       name: "browser.open",
-      payload: input,
+      payload,
     });
     await get().refreshTabs();
     set({ selectedTabId: res.tab.id });
@@ -471,18 +519,36 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
   },
 
   async createProfile(input) {
+    const cleanCwd = normalizeBrowserCwd(input.cwd);
+    const payload = {
+      name: input.name,
+      ...(input.scope ? { scope: input.scope } : {}),
+      ...(cleanCwd ? { cwd: cleanCwd } : {}),
+      ...(input.description ? { description: input.description } : {}),
+      ...(input.startUrl ? { startUrl: input.startUrl } : {}),
+    };
     const res = await requireClient().dispatch<
-      typeof input,
+      typeof payload,
       { readonly profile: BrowserProfileView }
     >({
       name: "browser.profile.create",
-      payload: input,
+      payload,
     });
-    await get().refreshProfiles(input.cwd);
+    await get().refreshProfiles(cleanCwd);
     return res.profile;
   },
 
+  async setProfileHost(name, hostPreference, cwd) {
+    const cleanCwd = normalizeBrowserCwd(cwd);
+    await requireClient().dispatch({
+      name: "browser.profile.host.set",
+      payload: { name, hostPreference, ...(cleanCwd ? { cwd: cleanCwd } : {}) },
+    });
+    await get().refreshProfiles(cleanCwd);
+  },
+
   async loginProfile(name, url, cwd) {
+    const cleanCwd = normalizeBrowserCwd(cwd);
     const res = await requireClient().dispatch<
       { readonly name: string; readonly url?: string; readonly cwd?: string },
       { readonly tab: BrowserTabView }
@@ -491,38 +557,41 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
       payload: {
         name,
         ...(url ? { url } : {}),
-        ...(cwd ? { cwd } : {}),
+        ...(cleanCwd ? { cwd: cleanCwd } : {}),
       },
     });
     await get().refreshTabs();
-    await get().refreshProfiles(cwd);
+    await get().refreshProfiles(cleanCwd);
     get().requestOpenBrowserInspector(res.tab.id);
     return res.tab;
   },
 
   async clearProfile(name, cwd) {
+    const cleanCwd = normalizeBrowserCwd(cwd);
     await requireClient().dispatch({
       name: "browser.profile.clear",
-      payload: { name, ...(cwd ? { cwd } : {}) },
+      payload: { name, ...(cleanCwd ? { cwd: cleanCwd } : {}) },
     });
-    await get().refreshProfiles(cwd);
+    await get().refreshProfiles(cleanCwd);
   },
 
   async deleteProfile(name, cwd) {
+    const cleanCwd = normalizeBrowserCwd(cwd);
     await requireClient().dispatch({
       name: "browser.profile.delete",
-      payload: { name, ...(cwd ? { cwd } : {}) },
+      payload: { name, ...(cleanCwd ? { cwd: cleanCwd } : {}) },
     });
-    await get().refreshProfiles(cwd);
+    await get().refreshProfiles(cleanCwd);
   },
 
   async loadSnapshots(name, cwd) {
+    const cleanCwd = normalizeBrowserCwd(cwd);
     const res = await requireClient().query<
       { readonly name: string; readonly cwd?: string },
       { readonly snapshots: readonly BrowserProfileSnapshotView[] }
     >({
       name: "browser.profile.snapshots",
-      params: { name, ...(cwd ? { cwd } : {}) },
+      params: { name, ...(cleanCwd ? { cwd: cleanCwd } : {}) },
     });
     const list = res?.snapshots ?? [];
     set((state) => ({
@@ -535,6 +604,7 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
   },
 
   async createSnapshot(name, snapshotName, cwd) {
+    const cleanCwd = normalizeBrowserCwd(cwd);
     const res = await requireClient().dispatch<
       { readonly name: string; readonly snapshotName?: string; readonly cwd?: string },
       { readonly snapshot: BrowserProfileSnapshotView }
@@ -543,15 +613,16 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
       payload: {
         name,
         ...(snapshotName ? { snapshotName } : {}),
-        ...(cwd ? { cwd } : {}),
+        ...(cleanCwd ? { cwd: cleanCwd } : {}),
       },
     });
-    await get().loadSnapshots(name, cwd);
-    await get().refreshProfiles(cwd);
+    await get().loadSnapshots(name, cleanCwd);
+    await get().refreshProfiles(cleanCwd);
     return res.snapshot;
   },
 
   async restoreSnapshot(name, snapId, cwd) {
+    const cleanCwd = normalizeBrowserCwd(cwd);
     const res = await requireClient().dispatch<
       { readonly name: string; readonly snapId?: string; readonly cwd?: string },
       { readonly restored: BrowserProfileSnapshotView }
@@ -560,7 +631,7 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
       payload: {
         name,
         ...(snapId ? { snapId } : {}),
-        ...(cwd ? { cwd } : {}),
+        ...(cleanCwd ? { cwd: cleanCwd } : {}),
       },
     });
     return res.restored;

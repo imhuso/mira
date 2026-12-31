@@ -324,6 +324,67 @@ describe("Team Collaboration UI", () => {
     expect(html).toContain("等待队员：编码-预算、评审-安全");
   });
 
+  it("3b. running run_command renders localized tool title in RunningStatusBar", async () => {
+    const prevLang = i18n.language;
+    const rootSession = {
+      id: "root_run_cmd",
+      runtimeId: "pi",
+      cwd: "/repo",
+      status: "running" as const,
+      createdAt: 1_000,
+    };
+    setSessState({
+      activeSessionId: "root_run_cmd",
+      sessions: [rootSession],
+      sessionsById: { root_run_cmd: rootSession },
+      messagesBySession: {
+        root_run_cmd: [
+          {
+            id: "m_assistant",
+            role: "assistant",
+            status: "streaming",
+            text: "",
+            timestamp: 1_000,
+            toolCalls: [
+              {
+                id: "tc_1",
+                name: "run_command",
+                input: { CommandLine: "echo hi" },
+                status: "running",
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    try {
+      await i18n.changeLanguage("zh-CN");
+      const zhHtml = renderToStaticMarkup(
+        createElement(RunningStatusBar, {
+          open: true,
+          cwd: "/repo",
+          onStop: () => {},
+        }),
+      );
+      expect(zhHtml).toContain("正在运行 终端命令…");
+      expect(zhHtml).not.toContain("run_command");
+
+      await i18n.changeLanguage("en");
+      const enHtml = renderToStaticMarkup(
+        createElement(RunningStatusBar, {
+          open: true,
+          cwd: "/repo",
+          onStop: () => {},
+        }),
+      );
+      expect(enHtml).toContain("Running Terminal…");
+      expect(enHtml).not.toContain("run_command");
+    } finally {
+      await i18n.changeLanguage(prevLang);
+    }
+  });
+
   it("4. interrupted/failed InboxReportCard renders Chinese reason and 续做/追问/改派 buttons", () => {
     const t = i18n.getFixedT("zh-CN");
     expect(formatAgentFailureReason("The operation was aborted", "aborted", t)).toBe(

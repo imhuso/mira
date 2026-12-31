@@ -9,9 +9,12 @@ import type {
   BrowserDomHighlightBox,
   BrowserInputEvent,
   BrowserNetworkDiagnostic,
+  BrowserTabLoadError,
+  BrowserTabLoadErrorReason,
   BrowserViewportSize,
 } from "@mira/ui-api";
 import type { CdpConnection, CdpEventMessage } from "./cdp-pipe.ts";
+import { SETTLE_ARM_SCRIPT, SETTLE_DISPOSE_SCRIPT, SETTLE_WAIT_SCRIPT } from "./page-settle.ts";
 
 const MAX_DIAGNOSTIC_ITEMS = 120;
 const BLOCKED_DOWNLOAD_EXTENSIONS = new Set([
@@ -87,6 +90,10 @@ export interface SnapshotElementRef {
   readonly isPassword?: boolean;
   readonly isCaptcha?: boolean;
   readonly isPaymentSubmit?: boolean;
+  /** Text of the row or block around the element, to tell same-named ones apart. */
+  readonly context?: string;
+  /** Outside the viewport when it was read. */
+  readonly offscreen?: boolean;
   readonly frameOffsetX: number;
   readonly frameOffsetY: number;
   readonly box: {
@@ -102,6 +109,12 @@ export interface PageSnapshotOutput {
   readonly title: string;
   readonly text: string;
   readonly elements: readonly SnapshotElementRef[];
+  /** Identifies the loaded document; a navigation changes it. */
+  readonly documentId?: string;
+  /** A frame held more elements than one scan reads. */
+  readonly moreElements?: boolean;
+  /** The action stopped waiting for requests it started; the page may still change. */
+  readonly requestsPending?: boolean;
 }
 
 export class HumanHandoffRequiredError extends Error {
@@ -124,6 +137,8 @@ interface RawFrameDomItem {
   readonly isPassword?: boolean;
   readonly isCaptcha?: boolean;
   readonly isPaymentSubmit?: boolean;
+  readonly context?: string;
+  readonly offscreen?: boolean;
   readonly box: { x: number; y: number; width: number; height: number };
 }
 
@@ -132,6 +147,7 @@ interface RawFrameWalkResult {
   readonly title: string;
   readonly text: string;
   readonly items: readonly RawFrameDomItem[];
+  readonly more?: boolean;
   readonly iframes: readonly {
     readonly src: string;
     readonly name: string;
@@ -142,7 +158,7 @@ interface RawFrameWalkResult {
 }
 
 const FRAME_SNAPSHOT_WALKER_SCRIPT = `(() => {
-  const MAX_ITEMS = 140;
+  const MAX_ITEMS = 500;
   const CAPTCHA_RE = /turnstile|recaptcha|hcaptcha|cf-chl|g-recaptcha|h-captcha/i;
   const PAYMENT_RE = /^(?:pay(?:\\s+now)?|complete\\s+purchase|place\\s+order|confirm\\s+payment|立即支付|确认支付|去付款)$/i;
 
@@ -174,11 +190,27 @@ const FRAME_SNAPSHOT_WALKER_SCRIPT = `(() => {
     writable: true,
   });
 
+  let more = false;
+  const rowTexts = new Map();
+  const rowContext = (el, name) => {
+    const row = el.closest("tr,li,[role=row],[role=listitem]") || el.parentElement;
+    if (!row || row === document.body) return "";
+    let text = rowTexts.get(row);
+    if (text === undefined) {
+      text = (row.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 200);
+      rowTexts.set(row, text);
+    }
+    return (name ? text.split(name).join(" ") : text).replace(/\\s+/g, " ").trim().slice(0, 60);
+  };
+
   const walk = (root) => {
-    if (!root || collected.length >= MAX_ITEMS) return;
+    if (!root || more) return;
     const children = root.children || [];
     for (let i = 0; i < children.length; i++) {
-      if (collected.length >= MAX_ITEMS) break;
+      if (collected.length >= MAX_ITEMS) {
+        more = true;
+        break;
+      }
       const el = children[i];
       const tag = el.tagName ? el.tagName.toLowerCase() : "";
 
@@ -260,10 +292,13 @@ const FRAME_SNAPSHOT_WALKER_SCRIPT = `(() => {
           val = inner.slice(0, 80);
         }
 
+        const context = rowContext(el, name);
         const idx = ++localIdx;
         liveMap.set(idx, el);
         collected.push({
           localIdx: idx,
+          ...(context ? { context } : {}),
+          ...(r.bottom < 0 || r.top > window.innerHeight ? { offscreen: true } : {}),
           tag,
           role,
           name,
@@ -300,6 +335,7 @@ const FRAME_SNAPSHOT_WALKER_SCRIPT = `(() => {
     title: document.title || "",
     text: bodyText,
     items: collected,
+    more,
     iframes,
   };
 })()`;
@@ -324,6 +360,48 @@ const KEY_DEFINITIONS: Readonly<
   PageDown: { key: "PageDown", code: "PageDown", keyCode: 34 },
 };
 
+function isErrorPageUrl(rawUrl: string): boolean {
+  return /^chrome-error:\/\//i.test(rawUrl.trim());
+}
+
+function normalizeBrowserErrorCode(errorText?: string): string {
+  const raw = errorText?.trim() ?? "";
+  if (!raw) return "ERR_FAILED";
+  return raw.replace(/^net::/i, "");
+}
+
+function mapEgressCategoryToLoadErrorReason(
+  category: string,
+): BrowserTabLoadErrorReason | undefined {
+  switch (category) {
+    case "rule_deny":
+      return "blocked_rule";
+    case "hard_deny_port":
+    case "hard_deny_ip":
+    case "public_to_private":
+      return "blocked_private";
+    case "user_declined":
+      return "declined";
+    case "dns_error":
+      return "dns";
+    default:
+      return undefined;
+  }
+}
+
+function buildLoadError(
+  rawErrorText: string | undefined,
+  egressCategory?: string,
+): BrowserTabLoadError {
+  const code = normalizeBrowserErrorCode(rawErrorText);
+  const mappedReason = egressCategory
+    ? mapEgressCategoryToLoadErrorReason(egressCategory)
+    : undefined;
+  const reason: BrowserTabLoadErrorReason =
+    mappedReason ?? (code === "ERR_NAME_NOT_RESOLVED" ? "dns" : "network");
+  return { code, reason };
+}
+
 export interface PageControllerOptions {
   readonly tabId: string;
   readonly connection: CdpConnection;
@@ -333,10 +411,16 @@ export interface PageControllerOptions {
   readonly downloadsDir: string;
   readonly screenshotDir: string;
   readonly storageHydrationScript?: string;
+  /** Origins whose one-time migration hydration script should be marked applied once visited. */
+  readonly pendingHydrationOrigins?: readonly string[];
+  /** Called once per origin when a document on that origin commits with the hydration script active. */
+  readonly onOriginHydrated?: (origin: string) => void;
   readonly headed?: boolean;
   /** The page target is gone (window closed or crashed). */
   readonly onDetached?: () => void;
   readonly onWindowOpen?: (url: string) => void;
+  /** The host created a page on this page's behalf and waits for it to be taken over. */
+  readonly onPopupCreated?: (targetId: string) => void;
   readonly onChallengeStarted?: () => void;
   readonly onChallengeCleared?: () => void;
   readonly onCursor?: (ev: BrowserCursorEvent) => void;
@@ -350,9 +434,36 @@ export interface PageControllerOptions {
     readonly url?: string;
     readonly title?: string;
     readonly loading?: boolean;
+    readonly loadError?: BrowserTabLoadError;
   }) => void;
   readonly onUncaughtError?: () => void;
   readonly onFailedRequest?: () => void;
+}
+
+/** Longest wait for the requests and navigation an action started. */
+const SETTLE_LIMIT_MS = 3_000;
+/** How long after it was sent a request is awaited; a read that takes longer is a long poll. */
+const UNRETURNED_REQUEST_MS = 2_000;
+/** The least a response body gets once its headers are in, however late they were. */
+const RESPONSE_BODY_MS = 1_000;
+/** Content types that are read as they arrive and need never end. */
+const STREAM_CONTENT_TYPE =
+  /^(text\/event-stream|application\/(x-)?ndjson|application\/(stream\+json|jsonl)|multipart\/x-mixed-replace)\b/i;
+const MAX_HANGING_REQUESTS = 100;
+/** Keys of requests that only read. A write is always awaited: skipping one invites a resubmit. */
+const READ_REQUEST = /^(GET|HEAD) /;
+/** Request kinds whose response can still change the page. */
+const PAGE_CHANGING_REQUESTS: Record<string, true> = {
+  Document: true,
+  Script: true,
+  XHR: true,
+  Fetch: true,
+};
+
+/** A frame other than the main document that an action is aimed at. */
+interface SettleFrame {
+  readonly cdpSessionId: string;
+  readonly executionContextId?: number;
 }
 
 /** Minimum spacing between page-cursor probes on `mouseMoved`. */
@@ -395,19 +506,43 @@ export class BrowserPageController {
   private readonly dialogs: BrowserDialogRecord[] = [];
   private readonly inflightRequestUrls = new Map<
     string,
-    { method: string; url: string }
+    { method: string; url: string; type?: string; frameId?: string }
   >();
   private static readonly MAX_EGRESS_BLOCKS = 200;
   private readonly egressBlockByUrl = new Map<string, string>();
   private readonly egressBlockByOrigin = new Map<string, string>();
+  private readonly navEgressBlockCategoryByUrl = new Map<string, string>();
+  private readonly navEgressBlockCategoryByOrigin = new Map<string, string>();
+  private loadErrorState: BrowserTabLoadError | undefined;
+  private pendingNavUrl: string | undefined;
+  private lastFailedDocUrl: string | undefined;
   private readonly loadWaiters = new Set<() => void>();
+  /** Page-changing requests still in flight, by id. */
+  private readonly pendingRequests = new Map<
+    string,
+    { seq: number; key: string; startedAt: number; respondedAt?: number; stream?: boolean }
+  >();
+  /** Method and path of reads and streams that did not return in time; later ones are not awaited. */
+  private readonly hangingRequests = new Set<string>();
+  private requestSeq = 0;
+  /** The last action gave up on a request; reported by the next snapshot. */
+  private requestsAbandoned = false;
+  private readonly requestWaiters = new Set<() => void>();
   private nextDialogPolicy: { accept: boolean; promptText?: string } | null = null;
   private activeModifiers = 0;
   private lastCursorProbeAt = 0;
   private unsubscribeEvents?: () => void;
+  private hydrationScriptId: string | undefined;
+  private pendingHydrationOrigins = new Set<string>();
+  private hydrationScriptQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: PageControllerOptions) {
     this.mainSessionId = options.mainSessionId;
+    if (options.pendingHydrationOrigins) {
+      for (const origin of options.pendingHydrationOrigins) {
+        this.pendingHydrationOrigins.add(origin);
+      }
+    }
   }
 
   get cdpSessionId(): string {
@@ -434,6 +569,10 @@ export class BrowserPageController {
 
   get isLoading(): boolean {
     return this.loading;
+  }
+
+  get loadError(): BrowserTabLoadError | undefined {
+    return this.loadErrorState;
   }
 
   get currentViewport(): BrowserViewportSize {
@@ -495,28 +634,74 @@ export class BrowserPageController {
       .catch(() => {});
 
     // Set safe download directory (executable extensions are removed immediately on completion)
-    await this.options.connection
-      .send("Browser.setDownloadBehavior", {
-        behavior: "allow",
-        downloadPath: this.options.downloadsDir,
-        eventsEnabled: true,
-        ...(this.options.browserContextId
-          ? { browserContextId: this.options.browserContextId }
-          : {}),
-      })
-      .catch(() => {});
-
-    if (this.options.storageHydrationScript) {
+    if (!this.options.connection.managedExternally || this.options.browserContextId) {
       await this.options.connection
-        .send(
-          "Page.addScriptToEvaluateOnNewDocument",
-          { source: this.options.storageHydrationScript },
-          { sessionId: this.mainSessionId },
-        )
+        .send("Browser.setDownloadBehavior", {
+          behavior: "allow",
+          downloadPath: this.options.downloadsDir,
+          eventsEnabled: true,
+          ...(this.options.browserContextId
+            ? { browserContextId: this.options.browserContextId }
+            : {}),
+        })
         .catch(() => {});
     }
 
+    if (this.options.storageHydrationScript) {
+      await this.updateStorageHydration(
+        this.options.storageHydrationScript,
+        this.options.pendingHydrationOrigins,
+      );
+    }
+
     await this.applyViewport(this.viewport);
+  }
+
+  updateStorageHydration(
+    script: string | undefined,
+    pendingOrigins?: readonly string[],
+  ): Promise<void> {
+    this.pendingHydrationOrigins = new Set(pendingOrigins ?? []);
+    const next = this.hydrationScriptQueue.then(async () => {
+      if (this.hydrationScriptId) {
+        const oldId = this.hydrationScriptId;
+        this.hydrationScriptId = undefined;
+        await this.options.connection
+          .send(
+            "Page.removeScriptToEvaluateOnNewDocument",
+            { identifier: oldId },
+            { sessionId: this.mainSessionId },
+          )
+          .catch(() => {});
+      }
+      if (script) {
+        const added = await this.options.connection
+          .send<{ identifier?: string }>(
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: script },
+            { sessionId: this.mainSessionId },
+          )
+          .catch(() => undefined);
+        if (typeof added?.identifier === "string" && added.identifier) {
+          this.hydrationScriptId = added.identifier;
+        }
+      }
+    });
+    this.hydrationScriptQueue = next.catch(() => {});
+    return next;
+  }
+
+  private markHydratedOriginFromUrl(rawUrl: string): void {
+    if (this.pendingHydrationOrigins.size === 0) return;
+    if (!/^https?:\/\//i.test(rawUrl)) return;
+    let origin: string;
+    try {
+      origin = new URL(rawUrl).origin;
+    } catch {
+      return;
+    }
+    if (!this.pendingHydrationOrigins.delete(origin)) return;
+    this.options.onOriginHydrated?.(origin);
   }
 
   private async enableDomainsForSession(
@@ -633,6 +818,9 @@ export class BrowserPageController {
     }
 
     if (ev.sessionId === this.mainSessionId) {
+      if (ev.method === "Target.popupCreated" && typeof ev.params?.targetId === "string") {
+        this.options.onPopupCreated?.(ev.params.targetId);
+      }
       if (ev.method === "Page.windowOpen" && typeof ev.params?.url === "string") {
         this.options.onWindowOpen?.(ev.params.url);
       }
@@ -646,8 +834,16 @@ export class BrowserPageController {
         this.loading = false;
         for (const fn of this.loadWaiters) fn();
         this.loadWaiters.clear();
-        this.options.onPageUpdated?.({ loading: false });
-        void this.refreshPageIdentity().catch(() => {});
+        if (!this.loadErrorState) {
+          this.navEgressBlockCategoryByUrl.clear();
+          this.navEgressBlockCategoryByOrigin.clear();
+          this.pendingNavUrl = undefined;
+          this.lastFailedDocUrl = undefined;
+          this.options.onPageUpdated?.({ loading: false });
+          void this.refreshPageIdentity().catch(() => {});
+        } else {
+          this.options.onPageUpdated?.({ loading: false });
+        }
       } else if (
         ev.method === "Page.frameStoppedLoading" &&
         ev.params?.frameId === this.options.targetId &&
@@ -657,8 +853,27 @@ export class BrowserPageController {
         this.loading = false;
         this.options.onPageUpdated?.({ loading: false });
       } else if (ev.method === "Page.frameNavigated" && ev.params?.frame) {
-        const frame = ev.params.frame as { parentId?: string; url?: string; name?: string };
+        const frame = ev.params.frame as {
+          parentId?: string;
+          url?: string;
+          name?: string;
+          unreachableUrl?: string;
+        };
+        // A popup's first request can start before network events are on, so its failure
+        // is only visible in the error page.
+        if (!frame.parentId && frame.unreachableUrl && !this.loadErrorState) {
+          this.setUnreachable(frame.unreachableUrl);
+        }
+        if (typeof frame.url === "string" && !isErrorPageUrl(frame.url) && !this.loadErrorState) {
+          this.markHydratedOriginFromUrl(frame.url);
+        }
         if (!frame.parentId && typeof frame.url === "string") {
+          if (isErrorPageUrl(frame.url) || this.loadErrorState) {
+            return;
+          }
+          if (/^(?:about:|data:)/i.test(frame.url)) {
+            this.clearNavigationErrorState();
+          }
           this.currentUrl = frame.url;
           this.options.onPageUpdated?.({ url: frame.url });
         }
@@ -718,16 +933,35 @@ export class BrowserPageController {
     if (ev.method === "Network.requestWillBeSent" && ev.params) {
       const reqId = typeof ev.params.requestId === "string" ? ev.params.requestId : "";
       const req = (ev.params.request ?? {}) as { method?: string; url?: string };
+      const reqType = typeof ev.params.type === "string" ? ev.params.type : undefined;
+      const frameId = typeof ev.params.frameId === "string" ? ev.params.frameId : undefined;
+      if (reqId && reqType && PAGE_CHANGING_REQUESTS[reqType]) {
+        this.pendingRequests.set(reqId, {
+          seq: ++this.requestSeq,
+          key: `${req.method ?? "GET"} ${req.url?.split("?")[0] ?? ""}`,
+          startedAt: Date.now(),
+        });
+        if (this.pendingRequests.size > 500) {
+          this.pendingRequests.delete(this.pendingRequests.keys().next().value!);
+        }
+      }
       if (reqId && typeof req.url === "string" && /^https?:\/\//i.test(req.url)) {
         this.inflightRequestUrls.set(reqId, {
           method: req.method ?? "GET",
           url: scrubSensitiveUrl(req.url),
+          ...(reqType ? { type: reqType } : {}),
+          ...(frameId ? { frameId } : {}),
         });
         if (this.inflightRequestUrls.size > 500) {
           const firstKey = this.inflightRequestUrls.keys().next().value;
           if (firstKey) this.inflightRequestUrls.delete(firstKey);
         }
       }
+      return;
+    }
+
+    if (ev.method === "Network.loadingFinished" && typeof ev.params?.requestId === "string") {
+      this.finishRequest(ev.params.requestId);
       return;
     }
 
@@ -738,21 +972,51 @@ export class BrowserPageController {
         url?: string;
         headers?: Record<string, string>;
       };
-      if (ev.params.type === "Document" && ev.params.frameId === this.options.targetId) {
+      const isMainDocument =
+        ev.sessionId === this.mainSessionId &&
+        ev.params.type === "Document" &&
+        ev.params.frameId === this.options.targetId;
+      if (isMainDocument) {
         this.setChallenge(
           Object.entries(resp.headers ?? {}).some(
             ([k, v]) => k.toLowerCase() === "cf-mitigated" && v.toLowerCase() === "challenge",
           ),
         );
       }
+      const pending = this.pendingRequests.get(reqId);
+      if (pending) {
+        pending.respondedAt = Date.now();
+        pending.stream = STREAM_CONTENT_TYPE.test(
+          Object.entries(resp.headers ?? {}).find(([k]) => k.toLowerCase() === "content-type")?.[1] ??
+            "",
+        );
+        for (const fn of this.requestWaiters) fn();
+      }
       const tracked = this.inflightRequestUrls.get(reqId);
       const scrubbedRespUrl = scrubSensitiveUrl(resp.url ?? tracked?.url ?? "");
       if (typeof resp.status === "number" && resp.status < 400) {
         const origin = this.normalizeOrigin(scrubbedRespUrl);
         if (origin) this.egressBlockByOrigin.delete(origin);
+        if (isMainDocument && !isErrorPageUrl(scrubbedRespUrl)) {
+          this.clearNavigationErrorState();
+        }
       } else if (typeof resp.status === "number" && resp.status >= 400) {
         const blockedReason =
           resp.status === 403 ? this.lookupEgressBlock(scrubbedRespUrl) : undefined;
+        if (isMainDocument && resp.status === 403) {
+          const category = this.lookupNavEgressBlockCategory(scrubbedRespUrl);
+          if (category) {
+            this.lastFailedDocUrl = scrubbedRespUrl;
+            this.loadErrorState = buildLoadError("HTTP_403", category);
+            this.currentUrl = this.pendingNavUrl ?? scrubbedRespUrl;
+            this.currentTitle = "";
+            this.options.onPageUpdated?.({
+              url: this.currentUrl,
+              title: this.currentTitle,
+              loadError: this.loadErrorState,
+            });
+          }
+        }
         this.pushBounded(this.failedRequests, {
           method: tracked?.method ?? "GET",
           url: scrubbedRespUrl,
@@ -767,22 +1031,41 @@ export class BrowserPageController {
 
     if (ev.method === "Network.loadingFailed" && ev.params) {
       const reqId = typeof ev.params.requestId === "string" ? ev.params.requestId : "";
+      this.finishRequest(reqId);
       const tracked = this.inflightRequestUrls.get(reqId);
       this.inflightRequestUrls.delete(reqId);
       if (ev.params.canceled === true) return;
       if (tracked) {
+        const errorText =
+          typeof ev.params.errorText === "string" ? ev.params.errorText : undefined;
         const egressReason = this.lookupEgressBlock(tracked.url);
         const blockedReason =
           egressReason ??
           (typeof ev.params.blockedReason === "string"
             ? ev.params.blockedReason
             : undefined);
+        const failedType =
+          typeof ev.params.type === "string" ? ev.params.type : tracked.type;
+        const isMainDocument =
+          ev.sessionId === this.mainSessionId &&
+          failedType === "Document" &&
+          tracked.frameId === this.options.targetId;
+        if (isMainDocument && errorText !== "net::ERR_ABORTED") {
+          this.lastFailedDocUrl = tracked.url;
+          const category = this.lookupNavEgressBlockCategory(tracked.url);
+          this.loadErrorState = buildLoadError(errorText, category);
+          this.currentUrl = this.pendingNavUrl ?? tracked.url;
+          this.currentTitle = "";
+          this.options.onPageUpdated?.({
+            url: this.currentUrl,
+            title: this.currentTitle,
+            loadError: this.loadErrorState,
+          });
+        }
         this.pushBounded(this.failedRequests, {
           method: tracked.method,
           url: tracked.url,
-          ...(typeof ev.params.errorText === "string"
-            ? { errorText: ev.params.errorText }
-            : {}),
+          ...(errorText ? { errorText } : {}),
           ...(blockedReason ? { blockedReason } : {}),
           timestamp: Date.now(),
         });
@@ -913,11 +1196,133 @@ export class BrowserPageController {
     };
   }
 
-  async navigate(url: string): Promise<PageSnapshotOutput> {
+  async clearCache(): Promise<void> {
+    await this.options.connection
+      .send(
+        "Network.clearBrowserCache",
+        {},
+        { sessionId: this.mainSessionId, timeoutMs: 3_000 },
+      )
+      .catch(() => {});
+  }
+
+  private finishRequest(requestId: string): void {
+    const request = this.pendingRequests.get(requestId);
+    if (!request) return;
+    this.pendingRequests.delete(requestId);
+    if (Date.now() - request.startedAt < UNRETURNED_REQUEST_MS) this.hangingRequests.delete(request.key);
+    for (const fn of this.requestWaiters) fn();
+  }
+
+  /**
+   * How much longer the requests started after `startedAfter` are worth waiting for,
+   * or 0 when none are. Also notes requests of any age that are not returning.
+   */
+  private requestWaitMs(startedAfter: number): number {
+    const now = Date.now();
+    let wait = 0;
+    for (const request of this.pendingRequests.values()) {
+      if (this.hangingRequests.has(request.key)) continue;
+      const unreturned = request.startedAt + UNRETURNED_REQUEST_MS;
+      const deadline = request.stream
+        ? 0
+        : request.respondedAt === undefined
+          ? unreturned
+          : Math.max(unreturned, request.respondedAt + RESPONSE_BODY_MS);
+      if (deadline <= now) {
+        if (request.seq > startedAfter) this.requestsAbandoned = true;
+        // Said once for these: later ones are skipped without waiting or remarking on it.
+        if (request.stream || READ_REQUEST.test(request.key)) {
+          this.hangingRequests.add(request.key);
+          if (this.hangingRequests.size > MAX_HANGING_REQUESTS) {
+            this.hangingRequests.delete(this.hangingRequests.values().next().value!);
+          }
+        }
+      } else if (request.seq > startedAfter) {
+        wait = Math.max(wait, deadline - now);
+      }
+    }
+    return wait;
+  }
+
+  private async evaluateQuietly(
+    expression: string,
+    frame: SettleFrame,
+    timeoutMs: number,
+  ): Promise<void> {
+    // A navigation destroys the context mid-wait; the caller waits for the load instead.
+    await this.options.connection
+      .send(
+        "Runtime.evaluate",
+        {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+          ...(frame.executionContextId !== undefined ? { contextId: frame.executionContextId } : {}),
+        },
+        { sessionId: frame.cdpSessionId, timeoutMs },
+      )
+      .catch(() => {});
+  }
+
+  private waitForSignal(waiters: Set<() => void>, timeoutMs: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        waiters.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      waiters.add(done);
+    });
+  }
+
+  /**
+   * Runs `input`, then returns once what it set off has landed: DOM changes,
+   * short timers, requests and navigation. Bounded even if the page never rests.
+   */
+  private async settleAfter(input: () => Promise<unknown>, target?: SettleFrame): Promise<void> {
+    const main: SettleFrame = { cdpSessionId: this.mainSessionId };
+    const frames =
+      target && (target.cdpSessionId !== main.cdpSessionId || target.executionContextId !== undefined)
+        ? [main, target]
+        : [main];
+    const startedAfter = this.requestSeq;
+    this.requestsAbandoned = false;
+    await Promise.all(frames.map((f) => this.evaluateQuietly(SETTLE_ARM_SCRIPT, f, 1_000)));
+    try {
+      await input();
+      const deadline = Date.now() + SETTLE_LIMIT_MS;
+      for (;;) {
+        await Promise.all(frames.map((f) => this.evaluateQuietly(SETTLE_WAIT_SCRIPT, f, 1_500)));
+        const left = deadline - Date.now();
+        if (left <= 0) {
+          this.noteUnfinishedRequests(startedAfter);
+          return;
+        }
+        if (this.loading) {
+          await this.waitForSignal(this.loadWaiters, left);
+          continue;
+        }
+        const requests = this.requestWaitMs(startedAfter);
+        if (requests <= 0) return;
+        await this.waitForSignal(this.requestWaiters, Math.min(left, requests));
+      }
+    } finally {
+      await Promise.all(frames.map((f) => this.evaluateQuietly(SETTLE_DISPOSE_SCRIPT, f, 1_000)));
+    }
+  }
+
+  async navigate(
+    url: string,
+    options?: { readonly allowLoadError?: boolean; readonly bypassCache?: boolean },
+  ): Promise<PageSnapshotOutput> {
     this.emitCursor("thinking", undefined, undefined, `Opening ${scrubSensitiveUrl(url)}`);
     this.refMap.clear();
     this.nodeKeyToRef.clear();
     this.refSeq = 0;
+    this.clearNavigationErrorState();
+    this.pendingNavUrl = url;
     const loadDone = new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
         this.loadWaiters.delete(onDone);
@@ -931,17 +1336,75 @@ export class BrowserPageController {
       this.loadWaiters.add(onDone);
     });
 
-    const navRes = await this.options.connection.send<{ errorText?: string }>(
-      "Page.navigate",
-      { url },
-      { sessionId: this.mainSessionId },
-    );
-    if (navRes.errorText && navRes.errorText !== "net::ERR_ABORTED") {
-      throw new Error(`Navigation to "${scrubSensitiveUrl(url)}" failed: ${navRes.errorText}`);
+    if (options?.bypassCache) {
+      await this.options.connection
+        .send("Network.setCacheDisabled", { cacheDisabled: true }, { sessionId: this.mainSessionId })
+        .catch(() => {});
     }
-    await loadDone;
-    await new Promise((r) => setTimeout(r, 150));
-    return this.snapshot();
+    const startedAfter = this.requestSeq;
+    try {
+      const navRes = await this.options.connection.send<{ errorText?: string }>(
+        "Page.navigate",
+        { url },
+        { sessionId: this.mainSessionId },
+      );
+      if (navRes.errorText && navRes.errorText !== "net::ERR_ABORTED") {
+        this.loading = false;
+        for (const fn of this.loadWaiters) fn();
+        this.loadWaiters.clear();
+        const category =
+          this.lookupNavEgressBlockCategory(this.lastFailedDocUrl ?? url) ??
+          this.lookupNavEgressBlockCategory(url);
+        this.loadErrorState = buildLoadError(navRes.errorText, category);
+        this.currentUrl = url;
+        this.currentTitle = "";
+        this.options.onPageUpdated?.({
+          url: this.currentUrl,
+          title: this.currentTitle,
+          loading: false,
+          loadError: this.loadErrorState,
+        });
+        if (!options?.allowLoadError) {
+          throw new Error(`Navigation to "${scrubSensitiveUrl(url)}" failed: ${navRes.errorText}`);
+        }
+        return {
+          url: this.currentUrl,
+          title: this.currentTitle,
+          text: "",
+          elements: [],
+        };
+      }
+      await loadDone;
+      await this.settleLoaded(startedAfter);
+      if (this.loadErrorState) {
+        this.currentUrl = url;
+        this.currentTitle = "";
+        this.options.onPageUpdated?.({
+          url: this.currentUrl,
+          title: this.currentTitle,
+          loading: false,
+          loadError: this.loadErrorState,
+        });
+        return {
+          url: this.currentUrl,
+          title: this.currentTitle,
+          text: "",
+          elements: [],
+        };
+      }
+      this.pendingNavUrl = undefined;
+      return this.snapshot();
+    } finally {
+      if (options?.bypassCache) {
+        await this.options.connection
+          .send(
+            "Network.setCacheDisabled",
+            { cacheDisabled: false },
+            { sessionId: this.mainSessionId },
+          )
+          .catch(() => {});
+      }
+    }
   }
 
   async goBack(): Promise<PageSnapshotOutput> {
@@ -953,12 +1416,15 @@ export class BrowserPageController {
       throw new Error("No previous entry in tab navigation history.");
     }
     const target = hist.entries[hist.currentIndex - 1]!;
-    await this.options.connection.send(
-      "Page.navigateToHistoryEntry",
-      { entryId: target.id },
-      { sessionId: this.mainSessionId },
+    this.clearNavigationErrorState();
+    this.pendingNavUrl = target.url;
+    await this.settleAfter(() =>
+      this.options.connection.send(
+        "Page.navigateToHistoryEntry",
+        { entryId: target.id },
+        { sessionId: this.mainSessionId },
+      ),
     );
-    await new Promise((r) => setTimeout(r, 200));
     return this.snapshot();
   }
 
@@ -971,18 +1437,28 @@ export class BrowserPageController {
       throw new Error("No forward entry in tab navigation history.");
     }
     const target = hist.entries[hist.currentIndex + 1]!;
-    await this.options.connection.send(
-      "Page.navigateToHistoryEntry",
-      { entryId: target.id },
-      { sessionId: this.mainSessionId },
+    this.clearNavigationErrorState();
+    this.pendingNavUrl = target.url;
+    await this.settleAfter(() =>
+      this.options.connection.send(
+        "Page.navigateToHistoryEntry",
+        { entryId: target.id },
+        { sessionId: this.mainSessionId },
+      ),
     );
-    await new Promise((r) => setTimeout(r, 200));
     return this.snapshot();
   }
 
-  async reload(): Promise<PageSnapshotOutput> {
-    await this.options.connection.send("Page.reload", {}, { sessionId: this.mainSessionId });
-    await new Promise((r) => setTimeout(r, 250));
+  async reload(options?: { readonly ignoreCache?: boolean }): Promise<PageSnapshotOutput> {
+    this.clearNavigationErrorState();
+    this.pendingNavUrl = this.currentUrl;
+    await this.settleAfter(() =>
+      this.options.connection.send(
+        "Page.reload",
+        options?.ignoreCache ? { ignoreCache: true } : {},
+        { sessionId: this.mainSessionId },
+      ),
+    );
     return this.snapshot();
   }
 
@@ -1029,34 +1505,81 @@ export class BrowserPageController {
     }
   }
 
-  private async resolveBackendNodeId(
+  /** The settle limit ran out: notes whether requests of this action are still expected. */
+  private noteUnfinishedRequests(startedAfter: number): void {
+    for (const request of this.pendingRequests.values()) {
+      if (request.seq > startedAfter && !this.hangingRequests.has(request.key)) {
+        this.requestsAbandoned = true;
+      }
+    }
+  }
+
+  /** Settle for a document that has just loaded: there is no input to run. */
+  private async settleLoaded(startedAfter: number): Promise<void> {
+    const main: SettleFrame = { cdpSessionId: this.mainSessionId };
+    const deadline = Date.now() + SETTLE_LIMIT_MS;
+    this.requestsAbandoned = false;
+    for (;;) {
+      await this.evaluateQuietly(SETTLE_WAIT_SCRIPT, main, 1_500);
+      const left = deadline - Date.now();
+      const requests = this.requestWaitMs(startedAfter);
+      if (left <= 0) this.noteUnfinishedRequests(startedAfter);
+      if (left <= 0 || requests <= 0) break;
+      await this.waitForSignal(this.requestWaiters, Math.min(left, requests));
+    }
+    await this.evaluateQuietly(SETTLE_DISPOSE_SCRIPT, main, 1_000);
+  }
+
+  /** Backend node ids of the frame's last walk, keyed by `localIdx`, resolved in one batch. */
+  private async resolveBackendNodeIds(
     sessionId: string,
-    localIdx: number,
     contextId?: number,
-  ): Promise<number | undefined> {
+  ): Promise<Map<number, number>> {
+    const ids = new Map<number, number>();
+    const objectGroup = "mira-snap";
+    const conn = this.options.connection;
     try {
-      const objRes = await this.options.connection.send<{
-        result?: { objectId?: string };
-      }>(
+      const array = await conn.send<{ result?: { objectId?: string } }>(
         "Runtime.evaluate",
         {
-          expression: `window.__mira_snap_nodes__ && window.__mira_snap_nodes__.get(${localIdx})`,
+          expression: `Array.from(window.__mira_snap_nodes__?.entries() ?? [], ([, node]) => node)`,
           ...(contextId !== undefined ? { contextId } : {}),
+          objectGroup,
           returnByValue: false,
         },
         { sessionId, timeoutMs: 2_500 },
       );
-      const objectId = objRes.result?.objectId;
-      if (!objectId) return undefined;
-      const desc = await this.options.connection.send<{
-        node?: { backendNodeId?: number };
-      }>("DOM.describeNode", { objectId }, { sessionId, timeoutMs: 2_500 });
-      await this.options.connection
-        .send("Runtime.releaseObject", { objectId }, { sessionId })
-        .catch(() => {});
-      return desc.node?.backendNodeId;
+      if (!array.result?.objectId) return ids;
+      const props = await conn.send<{
+        result?: Array<{ name: string; value?: { objectId?: string } }>;
+      }>(
+        "Runtime.getProperties",
+        { objectId: array.result.objectId, ownProperties: true },
+        { sessionId, timeoutMs: 2_500 },
+      );
+      await Promise.all(
+        (props.result ?? []).map(async ({ name, value }) => {
+          if (!/^\d+$/.test(name) || !value?.objectId) return;
+          const desc = await conn
+            .send<{ node?: { backendNodeId?: number } }>(
+              "DOM.describeNode",
+              { objectId: value.objectId },
+              { sessionId, timeoutMs: 2_500 },
+            )
+            .catch(() => undefined);
+          // `localIdx` is 1-based and follows insertion order.
+          if (desc?.node?.backendNodeId !== undefined) {
+            ids.set(Number(name) + 1, desc.node.backendNodeId);
+          }
+        }),
+      );
+      return ids;
     } catch {
-      return undefined;
+      return ids;
+    } finally {
+      await conn
+        .send("Runtime.releaseObjectGroup", { objectGroup }, { sessionId })
+        .catch(() => {});
     }
   }
 
@@ -1067,6 +1590,8 @@ export class BrowserPageController {
   async snapshot(options?: { readonly silentScan?: boolean }): Promise<PageSnapshotOutput> {
     // Built aside and swapped in at the end, so existing refs keep resolving meanwhile.
     const refMap = new Map<string, SnapshotElementRef>();
+    const requestsPending = this.requestsAbandoned;
+    this.requestsAbandoned = false;
     const mainWalk = await this.evaluateFrameWalk(this.mainSessionId);
     if (!mainWalk) {
       this.refMap = refMap;
@@ -1078,15 +1603,23 @@ export class BrowserPageController {
       };
     }
 
-    this.currentUrl = mainWalk.url || this.currentUrl;
-    this.currentTitle = mainWalk.title || this.currentTitle;
-    this.options.onPageUpdated?.({
-      url: this.currentUrl,
-      title: this.currentTitle,
-      loading: false,
-    });
+    if (!isErrorPageUrl(mainWalk.url) && !this.loadErrorState) {
+      this.currentUrl = mainWalk.url || this.currentUrl;
+      this.currentTitle = mainWalk.title || this.currentTitle;
+      this.options.onPageUpdated?.({
+        url: this.currentUrl,
+        title: this.currentTitle,
+        loading: false,
+      });
+    } else {
+      this.options.onPageUpdated?.({
+        loading: false,
+      });
+    }
 
     const elements: SnapshotElementRef[] = [];
+    let documentId: string | undefined;
+    let moreElements = false;
 
     const collectFromFrame = async (
       sessionId: string,
@@ -1095,12 +1628,11 @@ export class BrowserPageController {
       offsetY: number,
       executionContextId?: number,
     ) => {
+      if (walk.more) moreElements = true;
+      if (walk.items.length === 0) return;
+      const backendNodeIds = await this.resolveBackendNodeIds(sessionId, executionContextId);
       for (const item of walk.items) {
-        const backendNodeId = await this.resolveBackendNodeId(
-          sessionId,
-          item.localIdx,
-          executionContextId,
-        );
+        const backendNodeId = backendNodeIds.get(item.localIdx);
         const nodeKey =
           backendNodeId !== undefined ? `${sessionId}:${backendNodeId}` : undefined;
         let ref = nodeKey ? this.nodeKeyToRef.get(nodeKey) : undefined;
@@ -1125,6 +1657,8 @@ export class BrowserPageController {
           ...(item.isPassword ? { isPassword: true } : {}),
           ...(item.isCaptcha ? { isCaptcha: true } : {}),
           ...(item.isPaymentSubmit ? { isPaymentSubmit: true } : {}),
+          ...(item.context ? { context: item.context } : {}),
+          ...(item.offscreen ? { offscreen: true } : {}),
           frameOffsetX: offsetX,
           frameOffsetY: offsetY,
           box: {
@@ -1147,7 +1681,13 @@ export class BrowserPageController {
     // 1. Traverse same-process child iframes (same-origin, sandboxed, and same-site cross-port iframes) via `Page.getFrameTree` + `Page.createIsolatedWorld`
     try {
       type CdpFrameTreeNode = {
-        frame: { id: string; parentId?: string; url?: string; name?: string };
+        frame: {
+          id: string;
+          parentId?: string;
+          url?: string;
+          name?: string;
+          loaderId?: string;
+        };
         childFrames?: CdpFrameTreeNode[];
       };
       const treeRes = await this.options.connection.send<{
@@ -1212,6 +1752,7 @@ export class BrowserPageController {
         }
       };
 
+      documentId = treeRes.frameTree?.frame.loaderId;
       await walkChildFrameNodes(treeRes.frameTree?.childFrames, mainWalk.iframes, 0, 0);
     } catch {
       // ignore if getFrameTree unsupported
@@ -1250,6 +1791,9 @@ export class BrowserPageController {
       title: this.currentTitle,
       text: textSections.filter(Boolean).join("\n\n"),
       elements,
+      ...(documentId ? { documentId } : {}),
+      ...(moreElements ? { moreElements: true } : {}),
+      ...(requestsPending ? { requestsPending: true } : {}),
     };
   }
 
@@ -1410,7 +1954,7 @@ export class BrowserPageController {
     readonly isContentEditable: boolean;
     readonly tag: string;
   }> {
-    const checkFn = `async function(checkHitTest) {
+    const checkFn = `async function(checkHitTest, requireFrames) {
       const el = this;
       if (!el || !el.isConnected) {
         return { ok: false, reason: "Element is detached from the DOM" };
@@ -1441,7 +1985,17 @@ export class BrowserPageController {
           break;
         }
         prev = { left: r.left, top: r.top, width: r.width, height: r.height };
-        await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+        // A page that is not rendering never runs rAF callbacks, so the wait needs its own end.
+        const rendered = await new Promise((res) => {
+          const timer = setTimeout(() => res(false), 250);
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            clearTimeout(timer);
+            res(true);
+          }));
+        });
+        if (!rendered && requireFrames) {
+          return { ok: false, noFrames: true };
+        }
       }
 
       if (!stableRect) {
@@ -1510,37 +2064,53 @@ export class BrowserPageController {
       };
     }`;
 
-    const res = await this.options.connection.send<{
-      result?: {
-        value?: {
-          ok: boolean;
-          reason?: string;
-          occluded?: boolean;
-          cx?: number;
-          cy?: number;
-          rx?: number;
-          ry?: number;
-          rw?: number;
-          rh?: number;
-          tag?: string;
-          name?: string;
-          isPassword?: boolean;
-          isCaptcha?: boolean;
-          isPaymentSubmit?: boolean;
-          isContentEditable?: boolean;
+    const check = (requireFrames: boolean) =>
+      this.options.connection.send<{
+        result?: {
+          value?: {
+            ok: boolean;
+            noFrames?: boolean;
+            reason?: string;
+            occluded?: boolean;
+            cx?: number;
+            cy?: number;
+            rx?: number;
+            ry?: number;
+            rw?: number;
+            rh?: number;
+            tag?: string;
+            name?: string;
+            isPassword?: boolean;
+            isCaptcha?: boolean;
+            isPaymentSubmit?: boolean;
+            isContentEditable?: boolean;
+          };
         };
-      };
-    }>(
-      "Runtime.callFunctionOn",
-      {
-        objectId: input.objectId,
-        functionDeclaration: checkFn,
-        arguments: [{ value: input.checkHitTest }],
-        awaitPromise: true,
-        returnByValue: true,
-      },
-      { sessionId: input.cdpSessionId, timeoutMs: 5_000 },
-    );
+      }>(
+        "Runtime.callFunctionOn",
+        {
+          objectId: input.objectId,
+          functionDeclaration: checkFn,
+          arguments: [{ value: input.checkHitTest }, { value: requireFrames }],
+          awaitPromise: true,
+          returnByValue: true,
+        },
+        { sessionId: input.cdpSessionId, timeoutMs: 5_000 },
+      );
+
+    let res = await check(true);
+    if (res.result?.value?.noFrames) {
+      // Capturing makes a stalled page render again, which also resumes its animations.
+      // If it cannot, nothing moves on screen and the retry samples the layout on timers.
+      await this.options.connection
+        .send(
+          "Page.captureScreenshot",
+          { format: "jpeg", quality: 1 },
+          { sessionId: this.mainSessionId, timeoutMs: 3_000 },
+        )
+        .catch(() => {});
+      res = await check(false);
+    }
 
     const val = res.result?.value;
     if (!val?.ok) {
@@ -1621,20 +2191,20 @@ export class BrowserPageController {
         box: pt.box,
       });
 
-      for (let c = 1; c <= clickCount; c++) {
-        await this.options.connection.send(
-          "Input.dispatchMouseEvent",
-          { type: "mousePressed", x: pt.x, y: pt.y, button, clickCount: c },
-          { sessionId: this.mainSessionId },
-        );
-        await this.options.connection.send(
-          "Input.dispatchMouseEvent",
-          { type: "mouseReleased", x: pt.x, y: pt.y, button, clickCount: c },
-          { sessionId: this.mainSessionId },
-        );
-      }
-
-      await new Promise((r) => setTimeout(r, 140));
+      await this.settleAfter(async () => {
+        for (let c = 1; c <= clickCount; c++) {
+          await this.options.connection.send(
+            "Input.dispatchMouseEvent",
+            { type: "mousePressed", x: pt.x, y: pt.y, button, clickCount: c },
+            { sessionId: this.mainSessionId },
+          );
+          await this.options.connection.send(
+            "Input.dispatchMouseEvent",
+            { type: "mouseReleased", x: pt.x, y: pt.y, button, clickCount: c },
+            { sessionId: this.mainSessionId },
+          );
+        }
+      }, resolved);
       return this.snapshot({ silentScan: true });
     } finally {
       await this.options.connection
@@ -1664,12 +2234,15 @@ export class BrowserPageController {
       if (await this.options.settlePointer?.()) {
         pt = await this.verifyActionableAndGetPoint({ ...resolved, checkHitTest: true });
       }
-      await this.options.connection.send(
-        "Input.dispatchMouseEvent",
-        { type: "mouseMoved", x: pt.x, y: pt.y, button: "none" },
-        { sessionId: this.mainSessionId },
+      await this.settleAfter(
+        () =>
+          this.options.connection.send(
+            "Input.dispatchMouseEvent",
+            { type: "mouseMoved", x: pt.x, y: pt.y, button: "none" },
+            { sessionId: this.mainSessionId },
+          ),
+        resolved,
       );
-      await new Promise((r) => setTimeout(r, 120));
       return this.snapshot({ silentScan: true });
     } finally {
       await this.options.connection
@@ -1730,73 +2303,74 @@ export class BrowserPageController {
         pt = await this.verifyActionableAndGetPoint({ ...resolved, checkHitTest: true });
       }
 
-      // Click to focus
-      await this.options.connection.send(
-        "Input.dispatchMouseEvent",
-        { type: "mouseMoved", x: pt.x, y: pt.y },
-        { sessionId: this.mainSessionId },
-      );
-      await this.options.connection.send(
-        "Input.dispatchMouseEvent",
-        { type: "mousePressed", x: pt.x, y: pt.y, button: "left", clickCount: 1 },
-        { sessionId: this.mainSessionId },
-      );
-      await this.options.connection.send(
-        "Input.dispatchMouseEvent",
-        { type: "mouseReleased", x: pt.x, y: pt.y, button: "left", clickCount: 1 },
-        { sessionId: this.mainSessionId },
-      );
+      await this.settleAfter(async () => {
+        // Click to focus
+        await this.options.connection.send(
+          "Input.dispatchMouseEvent",
+          { type: "mouseMoved", x: pt.x, y: pt.y },
+          { sessionId: this.mainSessionId },
+        );
+        await this.options.connection.send(
+          "Input.dispatchMouseEvent",
+          { type: "mousePressed", x: pt.x, y: pt.y, button: "left", clickCount: 1 },
+          { sessionId: this.mainSessionId },
+        );
+        await this.options.connection.send(
+          "Input.dispatchMouseEvent",
+          { type: "mouseReleased", x: pt.x, y: pt.y, button: "left", clickCount: 1 },
+          { sessionId: this.mainSessionId },
+        );
 
-      // Select all + Backspace to clear existing text cleanly
-      const selectMod = process.platform === "darwin" ? 4 : 2; // 4 = Meta, 2 = Ctrl
-      await this.options.connection.send(
-        "Input.dispatchKeyEvent",
-        {
-          type: "rawKeyDown",
-          key: "a",
-          code: "KeyA",
-          windowsVirtualKeyCode: 65,
-          modifiers: selectMod,
-          commands: ["selectAll"],
-        },
-        { sessionId: this.mainSessionId },
-      );
-      await this.options.connection.send(
-        "Input.dispatchKeyEvent",
-        {
-          type: "keyUp",
-          key: "a",
-          code: "KeyA",
-          windowsVirtualKeyCode: 65,
-          modifiers: 0,
-        },
-        { sessionId: this.mainSessionId },
-      );
-      await this.dispatchKeyCombo("Backspace");
+        // Select all + Backspace to clear existing text cleanly
+        const selectMod = process.platform === "darwin" ? 4 : 2; // 4 = Meta, 2 = Ctrl
+        await this.options.connection.send(
+          "Input.dispatchKeyEvent",
+          {
+            type: "rawKeyDown",
+            key: "a",
+            code: "KeyA",
+            windowsVirtualKeyCode: 65,
+            modifiers: selectMod,
+            commands: ["selectAll"],
+          },
+          { sessionId: this.mainSessionId },
+        );
+        await this.options.connection.send(
+          "Input.dispatchKeyEvent",
+          {
+            type: "keyUp",
+            key: "a",
+            code: "KeyA",
+            windowsVirtualKeyCode: 65,
+            modifiers: 0,
+          },
+          { sessionId: this.mainSessionId },
+        );
+        await this.dispatchKeyCombo("Backspace");
 
-      const effectiveMode = pt.isContentEditable ? "type" : mode;
-      if (effectiveMode === "type") {
-        for (const ch of value) {
+        const effectiveMode = pt.isContentEditable ? "type" : mode;
+        if (effectiveMode === "type") {
+          for (const ch of value) {
+            await this.options.connection.send(
+              "Input.dispatchKeyEvent",
+              { type: "keyDown", key: ch, text: ch },
+              { sessionId: this.mainSessionId },
+            );
+            await this.options.connection.send(
+              "Input.dispatchKeyEvent",
+              { type: "keyUp", key: ch },
+              { sessionId: this.mainSessionId },
+            );
+          }
+        } else if (value.length > 0) {
           await this.options.connection.send(
-            "Input.dispatchKeyEvent",
-            { type: "keyDown", key: ch, text: ch },
-            { sessionId: this.mainSessionId },
-          );
-          await this.options.connection.send(
-            "Input.dispatchKeyEvent",
-            { type: "keyUp", key: ch },
+            "Input.insertText",
+            { text: value },
             { sessionId: this.mainSessionId },
           );
         }
-      } else if (value.length > 0) {
-        await this.options.connection.send(
-          "Input.insertText",
-          { text: value },
-          { sessionId: this.mainSessionId },
-        );
-      }
+      }, resolved);
 
-      await new Promise((r) => setTimeout(r, 100));
       return this.snapshot({ silentScan: true });
     } finally {
       await this.options.connection
@@ -1865,8 +2439,7 @@ export class BrowserPageController {
   }
 
   async press(key: string): Promise<PageSnapshotOutput> {
-    await this.dispatchKeyCombo(key);
-    await new Promise((r) => setTimeout(r, 100));
+    await this.settleAfter(() => this.dispatchKeyCombo(key));
     return this.snapshot();
   }
 
@@ -1881,36 +2454,38 @@ export class BrowserPageController {
         box: pt.box,
       });
 
-      const res = await this.options.connection.send<{
-        result?: { value?: { ok: boolean; error?: string } };
-      }>(
-        "Runtime.callFunctionOn",
-        {
-          objectId: resolved.objectId,
-          functionDeclaration: `function(want) {
-            const el = this;
-            if (!(el instanceof HTMLSelectElement)) {
-              return { ok: false, error: "Target is not a <select> element; use click instead." };
-            }
-            const opts = Array.from(el.options);
-            const found = opts.find((o) => o.value === want || (o.textContent || "").trim() === want);
-            if (!found) {
-              return { ok: false, error: "Option not found: " + want };
-            }
-            el.value = found.value;
-            el.dispatchEvent(new Event("input", { bubbles: true }));
-            el.dispatchEvent(new Event("change", { bubbles: true }));
-            return { ok: true };
-          }`,
-          arguments: [{ value: optionValueOrLabel }],
-          returnByValue: true,
-        },
-        { sessionId: resolved.cdpSessionId },
-      );
+      let res: { result?: { value?: { ok: boolean; error?: string } } } = {};
+      await this.settleAfter(async () => {
+        res = await this.options.connection.send<{
+          result?: { value?: { ok: boolean; error?: string } };
+        }>(
+          "Runtime.callFunctionOn",
+          {
+            objectId: resolved.objectId,
+            functionDeclaration: `function(want) {
+              const el = this;
+              if (!(el instanceof HTMLSelectElement)) {
+                return { ok: false, error: "Target is not a <select> element; use click instead." };
+              }
+              const opts = Array.from(el.options);
+              const found = opts.find((o) => o.value === want || (o.textContent || "").trim() === want);
+              if (!found) {
+                return { ok: false, error: "Option not found: " + want };
+              }
+              el.value = found.value;
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+              el.dispatchEvent(new Event("change", { bubbles: true }));
+              return { ok: true };
+            }`,
+            arguments: [{ value: optionValueOrLabel }],
+            returnByValue: true,
+          },
+          { sessionId: resolved.cdpSessionId },
+        );
+      }, resolved);
       if (!res.result?.value?.ok) {
         throw new Error(res.result?.value?.error ?? `Failed selecting "${optionValueOrLabel}"`);
       }
-      await new Promise((r) => setTimeout(r, 100));
       return this.snapshot({ silentScan: true });
     } finally {
       await this.options.connection
@@ -1940,12 +2515,13 @@ export class BrowserPageController {
       deltaY >= 0 ? "Scrolling down" : "Scrolling up",
       { deltaY },
     );
-    await this.options.connection.send(
-      "Input.dispatchMouseEvent",
-      { type: "mouseWheel", x, y, deltaX, deltaY },
-      { sessionId: this.mainSessionId },
+    await this.settleAfter(() =>
+      this.options.connection.send(
+        "Input.dispatchMouseEvent",
+        { type: "mouseWheel", x, y, deltaX, deltaY },
+        { sessionId: this.mainSessionId },
+      ),
     );
-    await new Promise((r) => setTimeout(r, 140));
     return this.snapshot({ silentScan: true });
   }
 
@@ -2061,15 +2637,18 @@ export class BrowserPageController {
   async uploadFiles(target: string, absoluteFilePaths: readonly string[]): Promise<PageSnapshotOutput> {
     const resolved = await this.resolveTargetObject(target);
     try {
-      await this.options.connection.send(
-        "DOM.setFileInputFiles",
-        {
-          objectId: resolved.objectId,
-          files: [...absoluteFilePaths],
-        },
-        { sessionId: resolved.cdpSessionId },
+      await this.settleAfter(
+        () =>
+          this.options.connection.send(
+            "DOM.setFileInputFiles",
+            {
+              objectId: resolved.objectId,
+              files: [...absoluteFilePaths],
+            },
+            { sessionId: resolved.cdpSessionId },
+          ),
+        resolved,
       );
-      await new Promise((r) => setTimeout(r, 120));
       return this.snapshot();
     } finally {
       await this.options.connection
@@ -2347,10 +2926,59 @@ export class BrowserPageController {
     const scrubbedUrl = scrubSensitiveUrl(input.url);
     const formatted = `egress-blocked (${input.category}): ${scrubDiagnosticText(input.reason)}`;
     this.setBoundedMapEntry(this.egressBlockByUrl, scrubbedUrl, formatted);
+    this.setBoundedMapEntry(this.navEgressBlockCategoryByUrl, scrubbedUrl, input.category);
     const origin = this.normalizeOrigin(scrubbedUrl);
     if (origin) {
       this.setBoundedMapEntry(this.egressBlockByOrigin, origin, formatted);
+      this.setBoundedMapEntry(this.navEgressBlockCategoryByOrigin, origin, input.category);
     }
+  }
+
+  /** Until a popup is taken over, its blocked requests are recorded on the page that opened it. */
+  inheritEgressBlocks(opener: BrowserPageController): void {
+    for (const [url, category] of opener.navEgressBlockCategoryByUrl) {
+      this.setBoundedMapEntry(this.navEgressBlockCategoryByUrl, url, category);
+    }
+    for (const [origin, category] of opener.navEgressBlockCategoryByOrigin) {
+      this.setBoundedMapEntry(this.navEgressBlockCategoryByOrigin, origin, category);
+    }
+  }
+
+  /** Reports a popup that failed to load before it was taken over. */
+  async detectLoadFailure(): Promise<void> {
+    const { frameTree } = await this.options.connection.send<{
+      frameTree?: { frame?: { unreachableUrl?: string } };
+    }>("Page.getFrameTree", {}, { sessionId: this.mainSessionId });
+    const url = frameTree?.frame?.unreachableUrl;
+    if (url && !this.loadErrorState) this.setUnreachable(url);
+  }
+
+  private setUnreachable(url: string): void {
+    this.lastFailedDocUrl = url;
+    this.loadErrorState = buildLoadError(undefined, this.lookupNavEgressBlockCategory(url));
+    this.currentUrl = url;
+    this.currentTitle = "";
+    this.options.onPageUpdated?.({ url, title: "", loadError: this.loadErrorState });
+  }
+
+  private clearNavigationErrorState(): void {
+    const hadError = this.loadErrorState !== undefined;
+    this.loadErrorState = undefined;
+    this.lastFailedDocUrl = undefined;
+    this.navEgressBlockCategoryByUrl.clear();
+    this.navEgressBlockCategoryByOrigin.clear();
+    if (hadError) {
+      this.options.onPageUpdated?.({ loadError: undefined });
+    }
+  }
+
+  private lookupNavEgressBlockCategory(rawUrl: string): string | undefined {
+    const scrubbedUrl = scrubSensitiveUrl(rawUrl);
+    const exact = this.navEgressBlockCategoryByUrl.get(scrubbedUrl);
+    if (exact) return exact;
+    const origin = this.normalizeOrigin(scrubbedUrl);
+    if (origin) return this.navEgressBlockCategoryByOrigin.get(origin);
+    return undefined;
   }
 
   private lookupEgressBlock(scrubbedUrl: string): string | undefined {
@@ -2468,5 +3096,12 @@ export class BrowserPageController {
     this.childSessions.clear();
     this.egressBlockByUrl.clear();
     this.egressBlockByOrigin.clear();
+    this.navEgressBlockCategoryByUrl.clear();
+    this.navEgressBlockCategoryByOrigin.clear();
+    this.loadErrorState = undefined;
+    this.pendingNavUrl = undefined;
+    this.lastFailedDocUrl = undefined;
+    this.pendingHydrationOrigins.clear();
+    this.hydrationScriptId = undefined;
   }
 }

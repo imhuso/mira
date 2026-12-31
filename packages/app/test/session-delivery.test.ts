@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { ISSUE_PROVIDER_POINT, type IssueProvider } from "@mira/issue-api";
 import { createKernel } from "@mira/kernel";
 import type { AgentRuntime, RuntimeEvent } from "@mira/runtime-api";
 import type { EventAppendInput, EventQuery, Store, StoredEvent } from "@mira/store-api";
@@ -866,6 +867,70 @@ describe("session delivery state", () => {
       expect(undo.failed[0]?.sessionId).toBe("missing-session");
       expect(h.sessions.getSession(older.id)?.archived).toBeFalsy();
       expect(h.sessions.getSession(orphan.id)?.archived).toBeFalsy();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("does not match non-PR provider issue numbers to repository PRs during session.clean", async () => {
+    const h = setup(() => null);
+    try {
+      const nonPrProvider: IssueProvider = {
+        id: "tracker",
+        label: "Tracker",
+        capabilities: {
+          create: false,
+          edit: false,
+          comment: false,
+          dependencies: false,
+          claim: "local",
+          delivery: "git",
+        },
+        detect: async () => true,
+        list: async () => [],
+        get: async (_scope, key) => ({
+          id: `tracker:${key}`,
+          ref: { providerId: "tracker", key },
+          title: "Tracker issue",
+          body: "",
+          status: "ready",
+          labels: [],
+          blockedBy: [],
+          updatedAt: "2026-01-01T00:00:00Z",
+          comments: [],
+        }),
+      };
+      h.kernel.contributions.add(ISSUE_PROVIDER_POINT, nonPrProvider, "tracker-plugin");
+
+      const prSession = await h.newSession("feat/pr-42");
+      h.commit(prSession.path, "pr42.txt");
+      git(prSession.path, ["push", "-u", "origin", "feat/pr-42"]);
+      await h.sessions.updateSession(prSession.id, {
+        metadata: {
+          pullRequest: {
+            url: "https://example.com/pr/42",
+            state: "open",
+            issueNumbers: [42],
+          },
+        },
+      });
+      const otherProviderSession = await h.newSession("feat/tracker-42");
+      h.commit(otherProviderSession.path, "tracker42.txt");
+      git(otherProviderSession.path, ["push", "-u", "origin", "feat/tracker-42"]);
+      await h.sessions.updateSession(otherProviderSession.id, {
+        metadata: {
+          issueId: "tracker:acme/demo#42",
+          issueProviderId: "tracker",
+          issueKey: "acme/demo#42",
+          issueNumbers: [42],
+        },
+      });
+
+      const dry = (await h.router.dispatch("session.clean", {
+        dryRun: true,
+      })) as CleanSessionsResult;
+      expect(dry.groups?.orphanedPrs).toContain(prSession.id);
+      expect(dry.groups?.superseded).not.toContain(prSession.id);
     } finally {
       await h.cleanup();
     }

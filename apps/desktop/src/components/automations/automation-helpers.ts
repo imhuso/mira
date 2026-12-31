@@ -1,3 +1,4 @@
+import { type LocalizedPlugin, resolvePluginDisplayName } from "../plugins/plugin-types.ts";
 import type { TFunction } from "i18next";
 import { formatUserError } from "../../lib/humanize-error.ts";
 import type {
@@ -305,17 +306,19 @@ export function describeSkipReason(
   });
 }
 
-/** Plugin owner label: `core` is shown as built-in; known plugins resolve via catalog i18n. */
-export function describePluginOwner(pluginId: string | undefined, t: TFunction): string | null {
+/** Plugin owner label: `core` is shown as built-in, a plugin by its own localized name. */
+export function describePluginOwner(
+  pluginId: string | undefined,
+  plugins: readonly LocalizedPlugin[],
+  t: TFunction,
+): string | null {
   if (!pluginId) {
     return null;
   }
   if (pluginId === "core") {
     return t("automations.owner.builtin");
   }
-  return t(`settings.plugins.catalog.${pluginId}.name`, {
-    defaultValue: pluginId,
-  });
+  return resolvePluginDisplayName(plugins.find((p) => p.id === pluginId) ?? { id: pluginId });
 }
 
 export function describeActionBadge(action: AutomationActionView, t: TFunction): string {

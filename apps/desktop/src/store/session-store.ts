@@ -35,6 +35,7 @@ import {
 import { registerCoreSettingsBridge } from "./settings-store.ts";
 import { createCoreSettingsSync } from "./core-settings-sync.ts";
 import { setContentRenderCoreClientGetter } from "./content-render-store.ts";
+import { setSkinCoreClientGetter } from "./skin-store.ts";
 import { setKeybindingsCoreClientGetter } from "./keybindings-store.ts";
 import { setPluginAppsCoreClientGetter } from "./plugin-apps-store.ts";
 import { setToolMetadataCoreClientGetter } from "./tool-metadata-store.ts";
@@ -46,6 +47,7 @@ import { setRemoteCoreClientGetter } from "./remote-store.ts";
 import { bindBrowserStoreClient } from "./browser-store.ts";
 import { setSecretaryCoreClientGetter } from "./secretary-store.ts";
 import { setPerfCoreClientGetter } from "./perf-store.ts";
+import { setDebugLogCoreClientGetter } from "./debug-log-store.ts";
 import {
   registerStatusClientGetter,
   useStatusStore,
@@ -178,8 +180,10 @@ bindBrowserStoreClient(
 );
 setSecretaryCoreClientGetter(() => client);
 setPerfCoreClientGetter(() => client);
+setDebugLogCoreClientGetter(() => client);
 setPluginAppsCoreClientGetter(() => client);
 setContentRenderCoreClientGetter(() => client);
+setSkinCoreClientGetter(() => client);
 setToolMetadataCoreClientGetter(() => client);
 setKeybindingsCoreClientGetter(() => client);
 let connectInFlight: Promise<void> | null = null;
@@ -1381,8 +1385,13 @@ export const useSessionStore = create<SessionStoreState>((rawSet, get) => {
               : undefined;
           return {
             sessions: [summary, ...s.sessions.filter((x) => x.id !== summary.id)],
+            // A draft whose send is under way keeps the view until the sender moves its
+            // messages over; switching now would show an empty home page in between.
             activeSessionId:
-              s.activeSessionId === activeBefore ? summary.id : s.activeSessionId,
+              s.activeSessionId === activeBefore &&
+              !(activeBefore && streamingMessageIdBySession.has(activeBefore))
+                ? summary.id
+                : s.activeSessionId,
             pendingWorktreeMode: null,
             pendingTeamMode: null,
             pendingPermissionMode: null,

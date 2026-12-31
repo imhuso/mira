@@ -7,6 +7,10 @@ import type {
   TokenUsage,
   UserAttachment,
 } from "@mira/runtime-api";
+import {
+  DEBUG_LOG_CHANGED_TOPIC,
+  type DebugLogState,
+} from "@mira/ui-api";
 import type {
   AutostartStatus,
   DaemonStatus,
@@ -41,6 +45,7 @@ import {
 import { desktopNotifications } from "../../lib/notifications.ts";
 import { stripSubagentPromptBoilerplate } from "../../lib/prompt-display.ts";
 import { isColorThemeId, isThemeMode } from "../../lib/themes.ts";
+import { useSkinStore } from "../skin-store.ts";
 import { parseModelRefString } from "../../lib/turn-metrics.ts";
 import { useKeybindingsStore } from "../keybindings-store.ts";
 import { usePluginAppsStore } from "../plugin-apps-store.ts";
@@ -53,6 +58,7 @@ import { useUpdateStore } from "../update-store.ts";
 import { useRemoteStore } from "../remote-store.ts";
 import { useSecretaryStore } from "../secretary-store.ts";
 import { usePerfStore } from "../perf-store.ts";
+import { useDebugLogStore } from "../debug-log-store.ts";
 import {
   useProjectsStore,
   type RemoteWorkspaceEntry,
@@ -126,6 +132,11 @@ export function createUiEventHandler(
         usePluginAppsStore.getState().handleViewUpdated();
         void useContentRenderStore.getState().fetchDescriptors();
         void useToolMetadataStore.getState().fetchTools();
+        return;
+      }
+
+      if (uiEvent.topic === "theme.updated") {
+        void useSkinStore.getState().fetchSkins();
         return;
       }
 
@@ -251,6 +262,11 @@ export function createUiEventHandler(
 
       if (uiEvent.topic === "remoteControl.changed") {
         void useRemoteStore.getState().fetchRemoteControl();
+        return;
+      }
+
+      if (uiEvent.topic === DEBUG_LOG_CHANGED_TOPIC) {
+        useDebugLogStore.getState().apply(uiEvent.payload as DebugLogState);
         return;
       }
 

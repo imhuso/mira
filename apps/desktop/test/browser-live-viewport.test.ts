@@ -20,6 +20,7 @@ function makeTab(
     viewport: { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false },
     viewportMode: "auto",
     loading: false,
+    host: "external",
     createdAt: 1_000,
     updatedAt: 1_000,
   };

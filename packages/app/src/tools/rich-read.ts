@@ -13,6 +13,7 @@ import { computeContentTag, formatHashLine } from "./hashline.ts";
 
 const execFileAsync = promisify(execFile);
 
+const IPYNB_INSPECTOR_ID = "mira.core.inspector.ipynb";
 const SQLITE_EXTS = new Set([".sqlite", ".sqlite3", ".db"]);
 const ARCHIVE_EXTS = new Set([".zip", ".tar", ".tgz"]);
 
@@ -460,7 +461,7 @@ export function createBuiltinReadInspectors(): readonly ReadFormatInspector[] {
           : undefined,
     },
     {
-      id: "mira.core.inspector.ipynb",
+      id: IPYNB_INSPECTOR_ID,
       label: "Jupyter Notebook",
       extensions: [".ipynb"],
       priority: 10,
@@ -513,6 +514,8 @@ export async function tryReadRichFormat(
     readonly innerPath?: string;
     readonly sqlQuery?: string;
     readonly signal?: AbortSignal;
+    /** The file comes from untrusted content: never hand it to a helper program or a plugin. */
+    readonly untrusted?: boolean;
   },
   kernel?: Kernel,
 ): Promise<ToolResult | undefined> {
@@ -527,7 +530,7 @@ export async function tryReadRichFormat(
     ...(options.signal ? { signal: options.signal } : {}),
   };
 
-  const contributed = kernel
+  const contributed = kernel && !options.untrusted
     ? [...kernel.contributions.getAll<ReadFormatInspector>(TOOL_READ_INSPECTOR_POINT)].sort(
         (a, b) => (b.priority ?? 0) - (a.priority ?? 0),
       )
@@ -546,6 +549,17 @@ export async function tryReadRichFormat(
       if (!inspector.canHandle(inspectInput)) continue;
     } else if (!extMatches) {
       continue;
+    }
+    if (options.untrusted && inspector.id !== IPYNB_INSPECTOR_ID) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Cannot read ${options.displayPath}: databases, archives, PDF and Office files are not opened in this session.`,
+          },
+        ],
+        isError: true,
+      };
     }
     const res = await inspector.inspect(inspectInput);
     if (res) return res;

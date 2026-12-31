@@ -26,6 +26,7 @@ import {
   formatCompactAge,
   parseWebSearchQuery,
 } from "./web-search-query.ts";
+import { refuseUntrustedTool } from "./untrusted-tools.ts";
 
 export {
   WEB_SEARCH_PROVIDER_EXTENSION_POINT,
@@ -469,6 +470,7 @@ export class WebSearchService {
     args: Readonly<Record<string, unknown>>,
     ctx?: ToolContext,
   ): Promise<ToolResult> {
+    if (ctx?.metadata?.untrustedOrigin === true) return refuseUntrustedTool("web_search");
     const query = typeof args.query === "string" ? args.query.trim() : "";
     if (!query) {
       return {

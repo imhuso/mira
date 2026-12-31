@@ -1,8 +1,9 @@
-import type {
-  IssueClaimSnapshot,
-  IssueDetail,
-  IssueProvider,
-  IssueScope,
+import {
+  ISSUE_BOARD_SERVICE_ID,
+  type IssueClaimSnapshot,
+  type IssueDetail,
+  type IssueProvider,
+  type IssueScope,
 } from "@mira/issue-api";
 import type { ClaimEngine, ClaimRecord, ClaimResult, ClaimTarget } from "./claims.ts";
 import {
@@ -14,6 +15,7 @@ import {
   type BridgedClaimResult,
 } from "./claim-bridge.ts";
 import { checkIssuePathOverlap } from "./paths.ts";
+import { fallbackIssueBoardT, type IssueBoardTranslate } from "./i18n.ts";
 import type { IssueProviderSource } from "./registry.ts";
 import type {
   IssueStartInput,
@@ -21,7 +23,7 @@ import type {
   IssueTriageInput,
 } from "./start.ts";
 
-export const ISSUE_BOARD_SERVICE = "issue.board";
+export const ISSUE_BOARD_SERVICE = ISSUE_BOARD_SERVICE_ID;
 
 export interface IssueBoardMirrorClaimInput {
   readonly issueId: string;
@@ -103,6 +105,7 @@ export interface IssueBoardServiceDeps {
   readonly reportWorktree?: (sessionId: string, worktreePath: string) => Promise<void>;
   readonly start: (input: IssueStartInput) => Promise<IssueStartResult>;
   readonly triage: (input: IssueTriageInput) => Promise<IssueStartResult>;
+  readonly t?: IssueBoardTranslate;
 }
 
 async function resolveDetail(
@@ -121,6 +124,7 @@ async function resolveDetail(
 export function createIssueBoardService(
   deps: IssueBoardServiceDeps,
 ): IssueBoardService {
+  const t = deps.t ?? fallbackIssueBoardT;
   return {
     start: deps.start,
     triage: deps.triage,
@@ -143,6 +147,7 @@ export function createIssueBoardService(
           cwd: scope.cwd,
           ...(input.paths ? { explicitPaths: input.paths } : {}),
           ...(input.worktree ? { excludeWorktree: input.worktree } : {}),
+          t,
         });
         if (!overlap.ok) {
           return {
@@ -170,7 +175,7 @@ export function createIssueBoardService(
         if (checked && !checked.ok) {
           return {
             ok: false,
-            message: checked.message ?? `需求 #${detail.ref.key} 未通过认领检查`,
+            message: checked.message ?? t("error.claimCheckFailed", { key: detail.ref.key }),
             ...(checked.code ? { code: checked.code } : {}),
             detail,
           };

@@ -1,0 +1,21 @@
+{
+  "name": "Local Issues",
+  "description": "Stores project issues as Markdown files in the repository so any project can use the issue board.",
+  "settings": {
+    "defaultAuthor": {
+      "label": "Default author",
+      "description": "Name shown on new comments and claim records."
+    }
+  },
+  "messages": {
+    "providerLabel": "Local Issues",
+    "common.listSeparator": ", ",
+    "comment.unknownAuthor": "Unknown",
+    "issue.fallbackTitle": "Issue {{id}}",
+    "error.invalidStatus": "Invalid issue status: {{status}} (available: {{statuses}})",
+    "error.duplicateNumber": "Duplicate issue number {{number}} ({{count}} files)",
+    "error.notFound": "Issue not found: {{key}}",
+    "error.emptyTitle": "Issue title cannot be empty",
+    "error.emptyComment": "Comment body cannot be empty"
+  }
+}

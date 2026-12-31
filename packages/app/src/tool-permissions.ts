@@ -231,6 +231,7 @@ export interface DiscoverWorktreeWriteRootsOptions {
 }
 
 const WORKTREE_ROOTS_CACHE_TTL_MS = 30_000;
+const WORKTREE_ROOTS_CACHE_MAX_ENTRIES = 256;
 const worktreeRootsCache = new Map<
   string,
   { readonly at: number; readonly roots: readonly string[] }
@@ -292,6 +293,13 @@ export function discoverGitWorktreeWriteRoots(
       discovered.push(path.join(repoParent, `${repoName}-worktrees`));
     }
 
+    if (
+      !worktreeRootsCache.has(resolvedCwd) &&
+      worktreeRootsCache.size >= WORKTREE_ROOTS_CACHE_MAX_ENTRIES
+    ) {
+      const oldest = worktreeRootsCache.keys().next().value;
+      if (oldest !== undefined) worktreeRootsCache.delete(oldest);
+    }
     worktreeRootsCache.set(resolvedCwd, { at: now, roots: discovered });
     for (const r of discovered) roots.add(r);
   }
@@ -4140,7 +4148,7 @@ const MIRA_CREDENTIAL_REL_RE =
   /^(?:run\/|config\.ya?ml$|plugins\.ya?ml$|pi\/auth\.json$|state\.sqlite(?:-wal|-shm)?$|secretary\/|secrets\/)/i;
 const MIRA_HOME_ANCHORED_RE =
   /^(?:\/(?:Users|home)\/[^/]+|\/root)\/\.mira(?:-[\w-]+)?\/(.*)$/i;
-const MIRA_HOME_VAR_RE = /^\$\{?MIRA_HOME\}?\/+(.*)$/;
+const MIRA_HOME_VAR_RE = /^\$\{?MIRA_HOME\}?\/(.*)$/;
 
 function isMiraCredentialPath(trimmed: string, cwd?: string): boolean {
   const osHome = os.homedir().replace(/\\/g, "/").replace(/\/+$/, "");
@@ -4152,7 +4160,7 @@ function isMiraCredentialPath(trimmed: string, cwd?: string): boolean {
   // Handle unexpanded `$MIRA_HOME/...` (normalize relative segments like `../` and `//`)
   const varMatch = MIRA_HOME_VAR_RE.exec(trimmed);
   if (varMatch) {
-    const normRel = path.posix.normalize(varMatch[1]!).replace(/^\/+/, "");
+    const normRel = path.posix.normalize(varMatch[1]!.replace(/^\/+/, ""));
     if (!normRel.startsWith("..") && MIRA_CREDENTIAL_REL_RE.test(normRel)) {
       return true;
     }
@@ -6072,31 +6080,66 @@ function matchK8sDestructiveSegment(info: {
   return null;
 }
 
+const MAX_COMPILED_RULE_REGEX_CACHE = 512;
+const compiledRuleRegexCache = new Map<string, RegExp | null>();
+const compiledToolGlobRegexCache = new Map<string, RegExp>();
+
 function compileRuleRegex(raw: string, treatBareAsRegex: boolean): RegExp | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
+  const cacheKey = `${treatBareAsRegex ? "1" : "0"}:${trimmed}`;
+  if (compiledRuleRegexCache.has(cacheKey)) {
+    return compiledRuleRegexCache.get(cacheKey) ?? null;
+  }
+  let compiled: RegExp | null = null;
+  let slashDelimited = false;
   if (trimmed.startsWith("/") && trimmed.length >= 2) {
     const lastSlash = trimmed.lastIndexOf("/");
     if (lastSlash > 0) {
       const source = trimmed.slice(1, lastSlash);
       const flags = trimmed.slice(lastSlash + 1);
       if (/^[gimsuy]*$/.test(flags)) {
+        slashDelimited = true;
         try {
-          return new RegExp(source, flags.replace(/g/g, ""));
+          const next = new RegExp(source, flags.replace(/g/g, ""));
+          if (next.sticky) {
+            return next;
+          }
+          compiled = next;
         } catch {
-          return null;
+          compiled = null;
         }
       }
     }
   }
-  if (treatBareAsRegex) {
+  if (!slashDelimited && treatBareAsRegex) {
     try {
-      return new RegExp(trimmed, "i");
+      compiled = new RegExp(trimmed, "i");
     } catch {
-      return null;
+      compiled = null;
     }
   }
-  return null;
+  if (compiledRuleRegexCache.size >= MAX_COMPILED_RULE_REGEX_CACHE) {
+    const oldest = compiledRuleRegexCache.keys().next().value;
+    if (oldest !== undefined) compiledRuleRegexCache.delete(oldest);
+  }
+  compiledRuleRegexCache.set(cacheKey, compiled);
+  return compiled;
+}
+
+function getCompiledToolGlobRegex(alt: string): RegExp {
+  const cached = compiledToolGlobRegexCache.get(alt);
+  if (cached) return cached;
+  const escaped = alt
+    .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*");
+  const compiled = new RegExp(`^${escaped}$`, "i");
+  if (compiledToolGlobRegexCache.size >= MAX_COMPILED_RULE_REGEX_CACHE) {
+    const oldest = compiledToolGlobRegexCache.keys().next().value;
+    if (oldest !== undefined) compiledToolGlobRegexCache.delete(oldest);
+  }
+  compiledToolGlobRegexCache.set(alt, compiled);
+  return compiled;
 }
 
 function matchesToolRulePattern(toolName: string, ruleTool: string): boolean {
@@ -6113,10 +6156,7 @@ function matchesToolRulePattern(toolName: string, ruleTool: string): boolean {
     .filter(Boolean);
   for (const alt of alternatives) {
     if (alt.includes("*")) {
-      const escaped = alt
-        .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
-        .replace(/\*/g, ".*");
-      if (new RegExp(`^${escaped}$`, "i").test(toolName)) {
+      if (getCompiledToolGlobRegex(alt).test(toolName)) {
         return true;
       }
     } else if (toolName.toLowerCase() === alt.toLowerCase()) {
@@ -6532,6 +6572,28 @@ function matchHardGateShellText(
 }
 
 /**
+ * Matches only the user's own hard-gate rules (works for MCP tools, non-shell tools, and shell text).
+ */
+export function matchCustomHardGate(
+  req: Pick<HardGateRequest, "toolName" | "input" | "customHardGates">,
+): HardGateMatch | null {
+  if (!req.customHardGates || req.customHardGates.length === 0) return null;
+  let serializedInput = extractShellPayload(req.input) ?? "";
+  if (!serializedInput) {
+    try {
+      serializedInput = JSON.stringify(req.input ?? {});
+    } catch {
+      serializedInput = "";
+    }
+  }
+  // User rules may target the PowerShell spelling as well as the translation.
+  if (shellDialect() === "powershell") {
+    serializedInput = [serializedInput, ...shellCommandsOf(req.input)].join("\n");
+  }
+  return matchCustomHardGateRules(req.toolName, serializedInput, req.customHardGates);
+}
+
+/**
  * Evaluates hard-gate rules against a tool call request.
  * Hard-gated operations ALWAYS require explicit human approval (when present)
  * or are deferred to the briefing/blocker queue (when away).
@@ -6577,29 +6639,9 @@ export function matchHardGate(req: HardGateRequest): HardGateMatch {
   // 2. Shell / exec command analysis
   const shellText = extractShellPayload(req.input);
 
-  // 2a. Project / global custom hard-gate rules (works for MCP tools, non-shell tools, and shell text)
-  if (req.customHardGates && req.customHardGates.length > 0) {
-    let serializedInput = shellText ?? "";
-    if (!serializedInput) {
-      try {
-        serializedInput = JSON.stringify(req.input ?? {});
-      } catch {
-        serializedInput = "";
-      }
-    }
-    // User rules may target the PowerShell spelling as well as the translation.
-    if (shellDialect() === "powershell") {
-      serializedInput = [serializedInput, ...shellCommandsOf(req.input)].join("\n");
-    }
-    const customMatch = matchCustomHardGateRules(
-      req.toolName,
-      serializedInput,
-      req.customHardGates,
-    );
-    if (customMatch) {
-      return customMatch;
-    }
-  }
+  // 2a. Project / global custom hard-gate rules
+  const customMatch = matchCustomHardGate(req);
+  if (customMatch) return customMatch;
 
   const match: HardGateMatch = shellText
     ? matchHardGateShellText(shellText, {

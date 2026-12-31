@@ -247,7 +247,7 @@ export function buildTaskToolDefinition(
               name: {
                 type: "string",
                 description:
-                  "Required. Chinese 「角色-描述」, <=32 chars, e.g. 编码-门禁修复 / 评审-退款入账 / 检索-鉴权流程. Keep it short: no issue/PR numbers (the UI already shows them), no spaces or # ? / % .",
+                  "Required. Short Chinese '<role>-<description>' label (<=32 chars; no issue/PR numbers since the UI already displays them; no spaces or # ? / % .).",
               },
               thread: {
                 type: "string",
@@ -267,6 +267,11 @@ export function buildTaskToolDefinition(
                 type: "boolean",
                 description:
                   "Use isolated git worktree. If omitted in a strictly protected main checkout, writable roles are auto-isolated; pass false to opt out.",
+              },
+              readOnly: {
+                type: "boolean",
+                description:
+                  "Run this task read-only (no file edits, shell commands, or write tools), even on a writable role; also skips issue claim checks.",
               },
               reviews: {
                 type: "array",
@@ -302,6 +307,11 @@ export function buildTaskToolDefinition(
         isolated: {
           type: "boolean",
           description: "Optional default `isolated` setting inherited by entries in `tasks[]`.",
+        },
+        readOnly: {
+          type: "boolean",
+          description:
+            "Optional default `readOnly` setting inherited by entries in `tasks[]` (enforces read-only tools even on writable roles and skips issue claim checks).",
         },
         reviews: {
           type: "array",
@@ -489,7 +499,7 @@ function parseReviewsList(raw: unknown): readonly string[] | undefined {
 }
 
 const TASKS_ARG_EXAMPLE =
-  '{ "tasks": [{ "agent": "scout", "name": "检索-鉴权流程", "task": "<full instructions>" }] }';
+  '{ "tasks": [{ "agent": "scout", "name": "<role>-<description>", "task": "<full instructions>" }] }';
 
 /** Explains why `tasks` cannot be dispatched; `undefined` when every entry is usable. */
 function describeInvalidTasks(args: Readonly<Record<string, unknown>>): string | undefined {
@@ -530,6 +540,8 @@ function parseTasksFromArgs(args: Readonly<Record<string, unknown>>): SpawnTaskS
       : undefined;
   const topIsolated =
     typeof args.isolated === "boolean" ? args.isolated : undefined;
+  const topReadOnly =
+    typeof args.readOnly === "boolean" ? args.readOnly : undefined;
   const topReviews = parseReviewsList(args.reviews);
   const topCapabilities =
     args.capabilities !== undefined
@@ -560,6 +572,8 @@ function parseTasksFromArgs(args: Readonly<Record<string, unknown>>): SpawnTaskS
           : topModel;
       const resolvedIsolated =
         typeof item.isolated === "boolean" ? item.isolated : topIsolated;
+      const resolvedReadOnly =
+        typeof item.readOnly === "boolean" ? item.readOnly : topReadOnly;
       const resolvedReviews = parseReviewsList(item.reviews) ?? topReviews;
       const resolvedCapabilities =
         item.capabilities !== undefined
@@ -578,6 +592,7 @@ function parseTasksFromArgs(args: Readonly<Record<string, unknown>>): SpawnTaskS
         ...(resolvedEffort ? { effort: resolvedEffort } : {}),
         ...(resolvedModel ? { model: resolvedModel } : {}),
         ...(resolvedIsolated !== undefined ? { isolated: resolvedIsolated } : {}),
+        ...(resolvedReadOnly !== undefined ? { readOnly: resolvedReadOnly } : {}),
         ...(resolvedReviews ? { reviews: resolvedReviews } : {}),
         ...(resolvedCapabilities && resolvedCapabilities.length > 0
           ? { capabilities: resolvedCapabilities }
@@ -608,6 +623,7 @@ function parseTasksFromArgs(args: Readonly<Record<string, unknown>>): SpawnTaskS
           ? { model: args.model.trim() }
           : {}),
         ...(topIsolated !== undefined ? { isolated: topIsolated } : {}),
+        ...(topReadOnly !== undefined ? { readOnly: topReadOnly } : {}),
         ...(topReviews ? { reviews: topReviews } : {}),
         ...(topCapabilities && topCapabilities.length > 0
           ? { capabilities: topCapabilities }
@@ -927,7 +943,7 @@ export function createCoreAgentToolsProvider(kernel: Kernel): ToolProvider {
             content: [
               {
                 type: "text",
-                text: `Invalid task name(s): ${badNames.map((n) => JSON.stringify(n ?? "")).join(", ")}. Every task needs "name" in short Chinese 「角色-描述」 format (<=32 chars; role and description in Chinese; no issue/PR numbers, spaces or # ? / % .), e.g. 编码-门禁修复. Nothing was spawned; resend with fixed names.`,
+                text: `Invalid task name(s): ${badNames.map((n) => JSON.stringify(n ?? "")).join(", ")}. Every task requires a short Chinese "<role>-<description>" name (<=32 chars; role and description in Chinese; no issue/PR numbers, spaces, or # ? / % .). Nothing was spawned; resend with fixed names.`,
               },
             ],
             isError: true,

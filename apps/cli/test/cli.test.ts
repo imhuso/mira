@@ -100,11 +100,18 @@ describe("@mira/cli", () => {
           "models-pi",
           "privacy-model",
           "privacy-rules",
+          "skin-mira",
+          "skins-local",
+          "task-flow",
           "web-search",
           "word-completion",
         ]);
         expect(plugins.every((p) => p.builtin)).toBe(true);
-        expect(plugins.filter((p) => !p.enabled).map((p) => p.id)).toEqual(["word-completion"]);
+        expect(plugins.filter((p) => !p.enabled).map((p) => p.id)).toEqual([
+          "task-flow",
+          "word-completion",
+          "skins-local",
+        ]);
         expect(plugins.every((p) => !p.enabled || p.state === "active")).toBe(true);
         expect(core.kernel.services.has("runtime")).toBe(true);
         expect(core.kernel.services.has("models")).toBe(true);

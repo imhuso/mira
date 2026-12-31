@@ -18,7 +18,7 @@ const filePathModule: Plugin = {
   enforce: "pre",
   load(id) {
     const file = id.split("?")[0] ?? id;
-    return file.endsWith(".zst") ? `export default ${JSON.stringify(file)};` : null;
+    return /\.(?:zst|webp)$/.test(file) ? `export default ${JSON.stringify(file)};` : null;
   },
 };
 

@@ -691,6 +691,45 @@ describe("stalled root session attention", () => {
     }
   });
 
+  it.each([
+    { untrustedOrigin: false, expected: ["allow_once", "allow_session", "deny"] },
+    { untrustedOrigin: true, expected: ["allow_once", "deny"] },
+  ])(
+    "offers a session grant only where it takes effect (untrusted: $untrustedOrigin)",
+    async ({ untrustedOrigin, expected }) => {
+      const dir = makeDir();
+      const h = createHarness({ dir, cwd: dir });
+      try {
+        const created = await h.sessions.createSession({
+          cwd: dir,
+          permissionMode: "default",
+          ...(untrustedOrigin ? { metadata: { untrustedOrigin: true } } : {}),
+        });
+        const turn = h.nextTurn();
+        const running = h.sessions.beginPrompt(created.id, { text: "run a command" });
+        turn.push({
+          type: "approval.request",
+          id: "ap-grant",
+          action: "bash",
+          detail: { toolName: "bash", input: { command: "echo hi" } },
+        });
+        await waitFor(
+          () => h.sessions.getSessionStatus(created.id).activity.state === "waiting_approval",
+        );
+        const items = await h.attention.list();
+        const approval = items.find((item) => item.kind === "approval");
+        expect(approval?.actions.map((action) => action.id)).toEqual(expected);
+
+        await h.sessions.respond(created.id, "ap-grant", { kind: "deny" });
+        turn.push({ type: "turn.end", reason: "done" });
+        turn.end();
+        await running;
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
+
   it("does not falsely stall on wake even with stallMinutes=1 or during rate-limit retry wait", async () => {
     const t0 = Date.parse("2026-12-29T10:00:00.000Z");
     vi.useFakeTimers({ toFake: ["Date"] });

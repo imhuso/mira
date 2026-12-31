@@ -1,0 +1,37 @@
+{
+  "name": "外部生态发现",
+  "description": "只读发现本机其他编码工具已有的技能包、MCP 服务与工作区 AGENTS.md 指令链。",
+  "settings": {
+    "agentsMd": {
+      "label": "加载 AGENTS.md",
+      "description": "自动从当前工作区加载 AGENTS.md 上下文说明文件。"
+    },
+    "agentsSkills": {
+      "label": "发现 .agents 技能",
+      "description": "从 ~/.agents/skills 与项目 .agents/skills 目录导入技能。"
+    },
+    "claudeSkills": {
+      "label": "发现 .claude 技能",
+      "description": "从 ~/.claude/skills、项目 .claude/skills 与已启用 Claude 插件内导入技能。"
+    },
+    "runtimeSkills": {
+      "label": "导入 Runtime 内置技能",
+      "description": "从当前启用的 Agent Runtime 导入其内置技能。"
+    },
+    "claudeMcp": {
+      "label": "发现 Claude MCP",
+      "description": "自动识别 ~/.claude.json、已启用 Claude 插件与项目 .mcp.json 中的 MCP 服务。"
+    },
+    "cursorMcp": {
+      "label": "发现 Cursor MCP",
+      "description": "自动识别 ~/.cursor/mcp.json 与项目 .cursor/mcp.json 中的 MCP 服务。"
+    },
+    "runtimeMcp": {
+      "label": "导入 Runtime MCP",
+      "description": "导入当前运行时的全局 MCP 配置。"
+    }
+  },
+  "messages": {
+    "builtinRuntime": "内置运行时"
+  }
+}
