@@ -30,6 +30,7 @@ import {
   CoreRpcRouter,
   completeDirectoryPath,
   executeReadTool,
+  MiraConfigStore,
   resolveTitleSystemPrompt,
   type SessionSummary,
 } from "../src/index.ts";
@@ -451,6 +452,9 @@ describe("E5-E8: Flow Parity", () => {
       }
       return `Now running in ${cwd}`;
     });
+    const configStore = new MiraConfigStore(path.join(tmp, "config.yml"));
+    configStore.update((cur) => ({ ...cur, language: "zh-CN" }));
+    kernel.services.register("mira.config.store", configStore, "test");
     kernel.services.register("store", store, "test");
     kernel.services.register("runtime", runtime, "test");
     const router = new CoreRpcRouter(kernel);
@@ -504,6 +508,10 @@ describe("E5-E8: Flow Parity", () => {
     }
     expect(calls.length).toBeGreaterThanOrEqual(2);
     expect(calls[calls.length - 1]?.cwd).toBe(path.resolve(dirB));
+    // The auto-continue prompt follows the interface language.
+    expect(calls[calls.length - 1]?.text).toContain(
+      `工作目录已从 ${path.resolve(dirA)} 切换到 ${path.resolve(dirB)}，请继续。`,
+    );
     // The auto-continue prompt is a folded system notice, not a user bubble.
     expect(userPrompts.at(-1)).toMatchObject({ source: "system", noticeKind: "cwd-moved" });
 

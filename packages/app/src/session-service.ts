@@ -12642,7 +12642,10 @@ export class SessionService {
     if (shouldAutoContinue) {
       const res = await this.continueSession(sessionId, {
         noticeKind: "cwd-moved",
-        prompt: `Working directory moved from ${previousCwd} to ${resolvedCwd}. Please continue.`,
+        prompt: createScopedTranslator(
+          SESSION_LOCALE_CATALOGS,
+          this.getConfigStore()?.read().language,
+        )("cwdMovedPrompt", { from: previousCwd, to: resolvedCwd }),
       });
       void res.turn.catch(ignoreError("move.autoContinue"));
     }

@@ -78,7 +78,23 @@ describe("blocked/needs_user outcome options become one choice card", () => {
 
     expect(await attention.list()).toEqual([]);
     expect(continueSession).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(continueSession.mock.calls[0])).toContain("B");
+    expect(continueSession).toHaveBeenCalledWith(sessionId, { prompt: "B", force: true });
+  });
+
+  it.each([
+    ["picked option", "replace", "你来替换"],
+    ["free-text reply", "你来替换吧。", "你来替换吧。"],
+  ])("resumes with the user's own words: %s", async (_name, choice, prompt) => {
+    const { asks, continueSession, report, sessionId } = setup();
+    await report({
+      state: "needs_user",
+      summary: "谁来替换",
+      options: [{ label: "你来替换", value: "replace" }, { label: "我自己来" }],
+    });
+    const askId = asks.listPending(sessionId)[0]!.askId;
+    asks.answer(sessionId, askId, { answers: { [OUTCOME_DECISION_FIELD]: choice } });
+
+    expect(continueSession).toHaveBeenCalledWith(sessionId, { prompt, force: true });
   });
 
   it("cancelling the choice keeps the session in the queue as a plain outcome item", async () => {
