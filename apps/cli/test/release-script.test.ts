@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   changeLogArgs,
   CHECK_GRACE_MS,
@@ -18,6 +18,7 @@ import {
   releaseNotes,
   WITHDRAW_FLAGS,
 } from "../../../scripts/release-plan.ts";
+import { PROGRESS_HEARTBEAT_MS, ReleaseProgress } from "../../../scripts/release-progress.ts";
 import { nextVersion } from "../../../scripts/version.ts";
 
 const release = (tagName: string, extra: Partial<GithubRelease> = {}): GithubRelease => ({
@@ -267,6 +268,68 @@ describe("bun run release", () => {
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
+  });
+});
+
+describe("release progress", () => {
+  const withProgress = (run: (progress: ReleaseProgress, read: () => Record<string, unknown>, file: string) => void) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-release-progress-"));
+    const file = path.join(dir, ".mira", "release-progress.json");
+    vi.useFakeTimers();
+    try {
+      run(new ReleaseProgress(file), () => JSON.parse(fs.readFileSync(file, "utf8")), file);
+    } finally {
+      vi.useRealTimers();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("stays fresh during a long step and stops changing once finished", () => {
+    withProgress((progress, read) => {
+      progress.begin("Mira v0.1.2", ["build", "verify"]);
+      const start = read().updatedAt as number;
+      vi.advanceTimersByTime(PROGRESS_HEARTBEAT_MS);
+      expect(read()).toMatchObject({ status: "running", updatedAt: start + PROGRESS_HEARTBEAT_MS });
+      progress.finish("done");
+      const finished = read();
+      expect(finished).toMatchObject({ status: "done", completedSteps: 2, totalSteps: 2 });
+      vi.advanceTimersByTime(PROGRESS_HEARTBEAT_MS * 2);
+      expect(read()).toEqual(finished);
+    });
+  });
+
+  it("keeps the steps of the whole release and names the one that failed", () => {
+    withProgress((progress, read) => {
+      progress.begin("Mira v0.1.2", ["push", "build", "verify"]);
+      progress.begin("Mira v0.1.2", ["build", "verify"]);
+      progress.step("build");
+      progress.finish("failed");
+      expect(read()).toMatchObject({
+        status: "failed",
+        completedSteps: 1,
+        totalSteps: 3,
+        groups: [{ status: "done" }, { status: "failed" }, { status: "pending" }],
+      });
+    });
+  });
+
+  it("writes nothing for commands that release nothing", () => {
+    withProgress((progress, _read, file) => {
+      progress.finish("done");
+      expect(fs.existsSync(file)).toBe(false);
+    });
+  });
+
+  it("does not interrupt a release when the file cannot be written", () => {
+    withProgress((_progress, _read, file) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      fs.writeFileSync(path.dirname(file), "");
+      const progress = new ReleaseProgress(file);
+      progress.begin("Mira v0.1.2", ["build"]);
+      progress.finish("done");
+      expect(warn).toHaveBeenCalled();
+      warn.mockRestore();
+    });
   });
 });
 
