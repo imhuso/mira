@@ -897,6 +897,7 @@
     "servedModelViaLabel": "Routed via",
     "starting": "Starting…",
     "noResponse": "No response from the model yet. Waiting",
+    "noNewOutput": "Nothing new from the model yet. Waiting",
     "stopAll": "Stop all",
     "stopAllConfirmTitle": "Stop everything?",
     "stopAllConfirmDesc": "This ends the current turn and also stops:",

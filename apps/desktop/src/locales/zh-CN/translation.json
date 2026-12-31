@@ -897,6 +897,7 @@
     "servedModelViaLabel": "路由来自",
     "starting": "正在开始…",
     "noResponse": "模型还没有响应，已等待",
+    "noNewOutput": "模型暂时没有新内容，已等待",
     "stopAll": "全部停止",
     "stopAllConfirmTitle": "全部停止？",
     "stopAllConfirmDesc": "当前这一轮会中止，同时停止：",
