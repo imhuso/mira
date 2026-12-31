@@ -1,3 +1,12 @@
+# Core adds `bin` to the user's PATH (packages/app/src/windows-user-path.ts); take it out again.
+!macro customUnInstall
+  ${ifNot} ${isUpdated}
+    System::Call 'kernel32::SetEnvironmentVariable(t "MIRA_CLI_DIR", t "$INSTDIR\bin")'
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); $$raw = [string]$$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); $$entries = @($$raw -split ';' | ? { $$_ }); $$others = @($$entries | ? { [Environment]::ExpandEnvironmentVariables($$_).Trim([char]34).TrimEnd('\') -ine $$env:MIRA_CLI_DIR }); if ($$others.Count -lt $$entries.Count) { $$key.SetValue('Path', ($$others -join ';'), $$key.GetValueKind('Path')); [Environment]::SetEnvironmentVariable('MIRA_CLI_DIR', $$null, 'User') }"`
+    Pop $R0
+  ${endIf}
+!macroend
+
 # Releases up to v0.1.8 came from another installer, with its own folder and uninstall entry.
 # Remove that copy before installing, or both would stay side by side. It keeps the user's data.
 !ifndef BUILD_UNINSTALLER

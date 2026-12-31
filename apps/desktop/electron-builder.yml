@@ -46,6 +46,8 @@ win:
   extraFiles:
     - from: apps/desktop/dist/.electron-stage/mira-core.exe
       to: mira-core.exe
+    - from: apps/desktop/electron/mira.cmd
+      to: bin/mira.cmd
     - from: apps/desktop/dist/.electron-stage/desktop-dist
       to: desktop-dist
   extraResources:
