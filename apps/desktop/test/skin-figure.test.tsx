@@ -426,4 +426,16 @@ describe("ComposerFigure", () => {
     fireEvent.keyDown(window, { key: "a" });
     expect(state(view.container)).toBe("idle");
   });
+
+  it("stands at the end of the message list, and on the message box without one", () => {
+    const slot = document.createElement("div");
+    const view = render(<ComposerFigure {...props} />);
+    expect(state(view.container)).toBe("idle");
+    act(() => useSkinStore.getState().setFigureSlot(slot));
+    expect(view.container.childElementCount).toBe(0);
+    expect(state(slot)).toBe("idle");
+    act(() => useSkinStore.getState().setFigureSlot(null));
+    expect(slot.childElementCount).toBe(0);
+    expect(state(view.container)).toBe("idle");
+  });
 });

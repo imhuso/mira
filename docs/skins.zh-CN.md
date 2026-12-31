@@ -101,7 +101,7 @@ mira skin reload
 
 形象有两个位置：
 
-- `composer.figure` 坐在输入框上方。`width` 16 到 320，`height` 16 到 96。
+- `composer.figure` 坐在输入框上方；输入框上面有卡片或状态行时，坐在它们上面。它不占用版面高度，可能盖住对话末尾的一小块。`width` 16 到 320，`height` 16 到 96。
 - `home.figure` 替换空白首页的标志。`width` 16 到 320，`height` 16 到 240。
 
 `width` 和 `height` 是屏幕上显示的大小。图片按它的两到三倍来画才清晰。

@@ -101,7 +101,7 @@ Contrast runs from 1 (the same color) to 21 (black on white). Tips: in light mod
 
 There are two places for a character:
 
-- `composer.figure` sits on top of the message box. `width` is 16 to 320, `height` 16 to 96.
+- `composer.figure` sits on top of the message box, or of the card or status line shown above it. It takes no space of its own and can cover the end of the conversation. `width` is 16 to 320, `height` 16 to 96.
 - `home.figure` replaces the logo on the empty home page. `width` is 16 to 320, `height` 16 to 240.
 
 `width` and `height` are the size on screen. Draw your pictures two or three times that size so they look sharp.

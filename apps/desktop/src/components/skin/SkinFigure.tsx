@@ -1,5 +1,6 @@
 import type { SkinFigure as SkinFigureSpec, SkinFigureState } from "@mira/ui-api";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import {
   dwellDelay,
   figureAnimation,
@@ -306,6 +307,7 @@ export function ComposerFigure({
 }) {
   const figure = useFigure("composer.figure");
   const homeFigure = useFigure("home.figure");
+  const slot = useSkinStore((s) => s.figureSlot);
   const running = activity !== undefined;
   const wasRunning = useRef(running);
   // The reply that was already there, so stopping or retracting a turn does not celebrate it again.
@@ -354,8 +356,10 @@ export function ComposerFigure({
   }, [draft]);
 
   if (!figure || (home && homeFigure)) return null;
-  return (
-    <div className="pointer-events-none flex justify-end pr-6">
+  // Out of the flow, so it takes no height. In the slot it stands on whatever is docked above the
+  // message box; without a message list it stands on the message box itself.
+  const row = (
+    <div className="pointer-events-none absolute inset-x-0 bottom-full z-[5] flex justify-end pr-6">
       <Character
         figure={figure}
         scale={compact ? Math.min(1, COMPACT_HEIGHT / figure.height) : 1}
@@ -368,4 +372,5 @@ export function ComposerFigure({
       />
     </div>
   );
+  return slot ? createPortal(row, slot) : row;
 }

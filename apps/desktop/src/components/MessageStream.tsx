@@ -72,6 +72,7 @@ import { useSettingsStore } from "../store/settings-store.ts";
 import { returnToComposer } from "../store/session/composer-return.ts";
 import { showRollbackUndoToast } from "../store/session/rollback-undo-toast.ts";
 import { toast } from "../store/toast-store.ts";
+import { useSkinStore } from "../store/skin-store.ts";
 import { DecisionDock } from "./decision/PendingDecisions.tsx";
 import {
   extractUserPromptPreview,
@@ -1433,6 +1434,7 @@ export const MessageStream = memo(function MessageStream() {
   );
 
   const virtualItems = virtualizer.getVirtualItems();
+  const setFigureSlot = useSkinStore((s) => s.setFigureSlot);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -1701,6 +1703,10 @@ export const MessageStream = memo(function MessageStream() {
             </button>
           </div>
         )}
+        {/* 8px down: the top padding of everything that can be docked below. */}
+        <div className="mira-thread-gutter pointer-events-none absolute inset-x-0 -bottom-2 z-[5]">
+          <div ref={setFigureSlot} className="mira-thread-col relative" />
+        </div>
       </div>
 
       <DecisionDock key={activeSessionId} decisions={decisions} />
@@ -1711,7 +1717,7 @@ export const MessageStream = memo(function MessageStream() {
         activeSession.status !== "running" &&
         (activeSession.outcome.state === "needs_user" ||
           activeSession.outcome.state === "blocked") && (
-          <div className="mira-thread-gutter ui-fade-up shrink-0 pb-2 pt-1">
+          <div className="mira-thread-gutter ui-fade-up shrink-0 pb-2 pt-2">
             <div className="mira-thread-col">
               <OutcomeBanner
                 variant="docked"
