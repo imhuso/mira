@@ -385,6 +385,8 @@ export interface PageControllerOptions {
   /** The page target is gone (window closed or crashed). */
   readonly onDetached?: () => void;
   readonly onWindowOpen?: (url: string) => void;
+  /** The host created a page on this page's behalf and waits for it to be taken over. */
+  readonly onPopupCreated?: (targetId: string) => void;
   readonly onChallengeStarted?: () => void;
   readonly onChallengeCleared?: () => void;
   readonly onCursor?: (ev: BrowserCursorEvent) => void;
@@ -745,6 +747,9 @@ export class BrowserPageController {
     }
 
     if (ev.sessionId === this.mainSessionId) {
+      if (ev.method === "Target.popupCreated" && typeof ev.params?.targetId === "string") {
+        this.options.onPopupCreated?.(ev.params.targetId);
+      }
       if (ev.method === "Page.windowOpen" && typeof ev.params?.url === "string") {
         this.options.onWindowOpen?.(ev.params.url);
       }

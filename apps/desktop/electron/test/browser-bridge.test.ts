@@ -219,7 +219,10 @@ class FakeWebContentsView {
     },
   };
 
-  constructor(_opts?: Record<string, unknown>) {
+  readonly options: Record<string, unknown>;
+
+  constructor(opts: Record<string, unknown> = {}) {
+    this.options = opts;
     createdViews.push(this);
   }
   setBounds(b: { x: number; y: number; width: number; height: number }) {
@@ -655,6 +658,78 @@ describe("ElectronCdpBridge", () => {
       vi.useRealTimers();
     }
     expect(view.debuggerCalls.map((c) => c.method)).toEqual(["Input.dispatchMouseEvent"]);
+  });
+
+  it("opens target=_blank and login popups as child pages of the same session", async () => {
+    type Handled = {
+      action: string;
+      createWindow?: (options: Record<string, unknown>) => unknown;
+    };
+    const { browserContextId } = (await bridge.handleCommand("Target.createBrowserContext", {
+      persistentContextId: "popups",
+      proxyServer: "127.0.0.1:4001",
+    })) as { browserContextId: string };
+    const { targetId } = (await bridge.handleCommand("Target.createTarget", {
+      browserContextId,
+    })) as { targetId: string };
+    const opener = createdViews.at(-1)!;
+    const { sessionId } = (await bridge.handleCommand("Target.attachToTarget", {
+      targetId,
+    })) as { sessionId: string };
+    const open = (url: string) =>
+      (opener.windowOpenHandler as unknown as (d: { url: string }) => Handled)({ url });
+    await bridge.handleCommand("Target.allowPopups", { targetId });
+
+    const handled = open("https://example.com/login");
+    expect(handled.action).toBe("allow");
+    for (const url of ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "mira://x"]) {
+      expect(open(url)).toEqual({ action: "deny" });
+    }
+
+    handled.createWindow!({});
+    const child = createdViews.at(-1)!;
+    expect(child).not.toBe(opener);
+    // Proxy and permission handlers belong to the session, which the popup shares.
+    const childPrefs = child.options.webPreferences as Record<string, unknown>;
+    const openerPrefs = opener.options.webPreferences as Record<string, unknown>;
+    expect(childPrefs.session).toBe(openerPrefs.session);
+    expect(childPrefs).toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false });
+    expect(child.webrtcPolicy).toBe("disable_non_proxied_udp");
+    await vi.waitFor(() =>
+      expect(emitted.at(-1)).toMatchObject({
+        method: "Target.popupCreated",
+        sessionId,
+        params: { targetId: child.frameId },
+      }),
+    );
+
+    // The page closing itself tells the client and leaves the opener usable.
+    const { sessionId: childSession } = (await bridge.handleCommand("Target.attachToTarget", {
+      targetId: child.frameId,
+    })) as { sessionId: string };
+    child.destroyed = true;
+    child.emitWc("destroyed");
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        method: "Target.detachedFromTarget",
+        params: expect.objectContaining({ sessionId: childSession }),
+      }),
+    );
+    await vi.waitFor(async () => {
+      const after = (await bridge.handleCommand("Target.getTargets")) as {
+        targetInfos: Array<{ targetId: string }>;
+      };
+      expect(after.targetInfos.map((t) => t.targetId)).toEqual([targetId]);
+    });
+
+    // Repeated popups are cut off.
+    const actions = Array.from({ length: 12 }, () => {
+      const next = open("about:blank");
+      next.createWindow?.({});
+      return next.action;
+    });
+    expect(actions.filter((a) => a === "allow")).toHaveLength(4);
+    expect(actions.at(-1)).toBe("deny");
   });
 
   it("denies sensitive permissions in the default, ephemeral and saved contexts", async () => {
@@ -1157,6 +1232,7 @@ describe("ElectronBrowserHostClient", () => {
       capabilities: {
         nativeView: true,
         persistentContexts: true,
+        popupTabs: true,
       },
     });
 
