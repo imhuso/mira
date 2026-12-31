@@ -61,7 +61,7 @@ const ordersTable = `
 <script>function view(n){document.getElementById('detail').textContent='Detail of order '+n;}</script>`;
 
 const profileForm = `
-<form id="f" onsubmit="save(event)">
+<form id="f" onsubmit="saveProfile(event)">
   <label>Name <input id="name" aria-label="Name"></label>
   <label>Email <input id="email" type="email" aria-label="Email"></label>
   <label>Password <input id="secret" type="password" aria-label="Password"></label>
@@ -71,7 +71,7 @@ const profileForm = `
 </form>
 <div id="status"></div>
 <script>
-async function save(e){
+async function saveProfile(e){
   e.preventDefault();
   document.getElementById('status').textContent='Saving';
   const res = await fetch('/api/save?name='+encodeURIComponent(document.getElementById('name').value));
