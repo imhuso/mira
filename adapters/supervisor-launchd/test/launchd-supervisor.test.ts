@@ -213,6 +213,60 @@ gui/501/app.mira.core = {
     expect(calls).toEqual(["bootout", "bootstrap", "bootstrap", "bootstrap"]);
   });
 
+  it("retries bootstrap in install() and throws when spawnUpgradeWatchdog bootstrap fails", async () => {
+    const installCalls: string[] = [];
+    let installRefusals = 2;
+    const homeDir = makeTempDir();
+    const supervisor = createLaunchdSupervisor({
+      platform: "darwin",
+      homeDir,
+      uid: 501,
+      resolvedPath: "/usr/bin:/bin",
+      bootstrapAttempts: 4,
+      bootstrapRetryMs: 1,
+      runLaunchctl: async (args) => {
+        installCalls.push(args[0] ?? "");
+        if (args[0] === "bootstrap" && installRefusals-- > 0) {
+          return { code: 5, stdout: "", stderr: "still exiting" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    await supervisor.install({
+      binaryPath: "/usr/local/bin/mira",
+      args: ["daemon"],
+      stdoutPath: path.join(homeDir, "out.log"),
+      stderrPath: path.join(homeDir, "err.log"),
+    });
+    expect(installCalls.slice(0, 4)).toEqual([
+      "bootout",
+      "bootstrap",
+      "bootstrap",
+      "bootstrap",
+    ]);
+
+    const failingWatchdog = createLaunchdSupervisor({
+      platform: "darwin",
+      homeDir,
+      uid: 501,
+      resolvedPath: "/usr/bin:/bin",
+      bootstrapAttempts: 2,
+      bootstrapRetryMs: 1,
+      runLaunchctl: async (args) => {
+        if (args[0] === "bootstrap") {
+          return { code: 5, stdout: "", stderr: "bootstrap refused" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    await expect(
+      failingWatchdog.spawnUpgradeWatchdog({
+        binaryPath: "/usr/local/bin/mira",
+        args: ["watchdog"],
+      }),
+    ).rejects.toThrow(/launchctl bootstrap failed for upgrade watchdog/);
+  });
+
   it.runIf(process.platform === "darwin")(
     "lets a slow-exiting launchd job register itself again",
     async () => {
