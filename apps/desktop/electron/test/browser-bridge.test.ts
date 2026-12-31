@@ -612,6 +612,51 @@ describe("ElectronCdpBridge", () => {
     expect(view.debuggerCalls.at(-1)?.params).toMatchObject({ width: 419, height: 439 });
   });
 
+  it("warms up every new document even in a visible mounted view, without waiting forever", async () => {
+    const { targetId } = (await bridge.handleCommand("Target.createTarget", {
+      url: "about:blank",
+    })) as { targetId: string };
+    const { sessionId } = (await bridge.handleCommand("Target.attachToTarget", {
+      targetId,
+    })) as { sessionId: string };
+    const view = createdViews.at(-1)!;
+    bridge.setMountedView(targetId, { x: 0, y: 0, width: 640, height: 480 });
+    mainWin.visible = true;
+    const move = () =>
+      bridge.handleCommand(
+        "Input.dispatchMouseEvent",
+        { type: "mouseMoved", x: 1, y: 1 },
+        sessionId,
+      );
+
+    await move();
+    for (const listener of view.wcListeners.get("did-navigate") ?? []) listener();
+    view.debuggerCalls.length = 0;
+    await move();
+    expect(view.debuggerCalls.map((c) => c.method)).toEqual([
+      "Page.captureScreenshot",
+      "Input.dispatchMouseEvent",
+    ]);
+
+    // A screenshot that never settles must not hold the input back.
+    for (const listener of view.wcListeners.get("did-navigate") ?? []) listener();
+    const send = view.webContents.debugger.sendCommand;
+    view.webContents.debugger.sendCommand = (method, params, sid) =>
+      method === "Page.captureScreenshot"
+        ? new Promise<never>(() => {})
+        : send(method, params, sid);
+    view.debuggerCalls.length = 0;
+    vi.useFakeTimers();
+    try {
+      const moved = move();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await moved;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(view.debuggerCalls.map((c) => c.method)).toEqual(["Input.dispatchMouseEvent"]);
+  });
+
   it("denies sensitive permissions in the default, ephemeral and saved contexts", async () => {
     await bridge.handleCommand("Target.createTarget", { url: "about:blank" });
     const { browserContextId } = (await bridge.handleCommand(

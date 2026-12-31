@@ -1670,7 +1670,7 @@ export class BrowserPageController {
     readonly isContentEditable: boolean;
     readonly tag: string;
   }> {
-    const checkFn = `async function(checkHitTest) {
+    const checkFn = `async function(checkHitTest, requireFrames) {
       const el = this;
       if (!el || !el.isConnected) {
         return { ok: false, reason: "Element is detached from the DOM" };
@@ -1701,7 +1701,17 @@ export class BrowserPageController {
           break;
         }
         prev = { left: r.left, top: r.top, width: r.width, height: r.height };
-        await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+        // A page that is not rendering never runs rAF callbacks, so the wait needs its own end.
+        const rendered = await new Promise((res) => {
+          const timer = setTimeout(() => res(false), 250);
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            clearTimeout(timer);
+            res(true);
+          }));
+        });
+        if (!rendered && requireFrames) {
+          return { ok: false, noFrames: true };
+        }
       }
 
       if (!stableRect) {
@@ -1770,37 +1780,53 @@ export class BrowserPageController {
       };
     }`;
 
-    const res = await this.options.connection.send<{
-      result?: {
-        value?: {
-          ok: boolean;
-          reason?: string;
-          occluded?: boolean;
-          cx?: number;
-          cy?: number;
-          rx?: number;
-          ry?: number;
-          rw?: number;
-          rh?: number;
-          tag?: string;
-          name?: string;
-          isPassword?: boolean;
-          isCaptcha?: boolean;
-          isPaymentSubmit?: boolean;
-          isContentEditable?: boolean;
+    const check = (requireFrames: boolean) =>
+      this.options.connection.send<{
+        result?: {
+          value?: {
+            ok: boolean;
+            noFrames?: boolean;
+            reason?: string;
+            occluded?: boolean;
+            cx?: number;
+            cy?: number;
+            rx?: number;
+            ry?: number;
+            rw?: number;
+            rh?: number;
+            tag?: string;
+            name?: string;
+            isPassword?: boolean;
+            isCaptcha?: boolean;
+            isPaymentSubmit?: boolean;
+            isContentEditable?: boolean;
+          };
         };
-      };
-    }>(
-      "Runtime.callFunctionOn",
-      {
-        objectId: input.objectId,
-        functionDeclaration: checkFn,
-        arguments: [{ value: input.checkHitTest }],
-        awaitPromise: true,
-        returnByValue: true,
-      },
-      { sessionId: input.cdpSessionId, timeoutMs: 5_000 },
-    );
+      }>(
+        "Runtime.callFunctionOn",
+        {
+          objectId: input.objectId,
+          functionDeclaration: checkFn,
+          arguments: [{ value: input.checkHitTest }, { value: requireFrames }],
+          awaitPromise: true,
+          returnByValue: true,
+        },
+        { sessionId: input.cdpSessionId, timeoutMs: 5_000 },
+      );
+
+    let res = await check(true);
+    if (res.result?.value?.noFrames) {
+      // Capturing makes a stalled page render again, which also resumes its animations.
+      // If it cannot, nothing moves on screen and the retry samples the layout on timers.
+      await this.options.connection
+        .send(
+          "Page.captureScreenshot",
+          { format: "jpeg", quality: 1 },
+          { sessionId: this.mainSessionId, timeoutMs: 3_000 },
+        )
+        .catch(() => {});
+      res = await check(false);
+    }
 
     const val = res.result?.value;
     if (!val?.ok) {

@@ -24,6 +24,8 @@ export function validatePersistentKey(raw: unknown): string {
   return raw;
 }
 
+const INPUT_WARMUP_TIMEOUT_MS = 3_000;
+
 /** Websites get nothing else: built-in pages have no user in front of them to ask. */
 const ALLOWED_PERMISSIONS: Record<string, true> = {
   fullscreen: true,
@@ -928,23 +930,22 @@ export class ElectronCdpBridge {
       throw new Error(`Target "${rec.targetId}" has been destroyed`);
     }
 
-    // On macOS Electron 45, hidden WebContentsViews drop mouse events after an HTTP
-    // navigation until a compositor surface frame has been committed at least once.
-    if (
-      !childSessionId &&
-      method === "Input.dispatchMouseEvent" &&
-      rec.needsInputWarmup &&
-      !(
-        rec.hostWindow &&
-        !rec.hostWindow.isDestroyed() &&
-        rec.hostWindow.isVisible() &&
-        rec.mountedInMain
-      )
-    ) {
+    // On macOS Electron 45, a view that is not on screen drops mouse events after a navigation
+    // until a compositor frame has been committed. A covered or locked window still reports
+    // `isVisible()`, so every new document is warmed up.
+    if (!childSessionId && method === "Input.dispatchMouseEvent" && rec.needsInputWarmup) {
       rec.needsInputWarmup = false;
-      await wc.debugger
-        .sendCommand("Page.captureScreenshot", { format: "jpeg", quality: 1 })
-        .catch(() => {});
+      // Bounded: the input event that follows has its own timeout and reports the failure.
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        wc.debugger
+          .sendCommand("Page.captureScreenshot", { format: "jpeg", quality: 1 })
+          .catch(() => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, INPUT_WARMUP_TIMEOUT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
     }
     if (!childSessionId && method === "Page.captureScreenshot") {
       rec.needsInputWarmup = false;
@@ -1068,6 +1069,10 @@ export class ElectronCdpBridge {
       if (isMainFrame) {
         rec.needsInputWarmup = true;
       }
+    });
+    // Again on commit: a warmup made while the page was still loading captured the old document.
+    wc.on("did-navigate", () => {
+      rec.needsInputWarmup = true;
     });
 
     wc.debugger.on("message", (_ev, evMethod, evParams, childSessionId) => {
