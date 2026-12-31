@@ -202,5 +202,52 @@ describe("@mira/plugin-web-search", () => {
         snippet: "Push notifications to 90+ services.",
       },
     ]);
+
+    const outOfRange = parseDuckDuckGoHtml(`
+      <div class="result">
+        <a class="result__a" href="https://example.com/entities">Safe &#99999999; &#x110000; &#65;</a>
+        <a class="result__snippet">Snippet &#x42;</a>
+      </div>
+    `);
+    expect(outOfRange).toEqual([
+      {
+        title: "Safe &#99999999; &#x110000; A",
+        url: "https://example.com/entities",
+        snippet: "Snippet B",
+      },
+    ]);
+  });
+
+  it("cancels SSE stream reader on early break in callStreamableHttpMcpTool", async () => {
+    const { callStreamableHttpMcpTool } = await import("../src/http-mcp.ts");
+    let cancelled = false;
+    const encoder = new TextEncoder();
+    const res = await callStreamableHttpMcpTool({
+      url: "https://mcp.example.com",
+      toolName: "search",
+      args: { query: "test" },
+      providerLabel: "TestMCP",
+      fetchImpl: async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as { id: string };
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { ok: true } })}\n\n`,
+              ),
+            );
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      },
+    });
+    expect(res).toEqual({ ok: true });
+    expect(cancelled).toBe(true);
   });
 });

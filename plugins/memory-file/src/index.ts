@@ -52,6 +52,92 @@ export function projectMemoryFilePath(rootPath: string): string {
   return path.join(path.resolve(rootPath), ".mira", "memory", "MEMORY.md");
 }
 
+function isOutsideBase(baseDir: string, targetPath: string): boolean {
+  const rel = path.relative(baseDir, targetPath);
+  return !rel || rel === ".." || /^\.\.(?:[\\/]|$)/.test(rel) || path.isAbsolute(rel);
+}
+
+function resolveCanonicalWithMissing(targetPath: string, depth = 0): string {
+  if (depth > 32) {
+    throw new Error(`Too many levels of symbolic links: ${targetPath}`);
+  }
+  const resolved = path.resolve(targetPath);
+  const tail: string[] = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const real = fs.realpathSync.native(cursor);
+      return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw err;
+      }
+      // Catch dangling symlinks so multi-hop links cannot mask an escape target.
+      try {
+        if (fs.lstatSync(cursor).isSymbolicLink()) {
+          const dest = path.resolve(path.dirname(cursor), fs.readlinkSync(cursor));
+          const resolvedDest = resolveCanonicalWithMissing(dest, depth + 1);
+          return tail.length > 0
+            ? path.join(resolvedDest, ...tail.reverse())
+            : resolvedDest;
+        }
+      } catch (lstatErr) {
+        const lstatCode = (lstatErr as NodeJS.ErrnoException)?.code;
+        if (lstatCode !== "ENOENT" && lstatCode !== "ENOTDIR") {
+          throw lstatErr;
+        }
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return resolved;
+      }
+      tail.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function assertPathWithinBase(
+  baseDir: string,
+  targetPath: string,
+  errorMessage: string,
+): void {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(targetPath);
+  if (isOutsideBase(resolvedBase, resolvedTarget)) {
+    throw new Error(errorMessage);
+  }
+  const realBase = resolveCanonicalWithMissing(resolvedBase);
+  const rel = path.relative(resolvedBase, resolvedTarget);
+  const segments = rel.split(path.sep).filter(Boolean);
+  let cursor = resolvedBase;
+  for (const seg of segments) {
+    cursor = path.join(cursor, seg);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(cursor);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        break;
+      }
+      throw err;
+    }
+    if (stat.isSymbolicLink()) {
+      let realTarget: string;
+      try {
+        realTarget = resolveCanonicalWithMissing(cursor);
+      } catch {
+        throw new Error(errorMessage);
+      }
+      if (isOutsideBase(realBase, realTarget)) {
+        throw new Error(errorMessage);
+      }
+    }
+  }
+}
+
 export function resolveFilePathForScope(
   scope: MemoryScope,
   miraHomeDir: string,
@@ -62,8 +148,28 @@ export function resolveFilePathForScope(
   if (scope.rootPath && scope.rootPath.trim().length > 0) {
     return projectMemoryFilePath(scope.rootPath);
   }
-  const safeKey = scope.key.replace(/[^A-Za-z0-9._-]/g, "_") || "project";
-  return path.join(miraHomeDir, "memory", "projects", safeKey, "MEMORY.md");
+  const rawKey = scope.key.trim();
+  if (
+    !rawKey ||
+    rawKey === "." ||
+    rawKey === ".." ||
+    rawKey.includes("/") ||
+    rawKey.includes("\\") ||
+    rawKey.includes("\0")
+  ) {
+    throw new Error(`Invalid memory scope key: ${scope.key}`);
+  }
+  const safeKey = rawKey.replace(/[^A-Za-z0-9._-]/g, "_");
+  if (!safeKey || safeKey === "." || safeKey === ".." || /^\.+$/.test(safeKey)) {
+    throw new Error(`Invalid memory scope key: ${scope.key}`);
+  }
+  const projectsBase = path.resolve(miraHomeDir, "memory", "projects");
+  const keyDir = path.resolve(projectsBase, safeKey);
+  const targetPath = path.resolve(keyDir, "MEMORY.md");
+  const errorMessage = `Invalid memory scope key: ${scope.key}`;
+  assertPathWithinBase(projectsBase, keyDir, errorMessage);
+  assertPathWithinBase(keyDir, targetPath, errorMessage);
+  return targetPath;
 }
 
 function readFileIfExists(filePath: string): string | null {

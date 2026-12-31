@@ -11,6 +11,7 @@ import {
   createMemoryFilePlugin,
   globalMemoryFilePath,
   projectMemoryFilePath,
+  resolveFilePathForScope,
 } from "../src/index.ts";
 
 describe("@mira/plugin-memory-file", () => {
@@ -89,6 +90,80 @@ describe("@mira/plugin-memory-file", () => {
     expect(await provider.list(projectScope, { offset: 0, limit: 10 })).toEqual([]);
 
     await kernel.dispose();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("rejects path traversal scope keys in resolveFilePathForScope", () => {
+    const base = "/tmp/mira-home-test";
+    for (const bad of ["..", ".", "../escape", "a/b", "a\\b", "..."]) {
+      expect(() =>
+        resolveFilePathForScope({ kind: "project", key: bad }, base),
+      ).toThrow(/Invalid memory scope key/);
+    }
+    const valid = resolveFilePathForScope({ kind: "project", key: "demo-project" }, base);
+    expect(valid).toBe(path.resolve(base, "memory", "projects", "demo-project", "MEMORY.md"));
+    const dotPrefixed = resolveFilePathForScope({ kind: "project", key: "..project" }, base);
+    expect(dotPrefixed).toBe(path.resolve(base, "memory", "projects", "..project", "MEMORY.md"));
+  });
+
+  it("rejects directory, file, and dangling symlinks escaping the projects directory without blocking normal paths", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mira-mem-symlink-"));
+    const miraHome = path.join(tmp, "mira-home");
+    const outside = path.join(tmp, "outside");
+    const projectsBase = path.join(miraHome, "memory", "projects");
+    fs.mkdirSync(projectsBase, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+
+    // Normal project directory under tmpdir (which may sit behind /tmp -> /private/tmp or /var -> /private/var).
+    const normalDir = path.join(projectsBase, "normal-project");
+    fs.mkdirSync(normalDir, { recursive: true });
+    fs.writeFileSync(path.join(normalDir, "MEMORY.md"), "- ok\n", "utf8");
+    expect(resolveFilePathForScope({ kind: "project", key: "normal-project" }, miraHome)).toBe(
+      path.resolve(normalDir, "MEMORY.md"),
+    );
+
+    // Symlinked project directory pointing outside projectsBase.
+    fs.symlinkSync(outside, path.join(projectsBase, "escaped-dir"));
+    expect(() =>
+      resolveFilePathForScope({ kind: "project", key: "escaped-dir" }, miraHome),
+    ).toThrow(/Invalid memory scope key/);
+
+    // Symlinked MEMORY.md pointing outside the project directory (existing target).
+    const fileEscapeDir = path.join(projectsBase, "escaped-file");
+    fs.mkdirSync(fileEscapeDir, { recursive: true });
+    const outsideFile = path.join(outside, "secret.md");
+    fs.writeFileSync(outsideFile, "secret", "utf8");
+    fs.symlinkSync(outsideFile, path.join(fileEscapeDir, "MEMORY.md"));
+    expect(() =>
+      resolveFilePathForScope({ kind: "project", key: "escaped-file" }, miraHome),
+    ).toThrow(/Invalid memory scope key/);
+
+    // Dangling symlink pointing outside the project directory.
+    const danglingDir = path.join(projectsBase, "dangling-file");
+    fs.mkdirSync(danglingDir, { recursive: true });
+    fs.symlinkSync(path.join(outside, "new-file.md"), path.join(danglingDir, "MEMORY.md"));
+    expect(() =>
+      resolveFilePathForScope({ kind: "project", key: "dangling-file" }, miraHome),
+    ).toThrow(/Invalid memory scope key/);
+
+    // Chained dangling symlink pointing outside.
+    const chainDir = path.join(projectsBase, "chain-dangling");
+    fs.mkdirSync(chainDir, { recursive: true });
+    const hop = path.join(chainDir, "hop.md");
+    fs.symlinkSync(path.join(outside, "hop-target.md"), hop);
+    fs.symlinkSync(hop, path.join(chainDir, "MEMORY.md"));
+    expect(() =>
+      resolveFilePathForScope({ kind: "project", key: "chain-dangling" }, miraHome),
+    ).toThrow(/Invalid memory scope key/);
+
+    // Cross-project file symlink inside projectsBase.
+    const crossDir = path.join(projectsBase, "cross-project");
+    fs.mkdirSync(crossDir, { recursive: true });
+    fs.symlinkSync(path.join(normalDir, "MEMORY.md"), path.join(crossDir, "MEMORY.md"));
+    expect(() =>
+      resolveFilePathForScope({ kind: "project", key: "cross-project" }, miraHome),
+    ).toThrow(/Invalid memory scope key/);
+
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 });

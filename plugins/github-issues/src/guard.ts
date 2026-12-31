@@ -1254,14 +1254,29 @@ export interface ClaimGuardDeps {
   ) => Promise<string | null>;
 }
 
+const MAX_BLOCK_COUNT_ENTRIES = 2_000;
+
 /** Same rule blocked again in one root session → stop the retry loop. */
 function repeatBlockPrefix(n: number, t: PluginTranslator): string {
   return t("guard.repeatBlock", { count: n });
 }
 
 export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
-  const t = deps.t ?? defaultTranslate;
+  const labelT = deps.t ?? defaultTranslate;
+  // Hook rejection reasons are model-facing and must stay single-source English.
+  const t = defaultTranslate;
   const blockCounts = new Map<string, number>();
+  const recordBlock = (key: string): number => {
+    const n = (blockCounts.get(key) ?? 0) + 1;
+    if (blockCounts.has(key)) {
+      blockCounts.delete(key);
+    } else if (blockCounts.size >= MAX_BLOCK_COUNT_ENTRIES) {
+      const oldest = blockCounts.keys().next().value;
+      if (oldest !== undefined) blockCounts.delete(oldest);
+    }
+    blockCounts.set(key, n);
+    return n;
+  };
   const evaluate = async (
     input: HookInvocation,
     state: ClaimGuardRunState,
@@ -1728,7 +1743,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
   return {
     id: GITHUB_CLAIM_GUARD_HOOK_ID,
     get label() {
-      return t("guard.hookLabel");
+      return labelT("guard.hookLabel");
     },
     phase: "tool.before",
     failMode: "closed",
@@ -1764,8 +1779,7 @@ export function createGithubClaimGuardHook(deps: ClaimGuardDeps): HookHandler {
       const root = deps.engine.resolveSessionOwnerId(input.sessionId);
       if (!root) return verdict;
       const key = `${root}\u0000${verdict.ruleId}`;
-      const n = (blockCounts.get(key) ?? 0) + 1;
-      blockCounts.set(key, n);
+      const n = recordBlock(key);
       if (n < 2) return verdict;
       return { ...verdict, reason: `${repeatBlockPrefix(n, t)}${verdict.reason ?? ""}` };
     },
