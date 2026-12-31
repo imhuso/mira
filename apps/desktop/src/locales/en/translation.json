@@ -3228,7 +3228,7 @@
       "updateUpToDate": "You have the latest version on this channel.",
       "updateAvailable": "v{{version}} is available.",
       "updateOlderAvailable": "You are ahead of this channel: its latest version is v{{version}}. Wait for a newer one, or install it now.",
-      "updateUnsupported": "Available only in the installed Mira app on a Mac with Apple silicon.",
+      "updateUnsupported": "Available only in the installed Mira app on an Apple silicon Mac or Windows x64.",
       "updateChannelLabel": "Update channel",
       "updateChannelHint": "Beta versions arrive earlier and may be less reliable.",
       "updateChannelStable": "Stable",
@@ -3238,7 +3238,7 @@
       "updateDowngradeTitle": "Install the older v{{version}}?",
       "updateDowngradeDescription": "You are running v{{current}}. Data or settings created by the newer version may not work in v{{version}}. Mira checks that the older version can start before switching.",
       "updateErrors": {
-        "unsupported": "Available only in the installed Mira app on a Mac with Apple silicon.",
+        "unsupported": "Available only in the installed Mira app on an Apple silicon Mac or Windows x64.",
         "busy": "An update is already in progress.",
         "restart-required": "Reopen Mira to finish the installed update first.",
         "network": "Could not reach GitHub. Check your connection and try again.",

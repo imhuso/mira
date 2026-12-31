@@ -41,7 +41,13 @@ import {
   type ReleaseRequest,
   UpdateError,
 } from "./release-feed.ts";
-import type { UpdateManifest } from "./update-manifest.ts";
+import {
+  resolveManifestPackage,
+  type UpdateManifest,
+  type UpdatePackage,
+  updatePlatformForRuntime,
+} from "./update-manifest.ts";
+import { launchWindowsInstaller, type WindowsInstallerOperations } from "./windows-installer.ts";
 
 export const UPDATE_CHANGED_TOPIC = "update.changed";
 
@@ -66,11 +72,12 @@ interface CheckRecord {
   readonly notifiedVersion?: string;
 }
 
-/** Written before the app is replaced, so an interrupted or rolled-back update can be undone. */
+/** Written before the app is replaced or the Windows installer runs, so an interrupted update can be settled. */
 interface PendingAppUpdate {
   readonly appPath: string;
   readonly fromVersion: string;
   readonly toVersion: string;
+  readonly installerPath?: string;
 }
 
 export interface AppBundleOperations {
@@ -90,6 +97,7 @@ export interface UpdateServiceOptions {
   readonly platform?: string;
   readonly fetch?: FetchLike;
   readonly bundle?: AppBundleOperations;
+  readonly windowsInstaller?: WindowsInstallerOperations;
   readonly settleDelayMs?: number;
 }
 
@@ -112,7 +120,7 @@ function toUpdateInfo(version: string, currentVersion: string): UpdateInfo {
 
 /**
  * Online updates: finds a release on the chosen channel, downloads and verifies it,
- * replaces `Mira.app`, and hands the resident Core over to `DaemonService.upgrade`.
+ * and installs it (replacing `Mira.app` on macOS, or launching the silent NSIS installer on Windows).
  */
 export class UpdateService {
   private readonly kernel: Kernel;
@@ -126,6 +134,7 @@ export class UpdateService {
   private readonly fetchImpl: FetchLike;
   private readonly request: ReleaseRequest;
   private readonly bundle: AppBundleOperations;
+  private readonly windowsInstaller: WindowsInstallerOperations;
   private readonly settleDelayMs: number;
   private readonly unsubConfig: () => void;
   private readonly abort = new AbortController();
@@ -163,6 +172,7 @@ export class UpdateService {
       readInfo: readAppBundleInfo,
       replace: (sourceApp, destApp) => replaceAppBundle({ sourceApp, destApp }),
     };
+    this.windowsInstaller = options.windowsInstaller ?? { launch: launchWindowsInstaller };
     this.settleDelayMs = options.settleDelayMs ?? SETTLE_DELAY_MS;
     this.lastChannel = this.getChannel();
     this.lastAutoCheck = this.getAutoCheck();
@@ -231,9 +241,18 @@ export class UpdateService {
     return this.getStatus();
   }
 
-  /** The installed `Mira.app` this Core belongs to; undefined for dev and source runs. */
+  /** The installed app this Core belongs to (`Mira.app` on macOS, install dir on Windows); undefined for dev/source runs. */
   private resolveInstalledApp(): string | undefined {
     if (path.resolve(this.miraHome) !== path.resolve(this.homeDir, ".mira")) return undefined;
+    const targetPlatform = updatePlatformForRuntime(this.platform);
+    if (targetPlatform === "windows-x64") {
+      if (!/[\\/]mira-core\.exe$/i.test(this.execPath)) return undefined;
+      const installDir = path.dirname(this.execPath);
+      const desktopExe = path.join(installDir, "mira-desktop.exe");
+      const uiIndex = path.join(installDir, "desktop-dist", "index.html");
+      return fs.existsSync(desktopExe) && fs.existsSync(uiIndex) ? installDir : undefined;
+    }
+    if (targetPlatform !== "macos-arm64") return undefined;
     const appOf = (binary: string | undefined): string | undefined => {
       const suffix = path.join(path.sep, "Contents", "MacOS", CORE_BINARY_FILENAME);
       // macOS runs a quarantined app from a read-only copy that cannot be replaced.
@@ -255,17 +274,21 @@ export class UpdateService {
   }
 
   getStatus(): UpdateStatus {
-    const supported = this.platform === "darwin-arm64" && this.resolveInstalledApp() !== undefined;
+    const targetPlatform = updatePlatformForRuntime(this.platform);
+    const supported = targetPlatform !== undefined && this.resolveInstalledApp() !== undefined;
     const available =
       this.foundVersion && compareReleaseVersions(this.foundVersion, this.version) !== 0
         ? toUpdateInfo(this.foundVersion, this.version)
         : undefined;
+    const restartMode =
+      this.phase === "restart-required" && targetPlatform === "windows-x64" ? "quit" : undefined;
     return {
       supported,
       currentVersion: this.version,
       channel: this.getChannel(),
       autoCheck: this.getAutoCheck(),
       phase: this.phase,
+      ...(restartMode ? { restartMode } : {}),
       ...(this.progress ? { progress: this.progress } : {}),
       ...(available ? { available } : {}),
       ...(this.lastCheckedAt ? { lastCheckedAt: this.lastCheckedAt } : {}),
@@ -315,7 +338,8 @@ export class UpdateService {
     const checkedAt = Date.now();
     let current = false;
     try {
-      const release = await findRelease(channel, this.request);
+      const targetPlatform = updatePlatformForRuntime(this.platform) ?? "macos-arm64";
+      const release = await findRelease(channel, this.request, targetPlatform);
       // The channel changed meanwhile: this answer is for the wrong one.
       current = channel === this.getChannel();
       if (current) {
@@ -407,7 +431,10 @@ export class UpdateService {
   ): Promise<UpdateStatus> {
     this.assertIdle();
     if (!this.getStatus().supported) {
-      throw new UpdateError("unsupported", "Online updates need the installed Mira app on an Apple silicon Mac");
+      throw new UpdateError(
+        "unsupported",
+        "Online updates need the installed Mira app on an Apple silicon Mac or Windows x64",
+      );
     }
     const status = this.release ? this.getStatus() : await this.check();
     const release = this.release;
@@ -439,14 +466,26 @@ export class UpdateService {
   }
 
   private async runInstall(manifest: UpdateManifest): Promise<void> {
+    const targetPlatform = updatePlatformForRuntime(this.platform);
+    const pkg = targetPlatform ? resolveManifestPackage(manifest, targetPlatform) : undefined;
+    if (!targetPlatform || !pkg) {
+      throw this.fail(
+        new UpdateError("unsupported", "This release does not include an in-app update package for this platform"),
+        "unsupported",
+      );
+    }
+    if (targetPlatform === "windows-x64") {
+      await this.runWindowsInstall(manifest.version, pkg);
+      return;
+    }
     const workDir = path.join(this.updatesDir, "download");
     try {
       const destApp = this.resolveInstalledApp();
       if (!destApp) throw new UpdateError("unsupported", "The installed Mira app was not found");
       fs.rmSync(workDir, { recursive: true, force: true });
       fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
-      const zipPath = path.join(workDir, manifest.file);
-      await this.downloadPackage(manifest, zipPath);
+      const zipPath = path.join(workDir, pkg.file);
+      await this.downloadPackage(manifest.version, pkg, zipPath);
       this.setPhase("installing");
       const newApp = await this.openPackage(zipPath, path.join(workDir, "app"), manifest);
       await this.switchTo(newApp, destApp, manifest.version);
@@ -457,22 +496,62 @@ export class UpdateService {
     }
   }
 
-  private async downloadPackage(manifest: UpdateManifest, zipPath: string): Promise<void> {
+  private async runWindowsInstall(version: string, pkg: UpdatePackage): Promise<void> {
+    const installerDir = path.join(this.updatesDir, "installer");
+    const installerPath = path.join(installerDir, pkg.file);
+    let launched = false;
+    try {
+      const destApp = this.resolveInstalledApp();
+      if (!destApp) throw new UpdateError("unsupported", "The installed Mira app was not found");
+      fs.rmSync(installerDir, { recursive: true, force: true });
+      fs.mkdirSync(installerDir, { recursive: true, mode: 0o700 });
+      await this.downloadPackage(version, pkg, installerPath);
+      this.setPhase("switching");
+      await this.daemon.waitForRunningTurns();
+      const pending: PendingAppUpdate = {
+        appPath: destApp,
+        fromVersion: this.version,
+        toVersion: version,
+        installerPath,
+      };
+      writeJsonAtomic(this.pendingFile, pending);
+      try {
+        this.windowsInstaller.launch({
+          installerPath,
+          installDir: destApp,
+          currentPid: process.pid,
+        });
+        launched = true;
+      } catch (err) {
+        fs.rmSync(this.pendingFile, { force: true });
+        throw err;
+      }
+      this.setPhase("restart-required");
+    } catch (err) {
+      throw this.fail(err, "install-failed");
+    } finally {
+      if (!launched) {
+        fs.rmSync(installerDir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  private async downloadPackage(version: string, pkg: UpdatePackage, destPath: string): Promise<void> {
     const stall = new AbortController();
     let stallTimer = setTimeout(() => stall.abort(), DOWNLOAD_STALL_TIMEOUT_MS);
-    const file = await fs.promises.open(zipPath, "wx", 0o600);
+    const file = await fs.promises.open(destPath, "wx", 0o600);
     const hash = createHash("sha256");
     let received = 0;
     let lastEmit = 0;
     try {
-      const res = await this.fetchImpl(assetUrl(manifest.version, manifest.file), {
+      const res = await this.fetchImpl(assetUrl(version, pkg.file), {
         headers: { accept: "application/octet-stream", "user-agent": `Mira/${this.version}` },
         signal: AbortSignal.any([this.abort.signal, stall.signal]),
       });
       if (!res.ok || !res.body) throw new UpdateError("network", `Download failed with status ${res.status}`);
       for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
         received += chunk.length;
-        if (received > manifest.size) {
+        if (received > pkg.size) {
           throw new UpdateError("verification-failed", "Download is larger than the manifest says");
         }
         hash.update(chunk);
@@ -482,7 +561,7 @@ export class UpdateService {
         const now = Date.now();
         if (now - lastEmit >= PROGRESS_INTERVAL_MS) {
           lastEmit = now;
-          this.setPhase("downloading", { received, total: manifest.size });
+          this.setPhase("downloading", { received, total: pkg.size });
         }
       }
     } catch (err) {
@@ -493,7 +572,7 @@ export class UpdateService {
       clearTimeout(stallTimer);
       await file.close();
     }
-    if (received !== manifest.size || hash.digest("hex") !== manifest.sha256) {
+    if (received !== pkg.size || hash.digest("hex") !== pkg.sha256) {
       throw new UpdateError("verification-failed", "Download does not match the release manifest");
     }
   }
@@ -565,6 +644,35 @@ export class UpdateService {
   private settlePendingUpdate(): void {
     const pending = readJsonSafe<PendingAppUpdate>(this.pendingFile);
     if (!pending) return;
+    if (pending.installerPath) {
+      const cleanupInstaller = () => {
+        fs.rmSync(pending.installerPath!, { force: true });
+        fs.rmSync(path.dirname(pending.installerPath!), { recursive: true, force: true });
+        fs.rmSync(this.pendingFile, { force: true });
+      };
+      if (this.version === pending.fromVersion) {
+        try {
+          cleanupInstaller();
+        } catch (err) {
+          console.warn("[update] Could not clean up failed installer:", err);
+        }
+        this.error = {
+          code: "install-failed",
+          message: `v${pending.toVersion} could not be installed; v${pending.fromVersion} is still running`,
+        };
+        this.emitChanged();
+        return;
+      }
+      this.settleTimer = setTimeout(() => {
+        try {
+          cleanupInstaller();
+        } catch (err) {
+          console.warn("[update] Could not remove downloaded installer:", err);
+        }
+      }, this.settleDelayMs);
+      this.settleTimer.unref?.();
+      return;
+    }
     if (this.version === pending.fromVersion) {
       try {
         restoreAppBundle(pending.appPath);

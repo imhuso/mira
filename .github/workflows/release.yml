@@ -1,9 +1,9 @@
 # `bun run release` pushes the tag after the maintainer confirms (see CONTRIBUTING.md).
-# This workflow only builds that tag for every platform, writes the macOS update manifest, and
+# This workflow only builds that tag for every platform, writes the update manifest, and
 # attaches both to its GitHub Release, which becomes public as a prerelease. Only the release script
 # marks a version stable; the files stay as they are.
-# Updates are not signed: the manifest only carries the size and SHA-256 of the download.
-# The Windows installer is not code-signed; in-app updates are macOS only.
+# Updates are not signed: the manifest only carries the size and SHA-256 of each download.
+# The Windows installer is not code-signed; in-app updates cover macOS (Apple silicon) and Windows x64.
 name: Release
 
 on:
@@ -90,7 +90,7 @@ jobs:
           name: release
           path: release
       - name: Write the update manifest
-        run: bun scripts/write-update-manifest.ts "release/Mira-$TAG-macos-arm64.zip" "${TAG#v}" "$GITHUB_SHA"
+        run: bun scripts/write-update-manifest.ts "release/Mira-$TAG-macos-arm64.zip" "${TAG#v}" "$GITHUB_SHA" "release/Mira-$TAG-windows-x64.exe"
         env:
           TAG: ${{ github.ref_name }}
       # The release script creates the draft right after pushing the tag. It becomes public only

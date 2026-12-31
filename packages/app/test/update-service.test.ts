@@ -418,3 +418,180 @@ describe("UpdateService", () => {
     expect(h.service.getStatus()).toMatchObject({ phase: "idle", error: { code } });
   });
 });
+
+describe("UpdateService on Windows", () => {
+  function windowsHarness(options: {
+    readonly current?: string;
+    readonly latest?: string;
+    readonly includeWindowsPackage?: boolean;
+    readonly tamperExe?: (bytes: Buffer) => Buffer;
+    readonly launchError?: string;
+    readonly customMiraHome?: boolean;
+    readonly missingDesktopExe?: boolean;
+    readonly published?: readonly string[];
+    readonly macOnlyVersions?: readonly string[];
+  } = {}) {
+    const {
+      current = "0.1.40",
+      latest = "0.1.41",
+      includeWindowsPackage = true,
+    } = options;
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "mira-update-win-"));
+    cleanups.push(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+    const miraHome = options.customMiraHome
+      ? path.join(homeDir, ".mira-dev")
+      : path.join(homeDir, ".mira");
+    const installDir = path.join(homeDir, "Programs", "Mira");
+    const execPath = path.join(installDir, "mira-core.exe");
+    fs.mkdirSync(path.join(installDir, "desktop-dist"), { recursive: true });
+    fs.writeFileSync(execPath, current);
+    if (!options.missingDesktopExe) {
+      fs.writeFileSync(path.join(installDir, "mira-desktop.exe"), "desktop");
+      fs.writeFileSync(path.join(installDir, "desktop-dist", "index.html"), "<html></html>");
+    }
+
+    const releaseDir = path.join(homeDir, "release");
+    fs.mkdirSync(releaseDir);
+    const macOnlySet = new Set(options.macOnlyVersions ?? []);
+    const allVersions = options.published ?? [latest];
+    const filesByVersion = new Map<string, Map<string, Buffer<ArrayBufferLike>>>();
+    for (const v of allVersions) {
+      const vDir = path.join(releaseDir, v);
+      fs.mkdirSync(vDir, { recursive: true });
+      const zipPath = path.join(vDir, `Mira-v${v}-macos-arm64.zip`);
+      fs.writeFileSync(zipPath, `mac-${v}`);
+      const hasWin = includeWindowsPackage && !macOnlySet.has(v);
+      const exePath = path.join(vDir, `Mira-v${v}-windows-x64.exe`);
+      if (hasWin) fs.writeFileSync(exePath, `win-installer-${v}`);
+      writeUpdateManifest({
+        zipPath,
+        version: v,
+        commit: COMMIT,
+        ...(hasWin ? { windowsExePath: exePath } : {}),
+      });
+      const map = new Map<string, Buffer<ArrayBufferLike>>(
+        fs.readdirSync(vDir).map((f) => [f, fs.readFileSync(path.join(vDir, f))]),
+      );
+      if (v === latest && hasWin && options.tamperExe) {
+        const exeName = `Mira-v${v}-windows-x64.exe`;
+        map.set(exeName, options.tamperExe(map.get(exeName)!));
+      }
+      filesByVersion.set(v, map);
+    }
+
+    const kernel = createKernel();
+    const config = new LayeredConfigService({ globalConfigPath: path.join(miraHome, "config.yml"), homeDir });
+    kernel.services.register("config.layered", config, "core");
+    const launched: Array<{ installerPath: string; installDir: string; currentPid: number }> = [];
+    let waited = 0;
+    const daemon = {
+      getStatus: async () => ({ installed: false }),
+      waitForRunningTurns: async () => {
+        waited += 1;
+      },
+      cutoverNow: () => {},
+    } as unknown as DaemonService;
+
+    const create = (version: string) => {
+      const service = new UpdateService(kernel, {
+        daemon,
+        miraHome,
+        homeDir,
+        version,
+        execPath,
+        platform: "win32-x64",
+        settleDelayMs: 0,
+        windowsInstaller: {
+          launch: (opts) => {
+            if (options.launchError) throw new Error(options.launchError);
+            launched.push(opts);
+          },
+        },
+        fetch: async (url) => {
+          if (url === `${RELEASES_URL}/latest`) {
+            return new Response(null, { status: 302, headers: { location: `${RELEASES_URL}/tag/v${allVersions[0]}` } });
+          }
+          if (url === `${RELEASES_URL}.atom`) {
+            const entries = allVersions.map(
+              (v) => `<entry><link rel="alternate" type="text/html" href="${RELEASES_URL}/tag/v${v}"/></entry>`,
+            );
+            return new Response(`<feed>${entries.join("")}</feed>`);
+          }
+          for (const [v, map] of filesByVersion) {
+            const prefix = `${RELEASES_URL}/download/v${v}/`;
+            if (url.startsWith(prefix)) {
+              const file = map.get(url.slice(prefix.length));
+              return file ? new Response(new Uint8Array(file)) : new Response("", { status: 404 });
+            }
+          }
+          return new Response("", { status: 404 });
+        },
+      });
+      cleanups.push(() => service.dispose());
+      return service;
+    };
+    return { service: create(current), create, installDir, miraHome, launched, waited: () => waited };
+  }
+
+  it("reports supported only for an installed Windows x64 package using default MIRA_HOME", () => {
+    expect(windowsHarness().service.getStatus().supported).toBe(true);
+    expect(windowsHarness({ customMiraHome: true }).service.getStatus().supported).toBe(false);
+    expect(windowsHarness({ missingDesktopExe: true }).service.getStatus().supported).toBe(false);
+  });
+
+  it("skips older macOS-only manifests when checking on Windows beta channel", async () => {
+    const h = windowsHarness({
+      current: "0.1.40",
+      latest: "0.1.41",
+      published: ["0.1.42", "0.1.41"],
+      macOnlyVersions: ["0.1.42"],
+    });
+    h.service.setChannel("beta");
+    expect((await h.service.check()).available).toMatchObject({ version: "0.1.41", downgrade: false });
+  });
+
+  it("downloads, verifies SHA-256, launches the silent installer, and settles after restart", async () => {
+    const h = windowsHarness();
+    const installedStatus = await h.service.install({ wait: true });
+    expect(installedStatus).toMatchObject({
+      supported: true,
+      phase: "restart-required",
+      restartMode: "quit",
+    });
+    expect(h.waited()).toBe(1);
+    expect(h.launched).toHaveLength(1);
+    const launch = h.launched[0]!;
+    expect(launch.installDir).toBe(h.installDir);
+    expect(fs.existsSync(launch.installerPath)).toBe(true);
+    expect(fs.readFileSync(launch.installerPath, "utf8")).toBe("win-installer-0.1.41");
+
+    const upgraded = h.create("0.1.41");
+    upgraded.start();
+    await expect.poll(() => fs.existsSync(launch.installerPath)).toBe(false);
+    expect(upgraded.getStatus().error).toBeUndefined();
+  });
+
+  it("records install-failed and removes installer when the app restarts on the old version", async () => {
+    const h = windowsHarness();
+    await h.service.install({ wait: true });
+    const installerPath = h.launched[0]!.installerPath;
+    const old = h.create("0.1.40");
+    old.start();
+    expect(fs.existsSync(installerPath)).toBe(false);
+    expect(old.getStatus().error?.code).toBe("install-failed");
+  });
+
+  it("rejects a tampered Windows installer and does not launch it", async () => {
+    const h = windowsHarness({ tamperExe: () => Buffer.from("tampered") });
+    await expect(h.service.install({ wait: true })).rejects.toMatchObject({ code: "verification-failed" });
+    expect(h.launched).toHaveLength(0);
+    expect(fs.existsSync(path.join(h.miraHome, "updates", "installer"))).toBe(false);
+  });
+
+  it("cleans up pending state if launching the Windows installer throws", async () => {
+    const h = windowsHarness({ launchError: "spawn failed" });
+    await expect(h.service.install({ wait: true })).rejects.toMatchObject({ code: "install-failed" });
+    expect(fs.existsSync(path.join(h.miraHome, "updates", "pending.json"))).toBe(false);
+    expect(fs.existsSync(path.join(h.miraHome, "updates", "installer"))).toBe(false);
+  });
+});

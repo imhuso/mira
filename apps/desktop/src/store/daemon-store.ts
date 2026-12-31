@@ -37,6 +37,7 @@ export interface DaemonStoreState {
   }) => Promise<DaemonRestartResult>;
   rollbackDaemon: () => Promise<DaemonRollbackResult>;
   reopenDesktopApp: () => Promise<void>;
+  quitDesktopApp: () => Promise<void>;
   applyStatus: (status: DaemonStatus) => void;
 }
 
@@ -201,6 +202,12 @@ export const useDaemonStore = create<DaemonStoreState>((set, get) => ({
     }
     if (typeof window !== "undefined") {
       window.location.reload();
+    }
+  },
+
+  async quitDesktopApp() {
+    if (isDesktopShell()) {
+      await invoke("quit_app");
     }
   },
 
