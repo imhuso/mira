@@ -24,7 +24,7 @@
     "@mira/supervisor-api": "workspace:*",
     "@mira/tool-api": "workspace:*",
     "@mira/ui-api": "workspace:*",
-    "croner": "^11.2.0",
+    "croner": "^11.2.1",
     "yaml": "^2.7.1",
     "zod": "^4.0.0"
   }
